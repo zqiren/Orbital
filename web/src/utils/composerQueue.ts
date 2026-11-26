@@ -52,6 +52,10 @@ export interface QueueRow {
   /** False only for an old entry whose attachments cannot be restored. */
   editable: boolean;
   queuedAt: string;
+  /** "Stop and send now" is offered only where the agent cannot take a
+   *  message mid-turn: never for this chat's own agent (it takes the message
+   *  at its next step) nor for a worker that steers. */
+  canSendNow: boolean;
 }
 
 export interface OwnQueued {
@@ -70,6 +74,8 @@ export interface WorkerQueued {
   chips: QueuedChip[];
   editable: boolean;
   queuedAt: string;
+  /** The worker takes messages into its running turn. */
+  steers?: boolean;
 }
 
 /** The rows for the viewed session, oldest first, both kinds together. */
@@ -82,13 +88,17 @@ export function queueRows(
   const rows: QueueRow[] = [];
   for (const [nonce, e] of own) {
     if (e.sessionId !== sessionId) continue;
-    rows.push({ key: `n:${nonce}`, kind: 'own', text: e.text, chips: e.chips, editable: e.editable, queuedAt: e.queuedAt });
+    rows.push({
+      key: `n:${nonce}`, kind: 'own', text: e.text, chips: e.chips, editable: e.editable,
+      queuedAt: e.queuedAt, canSendNow: false,
+    });
   }
   for (const w of worker) {
     if (w.sessionId !== sessionId) continue;
     rows.push({
       key: `d:${w.dispatchId}`, kind: 'worker', handle: w.handle,
       text: w.text, chips: w.chips, editable: w.editable, queuedAt: w.queuedAt,
+      canSendNow: w.steers !== true,
     });
   }
   // Stable: equal times keep insertion order (own first, as they were added).

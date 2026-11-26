@@ -1126,7 +1126,14 @@ interface QueuedSend {
   editable: boolean;
   queuedAt: string;
   skill?: SkillCatalogEntry | null;
+  /** The worker takes messages mid-turn (steering, 2026-11-26): its row
+   *  offers no "stop and send now". */
+  steers?: boolean;
 }
+
+/** Steering (2026-11-26): the daemon's `steers` flag on a queued worker
+ *  send (the inject answer and GET /pending). */
+type SteersFlag = { steers?: boolean };
 
 /**
  * Esc stops the running turn from the composer (owner, 2026-11-24) unless
@@ -2338,8 +2345,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           if (p.kind === 'worker') {
             if (!p.dispatch_id || !p.handle) continue;
             const existing = queuedSendsRef.current.find((q) => q.dispatchId === p.dispatch_id);
+            const steers = (p as typeof p & SteersFlag).steers === true;
             if (existing) {
-              held.push({ ...existing, held: true });
+              held.push({ ...existing, held: true, steers });
             } else {
               const parsed = fromPendingWire(p);
               held.push({
@@ -2348,6 +2356,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 sessionId: p.session_id,
                 content: p.content,
                 held: true,
+                steers,
                 nonce: p.nonce ?? undefined,
                 text: parsed.text,
                 chips: parsed.chips,
@@ -4484,6 +4493,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           editable: queuedEditable,
           queuedAt: optimisticTimestamp,
           skill: send.skillEntry ?? null,
+          steers: (result as typeof result & SteersFlag).steers === true,
         };
         if (held) unpaint();
         else paint();
@@ -4521,7 +4531,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         scrollToBottom();
         return true;
       }
-      // Delivered or started: it is in the chat now.
+      // Delivered or started: it is in the chat now. `steered` (2026-11-26)
+      // is one of these: it went into the worker's running turn.
       paint();
       // If the backend auto-denied a pending approval because we sent this
       // message while paused, immediately mark the approval card as denied

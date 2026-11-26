@@ -33,6 +33,20 @@ describe('queueRows', () => {
   it('no session, no rows', () => {
     expect(queueRows(new Map([['n', own('s1', 'a', 't')]]), [], undefined)).toEqual([]);
   });
+
+  it('offers stop-and-send-now only where the agent cannot take a message mid-turn', () => {
+    const rows = queueRows(
+      new Map([['n1', own('s1', 'to my agent', '2026-11-24T10:00:01Z')]]),
+      [
+        worker('d1', 's1', 'to cursor', '2026-11-24T10:00:02Z'),
+        { ...worker('d2', 's1', 'to codex', '2026-11-24T10:00:03Z'), steers: true },
+      ],
+      's1',
+    );
+    expect(rows.map((r) => [r.key, r.canSendNow])).toEqual([
+      ['n:n1', false], ['d:d1', true], ['d:d2', false],
+    ]);
+  });
 });
 
 describe('fromPendingWire', () => {

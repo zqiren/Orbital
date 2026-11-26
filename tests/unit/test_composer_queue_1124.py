@@ -313,7 +313,7 @@ async def test_list_pending_includes_held_worker_rows(tmp_path):
     assert out == [{"session_id": S, "dispatch_id": "d2", "handle": "codex",
                     "nonce": "nz", "content": "wire text", "text": "typed",
                     "attachments": held.attachments, "position": 1, "kind": "worker",
-                    "queued_at": "2026-01-01T00:00:00+00:00"}]
+                    "queued_at": "2026-01-01T00:00:00+00:00", "steers": False}]
 
 
 @pytest.mark.asyncio

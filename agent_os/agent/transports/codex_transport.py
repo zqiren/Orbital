@@ -1379,6 +1379,40 @@ class CodexTransport(AgentTransport):
             self._turn_id = turn["id"]
         self._send_pending_name()
 
+    #: Steering capability (SubAgentManager reads it before ``steer``).
+    supports_steer = True
+    #: A steer answers at once (probe 2026-11-26: same millisecond).
+    STEER_TIMEOUT_S = 10.0
+
+    async def steer(self, message: str) -> bool:
+        """``turn/steer``: add ``message`` to the turn running now.
+
+        ``expectedTurnId`` makes the race explicit: Codex refuses when that
+        turn is over ("no active turn to steer") or another is running, and
+        the caller then sends it as a new turn. True only on Codex's own
+        acceptance; nothing is half-delivered (codex-cli 0.157.1 and
+        0.171.0-alpha.13 share the schema)."""
+        turn_id = self._turn_id
+        if (not self._alive or self._thread_id is None or not self._turn_open
+                or not turn_id or self._ephemeral):
+            return False
+        text_input = {"type": "text", "text": message}
+        try:
+            await self._request("turn/steer", {
+                "threadId": self._thread_id,
+                "expectedTurnId": turn_id,
+                "input": [text_input],
+            }, timeout=self.STEER_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001 — the caller falls back
+            logger.info("CodexTransport: turn/steer refused (%s)", exc)
+            return False
+        if self._last_input is not None:
+            # A model re-pick re-sends the turn's input: it carries this too.
+            self._last_input = [*self._last_input, text_input]
+        logger.info("CodexTransport: turn/steer thread=%s turn=%s",
+                    self._thread_id, turn_id)
+        return True
+
     # ------------------------------------------------------------------
     # thread name (the title the ChatGPT app shows)
     # ------------------------------------------------------------------

@@ -2004,25 +2004,21 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('draft stays');
   });
 
-  it('send now asks the daemon; the row stays until it really goes out', async () => {
-    await seedQueued([{ nonce: 'n-now', content: 'now please' }]);
-    await click(container.querySelector('[data-testid="queue-row-send-now"]'));
-    expect(sendPendingNowCalls[0]).toEqual(['p1', 's1', { nonce: 'n-now' }]);
-    expect(rowTexts()).toEqual(['now please']);
+  // Steering (2026-11-26): this chat's own agent takes a queued message at
+  // its next step, so its row never offers to stop the turn.
+  it("a row behind this chat's own agent offers no stop-and-send-now", async () => {
+    await seedQueued([{ nonce: 'n-now', content: 'next step please' }]);
+    expect(rowTexts()).toEqual(['next step please']);
+    expect(container.querySelector('[data-testid="queue-row-send-now"]')).toBeNull();
+    expect(container.querySelector('[data-testid="queue-row-edit"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="queue-row-delete"]')).not.toBeNull();
     await act(async () => {
       emitWs('chat.pending_dispatched', {
         type: 'chat.pending_dispatched', project_id: 'p1', session_id: 's1', nonce: 'n-now',
       });
     });
     expect(rows()).toHaveLength(0);
-    expect(chatText()).toContain('now please');
-  });
-
-  it('send now of a message already gone drops its row', async () => {
-    sendPendingNowMock = async () => ({ status: 'gone', sent: false });
-    await seedQueued([{ nonce: 'n-gone', content: 'gone already' }]);
-    await click(container.querySelector('[data-testid="queue-row-send-now"]'));
-    expect(rows()).toHaveLength(0);
+    expect(chatText()).toContain('next step please');
   });
 
   it('a plain "queued" answer (the wait state) is a normal bubble, no row', async () => {
@@ -2073,6 +2069,52 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     await sendHeld('right now codex', 'h3');
     await click(container.querySelector('[data-testid="queue-row-send-now"]'));
     expect(sendPendingNowCalls[0]).toEqual(['p1', 's1', { dispatchId: 'h3' }]);
+  });
+
+  it('send now of a worker message already gone drops its row', async () => {
+    sendPendingNowMock = async () => ({ status: 'gone', sent: false });
+    await sendHeld('gone already', 'h-gone');
+    await click(container.querySelector('[data-testid="queue-row-send-now"]'));
+    expect(rows()).toHaveLength(0);
+  });
+
+  // ─── steering (2026-11-26) ───────────────────────────────────────────────
+
+  it('a message steered into the running worker is a bubble at once, no row', async () => {
+    injectMessageMock = async () => ({ status: 'steered', handle: 'codex' });
+    await renderChat({ sessionId: 's1', project: { ...project, effective_pinned_target: 'codex' } as Project, agents: [{ slug: 'codex', name: 'Codex' }] });
+    await flushEffects();
+    await act(async () => { typeInComposer('also say BANANA'); });
+    await click(container.querySelector('button[aria-label="Send"]'));
+    await flushEffects();
+    expect(rows()).toHaveLength(0);
+    expect(chatText()).toContain('also say BANANA');
+  });
+
+  it('a queued row of a worker that steers offers no stop-and-send-now', async () => {
+    injectMessageMock = async () => ({ status: 'queued_behind', handle: 'codex', dispatch_id: 'h-s', position: 1, held: true, steers: true });
+    await renderChat({ sessionId: 's1', project: { ...project, effective_pinned_target: 'codex' } as Project, agents: [{ slug: 'codex', name: 'Codex' }] });
+    await flushEffects();
+    await act(async () => { typeInComposer('/compact'); });
+    await click(container.querySelector('button[aria-label="Send"]'));
+    await flushEffects();
+    expect(rowTexts()).toEqual(['/compact']);
+    expect(container.querySelector('[data-testid="queue-row-send-now"]')).toBeNull();
+    expect(container.querySelector('[data-testid="queue-row-delete"]')).not.toBeNull();
+  });
+
+  it('after a reload a steering worker row still offers no stop-and-send-now', async () => {
+    getPendingMock = async () => ({
+      holder: null,
+      pending: [{
+        session_id: 's1', nonce: 'n-ws', content: 'held for codex', text: 'held for codex', position: 1,
+        kind: 'worker', dispatch_id: 'h-ws', handle: 'codex', queued_at: '2026-11-24T10:00:00Z', steers: true,
+      }],
+    });
+    await renderChat({ sessionId: 's1', agents: [{ slug: 'codex', name: 'Codex' }] });
+    await flushEffects();
+    expect(rowTexts()).toEqual(['held for codex']);
+    expect(container.querySelector('[data-testid="queue-row-send-now"]')).toBeNull();
   });
 
   it('a held worker row comes back after a reload', async () => {
