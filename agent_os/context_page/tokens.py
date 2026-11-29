@@ -19,6 +19,12 @@ Two sources, nothing estimated (a session with no record has no figure,
   counted once, re-reads of cached context included, the way the plugin's
   dashboard counts. Other agents have no token reader here: no figure.
 
+Each source also says **which day** its tokens were spent, the local
+calendar day of the row's own timestamp (``local_day``): the ledger line's
+``ts``, a Claude Code reply's ``timestamp``, a Codex usage line's
+``timestamp``. A row with no readable time is kept under the day ``None``;
+the page puts it on its session's last-activity day (``page.build``).
+
 Read-only. The caches live in this process's memory only.
 """
 
@@ -28,6 +34,7 @@ import json
 import logging
 import os
 import threading
+from datetime import datetime, tzinfo
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +45,34 @@ LEDGER_AGENT = {"management": "orbital", "subagent:claude-code": "claude-code",
                 "subagent:codex": "codex"}
 # The agents with a native token reader.
 NATIVE_READERS = ("claude-code", "codex")
+
+
+# The zone "local day" is read in: None = this machine's (tests fix it).
+LOCAL_TZ: tzinfo | None = None
+
+
+def local_day(ts) -> str | None:
+    """``YYYY-MM-DD``: the local calendar day of an ISO timestamp, or None.
+    A timestamp with no zone is taken as local wall time already."""
+    if not isinstance(ts, str) or len(ts) < 10:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts[:-1] + "+00:00" if ts.endswith("Z") else ts)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(LOCAL_TZ) if LOCAL_TZ is not None else dt.astimezone()
+    return dt.date().isoformat()
+
+
+def today() -> str:
+    """Today's local date, ``YYYY-MM-DD``."""
+    return datetime.now(LOCAL_TZ).date().isoformat()
+
+
+def _add(days: dict, day, n: int) -> None:
+    if n:
+        days[day] = days.get(day, 0) + n
 
 
 def _int(v) -> int:
@@ -60,13 +95,15 @@ def ledger_agent(source: str | None) -> str | None:
 
 
 class _LedgerState:
-    __slots__ = ("ino", "offset", "by_session", "agents")
+    __slots__ = ("ino", "offset", "by_session", "by_day", "agents")
 
     def __init__(self):
         self.ino = None
         self.offset = 0
         # session id -> agent -> tokens
         self.by_session: dict[str, dict[str, int]] = {}
+        # session id -> agent -> local day (None: no time) -> tokens
+        self.by_day: dict[str, dict[str, dict[str | None, int]]] = {}
         self.agents: set[str] = set()
 
 
@@ -78,13 +115,31 @@ def read_ledger(path: str) -> dict[str, dict[str, int]]:
     """``{session_id: {agent: tokens}}`` from one project's ledger. Reads
     only the bytes appended since the last call; a file that shrank or was
     replaced is read again from the start."""
+    state = _read_ledger(path)
+    if state is None:
+        return {}
+    with _ledger_lock:
+        return {k: dict(v) for k, v in state.by_session.items()}
+
+
+def read_ledger_days(path: str) -> dict[str, dict[str, dict[str | None, int]]]:
+    """``{session_id: {agent: {local day or None: tokens}}}``: the same rows
+    as ``read_ledger``, by the day of each row's ``ts``."""
+    state = _read_ledger(path)
+    if state is None:
+        return {}
+    with _ledger_lock:
+        return {k: {g: dict(d) for g, d in v.items()} for k, v in state.by_day.items()}
+
+
+def _read_ledger(path: str) -> _LedgerState | None:
     with _ledger_lock:
         state = _ledgers.get(path)
         try:
             st = os.stat(path)
         except OSError:
             _ledgers.pop(path, None)
-            return {}
+            return None
         if state is None or state.ino != st.st_ino or st.st_size < state.offset:
             state = _LedgerState()
             state.ino = st.st_ino
@@ -95,7 +150,7 @@ def read_ledger(path: str) -> dict[str, dict[str, int]]:
                     fh.seek(state.offset)
                     chunk = fh.read(st.st_size - state.offset)
             except OSError:
-                return {k: dict(v) for k, v in state.by_session.items()}
+                return state
             # Only whole lines: a line being appended right now waits for
             # the next read.
             end = chunk.rfind(b"\n")
@@ -103,7 +158,7 @@ def read_ledger(path: str) -> dict[str, dict[str, int]]:
                 for raw in chunk[:end].splitlines():
                     _ledger_line(state, raw)
                 state.offset += end + 1
-        return {k: dict(v) for k, v in state.by_session.items()}
+        return state
 
 
 def _ledger_line(state: _LedgerState, raw: bytes) -> None:
@@ -120,6 +175,7 @@ def _ledger_line(state: _LedgerState, raw: bytes) -> None:
     n = sum(_int(rec.get(k)) for k in LEDGER_FIELDS)
     per = state.by_session.setdefault(sid, {})
     per[agent] = per.get(agent, 0) + n
+    _add(state.by_day.setdefault(sid, {}).setdefault(agent, {}), local_day(rec.get("ts")), n)
 
 
 # --------------------------------------------------------------------------
@@ -149,9 +205,11 @@ def _claude_reply(line: str):
 
 
 def read_claude(path: str) -> dict:
-    """One Claude Code file: ``{"ids": {message id: tokens}, "first_at"}``."""
+    """One Claude Code file: ``{"ids": {message id: tokens}, "days": {message
+    id: local day of the reply}, "first_at"}``."""
     from agent_os.onboarding.sources._common import open_text
     ids: dict[str, int] = {}
+    days: dict[str, str | None] = {}
     first_at = None
     n = 0
     with open_text(path) as fh:
@@ -167,37 +225,53 @@ def read_claude(path: str) -> dict:
                 key = f"line:{n}"
             if tokens > ids.get(key, -1):
                 ids[key] = tokens
+                days[key] = local_day(rec.get("timestamp"))
             if first_at is None and isinstance(rec.get("timestamp"), str):
                 first_at = rec["timestamp"]
-    return {"ids": ids, "first_at": first_at}
+    return {"ids": ids, "days": days, "first_at": first_at}
 
 
 def rollup_claude(files: dict[str, dict]) -> dict[str, int | None]:
     """Session path -> tokens: each reply once, in the file that has it
     first (resumed and forked sessions copy replies); sub-agents' files
     (``parent`` set) added to their session."""
+    return rollup_claude_usage(files)[0]
+
+
+def rollup_claude_usage(files: dict[str, dict]) -> tuple[dict[str, int | None], dict[str, dict]]:
+    """``rollup_claude``, and each session's tokens by local day (each reply
+    on the day it was written; the same replies, so the days sum to it)."""
     claude = [(e.get("first_at") or "~", p, e) for p, e in files.items()]
     claude.sort(key=lambda x: (x[0], x[1]))
     seen: set[str] = set()
     own: dict[str, int | None] = {}
+    own_days: dict[str, dict] = {}
     for _at, path, e in claude:
         ids = e.get("ids") or {}
+        day_of = e.get("days") or {}
         n = 0
+        d: dict = {}
         for key, tokens in ids.items():
             if key in seen:
                 continue
             seen.add(key)
             n += tokens
+            _add(d, day_of.get(key), tokens)
         own[path] = n if ids else None
+        own_days[path] = d
     out: dict[str, int | None] = {}
+    out_days: dict[str, dict] = {}
     for _at, path, e in claude:
         if not e.get("parent"):
             out[path] = own[path]
+            out_days[path] = dict(own_days[path])
     for _at, path, e in claude:
         parent = e.get("parent")
         if parent and parent in out and own[path] is not None:
             out[parent] = (out.get(parent) or 0) + own[path]
-    return out
+            for day, n in own_days[path].items():
+                _add(out_days[parent], day, n)
+    return out, out_days
 
 
 def claude_folder_files(folder: str) -> list[tuple[str, str | None]]:
@@ -229,11 +303,15 @@ def claude_folder_files(folder: str) -> list[tuple[str, str | None]]:
 
 
 def read_codex(path: str) -> dict:
-    """One rollout: ``{"tokens", "has_usage"}`` (plugin ``read_codex``; the
-    thread/parent fields that roll sub-agent threads up are not used here)."""
+    """One rollout: ``{"tokens", "has_usage", "days"}`` (plugin
+    ``read_codex``; the thread/parent fields that roll sub-agent threads up
+    are not used here). ``days``: the same tokens by the local day of the
+    usage line that carries them."""
     from agent_os.onboarding.sources._common import open_text
     responses: dict[str, int] = {}
+    response_day: dict[str, str | None] = {}
     counted = 0             # token_count lines, before any token_usage_record
+    counted_days: dict = {}
     has_usage = False
     seen_record = False
     prev_total = None
@@ -270,7 +348,10 @@ def read_codex(path: str) -> dict:
                 seen_record = has_usage = True
                 rid = payload.get("response_id")
                 key = rid if isinstance(rid, str) and rid else f"ord:{ordinal}"
-                responses[key] = max(responses.get(key, 0), _int(usage.get("total_tokens")))
+                n = _int(usage.get("total_tokens"))
+                if key not in responses or n > responses[key]:
+                    responses[key] = n
+                    response_day[key] = local_day(rec.get("timestamp"))
             elif rtype == "event_msg" and payload.get("type") == "token_count" and not seen_record:
                 info = payload.get("info")
                 if not isinstance(info, dict):
@@ -280,8 +361,12 @@ def read_codex(path: str) -> dict:
                 has_usage = True
                 if total != prev_total:
                     counted += _int(last)
+                    _add(counted_days, local_day(rec.get("timestamp")), _int(last))
                 prev_total = total
-    return {"tokens": counted + sum(responses.values()), "has_usage": has_usage}
+    days = dict(counted_days)
+    for key, n in responses.items():
+        _add(days, response_day.get(key), n)
+    return {"tokens": counted + sum(responses.values()), "has_usage": has_usage, "days": days}
 
 
 _files: dict[str, tuple[tuple[int, int], dict]] = {}
@@ -318,7 +403,14 @@ def native_tokens(items) -> dict[str, int | None]:
     transcript with no usage in it. Claude Code is rolled up per folder (the
     session's whole folder, so a reply a resumed or forked session copied
     counts once, in the file that has it first), once per folder."""
+    return native_usage(items)[0]
+
+
+def native_usage(items) -> tuple[dict[str, int | None], dict[str, dict]]:
+    """``native_tokens``, and ``{path: {local day or None: tokens}}`` (the
+    same tokens by the day of each reply; empty where there is no figure)."""
     out: dict[str, int | None] = {}
+    out_days: dict[str, dict] = {}
     claude_folders: dict[str, list[str]] = {}
     for agent, path in items:
         if not path:
@@ -326,10 +418,12 @@ def native_tokens(items) -> dict[str, int | None]:
         if agent == "codex":
             data = _cached(path, read_codex)
             out[path] = int(data.get("tokens") or 0) if data and data.get("has_usage") else None
+            out_days[path] = dict(data.get("days") or {}) if out[path] is not None else {}
         elif agent == "claude-code":
             claude_folders.setdefault(os.path.dirname(path), []).append(path)
         else:
             out[path] = None
+            out_days[path] = {}
     for folder, paths in claude_folders.items():
         files: dict[str, dict] = {}
         for fpath, parent in claude_folder_files(folder):
@@ -337,7 +431,8 @@ def native_tokens(items) -> dict[str, int | None]:
             if data is None:
                 continue
             files[fpath] = {**data, "parent": parent}
-        rolled = rollup_claude(files)
+        rolled, rolled_days = rollup_claude_usage(files)
         for path in paths:
             out[path] = rolled.get(path)
-    return out
+            out_days[path] = rolled_days.get(path) or {}
+    return out, out_days

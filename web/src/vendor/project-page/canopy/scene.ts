@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Copied from the Orbit plugin (web/src/dashboard/pictures/canopy/scene.ts; same
-// owner, GPL-3.0-or-later) for the project context page's tree, 2026-11-29.
-//
 // The Tree's model and layout, ported from the prototype
 // (prototypes/dashboard/concepts/graph-canopy/index.html, "layout: a stable 3D
 // tree per project" and "scene"), its rules unchanged:
@@ -100,7 +97,7 @@ export interface Scene {
   fileIx: Map<string, number>;
   units?: Unit[];
   uix?: { sc: Scene; map: Array<CNode | null> };
-  cal?: Record<string, { corr: number; midY: number; y0: number; y1: number }>;
+  cal?: Record<string, { corr: number; midY: number; y0: number; y1: number; mx: number; kc: number }>;
 }
 
 /* ------------------------------------------------------------------ seeded helpers (lifted) */
@@ -172,15 +169,20 @@ export const nodeR = (n: number) => 0.011 + 0.0034 * Math.sqrt(clamp(n, 1, 700))
 const UP: V = [0, 1, 0];
 function capDir(axis: V, alpha: number, h1: number, h2: number) { const c = 1 - h1 * (1 - Math.cos(alpha)); return cone(axis, Math.acos(clamp(c, -1, 1)), h2 * Math.PI * 2); }
 
-function layoutTree(root: CNode, ox: number, oz: number, treeKey: string) {
+/** One project on its own page: a small one stands on a shorter trunk with its first branches rising more steeply (a young
+ *  plant, not a stick with a few leaves spread flat on top), growing to the full trunk and spread by about fifty files.
+ *  The forest keeps every tree's own full shape. */
+export const stemShare = (leaves: number) => clamp(0.4 + leaves / 80, 0.4, 1);
+
+function layoutTree(root: CNode, ox: number, oz: number, treeKey: string, stemK = 1) {
   const key = treeKey + '|';
-  const stem = STEM * (0.9 + 0.2 * hash(key + 'stem'));
+  const stem = STEM * stemK * (0.9 + 0.2 * hash(key + 'stem'));
   const sway = (hash(key + 'sway') - 0.5) * 0.45;
   root.base = [ox, 0, oz]; root.pos = [ox, stem, oz]; root.ctrl = [ox + sway, stem * 0.55, oz - sway * 0.5]; root.axis = UP;
   const place = (n: CNode) => {
     for (const k of n.kids) {
       const kk = key + k.path;
-      const dir = capDir(n.axis, k.depth === 1 ? REACH1 : REACHN, 0.1 + 0.9 * hash(kk + '|r'), hash(kk + '|a'));
+      const dir = capDir(n.axis, k.depth === 1 ? REACH1 * (0.62 + 0.38 * stemK) : REACHN, 0.1 + 0.9 * hash(kk + '|r'), hash(kk + '|a'));
       const len = branchLen(k.depth) * (0.86 + 0.28 * hash(kk + '|l'));
       k.base = n.pos; k.pos = V3.add(n.pos, V3.mul(dir, len));
       // the branch leaves along its parent's way, then bends to its own
@@ -236,7 +238,7 @@ export function buildScene(input: TreeIn[], kind: 'all' | 'project', nA: number)
   } else {
     trees = input.slice(0, 1).map((p) => ({ p, gx: 0, gz: 0, root: buildTree(p, nA), f0: 0, f1: 0, l0: 0, l1: 0 }));
   }
-  trees.forEach((t) => layoutTree(t.root, t.gx, t.gz, t.p.key));
+  trees.forEach((t) => layoutTree(t.root, t.gx, t.gz, t.p.key, kind === 'project' ? stemShare(t.root.leaves) : 1));
 
   const folders: CNode[] = [], files: CFile[] = [];
   trees.forEach((t, pi) => {

@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The page's pure rules (model.ts, strings.ts, orbit/items.ts). Runs in the
+// app's Vitest and the plugin's `node --test` (harness.ts).
+
+import { eq, near, ok, test } from './harness.ts';
+import {
+  artifactsIn, cumulative, edgeFade, firstDay, fmtTok, growthOrder, isBlank, pictureAgents, sessionAgents, sinceDay,
+  sortedArtifacts, sparkPath, todayTokens, treeInput, when,
+} from '../model.ts';
+import { STRINGS, translate, translator } from '../strings.ts';
+import { inSlotOrder } from '../agents.ts';
+import { orbitItems } from '../orbit/items.ts';
+import type { PageArtifact, PageMemoryFile, PageSession, ProjectPageData } from '../data.ts';
+
+function file(over: Partial<PageMemoryFile> = {}): PageMemoryFile {
+  return {
+    key: 'decisions', path: 'orbital/DECISIONS.md', exists: true, tokens: 0, loads: 0,
+    budget: { soft: 7000, hard: 9000 }, budget_tokens: 0, over_soft: false, entries: [], count: 0, ...over,
+  };
+}
+
+function page(over: Partial<ProjectPageData> = {}): ProjectPageData {
+  return {
+    project: { id: 'p1', name: 'P', workspace: '/w', path: '/w', exists: true },
+    sessions: [], artifacts: [], by_agent: {}, tokens: null,
+    memory: { exists: false, loads: 0, files: [file({ key: 'goals', budget: null, exists: false, count: null })] },
+    learnings: 0, now: '2026-11-29T10:00:00Z', ...over,
+  };
+}
+
+const sess = (id: string, at: string | null, tokens: number | null): PageSession =>
+  ({ id, agent: 'orbital', title: null, at, tokens, artifacts: 0, unfinished: false });
+const art = (rel: string | null, first: string | null, at: string | null = first, agents: Record<string, number> = { orbital: 1 }): PageArtifact =>
+  ({ rel, name: rel ?? 'x', dir: rel == null ? null : rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true, agents,
+    edits: Object.values(agents).reduce((s, x) => s + x, 0), sessions: 1, first_at: first, at, lineage: [] });
+
+test('a list edge fades only where more of it is hidden', () => {
+  eq(edgeFade(0, 200, 200), '');
+  eq(edgeFade(0, 200, 600), 'bottom');
+  eq(edgeFade(150, 200, 600), 'top bottom');
+  eq(edgeFade(400, 200, 600), 'top');
+  eq(edgeFade(399.5, 200, 600), 'top', 'sub-pixel rounding at the end is still the end');
+});
+
+test('token figures: 530 · 12k · 8.4M · 372M · 1.18B', () => {
+  eq([530, 12_400, 8_400_000, 372_000_000, 1_180_000_000].map(fmtTok), ['530', '12k', '8.4M', '372M', '1.18B']);
+});
+
+test('the figures show the agents with sessions, in slot order (Orbital after the CLI agents)', () => {
+  const d = page({
+    by_agent: {
+      orbital: { sessions: 3, tokens: 10, artifacts: 0, edits: 0, entries: 0 },
+      codex: { sessions: 2, tokens: null, artifacts: 0, edits: 0, entries: 0 },
+      'claude-code': { sessions: 1, tokens: 5, artifacts: 0, edits: 0, entries: 0 },
+      pi: { sessions: 0, tokens: null, artifacts: 1, edits: 1, entries: 0 },
+    },
+    artifacts: [art('a.md', null, null, { pi: 1 })],
+  });
+  eq(sessionAgents(d), ['claude-code', 'codex', 'orbital']);
+  eq(pictureAgents(d), ['claude-code', 'codex', 'orbital', 'pi'], 'the pictures also draw an agent that only wrote files');
+  eq(inSlotOrder(['zed', 'pi', 'aider', 'claude-code']), ['claude-code', 'pi', 'aider', 'zed'], 'unknown agents after the known, by slug');
+});
+
+test('a project with nothing accumulated is blank', () => {
+  ok(isBlank(page()), 'empty');
+  ok(!isBlank(page({ memory: { exists: true, loads: 3, files: [file({ entries: [{ id: 'a', text: 'x', section: null, created: null, touched: null, by: null, edited: null, pinned: false, tokens: 2 }] })] } })), 'an entry');
+  ok(!isBlank(page({ sessions: [sess('s', null, null)] })), 'a session');
+});
+
+test('artifacts: the most edited first, then the latest', () => {
+  const a = (rel: string, edits: number, at: string) => ({ ...art(rel, at), edits });
+  eq(sortedArtifacts([a('x', 1, '2026-11-01T00:00:00Z'), a('y', 3, '2026-10-01T00:00:00Z'), a('z', 1, '2026-11-20T00:00:00Z')]).map((x) => x.rel), ['y', 'z', 'x']);
+});
+
+test('the tree takes the artifacts inside the folder once each, edits in the agents’ order', () => {
+  const d = page({ artifacts: [
+    { ...art('site/index.html', '2026-11-01T00:00:00Z', null, { codex: 2, 'claude-code': 6 }) },
+    art('../outside.md', null, null, { codex: 1 }),
+    art(null, null, null, { codex: 1 }),          // the plugin's file outside the project folder
+    art('site/index.html', '2026-11-02T00:00:00Z'), // the same file twice: drawn once
+  ] });
+  const t = treeInput(d, ['claude-code', 'codex']);
+  eq(t.files, [{ path: 'site/index.html', ed: [6, 2], fresh: false }]);
+  eq(t.born, Date.parse('2026-11-01T00:00:00Z'));
+});
+
+test('a file first written in the last 7 days is drawn fresh', () => {
+  const d = page({ artifacts: [art('a.md', '2026-11-25T00:00:00Z'), art('b.md', '2026-11-01T00:00:00Z'), art('c.md', null)] });
+  eq(treeInput(d, ['orbital']).files.map((f) => f.fresh), [true, false, false]);
+});
+
+const days = (...n: number[]) => n.map((tokens, i) => ({ day: `2026-11-${String(20 + i).padStart(2, '0')}`, tokens }));
+
+test('today: the last day of the series, exact, when it has tokens', () => {
+  eq(todayTokens(page({ tokens: 9, tokens_by_day: days(4, 0, 5) })), 5);
+  eq(todayTokens(page({ tokens: 9, tokens_by_day: days(9, 0) })), null, 'zero today');
+  eq(todayTokens(page({ tokens: null, tokens_by_day: [] })), null, 'no total');
+  eq(todayTokens(page({ tokens: 9 })), null, 'a backend with no series (the plugin)');
+});
+
+test('the running total ends at the total; the line: first day at the left foot, the total at the right top', () => {
+  eq(cumulative(page({ tokens: 9, tokens_by_day: days(4, 0, 5) })), [4, 4, 9]);
+  eq(cumulative(page({ tokens: 9 })), [], 'no series: no line');
+  eq(sparkPath([0, 5, 10], 100, 20), 'M0,20L50,10L100,0');
+  eq(sparkPath([3, 3], 10, 4), 'M0,2L10,2', 'flat: a level line through the middle');
+  eq(sparkPath([7], 10, 4), '', 'one day: nothing to draw');
+});
+
+test('the first day: the earliest session, first write or day with tokens recorded', () => {
+  eq(firstDay(page()), null);
+  const d = page({ sessions: [sess('a', '2026-11-28T10:00:00Z', 1), sess('b', null, 1)],
+    artifacts: [art('x.md', '2026-10-19T06:00:00Z', '2026-11-02T00:00:00Z'), art('y.md', null)] });
+  eq(firstDay(d), Date.parse('2026-10-19T06:00:00Z'));
+  eq(firstDay(page({ sessions: [sess('a', 'not a date', 1)] })), null);
+  eq(firstDay(page({ sessions: [sess('a', '2026-11-28T10:00:00Z', 1)], tokens_by_day: [{ day: '2026-10-12', tokens: 1 }] })), new Date(2026, 9, 12).getTime());
+});
+
+test('the first day reads as a date, the year only when it is not this one', () => {
+  const now = Date.parse('2026-11-29T10:00:00Z');
+  eq(sinceDay(new Date(2026, 9, 19, 12).getTime(), now, 'zh'), '10月19日');
+  eq(sinceDay(new Date(2026, 9, 19, 12).getTime(), now, 'en'), 'Oct 19');
+  eq(sinceDay(new Date(2025, 9, 13, 12).getTime(), now, 'zh'), '2025年10月13日');
+  eq(sinceDay(new Date(2025, 9, 13, 12).getTime(), now, 'en'), 'Oct 13, 2025');
+});
+
+test('the growth orders files by when they were first written (0 first, 1 last)', () => {
+  const at = growthOrder(page({ artifacts: [art('late.md', '2026-11-20T00:00:00Z'), art('early.md', '2026-10-20T00:00:00Z'),
+    art('mid.md', '2026-11-04T12:00:00Z'), art('none.md', null)] }));
+  eq([at('early.md'), at('late.md'), at('none.md'), at('unknown.md')], [0, 1, 1, 1]);
+  near(at('mid.md'), 0.5);
+  eq(growthOrder(page({ artifacts: [art('a.md', '2026-11-20T00:00:00Z')] }))('a.md'), 0, 'one moment for all');
+});
+
+test('a folder chosen in the picture narrows the artifacts to it', () => {
+  const list = [art('docs/a.md', null), art('docs/guide/b.md', null), art('docsx/c.md', null), art('d.md', null), art(null, null)];
+  eq(artifactsIn(list, null).length, 5);
+  eq(artifactsIn(list, '').length, 5);
+  eq(artifactsIn(list, 'docs').map((a) => a.rel), ['docs/a.md', 'docs/guide/b.md']);
+});
+
+test('times read as the app writes them, "—" with none', () => {
+  const t = translator('en'), now = Date.parse('2026-11-29T10:00:00Z');
+  eq(when(null, t, now), '—');
+  eq(when('2026-11-29T09:59:30Z', t, now), '30s ago');
+  eq(when('2026-11-29T09:15:00Z', t, now), '45m ago');
+  eq(when('2026-11-29T03:00:00Z', translator('zh'), now), '7 小时前');
+  eq(when('2026-11-19T10:00:00Z', t, now), '10d ago');
+});
+
+test('the catalog: every entry has English, zh where given, the same placeholders in both', () => {
+  for (const [k, e] of Object.entries(STRINGS) as Array<[string, { zh?: string; en: string }]>) {
+    ok(e.en, `${k}: English`);
+    const ph = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
+    if (e.zh != null) eq(ph(e.zh), ph(e.en), `${k}: placeholders`);
+  }
+  eq(translate('zh', 'today', { n: '302k' }), '+302k 今天');
+  eq(translate('en', 'today', { n: '302k' }), '+302k today');
+});
+
+test('the orbit: a folder\'s size is its writes, its pale layer the last 7 days', () => {
+  const d = page({ artifacts: [
+    { ...art('docs/a.md', '2026-11-01T00:00:00Z', '2026-11-28T00:00:00Z', { codex: 3 }),
+      lineage: [{ session: 's1', agents: { codex: 2 }, at: '2026-11-28T00:00:00Z', edits: 2, created: false },
+        { session: 's0', agents: { codex: 1 }, at: '2026-11-01T00:00:00Z', edits: 1, created: true }] },
+    art('top.md', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', { codex: 1 }),
+  ] });
+  const m = orbitItems(treeInput(d, ['codex']), ['codex'], d.artifacts, Date.parse('2026-11-22T10:00:00Z'));
+  const folder = m.items.find((x) => x.cpath === 'docs'), loose = m.items.find((x) => x.cpath === 'top.md');
+  ok(folder && loose, 'a sphere for the folder and the loose file');
+  eq([folder!.tokT, folder!.tokNewT, folder!.file], [3, 2, false]);
+  eq([loose!.tokT, loose!.tokNewT, loose!.file], [1, 0, true]);
+});
+
+test('a small project stands on a shorter trunk, full by about fifty files; its leaves are named up to a dozen files', async () => {
+  const { stemShare } = await import('../canopy/scene.ts');
+  const { NAMED_LEAVES } = await import('../canopy/render.ts');
+  eq([stemShare(1), stemShare(7), stemShare(48), stemShare(299)].map((x) => +x.toFixed(2)), [0.41, 0.49, 1, 1]);
+  ok(stemShare(7) < stemShare(20) && stemShare(20) < stemShare(40), 'grows with the files');
+  eq(NAMED_LEAVES, 12);
+});

@@ -15,7 +15,9 @@ already has instead of the plugin's own scan:
   automation in the column and are not conversations the user had);
 * **tokens** — ``tokens.py``: Orbital's ledger, and the plugin's Claude Code
   / Codex readers for imported native transcripts. A session with no record
-  has ``None``; an agent with none at all has no figure;
+  has ``None``; an agent with none at all has no figure. ``tokens_by_day``:
+  the same figures by local day, from the first day with tokens to today
+  (every day listed, zero where none), summing to ``tokens``;
 * **artifacts** — ``artifacts.py``: the file history's attributed writes and
   the imported sessions' own edits, by the plugin's artifact rule;
 * **memory** — ``memory.py`` (the plugin's reader), each file with who wrote
@@ -32,7 +34,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from agent_os.context_page import artifacts as art
 from agent_os.context_page import memory
@@ -70,7 +72,9 @@ def _tally(slug: str) -> dict:
 def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, int]],
           native: dict[str, int | None], native_paths: dict[str, str],
           native_written: dict[str, dict[str, tuple[int, bool]]],
-          versions: list[dict], mem: dict, unfinished: dict[str, dict]) -> dict:
+          versions: list[dict], mem: dict, unfinished: dict[str, dict],
+          ledger_days: dict | None = None, native_days: dict | None = None,
+          today: str | None = None) -> dict:
     """Pure assembly (no I/O but ``os.path.isfile`` for an artifact's
     ``exists``).
 
@@ -79,7 +83,18 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     ``native_paths``: ``{session_id: native path}`` of imported sessions.
     ``native_written``: ``{session_id: {rel: (edits, created)}}`` of imported
     sessions. ``versions``: ``artifacts.read_versions`` rows. ``unfinished``:
-    ``{session_id: {"cause", "resets_at"}}``."""
+    ``{session_id: {"cause", "resets_at"}}``. ``ledger_days``: ``{session_id:
+    {agent: {day: tokens}}}`` (``tokens.read_ledger_days``); ``native_days``:
+    ``{native path: {day: tokens}}``; ``today``: the local date (default: now).
+
+    Each session's tokens go on the local days their own rows carry; what has
+    no day (a row with no time, or no day data given) goes on the session's
+    last-activity day, so the series always sums to the total. A day after
+    today (a clock set back) counts as today."""
+    ledger_days = ledger_days or {}
+    native_days = native_days or {}
+    today = today or tok.today()
+    series: dict[str, int] = {}
     listed = [e for e in entries if is_listed(e) and isinstance(e.get("session_id"), str)]
     ids = {e["session_id"] for e in listed}
     # A session is known by its id and its uuid (the same since seam 3).
@@ -144,6 +159,9 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
             if n is not None:
                 per[agent] = per.get(agent, 0) + n
         total = sum(per.values()) if per else None
+        if total:
+            _session_days(series, e, sid, agent, path, native.get(path) if path is not None else None,
+                          ledger_days, native_days, total, today)
         agents_here = {agent} | set(per) | worked.get(sid, set())
         n_art = sum(1 for a in arts.values() if sid in a["lineage"])
         stop = unfinished.get(sid)
@@ -224,9 +242,56 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         "artifacts": out_arts,
         "by_agent": by_agent,
         "tokens": sum(known) if known else None,
+        "tokens_by_day": _series(series, today) if known else [],
         "memory": {"exists": mem["exists"], "loads": mem["loads"], "files": files},
         "learnings": learnings,
     }
+
+
+def _session_days(series: dict[str, int], e: dict, sid: str, agent: str, path: str | None,
+                  native_n: int | None, ledger_days: dict, native_days: dict, total: int, today: str) -> None:
+    """Add one session's tokens to ``series`` by day, the same sources its
+    total is made of (see the sessions loop in ``build``)."""
+    days: dict = {}
+    for key in {sid, e.get("session_uuid")}:
+        if not isinstance(key, str):
+            continue
+        for g, dm in (ledger_days.get(key) or {}).items():
+            if path is not None and g == agent:
+                continue        # an imported session: its own agent's tokens are its transcript's
+            for d, n in dm.items():
+                days[d] = days.get(d, 0) + n
+    if path is not None and native_n is not None:
+        for d, n in (native_days.get(path) or {}).items():
+            days[d] = days.get(d, 0) + n
+    dated = 0
+    for d, n in days.items():
+        if not d or n <= 0:
+            continue
+        day = min(d, today)
+        series[day] = series.get(day, 0) + n
+        dated += n
+    rest = total - dated
+    if rest > 0:
+        day = min(tok.local_day(e.get("last_activity_at")) or today, today)
+        series[day] = series.get(day, 0) + rest
+
+
+def _series(series: dict[str, int], today: str) -> list[dict]:
+    """Every day from the first with tokens to today, in order."""
+    lit = [d for d, n in series.items() if n > 0]
+    if not lit:
+        return []
+    try:
+        day, end = date.fromisoformat(min(lit)), date.fromisoformat(today)
+    except ValueError:
+        return [{"day": d, "tokens": series[d]} for d in sorted(series)]
+    out = []
+    while day <= end:
+        k = day.isoformat()
+        out.append({"day": k, "tokens": series.get(k, 0)})
+        day += timedelta(days=1)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -258,7 +323,9 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                      native_written={}, versions=[], mem=mem, unfinished={})
         return {"project": header, **data, "now": _now()}
 
-    ledger = tok.read_ledger(ProjectPaths(workspace).ledger_file)
+    ledger_path = ProjectPaths(workspace).ledger_file
+    ledger = tok.read_ledger(ledger_path)
+    ledger_days = tok.read_ledger_days(ledger_path)
     versions = art.read_versions(workspace)
     mem = memory.read_memory(workspace)
 
@@ -271,8 +338,14 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
     if imported and not project.get("is_scratch"):
         try:
             from agent_os.onboarding.session_import import list_native_sessions
+            # The listed imported sessions are named as members too: one that was
+            # opened here holds its native thread as Orbital's worker, and the
+            # folder listing then leaves it out as Orbital's own. Its transcript
+            # still holds its tokens (the total must not shrink when it opens).
+            members = list(project.get("imported_sessions") or []) + [
+                {"agent": imp.get("agent"), "native_id": imp.get("native_id")} for imp in imported.values()]
             natives = {(n.agent, n.native_id): n for n in list_native_sessions(
-                workspace, members=project.get("imported_sessions") or None)}
+                workspace, members=members or None)}
         except Exception:
             logger.warning("context page: native listing failed", exc_info=True)
             natives = {}
@@ -282,7 +355,7 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                 native_paths[sid] = n.path
         if scanner is not None:
             native_written = _native_written(project, workspace, scanner, imported)
-    native = tok.native_tokens(
+    native, native_days = tok.native_usage(
         [(imported[sid].get("agent"), path) for sid, path in native_paths.items()])
 
     unfinished = {}
@@ -292,7 +365,8 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
 
     data = build(workspace=workspace, entries=entries, ledger=ledger, native=native,
                  native_paths=native_paths, native_written=native_written,
-                 versions=versions, mem=mem, unfinished=unfinished)
+                 versions=versions, mem=mem, unfinished=unfinished,
+                 ledger_days=ledger_days, native_days=native_days, today=tok.today())
     return {"project": header, **data, "now": _now()}
 
 

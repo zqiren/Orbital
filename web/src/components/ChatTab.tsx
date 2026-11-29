@@ -741,7 +741,6 @@ export default function ChatTab({
                   workspace={project.workspace}
                   refreshKey={statusTick ?? 0}
                   onOpenFile={openLandingFile}
-                  onOpenSession={selectSession}
                 />
               ),
               onStartSession: startLandingSession,

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Copied from the Orbit plugin (web/src/dashboard/pictures/canopy/render.ts; same
-// owner, GPL-3.0-or-later) for the project context page's tree, 2026-11-29.
-//
 // The Tree's drawing, ported from the prototype
 // (prototypes/dashboard/concepts/graph-canopy/index.html, "rendering" and
 // "names"), its rules unchanged, settled (the prototype embedded opens with
@@ -21,8 +18,8 @@
 //   columns, sorted so the leaders do not cross. In an exported image there
 //   are no file names: the marks and counts stay.
 
-import { SLOT_ANG, type TreeAgent } from './agents';
-import { clamp, folderUnits, labelledOf, nodeWorld, nodeR, smooth, treeUnits, type CNode, type Scene, type Tree } from './scene';
+import { SLOT_ANG, type TreeAgent } from './agents.ts';
+import { clamp, folderUnits, labelledOf, nodeWorld, nodeR, smooth, treeUnits, type CNode, type Scene, type Tree } from './scene.ts';
 
 type RGB = [number, number, number];
 export type Box = [number, number, number, number];
@@ -56,10 +53,19 @@ const RB = [0.8, 1.1, 1.5, 2.0, 2.6, 3.4];
 const LB = [0.4, 0.6, 0.85, 1.2, 1.65, 2.25, 3.0];
 const TAU = 6.2832;
 
-export interface Fit { cx: number; cy: number; fitW: number; fitH: number; sink?: boolean }
+export interface Fit {
+  cx: number; cy: number; fitW: number; fitH: number; sink?: boolean;
+  /** (a host) a top-left corner [w, h] of the canvas the host covers (its figures): the scene stands on the box's foot
+   *  and is drawn no bigger than keeps every point out of the corner through a whole turn */
+  clear?: [number, number];
+  /** (a host) how far a small project grows toward filling the box: 0 the smaller plant (default), 1 filled */
+  fill?: number;
+}
 export interface Frame {
   W: number; H: number; u: number; fit: { all: Fit; project: Fit }; anchors: Array<[number, number]>;
-  focus: { cx: number; cy: number; r: number }; cb: { top: number; bottom: number; left: number; right: number } | null;
+  focus: { cx: number; cy: number; r: number };
+  /** an open folder's room for its pointers; `corner`: a host's top-left corner [w, h] no pointer may sit in */
+  cb: { top: number; bottom: number; left: number; right: number; corner?: [number, number] } | null;
   narrow?: boolean; row?: boolean; avoid: Box[];
 }
 export interface ViewState { yaw: number; pitch: number; zoom: number; panX: number; panY: number }
@@ -86,7 +92,10 @@ export interface Buf {
   fge: Float32Array[]; ftot: Float32Array; lsx: Float32Array; lsy: Float32Array; vis: Uint8Array;
   P3: [number, number, number];
   labels: Array<{ box: Box; tree: number }>; unitHits: Array<{ node: CNode; box: Box }>; callHits: Array<{ i: number; box: Box }>;
-  subHits: Array<{ node: CNode; box: Box }>; marks: Array<{ a: number; x: number; y: number; r: number; al: number }>;
+  subHits: Array<{ node: CNode; box: Box }>;
+  /** a small project's file names beside their leaves (a click opens the file) */
+  leafHits: Array<{ i: number; box: Box }>;
+  marks: Array<{ a: number; x: number; y: number; r: number; al: number }>;
   cardSlot: { x: number; y: number; side: number } | null; moving: boolean; box: Box | null;
   proj: (x: number, y: number, z: number) => [number, number, number];
   k: number; cx: number; cy: number; zx: number; zy: number; folder: number;
@@ -103,21 +112,23 @@ function bufs(sc: Scene, key: string): Buf {
     fsx: f(), fsy: f(), fz: f(), frr: f(), frb: new Uint8Array(nF), lw: Array.from({ length: nA }, f),
     lx: l(), ly: l(), lr: l(), lz: l(), lb: new Uint8Array(nL), lmask: new Uint32Array(nL), led: Array.from({ length: nA }, l),
     fge: Array.from({ length: nA }, f), ftot: f(), lsx: l(), lsy: l(), vis: new Uint8Array(nL),
-    P3: [0, 0, 0], labels: [], unitHits: [], callHits: [], subHits: [], marks: [], cardSlot: null, moving: false, box: null,
+    P3: [0, 0, 0], labels: [], unitHits: [], callHits: [], subHits: [], leafHits: [], marks: [], cardSlot: null, moving: false, box: null,
     proj: () => [0, 0, 0], k: 1, cx: 0, cy: 0, zx: 0, zy: 0, folder: 0,
   });
 }
 
 /* Measure how big the finished scene really projects, over a full turn, so framing is tight but does not pulse as it spins. */
 function calib(sc: Scene, pitch: number, fit: Fit) {
-  const key = pitch.toFixed(2) + '|' + (fit.fitW / fit.fitH).toFixed(2);
+  // with a clear corner: how far it is from the box's middle and foot
+  const cdx = fit.clear ? Math.round(fit.cx - fit.clear[0]) : 0, cdy = fit.clear ? Math.round(fit.cy + fit.fitH / 2 - fit.clear[1]) : 0;
+  const key = pitch.toFixed(2) + '|' + (fit.fitW / fit.fitH).toFixed(2) + (fit.clear ? `|${cdx}|${cdy}` : '');
   sc.cal = sc.cal || {};
   if (sc.cal[key]) return sc.cal[key];
   const { rh, top } = sc.fin;
   const cP = Math.cos(pitch), sP = Math.sin(pitch);
   const ty = top * 0.5 * (sc.scope === 'all' ? 0.6 : 1), R = Math.hypot(rh, top * 0.5), D = R * 4.2;
   let mx = 0, y0 = Infinity, y1 = -Infinity;
-  const pts: number[] = [];
+  const pts: number[] = [], seen: number[] = [];
   const step = Math.max(1, Math.floor(sc.nL / 3000));
   for (let i = 0; i < sc.nL; i += step) pts.push(sc.L.x[i], sc.L.y[i], sc.L.z[i]);
   for (let i = 0; i < sc.nF; i++) pts.push(sc.F.bx[i], sc.F.by[i], sc.F.bz[i]);
@@ -127,13 +138,21 @@ function calib(sc: Scene, pitch: number, fit: Fit) {
       const x = pts[j], dy = pts[j + 1] - ty, z = pts[j + 2];
       const x1 = x * cY + z * sY, z1 = -x * sY + z * cY, y2 = dy * cP - z1 * sP, z2 = dy * sP + z1 * cP, s = D / (D - z2);
       mx = Math.max(mx, Math.abs(x1 * s)); y0 = Math.min(y0, -y2 * s); y1 = Math.max(y1, -y2 * s);
+      if (fit.clear && x1 < 0) seen.push(x1 * s, -y2 * s);
     }
   }
   if (!Number.isFinite(y0)) { y0 = -1; y1 = 1; mx = 1; }
+  // the clear corner: standing on the foot, a point left of the middle is at (cx + px k, foot - (y1 - py) k); it is in the corner
+  // once k passes both cdx / -px and cdy / (y1 - py), so the largest k that keeps them all out is the least of those pairs' larger
+  let kc = Infinity;
+  for (let j = 0; j < seen.length; j += 2) {
+    const px = seen[j], up = y1 - seen[j + 1];
+    kc = Math.min(kc, Math.max(cdx / -px, up > 1e-6 ? cdy / up : Infinity));
+  }
   const halfW = rh * 1.04, halfH = (top * 0.5) * cP + rh * sP;
   const kH = Math.min(fit.fitW / 2 / halfW, fit.fitH / 2 / halfH);
   const kM = Math.min(fit.fitW / 2 / Math.max(mx, 1e-3), fit.fitH / Math.max(y1 - y0, 1e-3));
-  return (sc.cal[key] = { corr: kM / kH, midY: (y0 + y1) / 2, y0, y1 });
+  return (sc.cal[key] = { corr: kM / kH, midY: (y0 + y1) / 2, y0, y1, mx, kc: Math.max(0, kc) });
 }
 
 /* Cameras. A camera looks at a point of the world (t), puts it at a point of the screen (s), at a scale (k), with a perspective (D).
@@ -144,16 +163,31 @@ function homeCam(sc: Scene, view: ViewState, frame: Frame): Cam {
   const cP = Math.cos(view.pitch), sP = Math.sin(view.pitch), all = sc.scope === 'all';
   const ty = top * 0.5 * (all ? 0.6 : 1), R = Math.hypot(rh, top * 0.5);
   // a small project is not blown up to fill the page: it stands as a smaller plant, drawn a little bolder so it is never a bare stick
-  const fl = all ? 1 : Math.max(1, 2.7 / Math.max(rh, 0.1));
+  const fl0 = all ? 1 : Math.max(1, 2.7 / Math.max(rh, 0.1)), fl = Math.pow(fl0, 1 - clamp(fit.fill ?? 0, 0, 1));
   const kH = Math.min(fit.fitW / 2 / (rh * 1.04), fit.fitH / 2 / (top * 0.5 * cP + rh * sP)) / fl;
   const cal = calib(sc, view.pitch, fit);
-  const k = kH * cal.corr;
-  const bold = all ? 1 : clamp(Math.pow(500 / Math.max(sc.nL, 1), 0.28), 1, 1.6);
+  const k = fit.clear ? Math.min(kH * cal.corr, cal.kc) : kH * cal.corr;
+  // (fill) grown past the smaller plant's size, its leaves and branches grow a little with it
+  const grown = Math.max(1, k / (kH * cal.corr * fl / fl0));
+  const bold = all ? 1 : clamp(Math.pow(500 / Math.max(sc.nL, 1), 0.28), 1, 1.6) * Math.min(1.4, Math.pow(grown, 0.5));
   // a tall frame is filled by width: let the tree stand on the bottom of its box rather than float in the middle
   const sink = fit.sink ? Math.max(0, fit.fitH / 2 - (cal.y1 - cal.y0) / 2 * k) : 0;
-  const ay = fit.cy + sink;
+  // with a clear corner it stands on the box's foot; one that does not fill the height (a small, flat crown) is lifted toward
+  // the middle by part of what is left over, as far as the corner still stays clear through a whole turn
+  let ay = fit.clear ? fit.cy + fit.fitH / 2 - (cal.y1 - cal.midY) * k : fit.cy + sink;
+  if (fit.clear) {
+    const slack = fit.fitH - (cal.y1 - cal.y0) * k;
+    for (let lift = slack * 0.42, n = 0; lift > 4 && n < 5; lift *= 0.5, n++) {
+      if (calib(sc, view.pitch, { ...fit, cy: fit.cy - lift }).kc >= k) { ay -= lift; break; }
+    }
+  }
   return { tx: 0, ty, tz: 0, sx: fit.cx, sy: ay - cal.midY * k, ax: fit.cx, ay, k, D: R * 4.2, R,
     bc: [0, ty, 0], leaf: all ? 0.55 : 1.15 * bold, wK: all ? 0.16 : 0.2 * bold, wMax: all ? 3.2 : 4.6, folder: 0 };
+}
+/** Where the whole scene is drawn on its way round (the home camera, before zoom and pan): [left, top, right, bottom]. */
+export function homeBox(sc: Scene, view: ViewState, frame: Pick<Frame, 'fit'>): Box {
+  const c = homeCam(sc, view, frame as Frame), cal = calib(sc, view.pitch, frame.fit[sc.scope]);
+  return [c.sx - cal.mx * c.k, c.sy + cal.y0 * c.k, c.sx + cal.mx * c.k, c.sy + cal.y1 * c.k];
 }
 function folderCam(sc: Scene, n: CNode, frame: Frame, home: Cam): Cam {
   const w = nodeWorld(sc, n), fo = frame.focus;
@@ -331,9 +365,10 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   }
 
   // names, units and pointers
-  B.labels = []; B.unitHits = []; B.callHits = []; B.subHits = []; B.cardSlot = null; B.moving = false; B.box = null;
+  B.labels = []; B.unitHits = []; B.callHits = []; B.subHits = []; B.leafHits = []; B.cardSlot = null; B.moving = false; B.box = null;
   const lo: LabelOpts = { focus: opts.focus ?? -1, selected: opts.selected ?? -1, avoid: frame.avoid || [], big: !!opts.export, W: frame.W, H: frame.H,
-    names: !!opts.names, hoverUnit: opts.hoverUnit || null, hits: opts.hits || null, title: opts.title !== false, alpha: 1, words: opts.words, AG };
+    names: !!opts.names, hoverUnit: opts.hoverUnit || null, hits: opts.hits || null, title: opts.title !== false, alpha: 1, words: opts.words, AG,
+    hoverLeaf: opts.hover ?? -1 };
   if (sc.scope === 'all') {
     if (opts.names) B.labels = drawForestLabels(ctx, sc, B, P, u, lo);
   } else {
@@ -575,6 +610,8 @@ function statLine(ctx: CanvasRenderingContext2D, x: number, y: number, align: st
 interface LabelOpts {
   focus: number; selected: number; avoid: Box[]; big: boolean; W: number; H: number; names: boolean; hoverUnit: CNode | null;
   hits: Set<number> | null; title: boolean; alpha: number; words: Words; AG: TreeAgent[];
+  /** the file under the pointer (a small project's named leaf) */
+  hoverLeaf?: number;
 }
 
 /* Names are part of the picture, set quietly like the labels on a botanical plate.
@@ -698,6 +735,34 @@ function drawTreeLabels(ctx: CanvasRenderingContext2D, sc: Scene, B: Buf, P: Pal
   }
   const st = story as { x: number; y: number; align: string; k: CNode; al: number; box: Box } | null;
   if (st) statLine(ctx, st.x, st.y, st.align, st.k.leaves, st.k.ed, P, u, st.al, fs * 0.92, o);
+  if (!o.big && sc.nL <= NAMED_LEAVES) B.leafHits = drawLeafNames(ctx, sc, B, P, u, o, [...placed, ...items.map((it) => it.box), ...(st ? [st.box] : [])]);
+  return out;
+}
+
+/** A project this small has its file names beside their leaves, so the picture reads on its own (each name opens its file).
+ *  Past this many files the names would crowd the crown: its folders are named instead, and a folder opened names its files. */
+export const NAMED_LEAVES = 12;
+
+/* each file's name beside its leaf, on the outer side, a little above or below when that is taken; one that finds no room
+   (or would run off the edge) waits for the tree to turn */
+function drawLeafNames(ctx: CanvasRenderingContext2D, sc: Scene, B: Buf, P: Pal, u: number, o: LabelOpts, taken: Box[]) {
+  const out: Array<{ i: number; box: Box }> = [], placed = taken.slice(), fs = 11.5 * u;
+  const order = [...Array(sc.nL).keys()].filter((i) => B.vis[i] && B.lr[i] > 0.5).sort((a, b) => B.lz[b] - B.lz[a]);   // nearest first
+  ctx.textBaseline = 'middle';
+  for (const i of order) {
+    const f = sc.L.file[i], hov = o.hoverLeaf === i;
+    ctx.font = FONT(hov ? 500 : 400, fs);
+    const text = fitText(ctx, f.path.slice(f.path.lastIndexOf('/') + 1), 150 * u), tw = ctx.measureText(text).width;
+    const x = B.lx[i], y = B.ly[i], r = B.lr[i] * 1.2 + 4 * u, right = x >= B.cx, tx = right ? x + r : x - r;
+    const at = (d: number): Box => (right ? [tx - 2 * u, y + d - fs * 0.65, tx + tw + 4 * u, y + d + fs * 0.65] : [tx - tw - 4 * u, y + d - fs * 0.65, tx + 2 * u, y + d + fs * 0.65]);
+    if ((right && tx + tw > o.W - 8) || (!right && tx - tw < 8)) continue;
+    const d = [0, -1, 1].map((q) => q * fs).find((dd) => !hits(at(dd), placed));
+    if (d === undefined && !hov) continue;
+    const box = at(d ?? 0); placed.push(box);
+    const al = o.alpha * (hov ? 1 : B.lz[i] < -0.3 ? 0.62 : 0.88) * (o.hoverUnit ? 0.55 : 1);
+    label(ctx, text, tx, y + (d ?? 0), P, hov ? P.text : P.text2, al, u, right ? 'left' : 'right');
+    out.push({ i, box });
+  }
   return out;
 }
 
@@ -725,7 +790,7 @@ function drawFolderOverlay(ctx: CanvasRenderingContext2D, sc: Scene, B: Buf, P: 
   o2.box = [x0, y0, x1, y1];
   ctx.lineJoin = 'round'; ctx.textBaseline = 'middle';
   const fs = (o.big ? 13 : 12) * u, gs = fs * 0.98;
-  const placed: Box[] = [];
+  const placed: Box[] = o.avoid.slice();   // the host's controls and corner
   const edOf = (i: number) => AG.map((_, a) => Math.round(B.led[a][i]));
   const marksW = (ed: number[], more = 0) => {
     ctx.font = FONT(400, fs * 0.95); let w = 0; for (let a = 0; a < NA; a++) if (ed[a]) w += gs + 3 * u + ctx.measureText(fmtN(ed[a])).width + 9 * u;
@@ -777,8 +842,10 @@ function drawFolderOverlay(ctx: CanvasRenderingContext2D, sc: Scene, B: Buf, P: 
       const col = colX[s], dir = s ? 1 : -1, kx = col - dir * 14 * u;
       const anchorY = (it: Item) => (it.card ? o.card!.hy : it.h / 2);
       list.sort((p, q) => p.y - q.y);
-      // each label as near its dot's height as it can be; none overlapping; inside the room the page leaves
+      // each label as near its dot's height as it can be; none overlapping; inside the room the page leaves (on the left, below a
+      // host's corner when the column would run under it)
       let y = cb.top;
+      if (!s && cb.corner && col - wMax(0) - 6 * u < cb.corner[0]) y = Math.max(y, cb.corner[1] + 4 * u);
       for (const it of list) { it.ty = Math.max(it.y - anchorY(it), y); y = it.ty + it.h; }
       if (y > cb.bottom) { let lim = cb.bottom; for (let j = list.length - 1; j >= 0; j--) { list[j].ty = Math.min(list[j].ty, lim - list[j].h); lim = list[j].ty; } }
       // leaders should not cross: swap neighbours whose leaders do

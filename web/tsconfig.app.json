@@ -22,7 +22,10 @@
     "noUnusedParameters": true,
     "erasableSyntaxOnly": false,
     "noFallthroughCasesInSwitch": true,
-    "noUncheckedSideEffectImports": true
+    "noUncheckedSideEffectImports": true,
+
+    /* The project page (dev/projectPage.ts): the copy synced from the Orbit plugin */
+    "paths": { "@orbital/project-page/*": ["./src/vendor/project-page/*"] }
   },
   "include": ["src"]
 }

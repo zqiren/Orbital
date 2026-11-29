@@ -281,11 +281,192 @@ def test_project_context_reads_disk_and_writes_nothing(tmp_path):
     assert [a["rel"] for a in out["artifacts"]] == ["drafts/hero.md"]
 
 
+def test_an_imported_session_continued_here_keeps_its_tokens(tmp_path, monkeypatch):
+    """Opening an imported Codex session gives its native thread to Orbital's
+    worker (a sub_agent_thread record), and the native listing then counts it
+    as Orbital's own and leaves it out. The page still reads its transcript:
+    the total must not shrink because a session was opened."""
+    ws = str(tmp_path / "ws")
+    os.makedirs(ws)
+    home = tmp_path / "home"
+    monkeypatch.setenv("ORBITAL_HISTORY_HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("ORBITAL_CODEX_HOME", str(home / ".codex"))
+    tid = "019a0000-0000-7000-8000-000000000001"
+    rollout = str(home / ".codex" / "sessions" / "2026" / "11" / "20" / f"rollout-2026-11-20T10-00-00-{tid}.jsonl")
+    _jsonl(rollout, [
+        {"timestamp": "2026-11-20T10:00:00Z", "type": "session_meta", "payload": {"id": tid, "cwd": ws, "originator": "codex_cli_rs"}},
+        {"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the page"}]}},
+        {"timestamp": "2026-11-20T10:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 700}, "last_token_usage": {"total_tokens": 700}}}},
+    ])
+    sid = "imp_codex_019a00000000"
+    entry = _entry(sid, imported={"agent": "codex", "native_id": tid, "materialized": False})
+    project = {"project_id": "p1", "name": "P", "workspace": ws}
+    before = page.project_context(project, [entry], scanner=None, left_off=None)
+    assert before["sessions"][0]["tokens"] == 700
+    # Opened and continued here: the folder's session log now holds the thread.
+    _jsonl(os.path.join(ws, "orbital", "sessions", f"{sid}.jsonl"), [
+        {"role": "meta", "event": "session_start", "session_id": sid, "session_uuid": sid,
+         "imported_from": {"agent": "codex", "native_id": tid}, "timestamp": "2026-11-29T10:00:00+00:00"},
+        {"role": "meta", "event": "sub_agent_thread", "handle": "codex", "timestamp": "2026-11-29T10:00:01+00:00",
+         "thread": {"session_id": tid, "rollout_path": rollout}},
+    ])
+    after = page.project_context(project, [{**entry, "imported": {**entry["imported"], "materialized": True}}],
+                                 scanner=None, left_off=None)
+    assert after["sessions"][0]["tokens"] == 700
+    assert after["tokens"] == 700
+
+
+# -------------------------------------------------------------- tokens by day
+
+from datetime import timedelta, timezone  # noqa: E402
+
+UTC8 = timezone(timedelta(hours=8))
+
+
+@pytest.fixture
+def east8(monkeypatch):
+    """The machine's local zone, fixed at UTC+8 (no TZ/tzset: works on Windows)."""
+    monkeypatch.setattr(tok, "LOCAL_TZ", UTC8)
+
+
+def _series_sum(out):
+    return sum(d["tokens"] for d in out["tokens_by_day"])
+
+
+def test_local_day_reads_the_local_calendar_day(east8):
+    assert tok.local_day("2026-11-20T17:30:00Z") == "2026-11-21"          # 01:30 next day in UTC+8
+    assert tok.local_day("2026-11-20T10:00:00+00:00") == "2026-11-20"
+    assert tok.local_day("2026-11-20T23:00:00") == "2026-11-20"            # no zone: already local wall time
+    assert tok.local_day("nope") is None and tok.local_day(None) is None
+
+
+def test_ledger_days_by_session_agent_and_local_day(tmp_path, east8):
+    p = str(tmp_path / "usage.jsonl")
+    _jsonl(p, [
+        {"ts": "2026-11-20T10:00:00+00:00", "session_id": "s1", "source": "management", "uncached_input": 10, "cache_read": 0, "cache_write": 0, "output": 0},
+        {"ts": "2026-11-20T17:00:00+00:00", "session_id": "s1", "source": "management", "uncached_input": 5, "cache_read": 0, "cache_write": 0, "output": 0},
+        {"ts": "2026-11-21T01:00:00+00:00", "session_id": "s1", "source": "subagent:codex", "uncached_input": 3, "cache_read": 0, "cache_write": 0, "output": 0},
+        {"session_id": "s1", "source": "management", "uncached_input": 2, "cache_read": 0, "cache_write": 0, "output": 0},   # no time
+    ])
+    assert tok.read_ledger(p) == {"s1": {"orbital": 17, "codex": 3}}
+    assert tok.read_ledger_days(p) == {"s1": {"orbital": {"2026-11-20": 10, "2026-11-21": 5, None: 2},
+                                              "codex": {"2026-11-21": 3}}}
+
+
+def test_native_days_follow_each_reply_and_sum_to_its_tokens(tmp_path, east8):
+    folder = tmp_path / "proj"
+    a, b = str(folder / "a.jsonl"), str(folder / "b.jsonl")
+    _jsonl(a, [_claude_reply("m1", 9, "2026-11-20T10:00:00Z"), _claude_reply("m2", 19, "2026-11-22T10:01:00Z")])
+    _jsonl(b, [_claude_reply("m1", 9, "2026-11-25T10:00:00Z"), _claude_reply("m3", 29, "2026-11-25T10:01:00Z")])
+    _jsonl(str(folder / "a" / "subagents" / "x.jsonl"), [_claude_reply("m9", 4, "2026-11-22T20:02:00Z")])
+    rollout = str(tmp_path / "r.jsonl")
+    _jsonl(rollout, [
+        {"timestamp": "2026-11-23T10:00:00Z", "type": "session_meta", "payload": {"id": "t1"}},
+        {"timestamp": "2026-11-23T10:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 700}, "last_token_usage": {"total_tokens": 700}}}},
+        {"timestamp": "2026-11-23T10:05:01Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 700}, "last_token_usage": {"total_tokens": 700}}}},
+        {"timestamp": "2026-11-24T18:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 1000}, "last_token_usage": {"total_tokens": 300}}}},
+    ])
+    tokens, days = tok.native_usage([("claude-code", a), ("claude-code", b), ("codex", rollout), ("pi", "/x.jsonl")])
+    assert tokens[a] == 35 and tokens[b] == 30 and tokens[rollout] == 1000 and tokens["/x.jsonl"] is None
+    # a's sub-agent reply at 20:02 UTC is the 23rd in UTC+8; b's copy of m1 is counted in a, on a's day
+    assert days[a] == {"2026-11-20": 10, "2026-11-22": 20, "2026-11-23": 5}
+    assert days[b] == {"2026-11-25": 30}
+    assert days[rollout] == {"2026-11-23": 700, "2026-11-25": 300}
+    for p in (a, b, rollout):
+        assert sum(days[p].values()) == tokens[p]
+
+
+def test_build_series_sums_to_the_total_on_local_days_up_to_today(tmp_path):
+    ws = str(tmp_path)
+    entries = [
+        _entry("o1", at="2026-11-26T10:00:00+00:00"),
+        _entry("imp_codex_x", at="2026-11-28T10:00:00+00:00",
+               imported={"agent": "codex", "native_id": "x", "materialized": True}),
+        _entry("run1", trigger="schedule"),                       # not listed: not in the total, not in the series
+    ]
+    ledger = {"o1": {"orbital": 140}, "imp_codex_x": {"codex": 999, "orbital": 5}, "run1": {"orbital": 7}}
+    ledger_days = {"o1": {"orbital": {"2026-11-20": 100, None: 40}},
+                   "imp_codex_x": {"codex": {"2026-11-28": 999}, "orbital": {"2026-11-28": 5}},
+                   "run1": {"orbital": {"2026-11-29": 7}}}
+    out = page.build(workspace=ws, entries=entries, ledger=ledger, ledger_days=ledger_days,
+                     native={"/n/x.jsonl": 300}, native_days={"/n/x.jsonl": {"2026-11-22": 200, "2026-11-23": 100}},
+                     native_paths={"imp_codex_x": "/n/x.jsonl"}, native_written={}, versions=[], mem=_mem(ws),
+                     unfinished={}, today="2026-11-29")
+    assert out["tokens"] == 140 + 305
+    series = out["tokens_by_day"]
+    assert _series_sum(out) == out["tokens"]
+    assert [d["day"] for d in series] == [f"2026-11-{n}" for n in range(20, 30)]   # every day, first to today
+    by = {d["day"]: d["tokens"] for d in series}
+    assert by["2026-11-20"] == 100
+    assert by["2026-11-26"] == 40                 # the undated rows: the session's last activity day
+    assert by["2026-11-22"] == 200 and by["2026-11-23"] == 100   # the imported session on its transcript's own days
+    assert by["2026-11-28"] == 5                  # its manager rows; the codex ledger rows are its transcript's
+    assert by["2026-11-29"] == 0                  # today, nothing yet
+    assert by["2026-11-21"] == 0
+
+
+def test_build_series_without_day_data_lands_on_last_activity(tmp_path):
+    ws = str(tmp_path)
+    out = page.build(workspace=ws, entries=[_entry("o1", at="2026-11-27T10:00:00+00:00")], ledger={"o1": {"orbital": 50}},
+                     native={}, native_paths={}, native_written={}, versions=[], mem=_mem(ws), unfinished={},
+                     today="2026-11-29")
+    assert out["tokens_by_day"] == [{"day": "2026-11-27", "tokens": 50}, {"day": "2026-11-28", "tokens": 0},
+                                    {"day": "2026-11-29", "tokens": 0}]
+
+
+def test_build_series_a_future_row_counts_today(tmp_path):
+    ws = str(tmp_path)
+    out = page.build(workspace=ws, entries=[_entry("o1")], ledger={"o1": {"orbital": 9}},
+                     ledger_days={"o1": {"orbital": {"2026-11-28": 4, "2026-12-02": 5}}},
+                     native={}, native_paths={}, native_written={}, versions=[], mem=_mem(ws), unfinished={},
+                     today="2026-11-29")
+    assert out["tokens_by_day"] == [{"day": "2026-11-28", "tokens": 4}, {"day": "2026-11-29", "tokens": 5}]
+
+
+def test_build_series_is_empty_with_no_figure(tmp_path):
+    ws = str(tmp_path)
+    out = page.build(workspace=ws, entries=[_entry("k1", pinned="kimi-code")], ledger={}, native={}, native_paths={},
+                     native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29")
+    assert out["tokens"] is None and out["tokens_by_day"] == []
+
+
+def test_project_context_series_from_disk(tmp_path, monkeypatch, east8):
+    """Ledger rows on their own local days, an imported Codex session on its
+    rollout's days; the series sums to the total and ends today."""
+    ws = str(tmp_path / "ws")
+    os.makedirs(ws)
+    home = tmp_path / "home"
+    monkeypatch.setenv("ORBITAL_HISTORY_HOME", str(home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("ORBITAL_CODEX_HOME", str(home / ".codex"))
+    monkeypatch.setattr(tok, "today", lambda: "2026-11-29")
+    _jsonl(os.path.join(ws, "orbital", "ledger", "usage.jsonl"), [
+        {"ts": "2026-11-28T17:00:00+00:00", "session_id": "s1", "source": "management", "uncached_input": 5, "cache_read": 5, "cache_write": 0, "output": 5},
+    ])
+    tid = "019a0000-0000-7000-8000-000000000002"
+    rollout = str(home / ".codex" / "sessions" / "2026" / "11" / "20" / f"rollout-2026-11-20T10-00-00-{tid}.jsonl")
+    _jsonl(rollout, [
+        {"timestamp": "2026-11-20T10:00:00Z", "type": "session_meta", "payload": {"id": tid, "cwd": ws, "originator": "codex_cli_rs"}},
+        {"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the page"}]}},
+        {"timestamp": "2026-11-20T10:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": 700}, "last_token_usage": {"total_tokens": 700}}}},
+    ])
+    entries = [_entry("s1", at="2026-11-28T17:00:00+00:00"),
+               _entry("imp_codex_019a00000000", at="2026-11-20T10:05:00+00:00",
+                      imported={"agent": "codex", "native_id": tid, "materialized": False})]
+    out = page.project_context({"project_id": "p1", "name": "P", "workspace": ws}, entries, scanner=None, left_off=None)
+    assert out["tokens"] == 715
+    by = {d["day"]: d["tokens"] for d in out["tokens_by_day"]}
+    assert out["tokens_by_day"][0]["day"] == "2026-11-20" and out["tokens_by_day"][-1]["day"] == "2026-11-29"
+    assert by["2026-11-20"] == 700 and by["2026-11-29"] == 15      # 17:00 UTC on the 28th is the 29th in UTC+8
+    assert _series_sum(out) == out["tokens"]
+
+
 def test_project_context_of_a_missing_folder(tmp_path):
     out = page.project_context({"project_id": "p1", "name": "P", "workspace": str(tmp_path / "gone")},
                                [_entry("s1")])
     assert out["project"]["exists"] is False
-    assert out["sessions"] == [] and out["tokens"] is None
+    assert out["sessions"] == [] and out["tokens"] is None and out["tokens_by_day"] == []
 
 
 # -------------------------------------------------------------- the route

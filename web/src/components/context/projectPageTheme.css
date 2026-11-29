@@ -1,0 +1,22 @@
+/* Orbital — An operating system for AI agents
+   Copyright (C) 2026 Orbital Contributors
+   SPDX-License-Identifier: GPL-3.0-or-later
+
+   The project page's colours, from the app's theme: the variables the shared
+   page reads (src/vendor/project-page/README.md, "Theme"). */
+
+:root {
+  --pp-ink: var(--color-primary);
+  --pp-ink-2: var(--color-secondary);
+  --pp-muted: var(--color-muted);
+  --pp-paper: var(--color-card);
+  --pp-hover: var(--color-card-hover);
+  --pp-accent: var(--color-accent);
+  --pp-warn: var(--color-warning-text);
+  --pp-mono: var(--font-mono);
+  --pp-tile: var(--color-logo-tile, #fff);
+  --pp-sheet: var(--color-card);
+}
+:root[data-theme="dark"] {
+  --pp-sheet: #22262C;
+}

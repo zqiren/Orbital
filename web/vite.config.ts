@@ -11,6 +11,7 @@ import type { Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import i18nEditor from './dev/i18nEditorPlugin'
+import { projectPageAlias, projectPageDedupe, projectPageServed } from './dev/projectPage'
 
 // Spec 090: pdf.js loads CMaps, standard fonts, wasm image decoders and the
 // CMYK ICC profile from directory URLs at runtime (the ICC profile and the
@@ -64,8 +65,12 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_LOCAL_MODE': JSON.stringify('true'),
   },
+  // The project page: the copy in src/vendor/project-page, or a plugin checkout (dev/projectPage.ts).
+  resolve: { alias: projectPageAlias(), dedupe: projectPageDedupe },
   server: {
     host: '0.0.0.0',
+    // A plugin checkout outside this folder is served too, only while the page points at it.
+    fs: projectPageServed(),
     proxy: {
       // Default is unchanged (:8000). The override exists because :8000 is
       // normally the INSTALLED Orbital.app, not the repo you are editing — so

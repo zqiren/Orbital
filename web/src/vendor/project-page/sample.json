@@ -1,0 +1,80 @@
+{
+  "_shape": {
+    "about": "One answer of the project page's data (data.ts). Each backend's test checks its real output against it: every key here is there with the same JSON type, and no key is there that is not here (or in that backend's own list of extras). 'nullable': may be null. 'optional': may be absent. 'maps': an object keyed by anything (agent slugs), each value of the sample value's shape. Paths: '.' between keys, '[]' an item of a list, '{}' a value of a map.",
+    "nullable": [
+      "sessions[].title", "sessions[].at", "sessions[].tokens",
+      "artifacts[].rel", "artifacts[].dir", "artifacts[].first_at", "artifacts[].at", "artifacts[].lineage[].at",
+      "by_agent{}.tokens", "tokens",
+      "memory.files[].budget", "memory.files[].budget_tokens", "memory.files[].count",
+      "memory.files[].entries[].id", "memory.files[].entries[].section", "memory.files[].entries[].created",
+      "memory.files[].entries[].touched", "memory.files[].entries[].by", "memory.files[].entries[].edited"
+    ],
+    "optional": ["tokens_by_day"],
+    "maps": ["by_agent", "artifacts[].agents", "artifacts[].lineage[].agents"]
+  },
+  "project": {
+    "id": "proj_e6be000e5d9a",
+    "name": "Orbital 官网改版",
+    "workspace": "/Users/someone/work/site",
+    "path": "~/work/site",
+    "exists": true
+  },
+  "now": "2026-11-29T10:00:00+00:00",
+  "sessions": [
+    {
+      "id": "s_hero",
+      "agent": "claude-code",
+      "title": "首页文案",
+      "at": "2026-11-28T10:00:00+00:00",
+      "tokens": 1200000,
+      "artifacts": 1,
+      "unfinished": false
+    }
+  ],
+  "artifacts": [
+    {
+      "rel": "site/index.html",
+      "name": "index.html",
+      "dir": "site",
+      "exists": true,
+      "agents": { "claude-code": 3 },
+      "edits": 3,
+      "sessions": 1,
+      "first_at": "2026-10-19T06:00:00+00:00",
+      "at": "2026-11-28T10:00:00+00:00",
+      "lineage": [
+        { "session": "s_hero", "agents": { "claude-code": 3 }, "at": "2026-11-28T10:00:00+00:00", "edits": 3, "created": true }
+      ]
+    }
+  ],
+  "by_agent": {
+    "claude-code": { "sessions": 1, "tokens": 1200000, "artifacts": 1, "edits": 3, "entries": 0 }
+  },
+  "tokens": 1200000,
+  "tokens_by_day": [
+    { "day": "2026-11-28", "tokens": 900000 },
+    { "day": "2026-11-29", "tokens": 300000 }
+  ],
+  "memory": {
+    "exists": true,
+    "loads": 530,
+    "files": [
+      {
+        "key": "decisions",
+        "path": "orbital/DECISIONS.md",
+        "exists": true,
+        "tokens": 120,
+        "loads": 110,
+        "budget": { "soft": 7000, "hard": 9000 },
+        "budget_tokens": 96,
+        "over_soft": false,
+        "count": 1,
+        "entries": [
+          { "id": "d1", "text": "首页先讲价值", "section": "现在", "created": "2026-11-20", "touched": "2026-11-28",
+            "by": "claude-code", "edited": "2026-11-28", "pinned": false, "tokens": 6 }
+        ]
+      }
+    ]
+  },
+  "learnings": 1
+}

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Copied from the Orbit plugin (web/src/dashboard/pictures/canopy/view.ts; same
-// owner, GPL-3.0-or-later) for the project context page's tree, 2026-11-29.
-//
 // The Tree on a page: the canvas, its loop, the pointer and the levels,
 // ported from the prototype embedded in a host page
 // (prototypes/dashboard/concepts/graph-canopy/index.html, "the page",
@@ -26,12 +23,14 @@
 // reaching out, a leaf opening) and the camera eases to the forest's new
 // size instead of jumping; once the read is over it settles and stops.
 
-import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, type CNode, type Scene, type TreeIn } from './scene';
-import { SLOT_ANG, type TreeAgent } from './agents';
-import { FONT, PAL, drawGlyph, fmtN, label, render, roundRect, type Buf, type Cam, type CamSpec, type Frame, type ViewState, type Words } from './render';
+import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, type CNode, type Scene, type TreeIn } from './scene.ts';
+import { SLOT_ANG, type TreeAgent } from './agents.ts';
+import { FONT, PAL, drawGlyph, fmtN, homeBox, label, render, roundRect, type Box, type Buf, type Cam, type CamSpec, type Fit, type Frame, type ViewState, type Words } from './render.ts';
 
 /** how long a new folder or file takes to grow in, ms */
 const GROW_MS = 900;
+/** the app's growth when the picture opens (`intro`): the first file starts after INTRO_WAIT, the last INTRO_MS later */
+const INTRO_WAIT = 160, INTRO_MS = 1300;
 
 export type Level = { kind: 'all' } | { kind: 'tree' } | { kind: 'folder'; path: string; file?: string | null };
 
@@ -76,6 +75,23 @@ export interface CanopyOptions {
   counts?: (lv: Level, folder: CNode | null) => Counts;
   /** the export's words */
   posterWords?: { sessions: string; files: string; learnings: string; since: (t: number) => string };
+  /** (the app) the tree grows in once when it first draws: each file's place in the project's story, 0..1
+   *  (its folders reach out just before their first file). Off for reduced motion. */
+  intro?: (path: string) => number;
+  /** (a host) a top-left corner of the box it sets something over (the app: its figures). A wide box frames the
+   *  picture in the whole box, centred and standing on its foot, no bigger than keeps the tree out of the corner
+   *  through a whole turn, the agents' marks around it and out of the corner too; a tall box frames it below `top`. */
+  reserve?: () => { left: number; top: number };
+  /** (a host) one project's home elevation, radians (default: the scene's, 0.2) */
+  pitch?: number;
+  /** (a host) how far a small project grows toward filling the box: 0 a smaller plant (default), 1 filled */
+  fill?: number;
+  /** (a host) the theme is dark (default: `data-theme="dark"` on the document element) */
+  dark?: () => boolean;
+  /** (a host) how wide its controls at the picture's top right are (no name is set under them; default 66) */
+  topRight?: number;
+  /** (a host) the saved image's brand, top left: its icon's address and its name (default: none) */
+  brand?: { icon: string; name: string };
 }
 
 const DUR = { into: 900, out: 800 };
@@ -195,7 +211,7 @@ export class Canopy {
     });
     const vis = () => { if (document.hidden) this.stop(); else this.kick(); };
     document.addEventListener('visibilitychange', vis); this.cleanup.push(() => document.removeEventListener('visibilitychange', vis));
-    const io = new IntersectionObserver((es) => { this.visible = es[0].isIntersecting; if (this.visible) this.kick(); else this.stop(); });
+    const io = new IntersectionObserver((es) => { this.visible = es[es.length - 1].isIntersecting; if (this.visible) this.kick(); else this.stop(); });
     io.observe(root); this.cleanup.push(() => io.disconnect());
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(root); this.cleanup.push(() => ro.disconnect());
@@ -213,7 +229,7 @@ export class Canopy {
     this.SC = buildScene(input, this.o.kind, this.o.agents.length);
     this.buildMs = performance.now() - b0;
     this.BUF = null; this.CALL.clear();
-    if (first) { this.view.yaw = this.SC.yaw0; this.view.pitch = this.SC.pitch; }
+    if (first) { this.view.yaw = this.SC.yaw0; this.view.pitch = this.homePitch(); }
     if (this.LV.kind === 'folder' && !this.SC.byPath.has(this.LV.path)) this.LV = { kind: 'tree' };
     this.markBorn(first);
     this.hover = -1; this.hoverTree = -1; this.hoverUnit = null; this.hoverFile = -1;
@@ -229,21 +245,33 @@ export class Canopy {
     this.kick();
   }
 
-  /* when each folder and file first appeared: what is there when the picture opens is grown; what comes while live grows in */
-  private markBorn(_first: boolean) {
-    const SC = this.SC!; const born = this.live ? performance.now() : -Infinity;
+  /* when each folder and file first appeared: what is there when the picture opens is grown (or, with `intro`, grows
+     in once in the order the project wrote it); what comes while live grows in */
+  private markBorn(first: boolean) {
+    const SC = this.SC!, t0 = performance.now(); const born = this.live ? t0 : -Infinity;
+    const intro = first && this.o.motion && this.o.intro ? this.o.intro : null;
     const keyOf = (proj: number, kind: string, path: string) => `${SC.trees[proj]?.p.key ?? ''}\u0000${kind}${path}`;
     this.bornF = new Float64Array(SC.nF); this.bornL = new Float64Array(SC.nL);
     this.growF = new Float32Array(SC.nF); this.growL = new Float32Array(SC.nL);
-    for (let i = 0; i < SC.nF; i++) {
-      const n = SC.F.node[i], k = keyOf(n.proj, 'd:', n.path);
-      let b = this.bornAt.get(k); if (b == null) { b = born; this.bornAt.set(k, b); }
-      this.bornF[i] = b;
-    }
     for (let i = 0; i < SC.nL; i++) {
       const f = SC.L.file[i], k = keyOf(f.proj, 'f:', f.path);
-      let b = this.bornAt.get(k); if (b == null) { b = born; this.bornAt.set(k, b); }
+      let b = this.bornAt.get(k);
+      if (b == null) { b = intro ? t0 + INTRO_WAIT + clamp(intro(f.path), 0, 1) * INTRO_MS : born; this.bornAt.set(k, b); }
       this.bornL[i] = b;
+    }
+    for (let i = 0; i < SC.nF; i++) {
+      const n = SC.F.node[i], k = keyOf(n.proj, 'd:', n.path);
+      let b = this.bornAt.get(k);
+      if (b == null) {
+        b = born;
+        if (intro) {
+          // a folder reaches out a little before its first file opens; the trunk is there from the start
+          let m = Infinity; for (let j = n.l0; j < n.l1; j++) m = Math.min(m, this.bornL[j]);
+          b = n.depth === 0 || !Number.isFinite(m) ? t0 - GROW_MS : Math.max(t0 - GROW_MS, m - GROW_MS * 0.45);
+        }
+        this.bornAt.set(k, b);
+      }
+      this.bornF[i] = b;
     }
   }
   private growNow(now: number) {
@@ -267,6 +295,7 @@ export class Canopy {
     return { ...c, k: s.k, sx: s.sx, sy: s.sy, ty: s.ty, bc: [c.bc[0], s.ty, c.bc[2]] };
   };
 
+  private homePitch() { return this.o.kind === 'project' && this.o.pitch != null ? this.o.pitch : this.SC?.pitch ?? PITCH_PROJECT; }
   private local(cx: number, cy: number): [number, number] { const r = this.o.canvas.getBoundingClientRect(); return [cx - r.left, cy - r.top]; }
 
   resize() {
@@ -281,11 +310,22 @@ export class Canopy {
   /* ---------------------------------------------------------------- the frame (embedded: the picture takes the box) */
   liveFrame(): Frame {
     const { W, H } = this, AG = this.o.agents;
+    const rs = this.o.reserve?.() ?? null;
     const u = clamp(Math.min(W, H) / 820, 0.62, 1.25);
     const wide = W / H >= 1.15, narrow = W < 641;
-    const top = narrow ? 4 : 8, bottom = narrow ? 16 : 26;
+    // (a host) the corner it covers: a tall box is framed under it, a wide one keeps it clear (below)
+    const T = rs && !wide ? clamp(rs.top, 0, H * 0.4) : 0;
+    const corner: [number, number] | null = rs && rs.left > 0 && rs.top > 0 ? [rs.left, rs.top] : null;
+    const top = (narrow ? 4 : 8) + T, bottom = narrow ? 16 : rs && wide ? 16 : 26;
     let fit: Frame['fit'], anchors: Array<[number, number]>;
-    if (wide) {
+    if (wide && rs) {
+      // the whole box, centred, the tree standing on its foot; the marks around where it turns
+      // as wide as leaves room for the agents' marks either side; kept a leaf's width clear of the corner
+      const fitH = H - top - bottom, clear: [number, number] | undefined = corner ? [corner[0] + 12 * u, corner[1] + 12 * u] : undefined;
+      const f: Fit = { cx: W / 2, cy: top + fitH / 2, fitW: Math.max(W * 0.78, W - 2 * 92 * u), fitH, clear, fill: this.o.fill };
+      fit = { all: f, project: f };
+      anchors = this.marksAround(this.SC ? homeBox(this.SC, this.view, { fit }) : [W / 2, top, W / 2, H - bottom], corner, u, top, bottom);
+    } else if (wide) {
       const cx = W / 2, cy = top + (H - top - bottom * 0.55) / 2, fitH = H - top - bottom * 0.9;
       const fw = (s: number) => Math.min(W * s, (H - top - 40) * 1.35);
       fit = { all: { cx, cy, fitW: fw(0.72), fitH }, project: { cx, cy, fitW: fw(0.58), fitH } };
@@ -303,12 +343,35 @@ export class Canopy {
     let focus: Frame['focus'], cb: Frame['cb'] = null;
     if (narrow) { const listTop = H * 0.56; focus = { cx: W / 2, cy: top + (listTop - top) / 2, r: Math.min(W * 0.4, (listTop - top) / 2 * 0.84) }; }
     else {
+      // centred in the box; with a host's corner (wide) the cluster sits a little lower, or a little smaller, so none of it is
+      // under the corner, and the left column of names starts below it
       const t0 = top + 22, b0 = H - bottom - 8, colW = clamp(W * 0.19, 170, 250);
-      focus = { cx: W / 2, cy: (t0 + b0) / 2, r: Math.max(80, Math.min((b0 - t0) / 2 * 0.9, (W - 2 * (colW + 34 * u)) / 2)) };
-      cb = { top: t0, bottom: b0, left: 30, right: W - 30 };   // clear of the box's soft edge
+      const cx = W / 2; let r = Math.max(80, Math.min((b0 - t0) / 2 * 0.9, (W - 2 * (colW + 34 * u)) / 2)), cy = (t0 + b0) / 2;
+      if (corner && wide) {
+        const pad = 10 * u, out = (y: number, rr: number) => Math.hypot(Math.max(0, cx - corner[0] - pad), Math.max(0, y - corner[1] - pad)) >= rr;
+        for (let k = 0; k < 40 && !out(cy, r); k++) { if (cy + r < b0 - 1) cy = Math.min(b0 - r, cy + 4 * u); else r = Math.max(60, r * 0.97); }
+      }
+      focus = { cx, cy, r };
+      cb = { top: t0, bottom: b0, left: 30, right: W - 30, corner: corner && wide ? corner : undefined };   // clear of the box's soft edge
     }
-    const avoid: Frame['avoid'] = this.LV.kind === 'all' ? [] : [[W - 66, 0, W, 56]];   // the Save image icon
+    const avoid: Frame['avoid'] = this.LV.kind === 'all' ? [] : [[W - (this.o.topRight ?? 66), 0, W, 56]];   // the host's controls (the switch, Save image)
+    if (corner) avoid.push([0, 0, corner[0], corner[1]]);   // the host's corner: no name under it
     return { W, H, u, fit, anchors, focus, cb, narrow, row: !wide, avoid };
+  }
+  /* (a host's corner) the agents' marks on an arch around where the tree turns, inside the box and out of the corner */
+  private marksAround(box: Box, corner: [number, number] | null, u: number, top: number, bottom: number): Array<[number, number]> {
+    const { W, H } = this, [x0, y0, x1, y1] = box, cx = (x0 + x1) / 2;
+    const off = Math.min(W / 2 - 34 * u, (x1 - x0) / 2 + 72 * u), acy = (y0 + y1) / 2 + 10 * u, ry = Math.max(0, acy - Math.max(top + 30 * u, y0 - 6 * u));
+    const pad = 26 * u;
+    return this.o.agents.map((ag) => {
+      const t = SLOT_ANG[ag.slot] * Math.PI / 180;
+      let x = cx + Math.cos(t) * off, y = clamp(acy - Math.sin(t) * ry, top + 24 * u, H - bottom - 34 * u);
+      if (corner && x < corner[0] + pad && y < corner[1] + pad) {
+        const dx = corner[0] + pad - x, dy = corner[1] + pad - y;
+        if (dx < dy) x += dx; else y += dy;
+      }
+      return [x, y];
+    });
   }
 
   /* ---------------------------------------------------------------- drawing */
@@ -319,7 +382,7 @@ export class Canopy {
   }
   curNode(): CNode | null { return this.LV.kind === 'folder' && this.SC ? this.SC.byPath.get(this.LV.path) ?? null : null; }
   private selIdx() { return this.selPath && this.SC ? this.SC.fileIx.get(this.selPath) ?? -1 : -1; }
-  dark() { return document.documentElement.dataset.theme === 'dark'; }
+  dark() { return this.o.dark ? this.o.dark() : document.documentElement.dataset.theme === 'dark'; }
 
   draw() {
     const SC = this.SC, ctx = this.o.canvas.getContext('2d');
@@ -388,7 +451,7 @@ export class Canopy {
   private stagesTo(tg: Level): Stage[] {
     const st: Stage[] = [];
     if (tg.kind === 'folder') st.push({ to: { kind: 'folder', path: tg.path }, face: tg.path, dur: DUR.into });
-    else if (this.LV.kind === 'folder') st.push({ to: { kind: 'home' }, pitch: PITCH_PROJECT, dur: DUR.out });
+    else if (this.LV.kind === 'folder') st.push({ to: { kind: 'home' }, pitch: this.o.pitch ?? PITCH_PROJECT, dur: DUR.out });
     return st;
   }
   private startStage(st: Stage, now: number) {
@@ -435,7 +498,7 @@ export class Canopy {
     const SC = this.SC;
     this.CAM = { a: null, b: lv.kind === 'folder' ? { kind: 'folder', path: lv.path } : { kind: 'home' }, m: 1, t0: 0, dur: 0 };
     if (SC && lv.kind === 'folder') { const n = SC.byPath.get(lv.path); if (n) { const f = facing(SC, n); this.view.yaw = f[0]; this.view.pitch = f[1]; } }
-    else if (SC) this.view.pitch = SC.pitch;
+    else if (SC) this.view.pitch = this.homePitch();
     this.selPath = lv.kind === 'folder' ? lv.file || null : null;
     this.CALL.clear(); this.renderList(); this.fillCard(); this.kick();
   }
@@ -569,11 +632,12 @@ export class Canopy {
     return leaf >= 0 ? this.SC.L.proj[leaf] : -1;
   }
   /* what is under the pointer, at this level: a folder (a unit), a file, or nothing */
-  private pick(mx: number, my: number): { type: 'none' } | { type: 'unit'; node: CNode } | { type: 'file'; i: number } {
+  private pick(mx: number, my: number): { type: 'none' } | { type: 'unit'; node: CNode } | { type: 'file'; i: number } | { type: 'leaf'; i: number } {
     const B = this.BUF, SC = this.SC;
     if (this.CAM.dur || !B || !SC || B.sc !== SC) return { type: 'none' };
     // one project: a folder's name or its node; a leaf stands for the folder whose seed head it is in
     if (this.LV.kind === 'tree') {
+      for (const h of B.leafHits) if (inBox(h.box, mx, my)) return { type: 'leaf', i: h.i };   // a small project's file name
       for (const h of B.unitHits) if (inBox(h.box, mx, my)) return { type: 'unit', node: h.node };
       const ni = this.nodeAt(mx, my); if (ni >= 0) return { type: 'unit', node: SC.F.node[ni] };
       const i = this.hitTest(mx, my); if (i < 0) return { type: 'none' };
@@ -619,7 +683,7 @@ export class Canopy {
         if (onName) h = -1;
       } else {
         const p = this.pick(mx, my);
-        if (this.LV.kind === 'tree') { if (p.type === 'unit') hu = p.node; }
+        if (this.LV.kind === 'tree') { if (p.type === 'unit') hu = p.node; else if (p.type === 'leaf') h = p.i; }
         else if (p.type === 'file') hf = p.i; else if (p.type === 'unit') hu = p.node;
       }
     }
@@ -627,7 +691,7 @@ export class Canopy {
       this.hover = h; this.hoverTree = ht; this.hoverUnit = hu; this.hoverFile = hf; this.kick();
     }
     this.showTip(null);   // the tree is what you point at: its name and story say it; no file names over it
-    this.o.canvas.style.cursor = this.drag && this.drag.moved > 3 ? '' : ht >= 0 || hu || hf >= 0 ? 'pointer' : '';
+    this.o.canvas.style.cursor = this.drag && this.drag.moved > 3 ? '' : ht >= 0 || hu || hf >= 0 || (h >= 0 && this.LV.kind === 'tree') ? 'pointer' : '';
   }
   /* a click: into a tree, into a folder, onto a file; on nothing, one level up */
   clickAt(mx: number, my: number) {
@@ -641,6 +705,7 @@ export class Canopy {
     const p = this.pick(mx, my);
     if (this.LV.kind === 'tree') {
       if (p.type === 'unit') this.nav({ kind: 'folder', path: p.node.path }, true);
+      else if (p.type === 'leaf') this.o.onOpenFile?.(this.SC.L.file[p.i].path);   // a small project's file name opens it
       return;
     }
     if (p.type === 'file') { const path = this.SC.L.file[p.i].path; this.setSel(path === this.selPath ? null : path, true); return; }
@@ -700,10 +765,14 @@ export class Canopy {
       label(c, [SC.trees[0].p.name, ...n.path.split('/').slice(0, -1)].join('  ›  '), bx, by + 22 * u, P, P.muted, 1, u, 'center');
     }
     // brand
-    const icon = brandIcon();
-    if (icon.complete && icon.naturalWidth) { c.save(); roundRect(c, m, m, ic, ic, ic * 0.27); c.fillStyle = '#fff'; c.fill(); c.clip(); c.drawImage(icon, m, m, ic, ic); c.restore(); }
-    c.textBaseline = 'middle'; c.textAlign = 'left';
-    c.font = FONT(600, 19 * scale); c.fillStyle = P.text; c.fillText('Orbit', m + ic + 10 * scale, m + ic / 2 + 0.5 * scale);
+    const brand = this.o.brand;
+    if (brand) {
+      const icon = brandIcon(brand.icon);
+      if (icon.complete && icon.naturalWidth) { c.save(); roundRect(c, m, m, ic, ic, ic * 0.27); c.fillStyle = '#fff'; c.fill(); c.clip(); c.drawImage(icon, m, m, ic, ic); c.restore(); }
+      c.textBaseline = 'middle'; c.textAlign = 'left';
+      c.font = FONT(600, 19 * scale); c.fillStyle = P.text; c.fillText(brand.name, m + ic + 10 * scale, m + ic / 2 + 0.5 * scale);
+    }
+    c.textAlign = 'left';
     // numbers, bottom left
     const W = this.o.posterWords!, bx = m, by = PH - m;
     c.textBaseline = 'alphabetic';
@@ -744,6 +813,7 @@ export class Canopy {
       },
       trees: () => (self.SC ? self.SC.trees.map((t) => { const i = t.root.idx, B = self.BUF!; return { id: t.p.id, name: t.p.name, x: B.fsx[i], y: B.fsy[i], fx: B.f0x[i], fy: B.f0y[i], files: t.root.leaves }; }) : []),
       nodes: () => (self.SC && self.BUF ? self.SC.F.node.map((n, i) => ({ path: n.path, depth: n.depth, x: Math.round(self.BUF!.fsx[i]), y: Math.round(self.BUF!.fsy[i]), r: +self.BUF!.frr[i].toFixed(1), files: n.files.length, leaves: n.leaves })).filter((n) => n.r > 0) : []),
+      leafNames: () => (self.BUF ? self.BUF.leafHits.map((h) => ({ path: self.SC!.L.file[h.i].path, box: h.box.map(Math.round) })) : []),
       units: () => (self.BUF ? self.BUF.unitHits.map((h) => ({ path: h.node.path, box: h.box.map(Math.round) })) : []),
       pointers: () => (self.BUF ? self.BUF.callHits.map((h) => ({ path: self.SC!.L.file[h.i].path, box: h.box.map(Math.round) })) : []),
       subs: () => (self.BUF ? self.BUF.subHits.map((h) => ({ path: h.node.path, box: h.box.map(Math.round) })) : []),
@@ -755,10 +825,26 @@ export class Canopy {
       posterTexts: (fmt: 'wide' | 'square' = 'wide', names = true) => { const rec: string[] = []; self.poster(fmt, names, 1, rec); self.draw(); return rec; },
       fileNames: () => (self.SC ? self.SC.L.file.map((f) => f.path.slice(f.path.lastIndexOf('/') + 1)) : []),
       hover: (name: string) => self.hoverName(name),
+      /** where the drawn tree reaches now, in the canvas's pixels (leaves and folder nodes), and the canvas's size, and the host's
+       *  corner: the review's framing check over a turn */
+      extent: () => {
+        const B = self.BUF, SC = self.SC; if (!B || !SC) return null;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, inCorner = 0;
+        const rs = self.o.reserve?.() ?? null;
+        const at = (x: number, y: number, r: number) => {
+          x0 = Math.min(x0, x - r); y0 = Math.min(y0, y - r); x1 = Math.max(x1, x + r); y1 = Math.max(y1, y + r);
+          if (rs && x - r < rs.left && y - r < rs.top) inCorner++;
+        };
+        for (let i = 0; i < SC.nL; i++) if (B.vis[i]) at(B.lx[i], B.ly[i], B.lr[i]);
+        for (let i = 0; i < SC.nF; i++) at(B.fsx[i], B.fsy[i], B.frr[i]);
+        return { box: [x0, y0, x1, y1].map(Math.round), W: self.W, H: self.H, corner: rs, inCorner };
+      },
+      /** the camera's turn (radians), and set it (the review shots' points of a turn) */
+      yaw: (v?: number) => { if (v != null) { self.view.yaw = v; self.draw(); } return self.view.yaw; },
     };
   }
 }
 
-let ICON: HTMLImageElement | null = null;
-function brandIcon() { if (!ICON) { ICON = new Image(); ICON.src = '/icon-192.png'; } return ICON; }
-export const preloadBrand = () => brandIcon();
+const ICONS = new Map<string, HTMLImageElement>();
+function brandIcon(src: string) { let i = ICONS.get(src); if (!i) { i = new Image(); i.src = src; ICONS.set(src, i); } return i; }
+export const preloadBrand = (src: string) => brandIcon(src);
