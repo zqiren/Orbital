@@ -79,11 +79,17 @@ export function workerModelInfo(
 }
 
 /** The row's second line: "<model> · <thinking>", the effective values. */
-export function modelLineText(info: WorkerModelInfo, defaultLabel: string): string {
+export function modelLineText(
+  info: WorkerModelInfo,
+  defaultLabel: string,
+  /** How a thinking level reads (the chat composer translates it); the raw
+   *  value when absent. */
+  effortText: (level: string) => string = (level) => level,
+): string {
   const model = info.model ?? info.settingsModel;
   const effort = info.effort ?? info.settingsEffort;
   const head = model ? labelFor(info, model) : defaultLabel;
-  return effort ? `${head} · ${effort}` : head;
+  return effort ? `${head} · ${effortText(effort)}` : head;
 }
 
 // Choices and Settings values change rarely: one copy for every chat view, so

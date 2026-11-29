@@ -1555,7 +1555,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // (no manager to run it); typed text still goes to the pin verbatim.
   const managerMissing = project?.manager_ready === false;
   const slash = useSlashPicker({
-    projectId, worker: pinnedTarget ?? null, managerMissing, text: inputText,
+    projectId, worker: pinnedTarget ?? null, managerMissing, text: inputText, probeEmpty: true,
   });
   const builtins = slash.builtins;
   // The pin menu offers only the workers this project keeps on.
@@ -5614,8 +5614,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 ? ''
                 : pinnedTarget
                   // The product name, like the keyless hint below; never the slug.
-                  ? t('chat.composer.placeholderPinned', { agent: pinnedAgentName ?? pinnedTarget })
-                  : t('chat.composer.placeholder')}
+                  // No "/" half when `/` would open nothing (2026-11-29).
+                  ? t(slash.empty ? 'chat.composer.placeholderPinnedNoSlash' : 'chat.composer.placeholderPinned', { agent: pinnedAgentName ?? pinnedTarget })
+                  : t(slash.empty ? 'chat.composer.placeholderNoSlash' : 'chat.composer.placeholder')}
               // Two lines tall at rest (the familiar box), by min-height so
               // the auto-fit (fitComposerHeight) keeps measuring the text.
               rows={1}

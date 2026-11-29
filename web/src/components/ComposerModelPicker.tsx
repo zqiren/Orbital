@@ -33,9 +33,25 @@ import {
   type WorkerModelInfo,
 } from '../hooks/useConversationModels';
 import { useT } from '../i18n/useT';
+import type { StringKey } from '../i18n/strings';
 import { COMPOSER_DD_SHRINK } from './composerControls';
 
 type T = ReturnType<typeof useT>;
+
+/** The thinking levels Orbital has words for (zh: 低 / 中 / 高 / 极高 / 最高;
+ *  en keeps the agents' own words). Any other level shows as the agent
+ *  names it. */
+const THINKING_KEY: Record<string, StringKey> = {
+  low: 'composer.thinking.low',
+  medium: 'composer.thinking.medium',
+  high: 'composer.thinking.high',
+  xhigh: 'composer.thinking.xhigh',
+  max: 'composer.thinking.max',
+};
+
+export function thinkingLabel(level: string, t: T): string {
+  return Object.hasOwn(THINKING_KEY, level) ? t(THINKING_KEY[level]) : level;
+}
 
 /** What the composer hands the picker (spec 149's PinModels, renamed). */
 export interface ComposerModels {
@@ -197,7 +213,7 @@ function WorkerPanel({ info, onModel, onEffort, error, t }: {
                     : 'text-secondary hover:text-primary'
                 }`}
               >
-                {l}
+                {thinkingLabel(l, t)}
               </button>
             ))}
           </div>
@@ -338,7 +354,7 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
     provider = card ? card.provider : manager.defaultProvider;
     providerName = text;
   } else {
-    text = modelLineText(info!, t('pinAgent.model.default'));
+    text = modelLineText(info!, t('pinAgent.model.default'), (l) => thinkingLabel(l, t));
     provider = WORKER_PROVIDER[info!.slug];
   }
   const agentName = target === null ? t('pinAgent.orbital') : (targetName ?? target);

@@ -39,11 +39,20 @@ export interface SlashPickerOptions {
   managerMissing: boolean;
   /** The composer text. */
   text: string;
+  /**
+   * Read the catalog up front when nothing built-in is offered (keyless), so
+   * `empty` is known before the first `/` (the chat composer's placeholder
+   * drops its "/" half then). Off: the catalog loads on the first `/`.
+   */
+  probeEmpty?: boolean;
 }
 
 export interface SlashPicker {
   /** The client-side entries (`/automate`), for seeding a chip. */
   builtins: SkillCatalogEntry[];
+  /** Known to list nothing: no built-in, and the catalog loaded empty. A
+   *  catalog not loaded yet is not empty. */
+  empty: boolean;
   /** The rows the menu shows now; empty = closed. */
   filtered: SkillCatalogEntry[];
   open: boolean;
@@ -65,7 +74,7 @@ function browserTimeZone(): string {
   }
 }
 
-export function useSlashPicker({ projectId, worker, managerMissing, text }: SlashPickerOptions): SlashPicker {
+export function useSlashPicker({ projectId, worker, managerMissing, text, probeEmpty = false }: SlashPickerOptions): SlashPicker {
   const { locale } = useLocale();
   // The catalog lives in the module cache; this counter re-renders when a
   // fetch lands.
@@ -85,12 +94,16 @@ export function useSlashPicker({ projectId, worker, managerMissing, text }: Slas
     [locale, managerMissing],
   );
   const catalog = withBuiltinSkills(installed, builtins);
+  const empty = builtins.length === 0 && installed !== null && installed.length === 0;
 
   // Spec 166: warm a worker's list as soon as the recipient is known, so the
   // first `/` doesn't wait on its cold probe and a recipient switch
   // re-renders an open menu with the new list.
+  // With nothing built-in (keyless) and `probeEmpty`, Orbital's own list is
+  // read up front too, for `empty`.
+  const warm = !!worker || (probeEmpty && builtins.length === 0);
   useEffect(() => {
-    if (!projectId || !worker) return;
+    if (!projectId || !warm) return;
     let live = true;
     void loadSkillCatalog(projectId, worker).then(() => {
       if (live) setVersion((v) => v + 1);
@@ -98,7 +111,7 @@ export function useSlashPicker({ projectId, worker, managerMissing, text }: Slas
     return () => {
       live = false;
     };
-  }, [projectId, worker]);
+  }, [projectId, worker, warm]);
 
   // The sticky Esc: holds until the composer stops starting with `/`.
   const [dismissed, setDismissed] = useState(false);
@@ -165,6 +178,7 @@ export function useSlashPicker({ projectId, worker, managerMissing, text }: Slas
 
   return {
     builtins,
+    empty,
     filtered,
     open,
     selectedIndex,

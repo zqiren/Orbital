@@ -4874,7 +4874,8 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     expect(pinnedHandle()).toBe('codex');
     expect(pinTrigger().disabled).toBe(false);
     // The product name, never the slug (the keyless hint uses the same name).
-    expect(placeholder()).toBe('Message Codex, / for skills and commands');
+    // No catalog here (Codex lists no commands), so no "/" half (2026-11-29).
+    expect(placeholder()).toBe('Message Codex');
 
     await send('hello');
     expect(injectCalls).toHaveLength(1);
@@ -5553,6 +5554,28 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     await press('Enter');
     expect(injectCalls).toHaveLength(1);
     expect(injectCalls[0][1]).toBe('/automate');
+  });
+
+  // 2026-11-29: when `/` would open nothing, the placeholder does not
+  // promise it.
+  it('keyless with no skills installed: the placeholder drops the "/" half', async () => {
+    skillCatalogResponse = [];
+    await renderChat({ sessionId: 's1', project: { ...project, manager_ready: false } });
+    await flushEffects();
+    expect(textarea().placeholder).toBe('What can I do for you today?');
+  });
+
+  it('keyless with skills installed: the placeholder keeps the "/" half', async () => {
+    await renderChat({ sessionId: 's1', project: { ...project, manager_ready: false } });
+    await flushEffects();
+    expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
+  });
+
+  it('keyed with no skills installed: / still lists /automate, so the "/" half stays', async () => {
+    skillCatalogResponse = [];
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
   });
 
   it('/automate sits in the same flat list as installed skills, first, with no badge', async () => {

@@ -264,4 +264,39 @@ describe('ComposerModelPicker in Chinese', () => {
     expect(within(menu()).getByText('思考强度')).toBeTruthy();
     expect(within(menu()).getByText('模型')).toBeTruthy();
   });
+
+  it('thinking levels read 低 / 中 / 高 / 极高 / 最高 in zh, in the menu and on the pill', () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    render(
+      <LocaleProvider>
+        <ComposerModelPicker target="claude-code" models={models({ workers: { 'claude-code': { ...CLAUDE, effort: 'xhigh' } } })} />
+      </LocaleProvider>,
+    );
+    expect(trigger()).toHaveTextContent('Sonnet 5.5 · 极高');
+    fireEvent.click(trigger());
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'].map(
+      (l) => within(menu()).getByTestId(`pin-model-level-${l}`).textContent,
+    );
+    expect(levels).toEqual(['低', '中', '高', '极高', '最高']);
+  });
+
+  it('a level with no translation shows its own word', () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    render(
+      <LocaleProvider>
+        <ComposerModelPicker target="codex" models={models({ workers: { codex: { ...CODEX, levels: ['minimal', 'low'], effort: 'minimal' } } })} />
+      </LocaleProvider>,
+    );
+    expect(trigger()).toHaveTextContent('gpt-5.6 · minimal');
+    fireEvent.click(trigger());
+    expect(within(menu()).getByTestId('pin-model-level-minimal').textContent).toBe('minimal');
+    expect(within(menu()).getByTestId('pin-model-level-low').textContent).toBe('低');
+  });
+});
+
+describe('thinking levels in English keep the raw words', () => {
+  it('low / medium / high / xhigh / max', () => {
+    renderPicker('claude-code', models({ workers: { 'claude-code': { ...CLAUDE, effort: 'xhigh' } } }));
+    expect(trigger()).toHaveTextContent('Sonnet 5.5 · xhigh');
+  });
 });
