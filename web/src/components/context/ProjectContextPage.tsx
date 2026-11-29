@@ -13,12 +13,17 @@
  * Record switch are not here: the composer under this page starts a session.
  *
  * Every number is the server's recorded figure or absent (contextModel).
- * Rendered by ChatView in place of the empty chat; the compact 未完成 rows
- * sit above the composer (`UnfinishedRows`).
+ * Rendered by ChatView in place of the empty chat, directly above its
+ * composer. 2026-11-29 (owner review): the page fits one screen; the top is
+ * compact (name and path, one band of figures with the tree beside them, the
+ * memory rows) and only the tab list scrolls, inside the remaining height,
+ * fading at the edge it hides rows behind. Nothing sits between the list and
+ * the composer. A row opens its file at full size over the main area
+ * (ChatTab's ContextFileView), the page kept as it was under it.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, File, FileText, List } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { File, FileText, List } from 'lucide-react';
 import { api } from '../../config';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -28,7 +33,7 @@ import { AgentLogo, YouGlyph } from '../history/AgentLogo';
 import FileExplorer from '../FileExplorer';
 import ContextTree from './ContextTree';
 import {
-  fmtN, fmtTok, isBlank, memorySize, sessionAgents, shortDay, sortedArtifacts, sortedSessions,
+  edgeFade, fmtN, fmtTok, isBlank, memorySize, sessionAgents, shortDay, sortedArtifacts, sortedSessions,
   type ContextSession, type MemoryKey, type ProjectContext,
 } from './contextModel';
 import { inSlotOrder } from './agents';
@@ -52,7 +57,7 @@ const CAUSE_KEY: Record<string, StringKey> = {
 type Tab = 'artifacts' | 'sessions' | 'files';
 const PAGE = 200;
 
-// One fetch per project, shared by the page and the rows above the composer.
+// One fetch per project, shared by every mount of the page.
 const cache = new Map<string, ProjectContext>();
 const listeners = new Set<() => void>();
 
@@ -89,6 +94,8 @@ export interface ProjectContextPageProps {
 export default function ProjectContextPage({ projectId, projectName, workspace, refreshKey, onOpenFile, onOpenSession }: ProjectContextPageProps) {
   const t = useT();
   const ctx = useProjectContext(projectId, refreshKey);
+  // The server names the folder home-relative (~/…) when it is under the
+  // user's home (context_page/page.py short_path); the full path is the tip.
   const path = ctx?.project.path ?? workspace;
   return (
     <div className="cx" data-testid="project-context">
@@ -96,9 +103,40 @@ export default function ProjectContextPage({ projectId, projectName, workspace, 
         <h1 className="cx-name" title={projectName} data-testid="context-name">{projectName}</h1>
         <div className="cx-path" title={workspace} data-testid="context-path">{path}</div>
       </header>
-      {ctx && !isBlank(ctx) && <Body ctx={ctx} projectId={projectId} onOpenFile={onOpenFile} onOpenSession={onOpenSession} t={t} />}
+      {ctx && <Body ctx={ctx} projectId={projectId} onOpenFile={onOpenFile} onOpenSession={onOpenSession} t={t} />}
     </div>
   );
+}
+
+/** Marks which edges of the scrolling list(s) under `ref` hide rows
+ *  (`data-fade`, see context.css): the tab list itself, and the file tree's
+ *  own scroller in the 文件 tab. */
+function useEdgeFade(ref: RefObject<HTMLElement | null>, key: string) {
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const mark = (el: HTMLElement) => {
+      const v = edgeFade(el.scrollTop, el.clientHeight, el.scrollHeight);
+      if (v) el.dataset.fade = v;
+      else delete el.dataset.fade;
+    };
+    const all = () => {
+      mark(root);
+      root.querySelectorAll<HTMLElement>('.overflow-y-auto').forEach(mark);
+    };
+    all();
+    const onScroll = (e: Event) => { if (e.target instanceof HTMLElement) mark(e.target); };
+    root.addEventListener('scroll', onScroll, true);
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(all);
+    ro?.observe(root);
+    const mo = new MutationObserver(all);
+    mo.observe(root, { childList: true, subtree: true });
+    return () => {
+      root.removeEventListener('scroll', onScroll, true);
+      ro?.disconnect();
+      mo.disconnect();
+    };
+  }, [ref, key]);
 }
 
 function Body({ ctx, projectId, onOpenFile, onOpenSession, t }: {
@@ -118,15 +156,21 @@ function Body({ ctx, projectId, onOpenFile, onOpenSession, t }: {
   const arts = useMemo(() => sortedArtifacts(ctx.artifacts), [ctx.artifacts]);
   const sessions = useMemo(() => sortedSessions(ctx.sessions), [ctx.sessions]);
   const hasTree = ctx.artifacts.length > 0;
+  // A brand-new project: the page's shape (memory rows, empty tabs), no
+  // figures — nothing was recorded yet.
+  const blank = isBlank(ctx);
+  const listRef = useRef<HTMLElement>(null);
+  useEdgeFade(listRef, `${tab}:${shown}`);
 
   return (
     <>
-      <section className={`cx-hero${hasTree ? '' : ' cx-hero-solo'}`}>
-        <div className="cx-facts">
+      {!blank && (
+      <section className={`cx-band${hasTree ? '' : ' cx-band-solo'}`} data-testid="context-band">
+        <div className="cx-figs">
           {ctx.tokens !== null && (
-            <div data-testid="context-tokens">
-              <div className="cx-big" title={fmtN(ctx.tokens)}>{fmtTok(ctx.tokens)}</div>
-              <div className="cx-label">{t('context.tokens')}</div>
+            <div className="cx-total" data-testid="context-tokens">
+              <b title={fmtN(ctx.tokens)}>{fmtTok(ctx.tokens)}</b>
+              <span>{t('context.tokens')}</span>
             </div>
           )}
           <div className="cx-trio" data-testid="context-counts">
@@ -157,6 +201,7 @@ function Body({ ctx, projectId, onOpenFile, onOpenSession, t }: {
           </div>
         )}
       </section>
+      )}
 
       <div className="cx-mrows" data-testid="context-memory">
         {ctx.memory.files.map((f) => {
@@ -196,7 +241,7 @@ function Body({ ctx, projectId, onOpenFile, onOpenSession, t }: {
         ))}
       </div>
 
-      <section className="cx-mid" data-testid="context-tab" data-tab={tab}>
+      <section ref={listRef} className="cx-mid" data-testid="context-tab" data-tab={tab}>
         {tab === 'artifacts' && (
           arts.length === 0 ? <div className="cx-empty">{t('context.noArtifacts')}</div> : (
             <div data-testid="context-artifacts">
@@ -239,7 +284,7 @@ function Body({ ctx, projectId, onOpenFile, onOpenSession, t }: {
         )}
         {tab === 'files' && (
           <div className="cx-files" data-testid="context-files">
-            <FileExplorer projectId={projectId} />
+            <FileExplorer projectId={projectId} onOpenFile={onOpenFile} />
           </div>
         )}
       </section>
@@ -255,28 +300,4 @@ function More({ shown, total, onMore, t }: { shown: number; total: number; onMor
 function causeText(s: ContextSession, t: ReturnType<typeof useT>): string {
   const key = s.cause ? CAUSE_KEY[s.cause] : undefined;
   return key ? t(key) : t('leftOff.unfinished');
-}
-
-/** The compact 未完成 rows above the composer (the app's left-off rule:
- *  abnormal stops of the last 30 days, at most three). Nothing when none. */
-export function UnfinishedRows({ projectId, refreshKey, onOpenSession }: {
-  projectId: string; refreshKey: number; onOpenSession: (sid: string) => void;
-}) {
-  const t = useT();
-  const ctx = useProjectContext(projectId, refreshKey);
-  const rows = (ctx?.sessions ?? []).filter((s) => s.unfinished);
-  if (rows.length === 0) return null;
-  return (
-    <div className="cx-unfinished" data-testid="context-unfinished-rows">
-      <span className="cx-ulabel">{t('leftOff.unfinished')}</span>
-      {rows.map((s) => (
-        <button key={s.id} type="button" className="cx-urow" data-testid={`context-unfinished-row-${s.id}`} onClick={() => onOpenSession(s.id)}>
-          <AgentLogo slug={s.agent} />
-          <span className="cx-ut">{s.title || '—'}</span>
-          <span className={`cx-cause${s.cause === 'usage_limit' ? ' warn' : ''}`}>{causeText(s, t)}</span>
-          <ArrowRight size={12} aria-hidden="true" className="cx-go" />
-        </button>
-      ))}
-    </div>
-  );
 }

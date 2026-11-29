@@ -184,6 +184,14 @@ vi.mock('./history/TurnUndoSheet', () => ({
   ),
 }));
 
+vi.mock('./context/ContextFileView', () => ({
+  default: ({ path, onBack }: { path: string; onBack: () => void }) => (
+    <div data-testid="context-file-view-stub">
+      {path}
+      <button type="button" data-testid="context-file-view-back" onClick={onBack}>back</button>
+    </div>
+  ),
+}));
 vi.mock('./ChatView', () => ({
   default: (props: Record<string, unknown>) => {
     lastChatViewProps = props;
@@ -1609,7 +1617,53 @@ describe('ChatTab — the project context page (desktop, no session)', () => {
     expect(setRoute).not.toHaveBeenCalled();
     expect(lastChatViewProps.sessionId).toBeUndefined();
     expect(lastChatViewProps.landing).toBeTruthy();
-    expect(lastChatViewProps.landingFoot).toBeTruthy();
+    // 2026-11-29: nothing between the page and the composer (no 未完成 rows,
+    // no imported-notes card).
+    expect('landingFoot' in lastChatViewProps).toBe(false);
+  });
+
+  it('a file opened from the page goes full size over the main area, not into the right panel', async () => {
+    const { setRoute, route } = await renderLanding();
+    const page = lastChatViewProps.landing as React.ReactElement<{ onOpenFile: (p: string) => void }>;
+    act(() => page.props.onOpenFile('drafts/hero.md'));
+    const updated = (setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route)(route);
+    expect(updated).toMatchObject({ contextFile: 'drafts/hero.md' });
+    expect((updated as { previewPath?: string }).previewPath).toBeUndefined();
+  });
+
+  it('with a file open: the viewer covers the page, which stays mounted and inert; Esc goes back', async () => {
+    const setRoute = vi.fn();
+    const route = makeRoute({ contextFile: 'drafts/hero.md' });
+    await act(async () => {
+      render(<ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={route} setRoute={setRoute} />);
+    });
+    expect(screen.getByTestId('context-file-view-stub')).toHaveTextContent('drafts/hero.md');
+    expect(lastChatViewProps.landing).toBeTruthy();
+    expect(screen.getByTestId('chat-tab-conversation')).toHaveAttribute('inert');
+    act(() => { fireEvent.keyDown(window, { key: 'Escape' }); });
+    const updated = (setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route)(route);
+    expect((updated as { contextFile?: string }).contextFile).toBeUndefined();
+    expect(updated).toMatchObject({ name: 'project', sessionId: undefined });
+  });
+
+  it('its Back goes back too', async () => {
+    const setRoute = vi.fn();
+    const route = makeRoute({ contextFile: 'drafts/hero.md' });
+    await act(async () => {
+      render(<ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={route} setRoute={setRoute} />);
+    });
+    fireEvent.click(screen.getByTestId('context-file-view-back'));
+    const updated = (setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route)(route);
+    expect((updated as { contextFile?: string }).contextFile).toBeUndefined();
+  });
+
+  it('in a chat a stale contextFile shows nothing', async () => {
+    mockSessions = [makeSession({ session_id: 'sess-1' })];
+    await act(async () => {
+      render(<ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={makeRoute({ sessionId: 'sess-1', contextFile: 'x.md' })} setRoute={vi.fn()} />);
+    });
+    expect(screen.queryByTestId('context-file-view-stub')).toBeNull();
+    expect(screen.getByTestId('chat-tab-conversation')).not.toHaveAttribute('inert');
   });
 
   it("its composer's first send mints a session (no fresh mark: the send makes it real)", async () => {

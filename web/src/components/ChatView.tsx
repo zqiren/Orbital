@@ -1150,8 +1150,6 @@ interface ChatViewProps {
    * and goes into it, then `onLandingSent` opens that session.
    */
   landing?: React.ReactNode;
-  /** Shown just above the composer while the landing shows (its 未完成 rows). */
-  landingFoot?: React.ReactNode;
   onStartSession?: () => Promise<string | undefined>;
   onLandingSent?: (sessionId: string) => void;
 }
@@ -1299,7 +1297,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingFoot, onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -4871,11 +4869,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       <>
       {/* data-chat-state: a session with messages is showing, so no left-off
           cards will mount — the tour reads that as its answer. */}
-      {/* The context page (2026-11-29) scrolls on its own, from the top: the
-          chat's scroller below follows the bottom. That one stays mounted
-          (hidden) so its observers keep working when the chat takes over. */}
+      {/* The context page (2026-11-29) fills the space above the composer
+          and scrolls only its own list; this box scrolls only on a window
+          too short for the page's floor. The chat's scroller below follows
+          the bottom; it stays mounted (hidden) so its observers keep working
+          when the chat takes over. Nothing sits between the page and the
+          composer. */}
       {showLanding && (
-        <div data-testid="landing-scroll" className="flex-1 min-h-0 overflow-y-auto px-7 py-5 [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]">
+        <div data-testid="landing-scroll" className="flex-1 min-h-0 overflow-y-auto px-7 flex flex-col">
           {landing}
         </div>
       )}
@@ -5578,10 +5579,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         <div className="shrink-0 px-4 py-1">
           <p className="text-caption text-secondary" role="status">{cancelTimeoutNotice}</p>
         </div>
-      )}
-
-      {showLanding && landingFoot && (
-        <div className="shrink-0">{landingFoot}</div>
       )}
 
       <div data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">

@@ -37,6 +37,12 @@ interface FileExplorerProps {
    * already has it selected.
    */
   onSelectFile?: (path: string) => void;
+  /**
+   * 2026-11-29: the tree only. A file click hands the path over (the project
+   * context page opens it at full size) instead of previewing it in the
+   * explorer's own right pane, which is not rendered.
+   */
+  onOpenFile?: (path: string) => void;
 }
 
 interface TreeNode {
@@ -47,7 +53,7 @@ interface TreeNode {
   loading: boolean;
 }
 
-export default function FileExplorer({ projectId, initialPath, onSelectFile }: FileExplorerProps) {
+export default function FileExplorer({ projectId, initialPath, onSelectFile, onOpenFile }: FileExplorerProps) {
   const t = useT();
   const [rootNodes, setRootNodes] = useState<TreeNode[]>([]);
   const [rootLoading, setRootLoading] = useState(true);
@@ -230,13 +236,17 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile }: F
 
   const handleFileClick = useCallback(
     (path: string) => {
+      if (onOpenFile) {
+        onOpenFile(path);
+        return;
+      }
       setSelectedPath(path);
       setMobileShowPreview(true);
       fetchFileContent(path);
       revealedPathRef.current = path;
       onSelectFile?.(path);
     },
-    [fetchFileContent, onSelectFile],
+    [fetchFileContent, onSelectFile, onOpenFile],
   );
 
   // Spec 078 D15: reveal `initialPath` once the root has loaded. Each ancestor
@@ -299,7 +309,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile }: F
     <div className="flex h-full overflow-hidden min-h-0">
       {/* File Tree - left panel on desktop, full screen on mobile when no preview */}
       <div
-        className={`
+        className={onOpenFile ? 'w-full flex flex-col min-h-0' : `
           w-full md:w-[260px] md:min-w-[260px]
           md:bg-card flex flex-col min-h-0
           ${mobileShowPreview ? 'hidden md:flex' : 'flex'}
@@ -392,6 +402,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile }: F
       </div>
 
       {/* File Preview - right panel on desktop, full screen on mobile when viewing */}
+      {!onOpenFile && (
       <div
         className={`
           flex-1 overflow-y-auto min-w-0
@@ -416,6 +427,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile }: F
           onReveal={canReveal ? (path) => void handleReveal(path) : undefined}
         />
       </div>
+      )}
     </div>
   );
 }

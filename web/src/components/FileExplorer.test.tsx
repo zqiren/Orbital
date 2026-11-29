@@ -57,6 +57,24 @@ describe('FileExplorer layout', () => {
   });
 });
 
+describe('FileExplorer — tree only (the context page, 2026-11-29)', () => {
+  it('hands a clicked file over instead of previewing it, and draws no preview pane', async () => {
+    apiMock.mockImplementation((async (url: string) => {
+      if (url.endsWith('/files')) return { entries: [{ name: 'notes.md', type: 'file', size: 3 }] };
+      return { entries: [] };
+    }) as unknown as () => Promise<{ entries: never[] }>);
+    const onOpenFile = vi.fn();
+    await act(async () => {
+      render(<FileExplorer projectId="project-1" onOpenFile={onOpenFile} />);
+    });
+    expect(screen.queryByText('File preview')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'notes.md' }));
+    expect(onOpenFile).toHaveBeenCalledWith('notes.md');
+    const calls = (apiMock.mock.calls as unknown as unknown[][]).map((c) => String(c[0]));
+    expect(calls.some((u) => u.includes('/files/content?'))).toBe(false);
+  });
+});
+
 describe('FileExplorer initialPath (spec 078 D15)', () => {
   it('expands the ancestors and selects the file, fetching its content', async () => {
     apiMock.mockImplementation((async (url: string) => {

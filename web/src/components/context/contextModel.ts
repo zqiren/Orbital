@@ -153,3 +153,11 @@ export function treeInput(ctx: ProjectContext, agents: string[]): TreeIn {
   const times = ctx.artifacts.map((a) => (a.first_at ? Date.parse(a.first_at) : NaN)).filter(Number.isFinite);
   return { id: ctx.project.id, key: ctx.project.id, name: ctx.project.name, born: times.length ? Math.min(...times) : NaN, files };
 }
+
+/** Which edges of a scrolled list fade (2026-11-29): `top` once rows are
+ *  hidden above, `bottom` while rows are hidden below; '' when it all fits. */
+export function edgeFade(scrollTop: number, clientHeight: number, scrollHeight: number): string {
+  const top = scrollTop > 1;
+  const bottom = scrollTop + clientHeight < scrollHeight - 1;
+  return [top ? 'top' : '', bottom ? 'bottom' : ''].filter(Boolean).join(' ');
+}

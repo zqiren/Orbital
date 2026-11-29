@@ -77,8 +77,9 @@ import { bumpFileHistory, requestHistoryFocus, SETTLE_MS } from '../hooks/useFil
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useAgent } from '../hooks/useAgent';
-import ProjectContextPage, { UnfinishedRows } from './context/ProjectContextPage';
-import PrivateNotesCard from './PrivateNotesCard';
+import ProjectContextPage from './context/ProjectContextPage';
+import ContextFileView from './context/ContextFileView';
+import { shouldGoBackOnEscape } from '../utils/escapeBack';
 
 /**
  * Statuses that mean "a turn is in flight". `pending_approval` counts: the
@@ -566,21 +567,32 @@ export default function ChatTab({
     );
   }
 
-  // The context page (2026-11-29): a memory row, an artifact or a tree file
-  // opens in the right panel (docked: the Files view via previewPath; below
-  // the dock threshold: ProjectDetail's drawer), as a chat path click does.
+  // The context page (2026-11-29): a memory row, an artifact, a tree file or
+  // a file in its 文件 tab opens at full size over the whole main area
+  // (route.contextFile), not in the right panel. The page stays mounted under
+  // it, so Back or Esc returns to it exactly as it was.
   const openLandingFile = useCallback(
     (path: string) => {
-      if (!docked && openPath) {
-        openPath(path);
-        return;
-      }
       setRoute((prev) =>
-        prev.name === 'project' && prev.projectId === projectId ? { ...prev, previewPath: path } : prev,
+        prev.name === 'project' && prev.projectId === projectId ? { ...prev, contextFile: path } : prev,
       );
     },
-    [docked, openPath, projectId, setRoute],
+    [projectId, setRoute],
   );
+  const closeLandingFile = useCallback(() => {
+    setRoute((prev) =>
+      prev.name === 'project' && prev.projectId === projectId ? { ...prev, contextFile: undefined } : prev,
+    );
+  }, [projectId, setRoute]);
+  const contextFile = landing ? route.contextFile : undefined;
+  useEffect(() => {
+    if (!contextFile) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (shouldGoBackOnEscape(e)) closeLandingFile();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [contextFile, closeLandingFile]);
   // Its composer's first send mints the session it goes into (the "+ new
   // session" primitive), then the route opens it.
   const { newSession: mintSession } = useAgent();
@@ -664,9 +676,21 @@ export default function ChatTab({
   );
 
   return (
-    <div className="flex h-full min-h-0" data-testid="chat-tab">
+    <div className="relative flex h-full min-h-0" data-testid="chat-tab">
+      {/* A file opened from the context page, over the whole main area. */}
+      {contextFile && (
+        <ContextFileView
+          projectId={projectId}
+          path={contextFile}
+          onBack={closeLandingFile}
+          onOpenPath={openLandingFile}
+        />
+      )}
       <div
         data-testid="chat-tab-conversation"
+        // Under an open file the page keeps its state but takes no focus,
+        // clicks or Esc (its tree's card is a dialog).
+        inert={contextFile ? true : undefined}
         className={`flex-1 min-w-0 min-h-0 flex flex-col bg-card ${
           docked ? 'md:min-w-[520px]' : ''
         } ${panelFillsRow ? 'hidden' : ''}`}
@@ -719,16 +743,6 @@ export default function ChatTab({
                   onOpenFile={openLandingFile}
                   onOpenSession={selectSession}
                 />
-              ),
-              landingFoot: (
-                <>
-                  {/* Spec 153's card (imported projects only; hides itself),
-                      kept from the old new-session page. */}
-                  <div className="mx-auto w-full max-w-[980px] px-[22px]">
-                    <PrivateNotesCard projectId={projectId} project={project} agents={agents} onOpenPath={openLandingFile} />
-                  </div>
-                  <UnfinishedRows projectId={projectId} refreshKey={statusTick ?? 0} onOpenSession={selectSession} />
-                </>
               ),
               onStartSession: startLandingSession,
               onLandingSent: selectSession,

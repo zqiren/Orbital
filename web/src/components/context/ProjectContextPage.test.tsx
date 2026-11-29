@@ -15,9 +15,11 @@ vi.mock('../../config', async (orig) => ({
 }));
 // The canvas tree needs a real canvas; here it is a stub.
 vi.mock('./ContextTree', () => ({ default: () => <div data-testid="context-tree" /> }));
-vi.mock('../FileExplorer', () => ({ default: () => <div data-testid="file-explorer" /> }));
+let explorerProps: Record<string, unknown> = {};
+vi.mock('../FileExplorer', () => ({ default: (p: Record<string, unknown>) => { explorerProps = p; return <div data-testid="file-explorer" />; } }));
 
-import ProjectContextPage, { UnfinishedRows } from './ProjectContextPage';
+import * as Page from './ProjectContextPage';
+import ProjectContextPage from './ProjectContextPage';
 
 const mem = (key: 'goals' | 'state' | 'decisions' | 'lessons', n: number, extra = {}) => ({
   key, path: key === 'goals' ? 'orbital/instructions/project_goals.md' : `orbital/${key.toUpperCase()}.md`,
@@ -78,15 +80,36 @@ describe('ProjectContextPage', () => {
     expect(screen.queryByTestId('context-tokens')).toBeNull();
   });
 
-  it('a brand-new project shows its name and folder only', async () => {
+  // 2026-11-29: a brand-new project shows the page's shape (its memory rows
+  // and the tabs, empty) rather than a bare name over a blank sheet; no
+  // figures (nothing was recorded) and no tree.
+  it('a brand-new project shows the empty shape: memory rows and tabs, no figures', async () => {
     const blank = { ...full(), sessions: [], artifacts: [], by_agent: {}, tokens: null, learnings: 0,
       memory: { exists: false, loads: 0, files: [mem('goals', 0), mem('state', 0), mem('decisions', 0), mem('lessons', 0)] } };
     await show(blank);
     expect(screen.getByTestId('context-name')).toBeInTheDocument();
     expect(screen.getByTestId('context-path')).toBeInTheDocument();
-    expect(screen.queryByTestId('context-memory')).toBeNull();
+    expect(screen.getAllByTestId('context-memory-row')).toHaveLength(4);
+    expect(screen.getByRole('tablist')).toBeInTheDocument();
     expect(screen.queryByTestId('context-counts')).toBeNull();
-    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByTestId('context-tree')).toBeNull();
+  });
+
+  it('the figures are one band, the tree beside them', async () => {
+    await show(full());
+    const band = screen.getByTestId('context-band');
+    expect(band).toContainElement(screen.getByTestId('context-tokens'));
+    expect(band).toContainElement(screen.getByTestId('context-counts'));
+    expect(band).toContainElement(screen.getByTestId('context-tree'));
+  });
+
+  it('nothing sits between the tabs and the composer: no 未完成 rows on this page', async () => {
+    await show(full());
+    expect(screen.queryByTestId('context-unfinished-rows')).toBeNull();
+    expect('UnfinishedRows' in Page).toBe(false);
+    // The tab list is the page's last element.
+    const page = screen.getByTestId('project-context');
+    expect(page.lastElementChild).toBe(screen.getByTestId('context-tab'));
   });
 
   it('a memory row opens its file', async () => {
@@ -110,24 +133,8 @@ describe('ProjectContextPage', () => {
     expect(onOpenSession).toHaveBeenCalledWith('s1');
     fireEvent.click(screen.getByTestId('context-tab-files'));
     expect(screen.getByTestId('file-explorer')).toBeInTheDocument();
-  });
-});
-
-describe('UnfinishedRows', () => {
-  it('lists the sessions that stopped abnormally, and nothing when none', async () => {
-    answer = full();
-    const onOpenSession = vi.fn();
-    const pid = 'p-unf';
-    await act(async () => {
-      render(<UnfinishedRows projectId={pid} refreshKey={0} onOpenSession={onOpenSession} />);
-    });
-    fireEvent.click(screen.getByTestId('context-unfinished-row-s2'));
-    expect(onOpenSession).toHaveBeenCalledWith('s2');
-    cleanup();
-    answer = { ...full(), sessions: full().sessions.map((s) => ({ ...s, unfinished: false })) };
-    await act(async () => {
-      render(<UnfinishedRows projectId="p-none" refreshKey={0} onOpenSession={onOpenSession} />);
-    });
-    expect(screen.queryByTestId('context-unfinished-rows')).toBeNull();
+    // A file there opens at full size too, not in the explorer's own pane.
+    (explorerProps.onOpenFile as (p: string) => void)('docs/a.md');
+    expect(onOpenFile).toHaveBeenLastCalledWith('docs/a.md');
   });
 });

@@ -6,84 +6,83 @@
    project page and tree styles (web/src/dashboard/project/project.css,
    pictures/pictures.css; same owner, GPL-3.0-or-later), on the app's colours.
    Every rule is under .cx so none of it reaches another page. The page is a
-   container: below 720px of its own width the tree drops under the figures. */
+   container. 2026-11-29 (owner review): the page fits one screen. It is a
+   column the height of the space above the composer: the head, the band and
+   the memory rows keep their size, the tab list takes the rest and scrolls
+   inside itself. Below a floor (a very short window) the page scrolls as a
+   whole instead of squeezing the list to nothing. Where the width cannot
+   hold the tree beside the figures, the tree is hidden, never stacked. */
 
-.cx { container-type: inline-size; width: 100%; max-width: 980px; margin: 0 auto; padding: 22px 8px 24px; color: var(--color-primary); }
-.cx-head { min-width: 0; }
-.cx-name { margin: 0; font-size: 26px; line-height: 1.22; font-weight: 600; letter-spacing: -0.028em; overflow-wrap: anywhere;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.cx-path { margin-top: 6px; font: 12px/1.5 var(--font-mono); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx { container-type: inline-size; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 360px; width: 100%;
+  margin: 0 auto; padding: 14px 8px 0; color: var(--color-primary); }
+.cx-head { flex: none; min-width: 0; }
+.cx-name { margin: 0; font-size: 20px; line-height: 1.3; font-weight: 600; letter-spacing: -0.02em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cx-path { margin-top: 1px; min-height: 18px; font: 12px/1.5 var(--font-mono); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* the figures and the tree */
-.cx-hero { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 12px 20px; align-items: start; margin-top: 18px; }
-.cx-hero-solo { grid-template-columns: minmax(0, 1fr); }
-@container (max-width: 600px) {
-  .cx-hero { grid-template-columns: minmax(0, 1fr); }
-}
-.cx-big { font-size: 58px; line-height: 1.05; font-weight: 400; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; }
-.cx-label { margin-top: 2px; font-size: 13.5px; color: var(--color-muted); }
-.cx-trio { display: grid; grid-template-columns: repeat(2, max-content); gap: 14px 40px; margin-top: 22px; }
+/* the figures, one band, and the tree beside them */
+.cx-band { flex: none; display: flex; align-items: center; gap: 28px; min-height: 92px; margin-top: 12px; }
+.cx-figs { flex: none; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.cx-total { display: flex; align-items: baseline; gap: 6px; }
+.cx-total b { font-size: 28px; line-height: 1.1; font-weight: 400; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.cx-total span { font-size: 12.5px; color: var(--color-muted); }
+.cx-trio { display: flex; flex-wrap: wrap; gap: 6px 26px; }
 .cx-trio > div { min-width: 0; }
-.cx-trio b { display: block; font-size: 22px; line-height: 1.2; font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
-.cx-trio span { display: inline-flex; align-items: center; gap: 5px; margin-top: 3px; font-size: 13px; color: var(--color-muted); white-space: nowrap; }
-.cx-stage { position: relative; height: clamp(260px, 34vh, 380px); min-width: 0; }
-@container (max-width: 600px) {
-  .cx-stage { height: 280px; }
+.cx-trio b { display: block; font-size: 17px; line-height: 1.25; font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+.cx-trio span { display: inline-flex; align-items: center; gap: 4px; margin-top: 1px; font-size: 12px; color: var(--color-muted); white-space: nowrap; }
+.cx-stage { position: relative; flex: 1 1 auto; align-self: stretch; min-width: 0; min-height: 92px; }
+@container (max-width: 640px) {
+  .cx-stage { display: none; }
 }
 
 /* rows: the memory files, the artifacts, the sessions */
-.cx-mrows { display: flex; flex-direction: column; margin-top: 18px; }
-.cx-row { display: grid; align-items: center; column-gap: 14px; width: 100%; min-height: 38px; padding: 7px 10px; border-radius: 8px;
-  text-align: left; font-size: 14px; color: var(--color-primary); transition: background-color .12s; }
+.cx-mrows { flex: none; display: flex; flex-direction: column; margin-top: 10px; }
+.cx-row { display: grid; align-items: center; column-gap: 14px; width: 100%; min-height: 32px; padding: 5px 10px; border-radius: 7px;
+  text-align: left; font-size: 13.5px; color: var(--color-primary); transition: background-color .12s; }
 .cx-row:hover:not(:disabled) { background: var(--color-card-hover); }
 .cx-row:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 50%, transparent); outline-offset: -2px; }
 .cx-ic { color: var(--color-muted); }
 .cx-t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cx-mrow { grid-template-columns: 18px minmax(0, 1fr) auto 44px 76px minmax(96px, auto); }
+.cx-mrow { min-height: 30px; padding-top: 4px; padding-bottom: 4px; grid-template-columns: 18px minmax(0, 1fr) auto 44px 76px minmax(96px, auto); }
 .cx-mrow .cx-t { font-weight: 500; }
 .cx-by { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
-.cx-nf { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; font-size: 12.5px; color: var(--color-muted); font-variant-numeric: tabular-nums; }
-.cx-when { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12.5px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.cx-tk { text-align: right; font-size: 12.5px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cx-nf { display: inline-flex; align-items: center; gap: 4px; justify-content: flex-end; font-size: 12px; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.cx-when { display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.cx-tk { text-align: right; font-size: 12px; color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .cx-row[data-over="true"] .cx-tk { color: var(--color-warning-text); }
 
-.cx-tabs { display: flex; align-items: center; gap: 26px; min-height: 36px; margin: 22px 0 8px; padding: 0 10px; }
-.cx-tabs button { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 0; font-size: 15px; color: var(--color-muted); white-space: nowrap; transition: color .12s; }
+.cx-tabs { flex: none; display: flex; align-items: center; gap: 24px; min-height: 32px; margin: 10px 0 2px; padding: 0 10px; }
+.cx-tabs button { display: inline-flex; align-items: baseline; gap: 6px; padding: 4px 0; font-size: 14px; color: var(--color-muted); white-space: nowrap; transition: color .12s; }
 .cx-tabs button:hover { color: var(--color-secondary); }
 .cx-tabs button[aria-selected="true"] { color: var(--color-primary); font-weight: 500; }
-.cx-n { font-size: 12.5px; font-weight: 400; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.cx-n { font-size: 12px; font-weight: 400; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+
+/* the tab list: the rest of the height, scrolling inside itself */
+.cx-mid { flex: 1 1 0; min-height: 132px; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 6px; }
+.cx-mid[data-tab="files"] { overflow: hidden; padding-bottom: 0; }
+.cx [data-fade="bottom"] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 28px), transparent); }
+.cx [data-fade="top"] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px); mask-image: linear-gradient(to bottom, transparent, #000 20px); }
+.cx [data-fade="top bottom"] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 20px, #000 calc(100% - 28px), transparent); }
 
 .cx-arow { grid-template-columns: 18px minmax(0, 1fr) auto minmax(56px, auto); }
 .cx-arow .cx-t { display: flex; align-items: baseline; gap: 8px; }
 .cx-arow .cx-t1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
 .cx-arow code { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--font-mono); color: var(--color-muted); }
 .cx-counts { gap: 12px; }
-.cx-counts > span { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+.cx-counts > span { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--color-secondary); font-variant-numeric: tabular-nums; }
 .cx-row[data-gone="true"] .cx-t1 { color: var(--color-muted); text-decoration: line-through; }
 .cx-row:disabled { cursor: default; }
 .cx-srow { grid-template-columns: 18px minmax(0, 1fr) 56px minmax(64px, auto); }
 .cx-open { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warning-text); }
-.cx-empty { padding: 14px 10px; font-size: 13px; color: var(--color-muted); }
-.cx-more { display: block; margin-top: 6px; padding: 8px 10px; border-radius: 8px; font-size: 13px; color: var(--color-secondary); }
+.cx-empty { padding: 10px 10px; font-size: 13px; color: var(--color-muted); }
+.cx-more { display: block; margin-top: 4px; padding: 6px 10px; border-radius: 7px; font-size: 13px; color: var(--color-secondary); }
 .cx-more:hover { background: var(--color-card-hover); color: var(--color-primary); }
-.cx-files { height: 520px; margin: 0 -2px; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px var(--color-border); }
+.cx-files { height: 100%; margin: 0 -2px; }
 
 @container (max-width: 560px) {
   .cx-mrow { grid-template-columns: 18px minmax(0, 1fr) auto auto minmax(64px, auto); column-gap: 10px; }
   .cx-mrow .cx-when { display: none; }
-  .cx-big { font-size: 48px; }
 }
-
-/* the compact 未完成 rows above the composer */
-.cx-unfinished { display: flex; flex-direction: column; gap: 2px; max-width: 980px; margin: 0 auto; padding: 0 22px 6px; }
-.cx-ulabel { padding: 0 8px 2px; font-size: 12px; color: var(--color-muted); }
-.cx-urow { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 8px; border-radius: 7px; text-align: left; font-size: 13px; color: var(--color-primary); }
-.cx-urow:hover { background: var(--color-card-hover); }
-.cx-ut { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cx-cause { flex: none; padding: 1px 8px; border-radius: 99px; font-size: 11.5px; color: var(--color-secondary); background: var(--color-sidebar); }
-.cx-cause.warn { color: var(--color-warning-text); background: var(--color-warning-surface); }
-.cx-go { flex: none; color: var(--color-muted); }
-.cx-urow:hover .cx-go { color: var(--color-accent); }
 
 /* marks drawn inside the tree's tooltip and card */
 .cx-mark { display: inline-flex; width: 13px; height: 13px; flex: none; align-items: center; justify-content: center; border-radius: 3px; overflow: hidden; font-size: 7px; font-weight: 600; }

@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  fmtTok, isBlank, memorySize, sessionAgents, shortDay, sortedArtifacts, sortedSessions, treeInput,
+  edgeFade, fmtTok, isBlank, memorySize, sessionAgents, shortDay, sortedArtifacts, sortedSessions, treeInput,
   type MemoryFile, type ProjectContext,
 } from './contextModel';
 
@@ -26,6 +26,15 @@ function ctx(over: Partial<ProjectContext> = {}): ProjectContext {
 }
 
 describe('contextModel', () => {
+  it('fades a list edge only where more of it is hidden', () => {
+    expect(edgeFade(0, 200, 200)).toBe('');
+    expect(edgeFade(0, 200, 600)).toBe('bottom');
+    expect(edgeFade(150, 200, 600)).toBe('top bottom');
+    expect(edgeFade(400, 200, 600)).toBe('top');
+    // sub-pixel rounding at the end is still the end
+    expect(edgeFade(399.5, 200, 600)).toBe('top');
+  });
+
   it('formats token figures the plugin way', () => {
     expect(fmtTok(530)).toBe('530');
     expect(fmtTok(12_400)).toBe('12k');
