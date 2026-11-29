@@ -839,6 +839,10 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
     app.include_router(onboarding_routes.router)
     app.include_router(onboarding_routes.projects_router)
     app.include_router(onboarding_routes.telemetry_router)
+    # The project context page (2026-11-29): one read-only answer per project.
+    from agent_os.api.routes import context_page as context_page_routes
+    context_page_routes.configure(project_store, agent_manager)
+    app.include_router(context_page_routes.router)
 
     # (7c5b, the spec 160 background read of imported projects, is gone:
     # batch 1114. Nothing resumes a read an older build left pending or
