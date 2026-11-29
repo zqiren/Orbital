@@ -37,4 +37,17 @@ describe('shouldGoBackOnEscape', () => {
     ta.value = 'half a thought';
     expect(shouldGoBackOnEscape(esc(), document, allVisible)).toBe(false);
   });
+  it('a closed drawer (mounted, aria-hidden / inert) does not hold Esc', () => {
+    // jsdom lays nothing out: every element reports a box here, as in a browser.
+    const rects = Element.prototype.getClientRects;
+    Element.prototype.getClientRects = function () { return [{}] as unknown as DOMRectList; };
+    try {
+      document.body.innerHTML = '<div role="dialog" aria-modal="true" aria-hidden="true" inert></div>';
+      expect(shouldGoBackOnEscape(esc())).toBe(true);
+      document.body.innerHTML = '<div role="dialog" aria-modal="true"></div>';
+      expect(shouldGoBackOnEscape(esc())).toBe(false);
+    } finally {
+      Element.prototype.getClientRects = rects;
+    }
+  });
 });

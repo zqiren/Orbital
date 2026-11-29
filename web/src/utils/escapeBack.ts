@@ -10,6 +10,9 @@
  */
 
 function defaultVisible(el: Element): boolean {
+  // A closed drawer stays mounted off-screen, hidden from assistive tech
+  // (aria-hidden / inert): it is not open, so it does not take the Esc.
+  if (el.closest('[aria-hidden="true"], [inert]')) return false;
   return el.getClientRects().length > 0;
 }
 
