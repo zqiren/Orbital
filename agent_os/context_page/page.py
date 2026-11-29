@@ -249,6 +249,8 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
         "name": project.get("name") or os.path.basename(workspace.rstrip(os.sep)) or workspace,
         "workspace": workspace,
         "exists": os.path.isdir(workspace),
+        # The folder as the page prints it: the home folder as "~".
+        "path": short_path(workspace),
     }
     if not header["exists"]:
         mem = {"exists": False, "loads": 0, "files": [memory.read_file(workspace, k) for k in memory.FILES]}
@@ -298,10 +300,12 @@ def _native_written(project: dict, workspace: str, scanner, imported: dict) -> d
     """``{session_id: {rel: (edits, created)}}``: the files each imported
     session's own write tools touched inside the project folder (the app's
     history reader)."""
-    from agent_os.onboarding.left_off import project_native_sessions
     from agent_os.onboarding.session_import import imported_session_id
     try:
-        sessions = project_native_sessions(project, scanner.collect(), scanner.env())
+        # Every scanned session, matched by id to the imported ones the list
+        # shows (not the left-off noise filter: a session the column lists
+        # is on the page, and so are the files it wrote).
+        sessions = scanner.collect()
     except Exception:
         logger.warning("context page: history unavailable", exc_info=True)
         return {}
@@ -325,6 +329,13 @@ def _native_written(project: dict, workspace: str, scanner, imported: dict) -> d
         if files:
             out[sid] = files
     return out
+
+
+def short_path(path: str, home: str | None = None) -> str:
+    home = os.path.normpath(home or os.path.expanduser("~"))
+    if home and home != os.sep and (path == home or path.startswith(home.rstrip(os.sep) + os.sep)):
+        return "~" + path[len(home):]
+    return path
 
 
 def _now() -> str:

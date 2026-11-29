@@ -32,8 +32,9 @@ import { routeKey, type Route } from './route';
 import SetupGate from './components/SetupGate';
 import WelcomePage from './components/welcome/WelcomePage';
 import Sidebar from './components/Sidebar';
-import EdgeStrip from './components/EdgeStrip';
-import { effectivePinned, useWindowCovered } from './hooks/useWindowCover';
+import ProjectPanel, { PANEL_OVERLAY_BELOW } from './components/ProjectPanel';
+import { useWindowCovered } from './hooks/useWindowCover';
+import { panelView, readPanelFolded, writePanelFolded } from './utils/projectPanel';
 import CreateProject from './components/CreateProject';
 import ImportProjectsDialog from './components/ImportProjectsDialog';
 import { markFreshSession } from './utils/freshSession';
@@ -103,27 +104,42 @@ export default function App() {
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
   const [globalSettingsSection, setGlobalSettingsSection] = useState<string | undefined>(undefined);
-  // Spec 078 amendment (2026-09-03): the edge strip's click pins the project
-  // list as a docked column instead of navigating "home" — home is an empty
-  // route now that the project is the work interface. In-memory only, never
-  // persisted: hiding the list on entering a project is route-driven (D1),
-  // so the pin resets whenever a project route is entered from any other
-  // route (home, the Workbench, Settings — where the full list is on
-  // screen anyway). It survives switching projects from inside the docked
-  // list: the user pinned it to use it as a switcher.
-  const [projectListPinned, setProjectListPinned] = useState(false);
+  // 2026-11-29: the project panel stays beside the session column while a
+  // project is open (it used to hide behind the edge strip). Wide windows:
+  // open unless folded, the fold remembered per device. Narrow windows start
+  // folded; opening floats it for this visit (utils/projectPanel).
+  const [panelFolded, setPanelFoldedState] = useState(readPanelFolded);
+  const [panelOverlayOpen, setPanelOverlayOpen] = useState(false);
+  const [panelWide, setPanelWide] = useState(
+    () => typeof window === 'undefined' || !window.matchMedia
+      || window.matchMedia(`(min-width: ${PANEL_OVERLAY_BELOW}px)`).matches,
+  );
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia(`(min-width: ${PANEL_OVERLAY_BELOW}px)`);
+    const onChange = (e: MediaQueryListEvent) => { setPanelWide(e.matches); setPanelOverlayOpen(false); };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   const prevRouteNameRef = useRef<Route['name']>(route.name);
   useLayoutEffect(() => {
     const prev = prevRouteNameRef.current;
     prevRouteNameRef.current = route.name;
-    if (route.name === 'project' && prev !== 'project') setProjectListPinned(false);
+    if (route.name === 'project' && prev !== 'project') setPanelOverlayOpen(false);
   }, [route.name]);
-  function toggleProjectListPinned() {
-    setProjectListPinned((pinned) => !pinned);
-  }
-  // 2026-11-04: a maximized document covers the window except the 20px strip,
-  // so a pinned list shows as the strip meanwhile and comes back after.
+  // A maximized document covers the window except the strip, so the panel
+  // shows folded meanwhile and comes back after.
   const windowCovered = useWindowCovered();
+  const panel = panelView({
+    wide: panelWide, folded: panelFolded, overlayOpen: panelOverlayOpen, covered: windowCovered,
+  });
+  function togglePanel() {
+    if (!panelWide) { setPanelOverlayOpen((o) => !o); return; }
+    const next = panel.open;
+    setPanelFoldedState(next);
+    writePanelFolded(next);
+  }
+  const closePanelOverlay = useCallback(() => setPanelOverlayOpen(false), []);
 
   // Spec 155: sessions of a project run in parallel. `sessionStatuses` holds
   // each session's own status (every agent.status carries its session_id);
@@ -633,6 +649,12 @@ export default function App() {
   // shows the left-off cards. The minted id is marked fresh before the route
   // flips (spec 107: no history fetch for a session that cannot exist yet).
   async function openProjectOnNewSession(projectId: string) {
+    // 2026-11-29: on desktop an imported project opens on its context page,
+    // whose composer starts the session (nothing is minted here).
+    if (!isMobile) {
+      setRoute({ name: 'project', projectId, sessionId: undefined });
+      return;
+    }
     let sessionId: string | undefined;
     try {
       const minted = await api<{ session_id?: string }>(
@@ -765,16 +787,12 @@ export default function App() {
   return (
     <div className="flex h-dvh overflow-hidden">
       <UpdatePill connectionState={sidebarProps.connectionState} />
-      {/* Desktop, a project open (any tab): the 260px Sidebar hides behind a
-          20px EdgeStrip that floats it over the session column on hover and
-          docks it on click (spec 078 D1-D3 + the pin amendment). Every other
-          route, and mobile always, render exactly what rendered before this
-          spec. */}
-      {/* Home (the Workbench) docks the full project list, as every other
-          non-project route does (2026-11-05; it used to sit in the collapsed
-          edge strip). */}
+      {/* Desktop, a project open (any page): the project list stays beside the
+          session column in the project panel, which folds to a 44px strip
+          (2026-11-29). Every other route, and mobile always, render the list
+          exactly as before. */}
       {!isMobile && route.name === 'project' ? (
-        <EdgeStrip
+        <ProjectPanel
           projects={projects}
           currentProjectId={route.name === 'project' ? route.projectId : undefined}
           waiting={anythingWaiting}
@@ -783,17 +801,13 @@ export default function App() {
           agentStatuses={agentStatuses}
           pendingApprovals={pendingApprovals}
           subAgentsRunning={subAgentsRunning}
-          pinned={effectivePinned(projectListPinned, windowCovered)}
-          onTogglePin={toggleProjectListPinned}
+          open={panel.open}
+          overlay={panel.overlay}
+          onToggle={togglePanel}
+          onClose={closePanelOverlay}
         >
-          {/* Docked, the list's header carries the collapse chevron; it
-              flips the same pin the rail does (2026-11-18). */}
-          <Sidebar
-            {...sidebarProps}
-            narrow
-            onCollapse={effectivePinned(projectListPinned, windowCovered) ? toggleProjectListPinned : undefined}
-          />
-        </EdgeStrip>
+          <Sidebar {...sidebarProps} toggleSpace />
+        </ProjectPanel>
       ) : (
         <div className={sidebarHidden ? 'hidden' : 'contents'}>
           <Sidebar {...sidebarProps} />

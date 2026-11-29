@@ -34,6 +34,8 @@ import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
 import { useScrollHairline } from '../hooks/useScrollHairline';
+import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
+import { shouldGoBackOnEscape } from '../utils/escapeBack';
 
 interface ProjectDetailProps {
   project: Project;
@@ -245,9 +247,26 @@ export default function ProjectDetail({
     navigate(next);
   }
 
+  // A second click on the gear goes back where Settings was opened from
+  // (the context page, or the chat): the route kept the session (2026-11-29).
   function handleSettingsClick() {
+    if (page === 'settings' || page === 'pricing') {
+      navigate({ ...route, page: undefined });
+      return;
+    }
     openFromColumn({ ...route, page: 'settings' });
   }
+
+  // Esc on Settings goes back too, unless something else wants it.
+  useEffect(() => {
+    if (phone || (page !== 'settings' && page !== 'pricing')) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!shouldGoBackOnEscape(e)) return;
+      setRoute((prev) => (prev.name === 'project' ? { ...prev, page: undefined, previewPath: undefined } : prev));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [phone, page, setRoute]);
 
   // Budget corner → open settings scrolled to the Budget section.
   function handleOpenBudgetSettings() {
@@ -268,8 +287,24 @@ export default function ProjectDetail({
     else sessionNav.selectSession(sessionId);
   }
 
+  // The project context page (2026-11-29) is where a desktop project starts
+  // a new session: its composer mints the session on the first send. Quick
+  // Tasks and the phone keep minting one here, as before.
+  const landingHome = !phone && !project.is_scratch;
+  const onLanding = landingHome && route.sessionId === undefined && page === undefined;
+
+  function handleOpenLanding() {
+    restoreMaximized(project.project_id);
+    navigate({ ...route, page: undefined, sessionId: undefined });
+  }
+
   function handleNewSession() {
     restoreMaximized(project.project_id);
+    if (landingHome) {
+      if (!onLanding) navigate({ ...route, page: undefined, sessionId: undefined });
+      requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
+      return;
+    }
     void sessionNav.newSession();
   }
 
@@ -524,11 +559,20 @@ export default function ProjectDetail({
                   where it tells the active project apart. */}
               {/* The tour's "your project" stop spotlights the name itself (not
                   the whole row: the gear is a stop of its own). */}
-              <h1
-                data-tour="project-header"
-                className="text-title font-semibold text-primary truncate min-w-0"
-              >
-                {projectName}
+              {/* The name opens the project's context page (2026-11-29). */}
+              <h1 data-tour="project-header" className="min-w-0 flex">
+                <button
+                  type="button"
+                  data-testid="project-column-name"
+                  aria-current={onLanding ? 'page' : undefined}
+                  onClick={handleOpenLanding}
+                  title={projectName}
+                  className={`min-w-0 truncate -mx-1.5 px-1.5 py-0.5 rounded-[var(--r-small)] text-left text-title font-semibold text-primary transition-colors hover:bg-chrome-hover ${
+                    onLanding ? 'bg-session-selected' : ''
+                  }`}
+                >
+                  {projectName}
+                </button>
               </h1>
               <div className="ml-auto flex items-center gap-0.5 shrink-0">
                 {panelButton}

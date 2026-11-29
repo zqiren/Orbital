@@ -910,15 +910,45 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     }
   });
 
-  it('"New session" in the column mints one and opens it in the chat', async () => {
+  // 2026-11-29: a desktop project starts new sessions from its context page
+  // (the page's composer mints the session on the first send), so "New
+  // session" goes there and mints nothing; Quick Tasks still mints one.
+  it('"New session" in the column opens the context page, minting nothing', async () => {
+    mintMock.newSession.mockClear();
     const setRoute = vi.fn();
-    renderProjectDetail({ page: 'tasks' }, setRoute);
+    renderProjectDetail({ page: 'tasks', sessionId: 'sess-xyz' }, setRoute);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('session-new-button'));
+    });
+    expect(mintMock.newSession).not.toHaveBeenCalled();
+    const next = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as Route;
+    expect(next).toMatchObject({ sessionId: undefined, page: undefined });
+  });
+
+  it('"New session" in Quick Tasks mints one and opens it in the chat', async () => {
+    const setRoute = vi.fn();
+    render(
+      <ProjectDetail project={{ ...mockProject, is_scratch: true }} agentStatus="idle"
+        route={{ ...baseRoute, page: 'tasks' }} setRoute={setRoute} />,
+    );
     await act(async () => {
       fireEvent.click(screen.getByTestId('session-new-button'));
     });
     expect(mintMock.newSession).toHaveBeenCalledWith('proj-42');
     const updater = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as (prev: Route) => Route;
     expect(updater({ ...baseRoute, page: 'tasks' })).toMatchObject({ sessionId: 'sess-new', page: undefined });
+  });
+
+  it('the project name opens the context page and reads as the open one there', () => {
+    const setRoute = vi.fn();
+    const { unmount } = renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
+    const name = screen.getByTestId('project-column-name');
+    expect(name).not.toHaveAttribute('aria-current');
+    fireEvent.click(name);
+    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined });
+    unmount();
+    renderProjectDetail({ sessionId: undefined });
+    expect(screen.getByTestId('project-column-name')).toHaveAttribute('aria-current', 'page');
   });
 });
 
@@ -1111,8 +1141,10 @@ describe('ProjectDetail — collapsing the session column', () => {
     const handle = within(column).getByTestId('session-column-handle');
     expect(handle).toHaveAccessibleName('Collapse sessions');
     expect(handle.parentElement).toBe(column);
-    // The name truncates; nothing else is in its row to squeeze.
-    const name = within(column).getByRole('heading', { level: 1 });
+    // The name truncates; nothing else is in its row to squeeze. It is the
+    // button that opens the project's context page (2026-11-29).
+    expect(within(column).getByRole('heading', { level: 1 })).toHaveClass('min-w-0');
+    const name = within(column).getByTestId('project-column-name');
     expect(name).toHaveClass('truncate', 'min-w-0');
   });
 
@@ -1145,15 +1177,17 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(localStorage.getItem(KEY)).toBe('0');
   });
 
-  it('collapsed, New session on the rail mints a session', async () => {
+  it('collapsed, New session on the rail opens the context page (no mint)', async () => {
     setViewportWidth(1440);
     localStorage.setItem(KEY, '1');
     mintMock.newSession.mockClear();
-    renderProjectDetail();
+    const setRoute = vi.fn();
+    renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
     await act(async () => {
       fireEvent.click(screen.getByTestId('session-rail-new'));
     });
-    expect(mintMock.newSession).toHaveBeenCalledTimes(1);
+    expect(mintMock.newSession).not.toHaveBeenCalled();
+    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined });
   });
 
   it('applies on a narrow window too', () => {
@@ -1212,5 +1246,31 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(screen.queryByTestId('session-rail')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Collapse sessions' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Expand sessions' })).toBeNull();
+  });
+});
+
+// 2026-11-29: Settings comes back to where it was opened from (the context
+// page or the chat): a second click on the gear, or Esc.
+describe('ProjectDetail — back from Settings', () => {
+  beforeEach(() => setViewportWidth(1440));
+
+  it('a second click on the gear goes back, keeping the session the route named', () => {
+    const setRoute = vi.fn();
+    renderProjectDetail({ page: 'settings', sessionId: undefined }, setRoute);
+    fireEvent.click(screen.getByRole('button', { name: 'Project settings' }));
+    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ page: undefined, sessionId: undefined });
+  });
+
+  it('Esc goes back from Settings, not from the chat', () => {
+    const setRoute = vi.fn();
+    const { unmount } = renderProjectDetail({ page: 'settings', sessionId: 'sess-xyz' }, setRoute);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    const updater = setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route;
+    expect(updater({ ...baseRoute, page: 'settings', sessionId: 'sess-xyz' })).toMatchObject({ page: undefined, sessionId: 'sess-xyz' });
+    unmount();
+    setRoute.mockClear();
+    renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(setRoute).not.toHaveBeenCalled();
   });
 });

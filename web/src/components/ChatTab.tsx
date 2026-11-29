@@ -75,6 +75,10 @@ import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import { OpenPathContext } from './filePreviewContext';
 import { bumpFileHistory, requestHistoryFocus, SETTLE_MS } from '../hooks/useFileHistory';
 import { useT } from '../i18n/useT';
+import { projectDisplayName } from '../utils/projectDisplayName';
+import { useAgent } from '../hooks/useAgent';
+import ProjectContextPage, { UnfinishedRows } from './context/ProjectContextPage';
+import PrivateNotesCard from './PrivateNotesCard';
 
 /**
  * Statuses that mean "a turn is in flight". `pending_approval` counts: the
@@ -160,6 +164,9 @@ export default function ChatTab({
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
   const routeSessionId = route.sessionId;
+  // The project context page (2026-11-29): a project opened on desktop with
+  // no session named lands here, not on its most recent session. Quick
+  // Tasks and the phone keep today's behaviour.
 
   // ── Spec 078: the workspace panel (Files · Browser) ─────────────────────
   // Docked only above the push threshold and never on mobile. Below it a
@@ -168,6 +175,7 @@ export default function ChatTab({
   // a bottom sheet on a phone.
   const docked = usePanelDockable();
   const mobile = usePanelMobile();
+  const landing = routeSessionId === undefined && !project.is_scratch && !mobile;
   const {
     expanded: panelExpanded,
     view: panelView,
@@ -532,7 +540,7 @@ export default function ChatTab({
   // and reflect it into the route (and persist it). Runs whenever the session
   // list or persisted id changes while route.sessionId is still undefined.
   useEffect(() => {
-    if (routeSessionId !== undefined) return;
+    if (routeSessionId !== undefined || landing) return;
     const resolved = resolveDefaultSession(sessions, activeSessionId);
     if (resolved === undefined) return;
     // Reflect into the route AND persist so route + UI agree.
@@ -544,7 +552,7 @@ export default function ChatTab({
     if (activeSessionId !== resolved) {
       setActiveSessionId(resolved);
     }
-  }, [routeSessionId, sessions, activeSessionId, projectId, setRoute, setActiveSessionId]);
+  }, [routeSessionId, landing, sessions, activeSessionId, projectId, setRoute, setActiveSessionId]);
 
   // Workbench card-tap doorway (spec 2026-07-24 §5.3): route.draft is a
   // one-shot composer prefill. ChatView applies it once and calls this back
@@ -557,6 +565,34 @@ export default function ChatTab({
         : prev,
     );
   }
+
+  // The context page (2026-11-29): a memory row, an artifact or a tree file
+  // opens in the right panel (docked: the Files view via previewPath; below
+  // the dock threshold: ProjectDetail's drawer), as a chat path click does.
+  const openLandingFile = useCallback(
+    (path: string) => {
+      if (!docked && openPath) {
+        openPath(path);
+        return;
+      }
+      setRoute((prev) =>
+        prev.name === 'project' && prev.projectId === projectId ? { ...prev, previewPath: path } : prev,
+      );
+    },
+    [docked, openPath, projectId, setRoute],
+  );
+  // Its composer's first send mints the session it goes into (the "+ new
+  // session" primitive), then the route opens it.
+  const { newSession: mintSession } = useAgent();
+  const startLandingSession = useCallback(async () => {
+    try {
+      const minted = await mintSession(projectId);
+      return minted?.session_id || undefined;
+    } catch (err) {
+      console.error('Failed to start a session from the project page', err);
+      return undefined;
+    }
+  }, [mintSession, projectId]);
 
   // The panel's chrome and body, shared by the docked column and the
   // narrow overlay / phone sheet.
@@ -637,7 +673,12 @@ export default function ChatTab({
       >
         {/* Spec 137 follow-up: the chat's heading, aligned with the project
             name at the top of the column. The phone keeps its own header. */}
-        {!mobile && <SessionHeading session={sessions.find((s) => s.session_id === routeSessionId)} />}
+        {landing ? (
+          // The context page carries its own heading (name and folder).
+          <div className="sheet-pad-top shrink-0" />
+        ) : (
+          !mobile && <SessionHeading session={sessions.find((s) => s.session_id === routeSessionId)} />
+        )}
         {/* Quick Tasks scope chip (Spec 012 §2c) — chat-header area, scratch
             project only. ScopeChip also self-gates on is_scratch. */}
         {project.is_scratch && (
@@ -668,6 +709,30 @@ export default function ChatTab({
             onUndoTurn={setUndoTurn}
             onOpenWorker={openWorker}
             openWorker={workerTarget}
+            {...(landing ? {
+              landing: (
+                <ProjectContextPage
+                  projectId={projectId}
+                  projectName={projectDisplayName(project, t)}
+                  workspace={project.workspace}
+                  refreshKey={statusTick ?? 0}
+                  onOpenFile={openLandingFile}
+                  onOpenSession={selectSession}
+                />
+              ),
+              landingFoot: (
+                <>
+                  {/* Spec 153's card (imported projects only; hides itself),
+                      kept from the old new-session page. */}
+                  <div className="mx-auto w-full max-w-[980px] px-[22px]">
+                    <PrivateNotesCard projectId={projectId} project={project} agents={agents} onOpenPath={openLandingFile} />
+                  </div>
+                  <UnfinishedRows projectId={projectId} refreshKey={statusTick ?? 0} onOpenSession={selectSession} />
+                </>
+              ),
+              onStartSession: startLandingSession,
+              onLandingSent: selectSession,
+            } : {})}
           />
         </div>
       </div>

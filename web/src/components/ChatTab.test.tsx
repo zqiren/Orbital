@@ -212,6 +212,10 @@ const PROJECT: Project = {
   instructions: '',
 };
 
+// Quick Tasks keeps the old landing (its most recent session); a desktop
+// project lands on its context page instead (2026-11-29).
+const SCRATCH: Project = { ...PROJECT, is_scratch: true };
+
 function makeSession(overrides: Partial<SessionListEntry> = {}): SessionListEntry {
   return {
     session_id: 'sess-default',
@@ -269,7 +273,7 @@ function setViewportWidth(width: number) {
 // §6.2.1 — Route reflects active session
 // ---------------------------------------------------------------------------
 
-describe('ChatTab — route.sessionId undefined: resolution + setRoute reflection', () => {
+describe('ChatTab — route.sessionId undefined (Quick Tasks): resolution + setRoute reflection', () => {
   beforeEach(() => resetMocks());
 
   it('calls setRoute with the persisted activeSessionId when it is present in the session list', async () => {
@@ -285,7 +289,7 @@ describe('ChatTab — route.sessionId undefined: resolution + setRoute reflectio
     await act(async () => {
       render(
         <ChatTab
-          project={PROJECT}
+          project={SCRATCH}
           agentStatus="idle"
           agents={[]}
           route={route}
@@ -318,7 +322,7 @@ describe('ChatTab — route.sessionId undefined: resolution + setRoute reflectio
     await act(async () => {
       render(
         <ChatTab
-          project={PROJECT}
+          project={SCRATCH}
           agentStatus="idle"
           agents={[]}
           route={route}
@@ -356,7 +360,7 @@ describe('ChatTab — route.sessionId undefined: resolution + setRoute reflectio
     await act(async () => {
       render(
         <ChatTab
-          project={PROJECT}
+          project={SCRATCH}
           agentStatus="idle"
           agents={[]}
           route={route}
@@ -437,7 +441,7 @@ describe('ChatTab — persisted session gone: fallback to most-recent existing',
     await act(async () => {
       render(
         <ChatTab
-          project={PROJECT}
+          project={SCRATCH}
           agentStatus="idle"
           agents={[]}
           route={route}
@@ -1189,7 +1193,7 @@ describe('ChatTab — default resolution skips unmaterialized imports', () => {
     const route = makeRoute();
     await act(async () => {
       render(
-        <ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={route} setRoute={setRoute} />,
+        <ChatTab project={SCRATCH} agentStatus="idle" agents={[]} route={route} setRoute={setRoute} />,
       );
     });
     if (setRoute.mock.calls.length === 0) return undefined;
@@ -1577,5 +1581,56 @@ describe('ChatTab — the sheet opened by an edit', () => {
     });
     const updater = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as (prev: Route) => Route;
     expect(updater(route)).toEqual({ name: 'project', projectId: 'proj-2', sessionId: 'sess-a' });
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// 2026-11-29 — the project context page: a desktop project opened with no
+// session named lands on it, not on its most recent session.
+// ---------------------------------------------------------------------------
+
+describe('ChatTab — the project context page (desktop, no session)', () => {
+  beforeEach(() => resetMocks());
+
+  async function renderLanding(project: Project = PROJECT) {
+    const setRoute = vi.fn();
+    const route = makeRoute();
+    await act(async () => {
+      render(<ChatTab project={project} agentStatus="idle" agents={[]} route={route} setRoute={setRoute} />);
+    });
+    return { setRoute, route };
+  }
+
+  it('does not reopen the most recent session', async () => {
+    mockSessions = [makeSession({ session_id: 'sess-recent', last_activity_at: '2026-06-01T00:00:00Z' })];
+    mockActiveSessionId = 'sess-recent';
+    const { setRoute } = await renderLanding();
+    expect(setRoute).not.toHaveBeenCalled();
+    expect(lastChatViewProps.sessionId).toBeUndefined();
+    expect(lastChatViewProps.landing).toBeTruthy();
+    expect(lastChatViewProps.landingFoot).toBeTruthy();
+  });
+
+  it("its composer's first send mints a session (no fresh mark: the send makes it real)", async () => {
+    await renderLanding();
+    const start = lastChatViewProps.onStartSession as () => Promise<string | undefined>;
+    await expect(start()).resolves.toBe('sess_minted_new');
+    expect(mockNewSession).toHaveBeenCalledWith('proj-1');
+  });
+
+  it('after the send, the new session opens', async () => {
+    const { setRoute, route } = await renderLanding();
+    act(() => (lastChatViewProps.onLandingSent as (sid: string) => void)('sess_minted_new'));
+    const updated = (setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route)(route);
+    expect(updated).toMatchObject({ name: 'project', sessionId: 'sess_minted_new' });
+    expect(mockSetActiveSessionId).toHaveBeenCalledWith('sess_minted_new');
+  });
+
+  it('Quick Tasks gets no context page', async () => {
+    mockSessions = [makeSession({ session_id: 'sess-recent', last_activity_at: '2026-06-01T00:00:00Z' })];
+    const { setRoute } = await renderLanding(SCRATCH);
+    expect(lastChatViewProps.landing).toBeUndefined();
+    expect(setRoute).toHaveBeenCalled();
   });
 });

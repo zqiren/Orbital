@@ -1045,6 +1045,7 @@ import CredentialCard from './CredentialCard';
 import RefreshTurnStatus from './RefreshTurnStatus';
 import ClaudemdWarningBanner, { type ClaudemdWarning } from './ClaudemdWarningBanner';
 import QueueBlock from './QueueBlock';
+import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import SendButton from './SendButton';
 import {
   fromPendingWire, mergeIntoDraft, queueRows, type QueueRow, type QueuedChip,
@@ -1141,6 +1142,18 @@ interface ChatViewProps {
   onOpenWorker?: (target: WorkerPanelTarget) => void;
   /** What the panel shows now, so its card reads as selected. */
   openWorker?: WorkerPanelTarget | null;
+  /**
+   * The project context page (2026-11-29): shown in place of the empty
+   * chat (the mark, the examples, the left-off cards) while no session is
+   * open. The composer under it is this same composer: the first send
+   * mints a new session (`onStartSession`, the "+ new session" primitive)
+   * and goes into it, then `onLandingSent` opens that session.
+   */
+  landing?: React.ReactNode;
+  /** Shown just above the composer while the landing shows (its 未完成 rows). */
+  landingFoot?: React.ReactNode;
+  onStartSession?: () => Promise<string | undefined>;
+  onLandingSent?: (sessionId: string) => void;
 }
 
 /** Spec 195: a pinned message waiting in a worker's queue. `held` (the
@@ -1286,7 +1299,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingFoot, onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -2990,6 +3003,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const showLanding = landing !== undefined && !loading && items.length === 0 && !stream;
+
+  // The project context page's "+ new session" (2026-11-29): the page's own
+  // composer starts the session, so the column's button just puts the caret
+  // there.
+  useEffect(() => {
+    const onFocus = () => textareaRef.current?.focus({ preventScroll: true });
+    window.addEventListener(FOCUS_COMPOSER_EVENT, onFocus);
+    return () => window.removeEventListener(FOCUS_COMPOSER_EVENT, onFocus);
+  }, []);
+
   // Fix 3C: Show "Thinking..." indicator when agent starts running.
   // Live machinery rows accumulate inside an open agent_run capsule; on
   // terminal status the capsule is finalized so it collapses.
@@ -4293,6 +4317,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (!text && doneAttachments.length === 0 && pendingAnnotations.length === 0 && !skill) return;
     if (anyUploading) return;
 
+    // The context page (2026-11-29): no session yet, so the first send mints
+    // one (the "+ new session" primitive) and goes into it. Minted before the
+    // composer is cleared, so a failed mint loses nothing.
+    let sendSessionId = sessionId;
+    const fromLanding = landing !== undefined && sessionId === undefined && !!onStartSession;
+    if (fromLanding) {
+      sendSessionId = await onStartSession!();
+      if (sendSessionId === undefined) return;
+    }
+
     // Spec 091: the sticky "Talking to" pin is the only direct-to-worker send;
     // otherwise the management agent. Text goes out verbatim — a leading
     // `@codex` is part of the message, never a target.
@@ -4373,8 +4407,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       setAnnotationsOpen(false);
     }
 
-    await postToInject({
-      sessionId,
+    const accepted = await postToInject({
+      sessionId: sendSessionId,
       content,
       wireContent,
       target,
@@ -4391,6 +4425,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // user is told the image did not make it.
       notice: annotationUploadFailed ? t('chat.uploadError') : null,
     });
+    if (fromLanding && accepted && sendSessionId !== undefined) onLandingSent?.(sendSessionId);
   }
 
   /**
@@ -4836,11 +4871,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       <>
       {/* data-chat-state: a session with messages is showing, so no left-off
           cards will mount — the tour reads that as its answer. */}
+      {/* The context page (2026-11-29) scrolls on its own, from the top: the
+          chat's scroller below follows the bottom. That one stays mounted
+          (hidden) so its observers keep working when the chat takes over. */}
+      {showLanding && (
+        <div data-testid="landing-scroll" className="flex-1 min-h-0 overflow-y-auto px-7 py-5 [mask-image:linear-gradient(to_bottom,black_calc(100%-28px),transparent)]">
+          {landing}
+        </div>
+      )}
       <div
         ref={scrollRef}
         onScroll={handleScroll}
         data-chat-state={!loading && (items.length > 0 || stream) ? 'open' : undefined}
-        className="flex-1 overflow-y-auto px-7 py-5 max-md:pb-20 flex flex-col gap-4"
+        className={`flex-1 overflow-y-auto px-7 py-5 max-md:pb-20 flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
       >
         {loading && (
           <div className="space-y-3">
@@ -4865,7 +4908,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           </button>
         )}
 
-        {!loading && items.length === 0 && !stream && (
+        {!loading && items.length === 0 && !stream && landing === undefined && (
             <div className="mx-auto mt-10 flex w-full max-w-[460px] flex-col items-center px-2 text-center">
               {/* The mark, quietly: this is the agent you are about to talk to
                   (the same logo MessageAvatar gives its replies). On Graphite
@@ -5537,6 +5580,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
+      {showLanding && landingFoot && (
+        <div className="shrink-0">{landingFoot}</div>
+      )}
+
       <div data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">
         {queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
@@ -5612,6 +5659,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 ? t(cardAsk.options.length > 0 ? 'chat.ask.placeholderOptions' : 'chat.ask.placeholder')
                 : hasCapsule
                 ? ''
+                : landing !== undefined && sessionId === undefined
+                // The context page's composer (2026-11-29).
+                ? t('chat.composer.placeholderLanding')
                 : pinnedTarget
                   // The product name, like the keyless hint below; never the slug.
                   // No "/" half when `/` would open nothing (2026-11-29).

@@ -1117,7 +1117,7 @@ body {
     top: var(--sheet-inset) !important;
     right: var(--sheet-inset) !important;
     bottom: var(--sheet-inset) !important;
-    left: 20px !important;
+    left: 44px !important;   /* the project panel's folded strip */
     z-index: 19 !important;
     width: auto !important;
     max-width: none !important;

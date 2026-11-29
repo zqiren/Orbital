@@ -274,7 +274,8 @@ def test_project_context_reads_disk_and_writes_nothing(tmp_path):
     out = page.project_context({"project_id": "p1", "name": "P", "workspace": ws},
                                [_entry("s1")], scanner=None, left_off=None)
     assert _snapshot(ws) == before
-    assert out["project"] == {"id": "p1", "name": "P", "workspace": os.path.normpath(ws), "exists": True}
+    assert {k: out["project"][k] for k in ("id", "name", "workspace", "exists")} == {
+        "id": "p1", "name": "P", "workspace": os.path.normpath(ws), "exists": True}
     assert out["tokens"] == 15
     assert out["by_agent"]["orbital"]["sessions"] == 1
     assert [a["rel"] for a in out["artifacts"]] == ["drafts/hero.md"]
@@ -315,3 +316,10 @@ def test_route_answers_and_404s(tmp_path):
     assert [s["id"] for s in body["sessions"]] == ["s1"]
     assert body["tokens"] is None
     assert client.get("/api/v2/projects/nope/context").status_code == 404
+
+
+def test_short_path_names_home_as_tilde():
+    home = os.path.join(os.sep, "Users", "me")
+    assert page.short_path(os.path.join(home, "work", "site"), home) == "~" + os.sep + os.path.join("work", "site")
+    assert page.short_path(os.path.join(os.sep, "srv", "site"), home) == os.path.join(os.sep, "srv", "site")
+    assert page.short_path(os.path.join(os.sep, "Users", "meme"), home) == os.path.join(os.sep, "Users", "meme")
