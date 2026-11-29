@@ -459,6 +459,9 @@ class PromptBuilder:
             return guess_first_instruction(
                 context.workspace, lang=guess_lang, multi_agent=multi_agent,
                 language=self._language_section(context, flavour.partition(":")[2]))
+        if context.is_scratch:
+            # A session with no project has no project directive (2026-11-29).
+            return None
         content = self._read_truncated(ProjectPaths(context.workspace).project_goals)
         if content is None:
             return None
@@ -546,6 +549,8 @@ class PromptBuilder:
 
     def _standing_rules(self, context: PromptContext) -> str | None:
         from agent_os.agent.project_paths import ProjectPaths
+        if context.is_scratch:
+            return None   # no project, no project instructions (2026-11-29)
         path = ProjectPaths(context.workspace).user_directives
         content = self._read_truncated(path)
         if content is None:
@@ -591,10 +596,10 @@ class PromptBuilder:
 
     def _memory(self, context: PromptContext) -> str:
         if context.is_scratch:
+            # 2026-11-29: no "maintain notes in orbital/" invitation. A session
+            # with no project keeps no project memory; the notes would only
+            # have reached the next, unrelated quick task.
             return (
-                f"You can maintain notes in {context.workspace}/orbital/ if working on "
-                "something substantial across multiple messages. For quick questions and "
-                "one-off tasks, don't bother updating state files.\n\n"
                 "After completing a task or answering a question, end your response. "
                 "If follow-up is genuinely needed, ask one specific question. "
                 "Never present numbered lists of \"Would you like me to...\" options. "
@@ -714,20 +719,40 @@ class PromptBuilder:
             "suggest Global Settings → About You only when they state it as a\n"
             "  personal habit across projects."
         )
+        if context.is_scratch:
+            # 2026-11-29: no project, so no project_goals.md to read or record
+            # into; only the user-level routes remain.
+            order = [
+                "worker would take a while on), check who should do it, in this order: the",
+                "deployment instructions above (if any), then \"About the User\". When one of them",
+                "names an agent for this kind of work, dispatch to it.",
+            ]
+            record = [
+                "- When the user tells you who should do what as a personal habit across projects,",
+                "  " + ("record it with remember_about_user." if context.user_memory_path
+                        else "suggest Global Settings → About You."),
+            ]
+        else:
+            order = [
+                "worker would take a while on), check who should do it, in this order: the project's",
+                "deployment instructions above (if any), the Preferences in project_goals.md, then",
+                "\"About the User\". When one of them names an agent for this kind of work, dispatch to it.",
+            ]
+            record = [
+                "- When the user tells you who should do what, record it: under Preferences in",
+                "  project_goals.md for this project; " + record_personal,
+            ]
         lines.extend([
             "### Who does what",
             "",
             "Before doing substantive work yourself (code, long documents, research, anything a",
-            "worker would take a while on), check who should do it, in this order: the project's",
-            "deployment instructions above (if any), the Preferences in project_goals.md, then",
-            "\"About the User\". When one of them names an agent for this kind of work, dispatch to it.",
+            *order,
             "- When none of them says, keep yourself to small things (reads, short edits, the",
             "  project's own orbital/ files, quick answers) and hand coding and long writing to a",
             "  worker when one is available and fits.",
             "- Say in one line who you are handing it to and why, then dispatch. Don't start the",
             "  work yourself \"to get it going\" first.",
-            "- When the user tells you who should do what, record it: under Preferences in",
-            "  project_goals.md for this project; " + record_personal,
+            *record,
             "",
         ])
         # 1109 R5: one block instead of two. Ending the turn is enforced
@@ -764,7 +789,10 @@ class PromptBuilder:
     def _skills(self, context: PromptContext) -> str | None:
         if self._skill_loader is None:
             return None
-        skills = self._skill_loader.scan()
+        # A session with no project lists only the shared skills: what sits in
+        # the scratch workspace's orbital/skills was saved by an earlier quick
+        # task (2026-11-29).
+        skills = [] if context.is_scratch else self._skill_loader.scan()
         # Skills every project shares (Orbital's global folder, then the
         # user's ~/.agents, ~/.claude, ~/.codex ones), minus switched-off ones
         # and names the project has itself. Only appended to this listing, in
@@ -824,7 +852,9 @@ class PromptBuilder:
         # exactly the same points they always did.
         pct = int(context.context_usage_pct * 100) // 5 * 5
         lines = [f"Context usage: ~{pct}%."]
-        if context.context_usage_pct > 0.70:
+        # A session with no project saves no skills (2026-11-29): one put in
+        # the scratch workspace is no longer listed to any quick task.
+        if context.context_usage_pct > 0.70 and not context.is_scratch:
             # 1109 R10: no "update PROJECT_STATE / INDEX now" — that contradicts
             # "do not update the memory files during a run"; the loop runs the
             # [MEMORY] record turn before every compaction.

@@ -161,7 +161,9 @@ class TestScratchMemoryVariant:
         builder = PromptBuilder(workspace=str(tmp_path))
         ctx = _make_context(tmp_path, is_scratch=True)
         _, semi_stable, _ = builder.build(ctx)
-        assert "quick questions" in semi_stable
+        # 2026-11-29: a session with no project is not invited to keep notes.
+        assert "end your response" in semi_stable
+        assert "maintain notes" not in semi_stable
         assert "PROJECT_STATE.md" not in semi_stable
 
     def test_non_scratch_mode_gives_full_memory(self, tmp_path):

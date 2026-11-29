@@ -1733,10 +1733,16 @@ class AgentManager:
             # 100M safety net.
             token_budget=config.token_budget,
             get_budget_config=get_budget_config,
-            on_session_end=session_end_callback,
+            # A session with no project (Quick Tasks, the hidden scratch
+            # project) keeps no project memory, so no memory pass runs for it
+            # (2026-11-29); with no callback the loop's checkpoint, over-budget
+            # and coalesced triggers are all inert.
+            on_session_end=None if config.is_scratch else session_end_callback,
             # The Memory session never schedules a pass of its own (spec 124
             # §3.7): its over-budget writes are the pass.
-            on_session_end_refresh=None if is_memory else session_end_refresh_callback,
+            on_session_end_refresh=(
+                None if (is_memory or config.is_scratch) else session_end_refresh_callback
+            ),
             # Per-project token ledger root: resolved by ProjectPaths to
             # {workspace}/orbital/ledger/usage.jsonl. Also the dir the
             # pre-flight guard reads ledger spend from.
@@ -1781,20 +1787,22 @@ class AgentManager:
 
         # 12a. Register checkpoint_state tool now that the loop exists.
         # The tool calls loop.trigger_checkpoint() (agent-decided trigger).
-        try:
-            from agent_os.agent.tools.checkpoint_state import CheckpointStateTool
+        # Not for a session with no project: there is no memory to tidy.
+        if not config.is_scratch:
+            try:
+                from agent_os.agent.tools.checkpoint_state import CheckpointStateTool
 
-            async def on_agent_checkpoint():
-                return await loop.trigger_checkpoint()
+                async def on_agent_checkpoint():
+                    return await loop.trigger_checkpoint()
 
-            registry.register(CheckpointStateTool(on_checkpoint=on_agent_checkpoint))
-            # Keep tool_names in PromptContext in sync
-            base_prompt_context.tool_names.append("checkpoint_state")
-        except Exception:
-            logger.warning(
-                "checkpoint_state tool registration failed; agent-decided trigger disabled",
-                exc_info=True,
-            )
+                registry.register(CheckpointStateTool(on_checkpoint=on_agent_checkpoint))
+                # Keep tool_names in PromptContext in sync
+                base_prompt_context.tool_names.append("checkpoint_state")
+            except Exception:
+                logger.warning(
+                    "checkpoint_state tool registration failed; agent-decided trigger disabled",
+                    exc_info=True,
+                )
 
         # 13. Store handle
         project_handle = ProjectHandle(
