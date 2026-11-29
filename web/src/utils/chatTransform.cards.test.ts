@@ -79,7 +79,9 @@ describe('spec 195 — dispatch cards on reload', () => {
       terminal('claude-code', 'completed', T3, { reply: '表格写好了。' }),
     ]);
     const types = items.map((i) => i.type);
-    expect(types).toEqual(['user_message', 'agent_message', 'dispatch_card', 'agent_message']);
+    // The completion wakes Orbital (its turn had ended): what follows it is
+    // Orbital's report turn, opened by a report_start (2026-11-29).
+    expect(types).toEqual(['user_message', 'agent_message', 'dispatch_card', 'agent_message', 'report_start']);
     const card = cards(items)[0];
     expect(card.handle).toBe('claude-code');
     expect(card.label).toBe('整理三家品牌的饮品定价对比表');

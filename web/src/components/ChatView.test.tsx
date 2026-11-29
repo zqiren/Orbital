@@ -7478,3 +7478,106 @@ describe('Layout 2b composer', () => {
     }
   });
 });
+
+describe('2026-11-29: a lead turn a worker report triggered is a report box', () => {
+  const at = (s: number) => new Date(Date.UTC(2026, 10, 29, 10, 0, s)).toISOString();
+  const rows = (withLastUser: boolean) => [
+    { role: 'user', content: 'Fix Safari, please.', source: 'user', timestamp: at(0) },
+    {
+      role: 'assistant', content: 'Codex takes it.', source: 'management', timestamp: at(1),
+      tool_calls: [{ id: 'd1', type: 'function', function: { name: 'agent_message', arguments: '{"action":"send","agent":"codex","message":"Fix the pricing page in Safari"}' } }],
+    },
+    { role: 'tool', content: 'Dispatched to codex.', tool_call_id: 'd1', source: 'management', timestamp: at(1), _meta: { yield_turn: true } },
+    {
+      role: 'system', content: '[Sub-agent] Message sent to codex: "Fix the pricing page in Safari". Transcript: /t/c.jsonl',
+      source: 'daemon', timestamp: at(1), _meta: { dispatch_id: 's1:codex1', handle: 'codex', initiator: 'management_agent' },
+    },
+    { role: 'user', content: 'Is the free plan in the table?', source: 'user', timestamp: at(10) },
+    { role: 'assistant', content: 'Yes, keep it in.', source: 'management', timestamp: at(11) },
+    {
+      role: 'system', content: '[Sub-agent] codex completed. Summary: ok. Transcript: /t/c.jsonl.', source: 'daemon', timestamp: at(20),
+      _meta: { event: 'sub_agent_terminal', kind: 'completed', display_content: '[Sub-agent] codex completed. Summary: ok. Transcript: /t/c.jsonl.', reply: 'ok' },
+    },
+    { role: 'assistant', content: 'Codex fixed the Safari layout. Mobile is untested.', source: 'management', timestamp: at(21) },
+    ...(withLastUser ? [{ role: 'user', content: 'Thanks.', source: 'user', timestamp: at(30) }] : []),
+  ];
+  const box = () => container.querySelector('[data-testid="report-box"]') as HTMLElement | null;
+
+  it('unread: open, with the unread mark and the lead\'s message inside', async () => {
+    chatInitialResponse = { data: rows(false), total: 9 };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    const b = box();
+    expect(b).not.toBeNull();
+    expect(b!.getAttribute('data-open')).toBe('true');
+    expect(b!.querySelector('[data-testid="report-box-unread"]')).not.toBeNull();
+    expect(b!.querySelector('[data-testid="report-box-task"]')!.textContent).toBe('Fix the pricing page in Safari');
+    const lead = b!.querySelector('[data-testid="agent-message"]')!;
+    expect(lead.textContent).toContain('Codex fixed the Safari layout.');
+    // On the rail the lead's own message drops its avatar and label line
+    // (the rail and header carry them); copy stays.
+    expect(b!.querySelector('[data-testid="report-box-rail"]')).not.toBeNull();
+    expect(lead.querySelector('.chat-agent-name')).toBeNull();
+    expect(lead.querySelector('[data-testid="agent-message-copy"]')).not.toBeNull();
+    // Who speaks: the worker's mark sits on the task in the header; the lead's
+    // words carry the lead's own mark (Orbital here), beside their first line.
+    const head = b!.querySelector('[data-testid="report-box-head"]')!;
+    expect(head.querySelector('[data-testid="report-box-lead-mark"]')).toBeNull();
+    expect(head.querySelector('[aria-label="codex"]')).not.toBeNull();
+    const anchor = b!.querySelector('[data-testid="report-box-lead-anchor"]')!;
+    expect(anchor.querySelector('[data-testid="report-box-lead-mark"]')!.getAttribute('data-handle')).toBe('management');
+    expect(anchor.querySelector('[data-testid="agent-message"]')!.textContent).toContain('Codex fixed the Safari layout.');
+    // The discussion stays outside the box.
+    expect(b!.textContent).not.toContain('Yes, keep it in.');
+  });
+
+  it('seen (the user wrote after it): one line with the lead\'s first sentence; a click reopens it', async () => {
+    chatInitialResponse = { data: rows(true), total: 10 };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    const b = box()!;
+    expect(b.getAttribute('data-open')).toBe('false');
+    expect(b.querySelector('[data-testid="report-box-sentence"]')!.textContent).toBe('Codex fixed the Safari layout.');
+    // Folded, the line opens with the lead's mark, then its sentence, then
+    // the worker's mark and task.
+    const head = b.querySelector('[data-testid="report-box-head"]')!;
+    const leadMark = head.querySelector('[data-testid="report-box-lead-mark"]')!;
+    expect(leadMark.getAttribute('data-handle')).toBe('management');
+    const order = [leadMark, head.querySelector('[data-testid="report-box-sentence"]')!, head.querySelector('[aria-label="codex"]')!, head.querySelector('[data-testid="report-box-task"]')!];
+    for (let k = 1; k < order.length; k++) {
+      expect(order[k - 1].compareDocumentPosition(order[k]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(b.querySelector('[data-testid="agent-message"]')).toBeNull();
+    await act(async () => {
+      (b.querySelector('[data-testid="report-box-head"]') as HTMLButtonElement).click();
+    });
+    expect(box()!.getAttribute('data-open')).toBe('true');
+    // The message renders as anywhere else, its action row under it.
+    expect(box()!.querySelector('[data-testid="agent-message"] [data-testid="message-actions"]')).not.toBeNull();
+  });
+
+  it('opening the session checks it, but the box stays open for this visit', async () => {
+    const { markChecked, __resetCheckedMarks } = await import('../hooks/useSeenReplies');
+    chatInitialResponse = { data: rows(false), total: 9 };
+    sessionsListResponse = [{ session_id: 's7', last_reply_at: at(21), checked_reply_at: null }];
+    // The sidebar row checks the reply the moment the session opens. (Its own
+    // session id: the session list is cached per project across tests.)
+    await markChecked('p1', 's7', at(21));
+    try {
+      await renderChat({ sessionId: 's7' });
+      await flushEffects();
+      expect(box()!.getAttribute('data-open')).toBe('true');
+      expect(box()!.getAttribute('data-unread')).toBe('true');
+    } finally {
+      __resetCheckedMarks();
+    }
+  });
+
+  it('on screen when the session was last checked: folded', async () => {
+    chatInitialResponse = { data: rows(false), total: 9 };
+    sessionsListResponse = [{ session_id: 's1', last_reply_at: at(21), checked_reply_at: at(25) }];
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(box()!.getAttribute('data-open')).toBe('false');
+  });
+});
