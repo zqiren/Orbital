@@ -162,6 +162,15 @@ export async function createProject(page, { name, folder }, note) {
   await dialog.getByRole('button', { name: T.chooseFolder }).click();
   const manual = dialog.getByPlaceholder(T.manualPath);
   await manual.waitFor({ timeout: LONG });
+  // The browser opens on the home folder and fills this field when that first
+  // listing lands. Typing before it lands loses the race: the late listing
+  // overwrites the typed path and "Use this folder" picks home (seen against
+  // a slow daemon; the project then sits in the wrong folder).
+  await waitFor(async () => (await manual.inputValue()).trim() !== '', {
+    timeoutMs: 60_000,
+    intervalMs: 250,
+    label: 'folder browser first listing',
+  });
   await manual.fill(folder);
   await manual.press('Enter');
   // Wait for the browser panel to have navigated before using the folder.
@@ -226,24 +235,81 @@ export function composer(page) {
   return page.getByTestId('composer-input').locator('textarea');
 }
 
+/**
+ * Who the composer talks to, as the user sees it. Two shapes, by build:
+ *  - the one-box composer (batch 1129 on): the picker's mark (`pin-mark`)
+ *    carries the agent's handle, absent for Orbital; the placeholder no
+ *    longer names the agent. Returns `{ shape: 'mark', handle, name }`.
+ *  - every release before it (the upgrade run starts on one): the
+ *    placeholder names the agent ("Message Codex..."). Returns
+ *    `{ shape: 'placeholder', placeholder }`.
+ */
+export async function composerTarget(page) {
+  const mark = page.getByTestId('composer-bar').getByTestId('pin-mark');
+  if (await mark.count()) {
+    const name = await page.getByTestId('composer-bar').getByTestId('pin-name').innerText().catch(() => '');
+    return { shape: 'mark', handle: (await mark.first().getAttribute('data-agent-handle')) || null, name: name.trim() };
+  }
+  return { shape: 'placeholder', placeholder: (await composer(page).getAttribute('placeholder')) || '' };
+}
+
+/**
+ * Throws unless the composer talks to `slug` (a worker handle, e.g. "codex")
+ * or, with `slug` null, to Orbital. `displayName` is what the old
+ * placeholder says ("Codex"). Returns a line for the step's notes.
+ */
+export async function assertTalkingTo(page, slug, displayName) {
+  const ph = (await composer(page).getAttribute('placeholder')) || '';
+  const tgt = await composerTarget(page);
+  if (tgt.shape === 'mark') {
+    const line = `composer mark: ${tgt.handle ?? 'Orbital'} ("${tgt.name}"); placeholder "${ph}"`;
+    if (tgt.handle !== slug) {
+      throw new Error(`composer is not talking to ${slug ? displayName : 'Orbital'} (its mark is ${tgt.handle ?? 'Orbital'}, "${tgt.name}")`);
+    }
+    return line;
+  }
+  const line = `composer placeholder: ${ph}`;
+  if (slug && !new RegExp(displayName, 'i').test(ph)) throw new Error(`composer is not talking to ${displayName} (placeholder "${ph}")`);
+  return line;
+}
+
 /** Type and send. Waits (long) for an idle composer: a busy one shows Stop/Queue, not Send. */
 export async function send(page, message) {
   const box = composer(page);
   await box.waitFor({ timeout: LONG });
   await walkTourIfShown(page, () => {}, 0);
-  await page.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'hidden', timeout: 600_000 });
+  // The composer's own buttons: a card on the page (an ask, a Workbench card)
+  // can carry a Send of its own.
+  const bar = page.getByTestId('composer-bar');
+  const scope = (await bar.count()) ? bar : page;
+  await scope.getByRole('button', { name: 'Stop', exact: true }).waitFor({ state: 'hidden', timeout: 600_000 });
   await box.click();
   await box.fill(message);
-  await page.getByRole('button', { name: 'Send', exact: true }).click({ timeout: 600_000 });
-  // The message must land as a user bubble.
+  await scope.getByRole('button', { name: 'Send', exact: true }).click({ timeout: 600_000 });
+  // The message must land as a user bubble (from a project's landing page the
+  // first send opens the session it minted).
   await page.getByTestId('user-message').filter({ hasText: message.slice(0, 40) }).last().waitFor({ timeout: LONG });
 }
 
 /**
- * Inside a project the app sidebar is folded into a 20px edge strip; a user
- * clicks the strip ("Projects") to dock it open. No-op when already open.
+ * Show the app's project list. Two shapes, by build:
+ *  - the project panel (batch 1129 on): one toggle, `project-panel-toggle`,
+ *    folds and unfolds it on every route (`data-open` on the wrapper).
+ *  - before it: inside a project the list folds into a 20px edge strip that
+ *    a click on "Projects" docks open.
+ * No-op when the list is already on screen.
  */
 export async function revealSidebar(page) {
+  const toggle = page.getByTestId('project-panel-toggle');
+  if (await toggle.count()) {
+    const folded = page.locator('[data-testid="edge-strip-wrapper"][data-open="false"]');
+    if (await folded.count()) {
+      await toggle.click();
+      await page.locator('[data-testid="edge-strip-wrapper"][data-open="true"]').waitFor({ timeout: 15_000 });
+      await page.waitForTimeout(400);
+    }
+    return;
+  }
   const strip = page.locator('[data-testid="edge-strip-wrapper"][data-pinned="false"]');
   if (await strip.count()) {
     await strip.getByRole('button', { name: 'Projects', exact: true }).first().click();
@@ -455,9 +521,32 @@ export async function openProject(page, name) {
   await page.getByRole('button', { name: new RegExp(`^${name.slice(0, 20)}`) }).first().click();
 }
 
-/** Count of chat bubbles carrying a worker's avatar. */
+/**
+ * Open one session from the project's session column. From batch 1129 on a
+ * project opens on its landing page (the project's picture), not on its
+ * latest session, so a user clicks the session to see its history. Unfolds
+ * the column first when it is folded to its rail.
+ */
+export async function openSession(page, sessionId) {
+  const row = page.getByTestId(`session-list-item-${sessionId}`);
+  if (!(await row.isVisible().catch(() => false))) {
+    const expand = page.getByTestId('session-rail-expand');
+    if (await expand.isVisible().catch(() => false)) await expand.click();
+  }
+  await row.waitFor({ timeout: LONG });
+  await row.click();
+  await page.getByTestId('landing-scroll').waitFor({ state: 'hidden', timeout: 30_000 }).catch(() => {});
+}
+
+/**
+ * Count of chat bubbles carrying a worker's avatar. Only message bubbles:
+ * the same avatar also marks session rows, the landing page's left-off
+ * cards and the pin menu, which would count without any reply.
+ */
 export async function workerBubbleCount(page, slug) {
-  return page.locator(`[data-testid="message-avatar"][data-variant="agent"][data-agent-handle="${slug}"]`).count();
+  return page
+    .locator(`[data-testid="agent-message"] [data-testid="message-avatar"][data-variant="agent"][data-agent-handle="${slug}"]`)
+    .count();
 }
 
 export async function chatText(page) {

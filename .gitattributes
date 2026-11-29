@@ -1,0 +1,8 @@
+# web/src/vendor/project-page/ is a byte-identical copy of the Orbit plugin's
+# web/src/project-page/, written by scripts/sync_project_page.py and checked
+# by SHA-256 (MANIFEST.json, tests/unit/test_project_page_vendor.py). Git must
+# not touch its line endings on checkout or add, on any platform: Windows
+# (core.autocrlf=true, the default there and on CI runners) would otherwise
+# write CRLF and every hash would differ. -text = store and check out the
+# bytes as they are; diffs stay textual.
+web/src/vendor/project-page/** -text

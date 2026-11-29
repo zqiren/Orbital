@@ -103,9 +103,18 @@ function workspace(name) {
   return dir;
 }
 
-async function projectId(name) {
+const samePath = (a, b) => {
+  const norm = (p) => path.resolve(String(p || '')).replace(/[\\/]+$/, '');
+  return plat.IS_MAC ? norm(a) === norm(b) : norm(a).toLowerCase() === norm(b).toLowerCase();
+};
+
+/** The project's id; with `folder`, also that it was created on that folder (the UI's pick). */
+async function projectId(name, folder) {
   const p = await waitFor(() => S.api.projectByName(name), { timeoutMs: 60_000, label: `project ${name} in /projects` });
   if (!S.projects.find((x) => x.project_id === p.project_id)) S.projects.push(p);
+  if (folder && !samePath(p.workspace, folder)) {
+    throw new Error(`project "${name}" was created on ${p.workspace}, not the chosen folder ${folder}`);
+  }
   return p.project_id;
 }
 
@@ -241,8 +250,9 @@ async function stepKeyless({ id = '4-keyless', projectName = 'Fresh Keyless', pr
           throw new Error('the New project dialog opened after the Welcome page');
         }
       }
-      await ui.createProject(page, { name: projectName, folder: workspace(projectName) }, note);
-      const pid = await projectId(projectName);
+      const folder = workspace(projectName);
+      await ui.createProject(page, { name: projectName, folder }, note);
+      const pid = await projectId(projectName, folder);
       const stops = await ui.walkTourIfShown(page, note);
       if (flow === 'welcome' && stops > 0) throw new Error('the first-journey tour opened by itself (batch 1123: it never auto-opens)');
       if (uiModel) {
@@ -253,9 +263,10 @@ async function stepKeyless({ id = '4-keyless', projectName = 'Fresh Keyless', pr
         await ui.openProject(page, projectName);
       }
       await ui.choosePin(page, 'Codex', note);
-      const ph = await ui.composer(page).getAttribute('placeholder');
-      note(`composer placeholder: ${ph}`);
-      if (!/codex/i.test(ph || '')) throw new Error(`composer is not talking to Codex (placeholder "${ph}")`);
+      // Batch 1129: the composer's mark says who it talks to (the landing
+      // placeholder never names the agent); older builds name it in the
+      // placeholder. ui.assertTalkingTo reads whichever the build shows.
+      note(await ui.assertTalkingTo(page, 'codex', 'Codex'));
       const msg = prompt || 'Reply with the single word PONG and nothing else.';
       await ui.send(page, msg);
       const found = await waitFor(
@@ -344,18 +355,20 @@ async function stepManagerReply() {
       needKey();
       const page = S.page;
       const name = 'Fresh Manager';
-      await ui.createProject(page, { name, folder: workspace(name) }, note);
-      const pid = await projectId(name);
+      const folder = workspace(name);
+      await ui.createProject(page, { name, folder }, note);
+      const pid = await projectId(name, folder);
       S.managerPid = pid;
       await ui.walkTourIfShown(page, note);
-      const ph = await ui.composer(page).getAttribute('placeholder');
-      note(`composer placeholder: ${ph}`);
+      // With a key the new project talks to Orbital (the keyless project's
+      // Codex pin is that project's own).
+      note(await ui.assertTalkingTo(page, null, 'Orbital'));
       const msg = 'Hello! In one short sentence, tell me what you can help me with in this project.';
       await ui.send(page, msg);
       const r = await waitManagerReply(pid, msg);
       note(`manager replied: ${text(r.reply).slice(0, 160)}`);
       const snippet = text(r.reply).replace(/[*_#`>\[\]]/g, '').trim().split(/\s+/).slice(0, 5).join(' ');
-      await page.getByText(snippet).first().waitFor({ timeout: 60_000 });
+      await page.getByTestId('agent-message').filter({ hasText: snippet }).first().waitFor({ timeout: 60_000 });
       note('manager reply rendered in the chat');
     },
     { needs: ['5a-card'] },
@@ -499,13 +512,16 @@ async function stepUpgrade() {
       if (rows.length < U.rowCount) throw new Error('history lost rows');
       if (!findWorkerPong(rows, prompt, 'codex')?.row) throw new Error("the old Codex reply is gone from the session's history");
       await ui.openProject(page, 'Upgrade Check');
+      // The new build opens a project on its landing page; the history is
+      // one click away, in the session column.
+      await ui.openSession(page, U.sid);
       await page.getByTestId('user-message').filter({ hasText: 'PONG' }).first().waitFor({ timeout: 60_000 });
       await waitFor(async () => (await ui.workerBubbleCount(page, 'codex')) > 0, {
         timeoutMs: 60_000,
         intervalMs: 1000,
         label: 'old Codex bubble rendered',
       });
-      note('project opens on its session; the old user message and Codex reply render');
+      note('the project and its session open; the old user message and Codex reply render');
     },
     { needs: ['7f-relaunch'] },
   );

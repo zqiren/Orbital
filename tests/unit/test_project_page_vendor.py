@@ -12,6 +12,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 COPY = os.path.join(ROOT, "web", "src", "vendor", "project-page")
@@ -43,6 +47,21 @@ def test_every_copied_file_matches_its_manifest_hash():
         assert hashlib.sha256(data).hexdigest() == entry["sha256"], (
             f"{entry['path']} was edited in the app's copy: edit web/src/project-page/ in the Orbit plugin repo, "
             "then run scripts/sync_project_page.py")
+
+
+def test_git_checks_the_copy_out_byte_for_byte():
+    """The hashes are of the bytes the sync wrote. A Windows checkout
+    (core.autocrlf=true) would write CRLF and fail the hash test above with no
+    edit at all, so .gitattributes marks the folder -text: no line-ending
+    conversion on checkout or add, on any platform."""
+    if shutil.which("git") is None or not os.path.exists(os.path.join(ROOT, ".git")):
+        pytest.skip("not a git checkout")
+    folder = ("web", "src", "vendor", "project-page")
+    paths = ["/".join((*folder, e["path"])) for e in _manifest()["files"]] + ["/".join((*folder, "MANIFEST.json"))]
+    out = subprocess.run(["git", "check-attr", "text", "--", *paths], cwd=ROOT, capture_output=True, text=True, check=True)
+    converted = [line for line in out.stdout.splitlines() if not line.endswith(": text: unset")]
+    assert len(out.stdout.splitlines()) == len(paths)
+    assert not converted, f"git may convert line endings in the copy (.gitattributes needs -text there): {converted[:3]}"
 
 
 def test_nothing_in_the_copy_is_unaccounted_for():
