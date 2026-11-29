@@ -422,6 +422,10 @@ class ContextManager:
         """Inject context from the most recent prior session log if Layer 1 files are incomplete."""
         self._recovery_injected = True
 
+        # A quick task (no project) never inherits another quick task's chat.
+        if self._base_ctx.is_scratch:
+            return
+
         # Only inject into fresh sessions (no messages yet)
         if len(self._session.get_messages()) > 0:
             return
@@ -624,7 +628,15 @@ class ContextManager:
         # (spec 112 A1) it is taken once per run and reused byte-for-byte;
         # a change takes effect at the next begin_run(), and the tail names
         # it meanwhile.
-        instructions_fresh = self._read_instructions(pp.instructions_dir)
+        #
+        # 2026-11-29: a session with no project (Quick Tasks, stored in the
+        # hidden scratch project) carries no project memory: every quick task
+        # shares the scratch workspace, so its Layer-1 files and
+        # instructions/ are an earlier, unrelated task's notes. They stay on
+        # disk untouched; they are just not read here.
+        project_memory = not self._base_ctx.is_scratch
+        instructions_fresh = (self._read_instructions(pp.instructions_dir)
+                              if project_memory else None)
         if self._semi_snapshot is None:
             self._semi_snapshot = _SemiSnap(
                 semi_fresh, self._semi_parts(ctx), instructions_fresh)
@@ -664,7 +676,7 @@ class ContextManager:
         soft_flags: list[str] = []
         over_budget: list[str] = []
         drifted: list[str] = []
-        if self._workspace_files is not None:
+        if self._workspace_files is not None and project_memory:
             # Spec 112 A1: the rendering is taken once per run and reused
             # byte-for-byte on every later call (the provider's prefix cache
             # depends on it); the disk is still read every call, but only for

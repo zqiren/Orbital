@@ -177,6 +177,15 @@ class PinnedConsolidationCoordinator:
         )
 
         project_id, session_id = key
+        # A session with no project (Quick Tasks, the hidden scratch project)
+        # keeps no project memory: nothing to tidy (2026-11-29).
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        if isinstance(project, dict) and project.get("is_scratch"):
+            logger.info(
+                "pinned consolidation (%s) skipped for %s/%s: no project memory "
+                "for Quick Tasks", reason, project_id, session_id,
+            )
+            return
         # Keyless project (the user skipped Orbital's own key and talks to
         # workers directly): there is no provider to run the memory editor
         # with. Skip quietly — building one would raise missing_api_key on

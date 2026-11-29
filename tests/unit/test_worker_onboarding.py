@@ -69,16 +69,21 @@ class TestNoInterview:
         _write_goals(tmp_path, "  \n")
         assert PromptBuilder(str(tmp_path))._onboarding_or_directive(_ctx(tmp_path)) is None
 
-    @pytest.mark.parametrize("scratch", [False, True])
-    def test_directive_is_the_goals_with_no_onboarding_tail(self, tmp_path, scratch):
+    def test_directive_is_the_goals_with_no_onboarding_tail(self, tmp_path):
         _write_goals(tmp_path)
-        text = PromptBuilder(str(tmp_path))._onboarding_or_directive(
-            _ctx(tmp_path, is_scratch=scratch))
+        text = PromptBuilder(str(tmp_path))._onboarding_or_directive(_ctx(tmp_path))
         assert text == (
             "## PROJECT DIRECTIVE\n\n# Mission\nShip it.\n\n\n"
             "This is your core operating guide. Follow these objectives, rules, and preferences\n"
             "in all your work. If the user asks you to change your approach, update project_goals.md\n"
             "to reflect the change.")
+
+    def test_a_session_with_no_project_has_no_directive(self, tmp_path):
+        """2026-11-29: Quick Tasks (scratch) sessions share one workspace, so
+        its project_goals.md is not a project directive for any of them."""
+        _write_goals(tmp_path)
+        assert PromptBuilder(str(tmp_path))._onboarding_or_directive(
+            _ctx(tmp_path, is_scratch=True)) is None
 
     @pytest.mark.parametrize("flavour,lang", [("guess:zh", "zh"), ("guess:en", "en")])
     def test_the_import_scan_run_keeps_its_section(self, tmp_path, flavour, lang):
