@@ -20,6 +20,7 @@ import {
   Pencil,
   ChevronLeft,
   FolderOpen,
+  Globe,
   Info,
   SquareArrowOutUpRight,
 } from 'lucide-react';
@@ -129,6 +130,12 @@ export interface FilePreviewProps {
    * omit it and nothing renders.
    */
   onReveal?: (path: string) => void;
+  /**
+   * Open the previewed HTML file in the browser on the machine running
+   * Orbital. Offered beside `onReveal` (same gating by the parent), and only
+   * by an HTML file's preview; omit it and nothing renders.
+   */
+  onOpenInBrowser?: (path: string) => void;
   /**
    * Spec 065 — per-file version history. With it, once the project has a
    * recorded change, the header carries the 历史 glyph and the body can show
@@ -431,6 +438,7 @@ export default function FilePreview({
   panelHeader,
   headerExtras,
   onReveal,
+  onOpenInBrowser,
   history,
 }: FilePreviewProps) {
   const t = useT();
@@ -862,6 +870,30 @@ export default function FilePreview({
   // "Rendered | Source" toggle and an "Open in new tab" escape hatch.
   if (fileType === 'html') {
     const showSource = htmlViewMode === 'source';
+    // Beside the reveal: the same gating (the parent passes it only where
+    // the reveal can work), an icon with no words in the Files tab header.
+    const openInBrowserLabel = t('fileExplorer.openInBrowser');
+    const openInBrowserItems: PanelMenuItem[] = onOpenInBrowser
+      ? [
+          {
+            id: 'open-in-browser',
+            label: openInBrowserLabel,
+            icon: <Globe size={14} aria-hidden />,
+            onSelect: () => onOpenInBrowser(quotePath),
+          },
+        ]
+      : [];
+    const openInBrowserButton = onOpenInBrowser && (
+      <button
+        type="button"
+        onClick={() => onOpenInBrowser(quotePath)}
+        aria-label={openInBrowserLabel}
+        title={openInBrowserLabel}
+        className="flex items-center shrink-0 text-secondary hover:text-primary transition-colors"
+      >
+        <Globe size={14} aria-hidden />
+      </button>
+    );
     const renderedSourceToggle = (className: string) => (
       <div className={className}>
         <button
@@ -905,6 +937,7 @@ export default function FilePreview({
               },
               ...openInFilesItems,
               ...revealItems,
+              ...openInBrowserItems,
             ],
           )
         ) : (
@@ -922,6 +955,7 @@ export default function FilePreview({
                 {t('fileExplorer.download')}
               </button>
               {revealButton}
+              {openInBrowserButton}
             </div>
           </div>
         )}

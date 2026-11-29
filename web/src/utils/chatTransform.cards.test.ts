@@ -180,11 +180,11 @@ describe('spec 195 — dispatch cards on reload', () => {
     expect(cards(pinned)).toHaveLength(0);
   });
 
-  it('a marker without a dispatch id (legacy) keeps its one-line row', () => {
+  it('a marker without a dispatch id (legacy) is no card and no line (the send is the row above it)', () => {
     const items = transformChatHistory([
       { role: 'system', content: '[Sub-agent] Message sent to claude-code: list primes', source: 'management', timestamp: T1 },
     ]);
-    expect(items.map((i) => i.type)).toEqual(['sub_agent_activity']);
+    expect(items).toEqual([]);
   });
 
   it('a card with no run summary yet (nothing streamed) is still a running card', () => {

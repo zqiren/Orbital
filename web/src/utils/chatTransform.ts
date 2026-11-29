@@ -195,15 +195,15 @@ export type DisplayItem =
   | {
       /**
        * A compact, one-line marker rendered in the chat flow for the daemon's
-       * [Sub-agent] lifecycle system messages — start, message-sent, completion
-       * (with summary), failure. Surfaces the persisted record that a
-       * sub-agent ran; without this, the messages are silently dropped. See
-       * FE-A2.
+       * [Sub-agent] lifecycle system messages — start, completion (with
+       * summary), failure. Surfaces the persisted record that a sub-agent
+       * ran; without this, the messages are silently dropped. See FE-A2.
+       * The "message sent" marker is never one (2026-11-29), and a
+       * completion is one only when no bubble says the worker finished.
        */
       type: 'sub_agent_activity';
       action:
         | 'started'
-        | 'sent'
         | 'completed'
         /**
          * Spec 129: a turn the worker ran on its own (a background command
@@ -222,8 +222,6 @@ export type DisplayItem =
       timestamp: string;
       /** Present for action='completed' | 'continued'. Trimmed; may be empty. */
       summary?: string;
-      /** Present for action='sent'. The first chunk of the sent message. */
-      preview?: string;
       /** Present for action='failed' | 'error'. */
       error?: string;
       /**
@@ -648,7 +646,9 @@ interface OpenCapsule {
 // Parsed and surfaced as sub_agent_activity items; without this they are
 // silently dropped along with every other non-approval system message.
 const SUB_AGENT_STARTED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+started\b/;
-const SUB_AGENT_SENT_RE = /^\[Sub-agent\]\s+Message sent to\s+([\w.-]+):\s*(.*)$/;
+// A dispatch marker ("Message sent to <handle>: …"). Never a chat line: the
+// message it previews is the bubble or tool call right above it.
+const SUB_AGENT_SENT_HANDLE_RE = /^\[Sub-agent\]\s+Message sent to\s+([\w.-]+):/;
 const SUB_AGENT_COMPLETED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+completed\.\s*Summary:\s*([\s\S]*)$/;
 // Spec 129: the worker continued on its own (a background command it was
 // waiting on finished and the CLI ran a turn with no message from anyone).
@@ -1017,6 +1017,22 @@ function terminalReplyBubble(msg: ChatMessage, items: DisplayItem[]): DisplayIte
   return { type: 'agent_message', content: reply, source: handle, timestamp: msg.timestamp };
 }
 
+/**
+ * True when a bubble from `handle` (its reply, or its run capsule) has been
+ * drawn at or after `from` and since the user's last message: the worker's
+ * finish is already on screen, so its "completed" line would only repeat it.
+ */
+function workerSpokeSince(items: DisplayItem[], handle: string, from: number): boolean {
+  for (let k = items.length - 1; k >= from; k--) {
+    const it = items[k];
+    if (it.type === 'user_message') return false;
+    if ((it.type === 'agent_message' || it.type === 'agent_run') && it.source === handle) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseSubAgentSystemMessage(
   content: string,
   timestamp: string,
@@ -1024,15 +1040,6 @@ function parseSubAgentSystemMessage(
   let m: RegExpMatchArray | null;
   if ((m = content.match(SUB_AGENT_STARTED_RE))) {
     return { type: 'sub_agent_activity', action: 'started', handle: m[1], timestamp };
-  }
-  if ((m = content.match(SUB_AGENT_SENT_RE))) {
-    return {
-      type: 'sub_agent_activity',
-      action: 'sent',
-      handle: m[1],
-      preview: m[2].trim(),
-      timestamp,
-    };
   }
   if ((m = content.match(SUB_AGENT_COMPLETED_RE))) {
     return {
@@ -1250,6 +1257,9 @@ export function transformChatHistory(
   // rendered after the capsule as the agent's message. 2026-11-04: the
   // Workbench pane and the session page both dropped it.
   const completionReplies = new Map<string, { content: string; source: string; timestamp: string }>();
+  // Where each worker's latest dropped "Message sent to" marker would have
+  // stood in `items`: a completion looks for that dispatch's bubble after it.
+  const lastSentAt = new Map<string, number>();
   function flushCompletionReplies(onlyId?: string): void {
     for (const [id, reply] of completionReplies) {
       if (onlyId !== undefined && id !== onlyId) continue;
@@ -1908,7 +1918,7 @@ export function transformChatHistory(
       // message: the reply IS the bubble. This is every turn of an imported
       // transcript (no dispatch marker, so the /chat endpoint joins no
       // transcript), and a live turn whose transcript join failed. When the
-      // join did draw the bubble, today's one-line marker below stands.
+      // join did draw the bubble, the row says nothing more (dropped below).
       const replyBubble = terminalReplyBubble(msg, items);
       if (replyBubble) {
         finalizeCapsule();
@@ -1963,6 +1973,29 @@ export function transformChatHistory(
           i++;
           continue;
         }
+      }
+      // 2026-11-29: the "sent" and "completed" lines repeat what sits right
+      // above them (the user's own bubble or the dispatching tool call; the
+      // worker's reply), so neither is a chat line. Dropped without closing
+      // the open capsule: there is nothing visible to split it around. The
+      // send is remembered so the completion below can tell whether THIS
+      // dispatch left a bubble.
+      const sentTo = activityContent.match(SUB_AGENT_SENT_HANDLE_RE);
+      if (sentTo) {
+        lastSentAt.set(sentTo[1], items.length);
+        i++;
+        continue;
+      }
+      // A completion stays only when nothing else says the worker finished:
+      // no bubble from it since its dispatch (an older row with no reply in
+      // its _meta and no transcript join, or a turn that wrote no text).
+      if (
+        activity
+        && activity.action === 'completed'
+        && workerSpokeSince(items, activity.handle, lastSentAt.get(activity.handle) ?? 0)
+      ) {
+        i++;
+        continue;
       }
       if (activity) {
         finalizeCapsule();

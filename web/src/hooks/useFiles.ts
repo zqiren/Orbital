@@ -81,6 +81,23 @@ export async function revealPath(projectId: string, path: string): Promise<boole
 }
 
 /**
+ * Open a workspace `.html` / `.htm` file in the browser on the machine running
+ * the daemon. Same contract as `revealPath`: `false` when the daemon refuses
+ * (not an HTML file, missing, relayed, unsupported OS) or could not open it.
+ */
+export async function openInBrowser(projectId: string, path: string): Promise<boolean> {
+  try {
+    await api(`/api/v2/projects/${encodeURIComponent(projectId)}/files/open-in-browser`, {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Spec 187 — the project's 50 most recently modified files, newest first.
  * `null` on any failure (404 from an older daemon, 503 when ripgrep is
  * missing, a network error): the caller has one failure path.
@@ -258,5 +275,6 @@ export function useFiles() {
     resolvePath,
     saveFileContent,
     revealPath,
+    openInBrowser,
   };
 }

@@ -206,7 +206,7 @@ export default function FilesView({
   refreshKey = 0,
 }: FilesViewProps) {
   const t = useT();
-  const { listDirectory, getFileContent, resolvePath, revealPath } = useFiles();
+  const { listDirectory, getFileContent, resolvePath, revealPath, openInBrowser } = useFiles();
 
   // ── tree state ──────────────────────────────────────────────────────────
   const [dirs, setDirs] = useState<Map<string, FileEntry[]>>(() => new Map());
@@ -491,7 +491,8 @@ export default function FilesView({
   // ── preview state render (never alongside the tree — D10) ───────────────
   // Spec 088: no bar of its own. Back and "Open in Files" ride in the
   // preview's single header row, next to the filename and the file actions.
-  // Spec 093: "Reveal in Finder" joins them in More where the reveal can work.
+  // Spec 093: "Reveal in Finder" joins them in More where the reveal can work,
+  // and an HTML file's "Open in browser" after it.
   if (file !== null) {
     return (
       <div className="flex flex-col h-full min-h-0" data-testid="files-view-preview">
@@ -511,6 +512,11 @@ export default function FilesView({
             onReveal={
               canRevealInFileManager()
                 ? (path) => void revealPath(projectId, path)
+                : undefined
+            }
+            onOpenInBrowser={
+              canRevealInFileManager()
+                ? (path) => void openInBrowser(projectId, path)
                 : undefined
             }
           />

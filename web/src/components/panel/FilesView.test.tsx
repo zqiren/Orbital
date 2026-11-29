@@ -25,6 +25,7 @@ const listDirectory = vi.fn<(projectId: string, path?: string) => Promise<Direct
 const getFileContent = vi.fn<(projectId: string, path: string, ifRevision?: string) => Promise<FileContent | null>>();
 const resolvePath = vi.fn<(projectId: string, path: string) => Promise<string[] | null>>();
 const revealPath = vi.fn<(projectId: string, path: string) => Promise<boolean>>();
+const openInBrowser = vi.fn<(projectId: string, path: string) => Promise<boolean>>();
 
 vi.mock('../../hooks/useFiles', async (importOriginal) => ({
   // The real listRecent / useRecentFiles (spec 187): their request goes
@@ -40,6 +41,7 @@ vi.mock('../../hooks/useFiles', async (importOriginal) => ({
     resolvePath,
     saveFileContent: vi.fn(),
     revealPath,
+    openInBrowser,
   }),
 }));
 
@@ -138,6 +140,8 @@ beforeEach(() => {
   resolvePath.mockReset();
   revealPath.mockReset();
   revealPath.mockResolvedValue(true);
+  openInBrowser.mockReset();
+  openInBrowser.mockResolvedValue(true);
   reveal.can = true;
   lastFilePreviewProps = {};
   listDirectory.mockImplementation(async (_projectId, path) => TREE[path ?? ''] ?? null);
@@ -606,6 +610,22 @@ describe('FilesView — reveal in the file manager (spec 093)', () => {
     renderView({ file: 'README.md' });
     await settle();
     expect(lastFilePreviewProps.onReveal).toBeUndefined();
+    expect(lastFilePreviewProps.onOpenInBrowser).toBeUndefined();
+  });
+
+  it('hands the preview an onOpenInBrowser beside it, which opens the resolved path', async () => {
+    getFileContent.mockImplementation(async (_projectId, path) =>
+      path === 'site/index.html'
+        ? { path, content: '<p/>', size: 4, truncated: false, type: 'html' }
+        : null,
+    );
+    resolvePath.mockResolvedValue(['site/index.html']);
+    renderView({ file: 'index.html' });
+    await settle();
+    const onOpen = lastFilePreviewProps.onOpenInBrowser as (path: string) => void;
+    expect(typeof onOpen).toBe('function');
+    act(() => onOpen('site/index.html'));
+    expect(openInBrowser).toHaveBeenCalledWith('proj-1', 'site/index.html');
   });
 });
 
