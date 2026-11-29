@@ -948,16 +948,61 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
   });
 
-  it('the project name opens the context page and reads as the open one there', () => {
+  it('the project name opens the context page; it never carries the selection', () => {
     const setRoute = vi.fn();
     const { unmount } = renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
     const name = screen.getByTestId('project-column-name');
-    expect(name).not.toHaveAttribute('aria-current');
     fireEvent.click(name);
     expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined });
     unmount();
     renderProjectDetail({ sessionId: undefined });
-    expect(screen.getByTestId('project-column-name')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('project-column-name')).not.toHaveAttribute('aria-current');
+  });
+
+  // 2026-11-29: 概览, the persistent row at the top of the session panel.
+  it('概览 is current on the context page, and no session row is', () => {
+    sessionsMock.sessions = [session('sess-xyz')];
+    renderProjectDetail({ sessionId: undefined });
+    expect(screen.getByTestId('session-overview-row')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('session-overview-row')).toHaveTextContent('Overview');
+    expect(screen.getByTestId('session-list-item-sess-xyz')).not.toHaveAttribute('aria-current');
+  });
+
+  it('概览 stays current while a file opened from the page shows', () => {
+    renderProjectDetail({ sessionId: undefined, contextFile: 'drafts/a.md' });
+    expect(screen.getByTestId('session-overview-row')).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('in a chat 概览 is not current, and a click goes to the context page', () => {
+    const setRoute = vi.fn();
+    renderProjectDetail({ sessionId: 'sess-xyz', contextFile: 'stale.md' }, setRoute);
+    const row = screen.getByTestId('session-overview-row');
+    expect(row).not.toHaveAttribute('aria-current');
+    fireEvent.click(row);
+    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined, contextFile: undefined });
+  });
+
+  it('on Settings 概览 is not current either', () => {
+    renderProjectDetail({ page: 'settings', sessionId: undefined });
+    expect(screen.getByTestId('session-overview-row')).not.toHaveAttribute('aria-current');
+  });
+
+  it('a session with no project (工作台) has no 概览 row', () => {
+    render(
+      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
+        route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('session-overview-row')).toBeNull();
+  });
+
+  it('a session with no project: one way to start a session (the row), no header +', () => {
+    render(
+      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
+        route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />,
+    );
+    const column = screen.getByTestId('project-column');
+    expect(within(column).queryByTestId('home-column-new')).toBeNull();
+    expect(within(column).getAllByRole('button', { name: 'New session' })).toHaveLength(1);
   });
 });
 
@@ -1094,9 +1139,9 @@ describe('ProjectDetail — collapsing the session column', () => {
   });
 
   // Round 3 (2026-11-18): the collapse control is a small handle on the
-  // column's right edge, at its vertical centre, shown on column hover or
-  // keyboard focus.
-  it('the edge handle: a real button on the column, centred, hidden until hover or focus', () => {
+  // column's right edge, at its vertical centre. 2026-11-29: shown at rest
+  // (hidden until hover, nobody found it).
+  it('the edge handle: a real button on the column, centred, visible at rest', () => {
     setViewportWidth(1440);
     renderProjectDetail();
     const column = screen.getByTestId('project-column');
@@ -1114,12 +1159,9 @@ describe('ProjectDetail — collapsing the session column', () => {
     // Centred on the column's content box (below the chrome's top pad), so it
     // sits where the folded rail's chevron sits.
     expect(handle).toHaveClass('absolute', 'top-[calc(50%+var(--chrome-top)/2)]', '-translate-y-1/2', '-right-3');
-    // Hidden (and click-through) at rest; shown on column hover, on keyboard
-    // focus, and faint at rest where nothing hovers.
-    expect(handle).toHaveClass('opacity-0', 'pointer-events-none');
-    expect(handle).toHaveClass('group-hover/column:opacity-100', 'group-hover/column:pointer-events-auto');
-    expect(handle).toHaveClass('focus-visible:opacity-100', 'focus-visible:pointer-events-auto');
-    expect(handle).toHaveClass('[@media(hover:none)]:opacity-60', '[@media(hover:none)]:pointer-events-auto');
+    // On screen and clickable at rest: never faded out, never click-through.
+    expect(handle.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
+    expect(handle.className).not.toMatch(/(^|\s)pointer-events-none(\s|$)/);
     const svg = handle.querySelector('svg.lucide-chevron-left');
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute('width', '12');
@@ -1184,6 +1226,20 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(screen.queryByTestId('session-rail')).toBeNull();
     expect(screen.getByTestId('project-column')).toBeInTheDocument();
     expect(localStorage.getItem(KEY)).toBe('0');
+  });
+
+  it('collapsed, 概览 on the rail is current on the page and goes there from a chat', () => {
+    setViewportWidth(1440);
+    localStorage.setItem(KEY, '1');
+    const setRoute = vi.fn();
+    const { unmount } = renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
+    const btn = screen.getByTestId('session-rail-overview');
+    expect(btn).not.toHaveAttribute('aria-current');
+    fireEvent.click(btn);
+    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined });
+    unmount();
+    renderProjectDetail({ sessionId: undefined });
+    expect(screen.getByTestId('session-rail-overview')).toHaveAttribute('aria-current', 'page');
   });
 
   it('collapsed, New session on the rail opens the context page (no mint)', async () => {

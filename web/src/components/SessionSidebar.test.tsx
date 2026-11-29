@@ -256,6 +256,36 @@ describe('SessionSidebar — new session row (item 157)', () => {
   });
 });
 
+describe('SessionSidebar — the 概览 row (2026-11-29)', () => {
+  it('sits at the very top of the panel, above the header and New session', () => {
+    resetMocks();
+    mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
+    render(<SessionSidebar projectId="proj-1" overview={{ active: false, onOpen: vi.fn() }} />);
+    const row = screen.getByTestId('session-overview-row');
+    expect(row).toHaveTextContent('Overview');
+    const panel = screen.getByTestId('session-sidebar');
+    expect(panel.firstElementChild).toContainElement(row);
+    expect(row.compareDocumentPosition(screen.getByTestId('session-new-button')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('is current while the context page shows, and opens it', async () => {
+    resetMocks();
+    const onOpen = vi.fn();
+    const { rerender } = render(<SessionSidebar projectId="proj-1" overview={{ active: true, onOpen }} />);
+    expect(screen.getByTestId('session-overview-row')).toHaveAttribute('aria-current', 'page');
+    rerender(<SessionSidebar projectId="proj-1" overview={{ active: false, onOpen }} />);
+    expect(screen.getByTestId('session-overview-row')).not.toHaveAttribute('aria-current');
+    await userEvent.click(screen.getByTestId('session-overview-row'));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('is absent without the prop (工作台, the phone)', () => {
+    resetMocks();
+    render(<SessionSidebar projectId="proj-1" />);
+    expect(screen.queryByTestId('session-overview-row')).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Queue-origin session present in list
 // ---------------------------------------------------------------------------
@@ -1289,9 +1319,10 @@ describe('SessionRail — the collapsed session column', () => {
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute('width', '12');
     // Round 3: at the rail's vertical centre (where the open column's handle
-    // is), faint at rest, stronger on rail hover.
+    // is). 2026-11-29: the handle's own pill, visible at rest.
     expect(chevron).toHaveClass('absolute', 'top-1/2', '-translate-y-1/2');
-    expect(chevron).toHaveClass('opacity-70', 'group-hover:opacity-100', 'group-hover:text-primary');
+    expect(chevron).toHaveClass('rounded-full', 'border', 'bg-card', 'group-hover:text-primary');
+    expect(chevron.className).not.toMatch(/opacity-/);
     await user.click(expand);
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
@@ -1350,6 +1381,19 @@ describe('SessionRail — the collapsed session column', () => {
     mockSessions = [];
     render(<SessionRail projectId="p1" onExpand={vi.fn()} />);
     expect(screen.queryByTestId('session-rail-dot')).toBeNull();
+  });
+
+  it('folded, 概览 stays one click away, current while the page shows', async () => {
+    resetMocks();
+    const onOverview = vi.fn();
+    const { rerender } = render(<SessionRail projectId="p1" onExpand={vi.fn()} onOverview={onOverview} overviewActive />);
+    const btn = screen.getByTestId('session-rail-overview');
+    expect(btn).toHaveAccessibleName('Overview');
+    expect(btn).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(btn);
+    expect(onOverview).toHaveBeenCalledTimes(1);
+    rerender(<SessionRail projectId="p1" onExpand={vi.fn()} />);
+    expect(screen.queryByTestId('session-rail-overview')).toBeNull();
   });
 });
 

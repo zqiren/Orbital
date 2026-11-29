@@ -33,14 +33,17 @@ export function writePanelFolded(folded: boolean): void {
 }
 
 /** What the panel shows: `open` (the list on screen) and `overlay` (it
- *  floats rather than taking room). */
+ *  floats rather than taking room). Off a project (工作台, Settings) there
+ *  is no session column to float over, so the narrow-window rule does not
+ *  apply: the panel docks unless folded, as the shipped list did there. */
 export function panelView(opts: {
   wide: boolean;
   folded: boolean;
   overlayOpen: boolean;
   covered: boolean;
+  projectRoute?: boolean;
 }): { open: boolean; overlay: boolean } {
-  if (!opts.wide) return { open: opts.overlayOpen, overlay: true };
+  if (!opts.wide && opts.projectRoute !== false) return { open: opts.overlayOpen, overlay: true };
   if (opts.covered) return { open: false, overlay: false };
   return { open: !opts.folded, overlay: false };
 }

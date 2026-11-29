@@ -11,6 +11,9 @@ import type { Project } from '../types';
 let lastSidebar: Record<string, unknown> = {};
 vi.mock('./SessionSidebar', () => ({
   SessionSidebar: (props: Record<string, unknown>) => { lastSidebar = props; return <div data-testid="session-sidebar" />; },
+  SessionRail: (props: { onExpand: () => void }) => (
+    <button type="button" data-testid="session-rail-expand" onClick={props.onExpand}>expand</button>
+  ),
 }));
 
 import HomeSessionColumn from './HomeSessionColumn';
@@ -29,7 +32,7 @@ describe('HomeSessionColumn', () => {
     expect(lastSidebar.selectedSessionId).toBeUndefined();
   });
 
-  it('a row opens that session; + focuses the Workbench composer', async () => {
+  it('a row opens that session; the New session row (the only way to start one) focuses the Workbench composer', async () => {
     const onOpenSession = vi.fn();
     const focused = vi.fn();
     window.addEventListener(FOCUS_WORKBENCH_COMPOSER_EVENT, focused);
@@ -37,11 +40,26 @@ describe('HomeSessionColumn', () => {
     render(<HomeSessionColumn scratch={scratch} onHome={vi.fn()} onOpenSession={onOpenSession} />);
     (lastSidebar.onSessionSelect as (id: string) => void)('s1');
     expect(onOpenSession).toHaveBeenCalledWith('s1');
-    fireEvent.click(screen.getByTestId('home-column-new'));
-    expect(focused).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('home-column-new')).toBeNull();
     (lastSidebar.onNewSession as () => void)();
-    expect(focused).toHaveBeenCalledTimes(2);
+    expect(focused).toHaveBeenCalledTimes(1);
+    expect(lastSidebar.overview).toBeUndefined();
     window.removeEventListener(FOCUS_WORKBENCH_COMPOSER_EVENT, focused);
     vi.unstubAllGlobals();
+  });
+
+  it('folds to the rail like a project\'s session column, and remembers it under the same key', () => {
+    localStorage.removeItem('orbital:sessionSidebar.collapsed');
+    const first = render(<HomeSessionColumn scratch={scratch} onHome={vi.fn()} onOpenSession={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('session-column-handle'));
+    expect(screen.queryByTestId('home-session-column')).toBeNull();
+    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
+    expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('1');
+    first.unmount();
+    render(<HomeSessionColumn scratch={scratch} onHome={vi.fn()} onOpenSession={vi.fn()} />);
+    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('session-rail-expand'));
+    expect(screen.getByTestId('home-session-column')).toBeInTheDocument();
+    expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('0');
   });
 });

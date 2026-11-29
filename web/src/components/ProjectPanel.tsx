@@ -3,24 +3,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * ProjectPanel — the project list beside the session column while a project
- * is open on desktop (2026-11-29; replaces the edge strip's hover peek).
+ * ProjectPanel — the project list on desktop, on every route (2026-11-29;
+ * replaces the edge strip's hover peek). It used to fold only inside a
+ * project, so on 工作台 (where the app opens) and Settings there was no
+ * toggle at all.
  *
  * The real `Sidebar` (children, verbatim: its rows, order, drag-reorder,
  * Workbench and import entries, new project, settings) stays on screen as a
  * 260px column. It folds to a 44px strip with ONE toggle, which sits in the
  * same place in both states: below the macOS band (whose native drag strip
  * swallows clicks), at the left of the list's wordmark row. Folded, the strip
- * also keeps the Workbench glyph (spec 154) and the aggregate "needs you" dot
- * of other projects.
+ * also keeps the Workbench glyph (spec 154), the aggregate "needs you" dot
+ * of other projects, and 设置 at its foot.
  *
- * Below ~1180px wide (`overlay`) the panel starts folded and opening it
+ * Inside a project below ~1180px wide (`overlay`) the panel starts folded and opening it
  * floats the list over the session column instead of squeezing it; a project
  * click, Esc or a press outside closes it again. No hover opens anything.
  */
 
 import { useEffect, useRef, type ReactNode } from 'react';
-import { LayoutGrid, PanelLeft } from 'lucide-react';
+import { LayoutGrid, PanelLeft, Settings } from 'lucide-react';
 import type { Project, AgentRunStatus } from '../types';
 import { useT } from '../i18n/useT';
 import { getProjectDotColor } from '../utils/projectStatus';
@@ -37,6 +39,10 @@ interface ProjectPanelProps {
   /** The Workbench glyph was clicked. Absent = no glyph. */
   onHome?: () => void;
   homeActive?: boolean;
+  /** Folded: the 设置 glyph at the foot of the strip (the list's 设置 row).
+   *  Absent = no glyph. */
+  onSettings?: () => void;
+  settingsActive?: boolean;
   agentStatuses: Record<string, AgentRunStatus>;
   pendingApprovals: Record<string, number>;
   subAgentsRunning?: Record<string, boolean>;
@@ -87,6 +93,8 @@ export default function ProjectPanel({
   waiting = false,
   onHome,
   homeActive = false,
+  onSettings,
+  settingsActive = false,
   agentStatuses,
   pendingApprovals,
   subAgentsRunning = {},
@@ -147,7 +155,7 @@ export default function ProjectPanel({
         onClick={onToggle}
         className="absolute left-2 top-[calc(var(--chrome-top)+12px)] z-[23] inline-flex h-7 w-7 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
-        <PanelLeft size={16} strokeWidth={1.9} aria-hidden="true" />
+        <PanelLeft size={18} strokeWidth={1.8} aria-hidden="true" />
       </button>
 
       {/* Folded: the Workbench glyph at the height of the list's 工作台 row,
@@ -184,6 +192,22 @@ export default function ProjectPanel({
             />
           )}
         </div>
+      )}
+      {/* Folded: 设置 at the height of the list's 设置 row, so it stays one
+          click away (2026-11-29). */}
+      {!docked && !floating && onSettings && (
+        <button
+          type="button"
+          data-testid="strip-settings"
+          aria-label={t('sidebar.settings')}
+          aria-current={settingsActive ? 'page' : undefined}
+          onClick={onSettings}
+          className={`absolute bottom-[46px] left-2 z-[22] flex h-7 w-7 items-center justify-center rounded-md hover:bg-chrome-hover focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+            settingsActive ? 'text-accent' : 'text-secondary hover:text-primary'
+          }`}
+        >
+          <Settings size={15} strokeWidth={1.9} aria-hidden="true" />
+        </button>
       )}
 
       {/* The list. Docked it lands on the window's own chrome; floated it is

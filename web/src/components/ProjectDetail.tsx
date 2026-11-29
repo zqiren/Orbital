@@ -238,7 +238,7 @@ export default function ProjectDetail({
   // View Transition swaps the right area beside the column (and, on a phone,
   // folds the header into the toolbar and back).
   function navigate(next: ProjectRoute) {
-    withViewTransition(() => setRoute({ ...next, previewPath: undefined }));
+    withViewTransition(() => setRoute({ ...next, previewPath: undefined, contextFile: undefined }));
   }
 
   // Opening anything from the column needs the right area, so a maximized
@@ -307,7 +307,7 @@ export default function ProjectDetail({
       return;
     }
     if (landingHome) {
-      if (!onLanding) navigate({ ...route, page: undefined, sessionId: undefined });
+      if (!onLanding || route.contextFile) navigate({ ...route, page: undefined, sessionId: undefined });
       requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
       return;
     }
@@ -547,6 +547,8 @@ export default function ProjectDetail({
             onOpenSettings={handleSettingsClick}
             settingsSelected={settingsOpen}
             onOpenPanel={dockable ? undefined : panel.openOverlay}
+            onOverview={landingHome ? handleOpenLanding : undefined}
+            overviewActive={onLanding}
           />
         </aside>
       ) : (
@@ -561,11 +563,7 @@ export default function ProjectDetail({
           {project.is_scratch ? (
             // 2026-11-29: a session with no project — the column is 工作台's,
             // with no project name, gear or automations line.
-            <HomeColumnHeader
-              onHome={() => setRoute({ name: 'list' })}
-              onNew={() => focusWorkbenchComposer(() => setRoute({ name: 'list' }))}
-              active={false}
-            />
+            <HomeColumnHeader onHome={() => setRoute({ name: 'list' })} active={false} />
           ) : (
           <>
           <div className="flex flex-col gap-1.5 px-4 pt-[18px] pb-1.5 shrink-0">
@@ -575,17 +573,16 @@ export default function ProjectDetail({
                   where it tells the active project apart. */}
               {/* The tour's "your project" stop spotlights the name itself (not
                   the whole row: the gear is a stop of its own). */}
-              {/* The name opens the project's context page (2026-11-29). */}
+              {/* The name opens the project's context page (2026-11-29). The
+                  selection there is the 概览 row's, so the name stays a
+                  plain heading at rest. */}
               <h1 data-tour="project-header" className="min-w-0 flex">
                 <button
                   type="button"
                   data-testid="project-column-name"
-                  aria-current={onLanding ? 'page' : undefined}
                   onClick={handleOpenLanding}
                   title={projectName}
-                  className={`min-w-0 truncate -mx-1.5 px-1.5 py-0.5 rounded-[var(--r-small)] text-left text-title font-semibold text-primary transition-colors hover:bg-chrome-hover ${
-                    onLanding ? 'bg-session-selected' : ''
-                  }`}
+                  className="min-w-0 truncate -mx-1.5 px-1.5 py-0.5 rounded-[var(--r-small)] text-left text-title font-semibold text-primary transition-colors hover:bg-chrome-hover"
                 >
                   {projectName}
                 </button>
@@ -629,6 +626,7 @@ export default function ProjectDetail({
             onSessionDeleted={handleSessionDeleted}
             projects={projects}
             onSessionMoved={sessionNav.sessionMoved}
+            overview={landingHome ? { active: onLanding, onOpen: handleOpenLanding } : undefined}
           />
           {/* The collapse handle (2026-11-18, round 3): a small chevron on the
               column's right edge, at the column's vertical centre, where the
@@ -638,16 +636,16 @@ export default function ProjectDetail({
               edge (6px in, 12px out) so it stays clear of the rows' ⋯ and
               times, which end ~16px inside. Hidden until the pointer is over
               the column (its own few outside pixels count: they are the
-              column's DOM) or it has keyboard focus; faint at rest where
-              nothing hovers (touch tablets). Hidden, it takes no clicks. No
-              hover tip; the aria-label names it. */}
+              column's DOM) or it has keyboard focus. 2026-11-29: visible at
+              rest, because hidden-until-hover meant the owner never found
+              it; stronger on hover. No hover tip; the aria-label names it. */}
           <button
             type="button"
             data-testid="session-column-handle"
             aria-label={t('sessionSidebar.collapse')}
             aria-expanded={true}
             onClick={() => setCollapsed(true)}
-            className="absolute top-[calc(50%+var(--chrome-top)/2)] -right-3 z-10 flex h-9 w-[18px] -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-muted opacity-0 pointer-events-none transition-[opacity,color,background-color] duration-150 hover:bg-card-hover hover:text-primary group-hover/column:opacity-100 group-hover/column:pointer-events-auto focus:outline-none focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:ring-2 focus-visible:ring-accent/50 [@media(hover:none)]:opacity-60 [@media(hover:none)]:pointer-events-auto"
+            className="absolute top-[calc(50%+var(--chrome-top)/2)] -right-3 z-10 flex h-9 w-[18px] -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-secondary transition-[color,background-color] duration-150 hover:bg-card-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <ChevronLeft size={12} strokeWidth={2.25} aria-hidden="true" />
           </button>

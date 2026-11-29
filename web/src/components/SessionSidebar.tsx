@@ -69,7 +69,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Clock, FolderSearch, ListFilter, ListOrdered, PanelRight, Plus, Settings } from 'lucide-react';
+import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, PanelRight, Plus, Settings } from 'lucide-react';
 import { useSessions } from '../hooks/useSessions';
 import { useSeenReplies } from '../hooks/useSeenReplies';
 import { hasUnseenReply, seenKey } from '../utils/sessionUnread';
@@ -152,6 +152,12 @@ export interface SessionSidebarProps {
   projects?: readonly Project[];
   /** Spec 180: a session moved to another project (same id). */
   onSessionMoved?: (sessionId: string, toProjectId: string) => void;
+  /**
+   * 2026-11-29: the 概览 row at the very top of the panel, the way back to
+   * the project's context page from a chat. `active` while the page (or a
+   * file opened from it) shows. Absent under 工作台 and on the phone.
+   */
+  overview?: { active: boolean; onOpen: () => void };
 }
 
 /** The row's fold-out (workbench.css `.session-row.is-gone`). */
@@ -166,6 +172,7 @@ export function SessionSidebar({
   pageOpen = false,
   projects,
   onSessionMoved,
+  overview,
 }: SessionSidebarProps) {
   const { sessions, loading, renameSession, pinSession, deleteSession, moveSession } =
     useSessions(projectId);
@@ -453,6 +460,28 @@ export function SessionSidebar({
       aria-label={t('sessionSidebar.header')}
       className="flex flex-col flex-1 min-h-0"
     >
+      {/* 概览 (2026-11-29): one persistent row above the sessions, styled as
+          a session row; its pill while the context page shows is the only
+          selection in the panel then (no session is open). */}
+      {overview && (
+        <div className="shrink-0 px-1.5 pt-0.5 pb-1">
+          <button
+            type="button"
+            data-testid="session-overview-row"
+            aria-current={overview.active ? 'page' : undefined}
+            onClick={overview.onOpen}
+            style={overview.active ? { background: 'var(--color-session-selected)' } : undefined}
+            className={`w-full flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+              overview.active ? 'font-medium text-selected-text' : 'text-primary hover:bg-session-selected/50'
+            }`}
+          >
+            <span className="w-[14px] shrink-0 flex items-center justify-center text-secondary">
+              <Layers size={13} strokeWidth={2} aria-hidden="true" />
+            </span>
+            <span className="flex-1 min-w-0 truncate">{t('sessionSidebar.overview')}</span>
+          </button>
+        </div>
+      )}
       {/* Header (item 157): "会话 · 16" and a filter icon that expands the
           filter inline. A filter left on while closed reads in the header:
           "会话 · 自动任务 · 4", icon in accent. */}
@@ -597,6 +626,9 @@ export interface SessionRailProps {
   settingsSelected?: boolean;
   /** The header's panel button, only below the dock threshold (2026-11-19). */
   onOpenPanel?: () => void;
+  /** 概览 (2026-11-29): the context page, reachable while folded. */
+  onOverview?: () => void;
+  overviewActive?: boolean;
 }
 
 /**
@@ -625,6 +657,8 @@ export function SessionRail({
   onOpenSettings,
   settingsSelected = false,
   onOpenPanel,
+  onOverview,
+  overviewActive = false,
 }: SessionRailProps) {
   const t = useT();
   const { sessions } = useSessions(projectId);
@@ -639,8 +673,8 @@ export function SessionRail({
       {/* The whole rail expands. Its chevron sits at the rail's vertical
           centre, where the open column's collapse handle is (round 3,
           2026-11-18), so folding and unfolding happen under one pointer
-          position. Faint at rest (a 20px rail has nothing to hover first and
-          the folded column needs a signal), stronger on rail hover. The dot
+          position. 2026-11-29: the same pill as the open column's handle,
+          visible at rest, stronger on rail hover. The dot
           keeps its place at the top, under where the chevron used to be: the
           edge strip keeps its own dot on that line. */}
       <button
@@ -653,7 +687,7 @@ export function SessionRail({
       >
         <span
           data-testid="session-rail-chevron"
-          className="absolute left-0 top-1/2 flex h-9 w-5 -translate-y-1/2 items-center justify-center rounded-md text-muted opacity-70 transition-[opacity,color,background-color] duration-150 group-hover:bg-chrome-hover group-hover:text-primary group-hover:opacity-100 group-focus-visible:opacity-100"
+          className="absolute left-px top-1/2 flex h-9 w-[18px] -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-secondary transition-[color,background-color] duration-150 group-hover:bg-card-hover group-hover:text-primary"
         >
           <ChevronRight size={12} strokeWidth={2.25} aria-hidden="true" />
         </span>
@@ -666,14 +700,30 @@ export function SessionRail({
           />
         )}
       </button>
-      {/* New session, stacked above the rail at a fixed height so the dot
-          coming and going never moves it. */}
+      {/* 概览 (2026-11-29), then New session, stacked above the rail at fixed
+          heights so the dot coming and going never moves them. */}
+      {onOverview && (
+        <button
+          type="button"
+          data-testid="session-rail-overview"
+          aria-label={t('sessionSidebar.overview')}
+          aria-current={overviewActive ? 'page' : undefined}
+          onClick={onOverview}
+          className={`absolute left-0 top-16 ${RAIL_BUTTON} ${
+            overviewActive
+              ? 'bg-card text-primary shadow-[0_1px_2px_rgb(0_0_0/0.06)]'
+              : 'text-secondary hover:bg-chrome-hover hover:text-primary'
+          }`}
+        >
+          <Layers size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
+      )}
       <button
         type="button"
         data-testid="session-rail-new"
         aria-label={t('sessionSidebar.newSessionRow')}
         onClick={onNewSession}
-        className="absolute left-0 top-16 flex h-7 w-5 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent max-md:min-h-[44px]"
+        className={`absolute left-0 ${onOverview ? 'top-[94px]' : 'top-16'} flex h-7 w-5 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent max-md:min-h-[44px]`}
       >
         <Plus size={14} strokeWidth={2} aria-hidden="true" />
       </button>
@@ -702,7 +752,7 @@ export function SessionRail({
           data-tour="panel-button"
           aria-label={t('projectDetail.openPanel')}
           onClick={onOpenPanel}
-          className={`absolute left-0 top-[94px] ${RAIL_BUTTON} text-secondary hover:bg-chrome-hover hover:text-primary`}
+          className={`absolute left-0 ${onOverview ? 'top-[124px]' : 'top-[94px]'} ${RAIL_BUTTON} text-secondary hover:bg-chrome-hover hover:text-primary`}
         >
           <PanelRight size={14} aria-hidden="true" />
         </button>

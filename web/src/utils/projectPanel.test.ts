@@ -20,6 +20,11 @@ describe('projectPanel', () => {
     expect(panelView({ wide: false, folded: true, overlayOpen: true, covered: false })).toEqual({ open: true, overlay: true });
   });
 
+  it('off a project (工作台, Settings) a narrow window docks the panel too, folding as the user left it', () => {
+    expect(panelView({ wide: false, folded: false, overlayOpen: false, covered: false, projectRoute: false })).toEqual({ open: true, overlay: false });
+    expect(panelView({ wide: false, folded: true, overlayOpen: false, covered: false, projectRoute: false })).toEqual({ open: false, overlay: false });
+  });
+
   it('a maximized document shows a wide panel folded meanwhile', () => {
     expect(panelView({ wide: true, folded: false, overlayOpen: false, covered: true })).toEqual({ open: false, overlay: false });
   });

@@ -52,6 +52,14 @@ export type Route =
        */
       previewPath?: string;
       /**
+       * 2026-11-29: a file opened from the project's context page (an
+       * artifact, a memory row, a file in its 文件 tab), shown at full size
+       * over the whole main area while the page stays mounted under it, so
+       * Back or Esc returns to the page exactly as it was. Only meaningful on
+       * the context page (desktop, no session, no page). In-memory only.
+       */
+      contextFile?: string;
+      /**
        * One-shot composer prefill (Workbench card-tap doorway, spec
        * 2026-07-24 §5.3). ChatTab reads this, threads it into ChatView as
        * `initialDraft`, and clears it back to undefined via `onDraftConsumed`
@@ -111,7 +119,7 @@ export function pageTrail(page: ProjectPage | undefined): ProjectPage[] {
  */
 export function routeUp(route: ProjectRoute): ProjectRoute {
   const parent = route.page ? PROJECT_PAGE_PARENT[route.page] : undefined;
-  return { ...route, page: parent, previewPath: undefined };
+  return { ...route, page: parent, previewPath: undefined, contextFile: undefined };
 }
 
 /**

@@ -133,9 +133,10 @@ export default function App() {
   const windowCovered = useWindowCovered();
   const panel = panelView({
     wide: panelWide, folded: panelFolded, overlayOpen: panelOverlayOpen, covered: windowCovered,
+    projectRoute: route.name === 'project',
   });
   function togglePanel() {
-    if (!panelWide) { setPanelOverlayOpen((o) => !o); return; }
+    if (panel.overlay) { setPanelOverlayOpen((o) => !o); return; }
     const next = panel.open;
     setPanelFoldedState(next);
     writePanelFolded(next);
@@ -791,17 +792,19 @@ export default function App() {
   return (
     <div className="flex h-dvh overflow-hidden">
       <UpdatePill connectionState={sidebarProps.connectionState} />
-      {/* Desktop, a project open (any page): the project list stays beside the
-          session column in the project panel, which folds to a 44px strip
-          (2026-11-29). Every other route, and mobile always, render the list
-          exactly as before. */}
-      {!isMobile && route.name === 'project' ? (
+      {/* Desktop, every route: the project list sits in the project panel,
+          which folds to a 44px strip with one toggle (2026-11-29). It used
+          to fold only inside a project, so 工作台 and Settings had no
+          toggle. The phone renders the list exactly as before. */}
+      {!isMobile ? (
         <ProjectPanel
           projects={projects}
           currentProjectId={route.name === 'project' ? route.projectId : undefined}
           waiting={anythingWaiting}
           onHome={handleGoHome}
           homeActive={onHome || !!selectedProject?.is_scratch}
+          onSettings={sidebarProps.onSettings}
+          settingsActive={route.name === 'settings'}
           agentStatuses={agentStatuses}
           pendingApprovals={pendingApprovals}
           subAgentsRunning={subAgentsRunning}

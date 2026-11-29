@@ -108,4 +108,21 @@ describe('ProjectPanel', () => {
     fireEvent.click(screen.getByTestId('strip-workbench'));
     expect(onHome).toHaveBeenCalledTimes(1);
   });
+
+  it('folded: 设置 stays reachable as a glyph, current while Settings shows', () => {
+    const onSettings = vi.fn();
+    const { view, props } = renderPanel({ open: false, onSettings });
+    const gear = screen.getByTestId('strip-settings');
+    expect(gear).toHaveAccessibleName('Settings');
+    expect(gear).not.toHaveAttribute('aria-current');
+    fireEvent.click(gear);
+    expect(onSettings).toHaveBeenCalledTimes(1);
+    view.rerender(<ProjectPanel {...props} settingsActive />);
+    expect(screen.getByTestId('strip-settings')).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('open: the strip glyphs give way to the list', () => {
+    renderPanel({ onSettings: vi.fn() });
+    expect(screen.queryByTestId('strip-settings')).toBeNull();
+  });
 });
