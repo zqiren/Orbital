@@ -13,8 +13,9 @@
  *    (a fresh install's Quick Tasks) `/agents/{pid}/sub-agent-params`: the
  *    project's pick, which the first send's session starts on (1125);
  *  - `GET /settings`: the credential cards Orbital's own row offers.
- * Everything loads when the menu opens (`refresh`), never on mount: the line
- * only shows inside the open menu.
+ * Layout 2b (2026-11-29): the composer's model picker shows its label all the
+ * time, so the first mount reads all three (later mounts start from the
+ * module cache), and every opening of the picker re-reads them (`refresh`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
@@ -159,6 +160,12 @@ export function useConversationModels(
       .catch(() => {});
     loadOverrides();
   }, [loadOverrides]);
+
+  // The label is always on screen: read once when nothing is cached yet.
+  useEffect(() => {
+    if (entriesCache === null || cardsCache === null) refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const setWorkerParams = useCallback(async (slug: string, patch: ParamsPatch) => {
     const before = overrides.params;

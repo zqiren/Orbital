@@ -77,6 +77,9 @@ import { useSessions } from '../hooks/useSessions';
 import { effectiveChecked, markChecked } from '../hooks/useSeenReplies';
 import { seenKey } from '../utils/sessionUnread';
 import ContextStrip from './ContextStrip';
+import AccessLevelSelect from './AccessLevelSelect';
+import ComposerModelPicker from './ComposerModelPicker';
+import { COMPOSER_ICON_BTN } from './composerControls';
 import { useContextUsage } from '../hooks/useContextUsage';
 import { useT, translate } from '../i18n/useT';
 import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdown';
@@ -1481,21 +1484,24 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const pinnedAgentName = pinnedTarget
     ? (agents.find((a) => a.slug === pinnedTarget)?.name ?? pinnedTarget)
     : null;
-  // Spec 149: the pin menu's model line per worker (this conversation) and
-  // Orbital's credential card (this project — the same PUT Project Settings
-  // makes). Loaded when the menu opens.
+  // Spec 149 → layout 2b: the composer's model picker — the target worker's
+  // model + thinking (this conversation), or Orbital's credential card (this
+  // project — the same PUT Project Settings makes). Read once on mount (the
+  // label is always on screen) and again whenever the picker opens.
   const convModels = useConversationModels(projectId, sessionId);
   const [cardPick, setCardPick] = useState<{ projectId: string; cardId: string | null } | null>(null);
   const projectCardId = cardPick && cardPick.projectId === projectId
     ? cardPick.cardId : (project.card_id ?? null);
-  const pinModels = useMemo(() => ({
+  const defaultCard = resolveCard(convModels.cards, null, convModels.defaultCardId);
+  const composerModels = useMemo(() => ({
     workers: convModels.workers,
     onWorkerChange: convModels.setWorkerParams,
     onMenuOpen: convModels.refresh,
     manager: convModels.cards.length > 0 ? {
-      cards: convModels.cards.map((c) => ({ id: c.id, name: c.name })),
+      cards: convModels.cards.map((c) => ({ id: c.id, name: c.name, provider: c.provider })),
       cardId: projectCardId,
-      defaultName: resolveCard(convModels.cards, null, convModels.defaultCardId)?.name ?? null,
+      defaultName: defaultCard?.name ?? null,
+      defaultProvider: defaultCard?.provider ?? null,
       onChange: async (cardId: string | null) => {
         const before = projectCardId;
         setCardPick({ projectId, cardId });
@@ -1513,7 +1519,31 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       },
     } : undefined,
   }), [convModels.workers, convModels.setWorkerParams, convModels.refresh, convModels.cards,
-    convModels.defaultCardId, projectCardId, projectId, onRefreshProject]);
+    defaultCard, projectCardId, projectId, onRefreshProject]);
+  // Layout 2b: the composer's access level is the project's Safe mode (spec
+  // 117, the same PUT the Project Settings switch makes; a missing field reads
+  // as on). The local pick shows at once and gives way to the project row
+  // once it carries the same value, so a later change elsewhere shows here.
+  const [safePick, setSafePick] = useState<{ projectId: string; safe: boolean } | null>(null);
+  const projectSafeMode = project.safe_mode ?? true;
+  const safeMode = safePick && safePick.projectId === projectId ? safePick.safe : projectSafeMode;
+  useEffect(() => {
+    if (safePick && safePick.projectId === projectId && safePick.safe === projectSafeMode) setSafePick(null);
+  }, [safePick, projectId, projectSafeMode]);
+  const handleSafeModeChange = useCallback(async (next: boolean) => {
+    setSafePick({ projectId, safe: next });
+    try {
+      await api(`/api/v2/projects/${encodeURIComponent(projectId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ safe_mode: next }),
+      });
+      onRefreshProject?.(projectId);
+      return true;
+    } catch {
+      setSafePick(null);
+      return false;
+    }
+  }, [projectId, onRefreshProject]);
   // Session import: an imported row whose transcript the first /chat converts.
   const viewedIsUnimportedImport =
     viewedEntry?.origin === 'imported' && viewedEntry.imported?.materialized === false;
@@ -5518,13 +5548,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           </div>
         ) : (
         <>
-        {/* Context meter. Sits above the composer rather than in the project
-            header because it is per-SESSION, and the header is per-project —
-            it would report the wrong session while browsing the session list.
-            Its offer runs executeNewSession (the flow the removed /new slash
-            command used to run). */}
-        <ContextStrip usage={contextUsage} onNewSession={executeNewSession} />
-        <div className="relative flex flex-col gap-2 surface-float-static surface-float-focus px-3 py-2 transition-[box-shadow] duration-150 motion-reduce:transition-none">
+        {/* Layout 2b (2026-11-29): one box, the text on top and one control
+            row inside it at the bottom — attach, who it goes to, the access
+            level on the left; the context ring, the model, send on the right.
+            The box is a size container: narrow widths drop labels in a fixed
+            order (composerControls.ts) instead of wrapping the row. */}
+        <div
+          data-testid="composer-box"
+          className="@container/composer relative flex flex-col gap-2 surface-float-static surface-float-focus rounded-[16px] px-3 pt-3 pb-2 transition-[box-shadow] duration-150 motion-reduce:transition-none max-md:px-2 max-md:pt-2.5 max-md:pb-1"
+        >
           {/* Spec 132: the `/` skill menu. Skills only, one flat list (no
               origin badge); at most 8 rows visible, then it scrolls. */}
           <SlashMenu picker={slash} onPick={pickSkill} className="absolute bottom-full left-0 mb-1" />
@@ -5540,7 +5572,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           />
           {attachments.length > 0 && (
             <div
-              className="flex flex-wrap gap-2 max-h-[100px] overflow-y-auto"
+              className="flex flex-wrap gap-2 max-h-[100px] overflow-y-auto px-1"
               data-testid="chip-strip"
             >
               {attachments.map((a) => (
@@ -5562,40 +5594,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           {bareAsk && askCardNode}
           {/* Under an ask the bare text line aligns with the question and
               pills above it (18px in). */}
-          <div className={bareAsk ? 'flex items-center gap-2 pl-[18px]' : 'flex items-center gap-2'}>
-            {/* Spec 074 — the logo-only pin mark fused to the row's left edge
-                IS the sub-agent pin (Orbital's mark at rest, the worker's
-                while pinned). Renders nothing when no sub-agents are
-                installed (PinTargetSelect returns null). A PATCH failure
-                keeps the optimistic localPin; handleSend re-persists after
-                the first successful pinned send materializes a brand-new
-                session. */}
-            {!bareAsk && <PinTargetSelect
-              agents={pinAgents}
-              value={pinnedTarget}
-              runningSlugs={runningSubAgents}
-              managerReady={managerReady}
-              models={pinModels}
-              onChange={handlePinChange}
-            />}
-            <input
-              type="file"
-              multiple
-              ref={fileInputRef}
-              className="hidden"
-              onChange={handleFilePickerChange}
-              data-testid="attachment-file-input"
-            />
-            {!bareAsk && <button
-              type="button"
-              // Desktop app: the native dialog attaches by local path.
-              onClick={() => void openPicker(() => fileInputRef.current?.click())}
-              aria-label={t('chat.attachFiles')}
-              className="shrink-0 p-2 text-secondary hover:text-primary rounded max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
-            >
-              <Plus size={18} />
-            </button>}
-            <div className="relative flex flex-1 min-w-0" data-testid="composer-input">
+          <div className={bareAsk ? 'pl-[18px]' : 'px-1.5 max-md:px-1'}>
+          <div className="relative flex min-w-0" data-testid="composer-input">
             {capsuleRow}
             <textarea
               ref={textareaRef}
@@ -5616,13 +5616,72 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   // The product name, like the keyless hint below; never the slug.
                   ? t('chat.composer.placeholderPinned', { agent: pinnedAgentName ?? pinnedTarget })
                   : t('chat.composer.placeholder')}
+              // Two lines tall at rest (the familiar box), by min-height so
+              // the auto-fit (fitComposerHeight) keeps measuring the text.
               rows={1}
               disabled={isCancelling}
               // First line only: the text starts after the capsule row.
               style={capsuleWidth > 0 ? { textIndent: `${capsuleWidth}px` } : undefined}
-              className="flex-1 w-full resize-none text-body max-md:text-base bg-transparent focus:outline-none leading-relaxed disabled:opacity-50"
+              className={`flex-1 w-full resize-none text-body max-md:text-base bg-transparent focus:outline-none leading-relaxed disabled:opacity-50 ${
+                bareAsk ? '' : 'min-h-[3.25em]'}`}
             />
-            </div>
+          </div>
+          </div>
+          <input
+            type="file"
+            multiple
+            ref={fileInputRef}
+            className="hidden"
+            onChange={handleFilePickerChange}
+            data-testid="attachment-file-input"
+          />
+          {/* The control row. Under an ask it is the send button alone: the
+              composer is the answer (no attach, pin, access or model). */}
+          <div className="flex min-w-0 items-center gap-1 max-md:gap-0" data-testid="composer-bar">
+            {!bareAsk && (
+              <button
+                type="button"
+                // Desktop app: the native dialog attaches by local path.
+                onClick={() => void openPicker(() => fileInputRef.current?.click())}
+                aria-label={t('chat.attachFiles')}
+                title={t('chat.attachFiles')}
+                className={COMPOSER_ICON_BTN}
+              >
+                <Plus size={18} />
+              </button>
+            )}
+            {/* Spec 074 — the pin: who this chat talks to, Orbital first and
+                at rest. Renders nothing when no sub-agents are installed
+                (PinTargetSelect returns null). A PATCH failure keeps the
+                optimistic localPin; handleSend re-persists after the first
+                successful pinned send materializes a brand-new session. */}
+            {!bareAsk && <PinTargetSelect
+              agents={pinAgents}
+              value={pinnedTarget}
+              runningSlugs={runningSubAgents}
+              managerReady={managerReady}
+              onChange={handlePinChange}
+            />}
+            {/* Safe mode speaks for Orbital's own agent only; a pinned worker
+                keeps its own permission system, so this steps aside. */}
+            {!bareAsk && !pinnedTarget && (
+              <AccessLevelSelect safeMode={safeMode} onChange={handleSafeModeChange} />
+            )}
+            <span className="min-w-1 flex-1" aria-hidden />
+            {/* Context meter: the manager's context, so only while Orbital is
+                the target. Per-SESSION (the header is per-project). Its offer
+                runs executeNewSession (the flow the removed /new slash
+                command used to run). */}
+            {!bareAsk && !pinnedTarget && (
+              <ContextStrip usage={contextUsage} onNewSession={executeNewSession} />
+            )}
+            {!bareAsk && (
+              <ComposerModelPicker
+                target={pinnedTarget}
+                targetName={pinnedAgentName}
+                models={composerModels}
+              />
+            )}
             {/* Send option B (2026-11-24), one slot: while the agent runs an
                 empty box shows Stop (Esc also stops it); with text it shows
                 Send, which queues. */}
@@ -5632,7 +5691,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               const showStop = running && !canSend;
               const showSend = !showStop;
               return (
-                <div className="flex shrink-0 items-center gap-1.5 max-md:gap-0">
+                <div className="ml-0.5 flex shrink-0 items-center">
                   {showStop && (
                     <SendButton
                       kind="stop"

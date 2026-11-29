@@ -3,10 +3,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import ContextStrip from './ContextStrip';
 import { LocaleProvider } from '../i18n/LocaleContext';
 import type { ContextUsage } from '../hooks/useContextUsage';
+
+/**
+ * The context meter, as the ring in the composer's control row (layout 2b,
+ * 2026-11-29). Same meaning and thresholds as the strip it replaces; the
+ * numbers and the sentence live behind hover / tap, never as visible text.
+ */
 
 function usage(over: Partial<ContextUsage> = {}): ContextUsage {
   return {
@@ -19,7 +25,7 @@ function usage(over: Partial<ContextUsage> = {}): ContextUsage {
   };
 }
 
-function renderStrip(u: ContextUsage | null, onNewSession = vi.fn()) {
+function renderRing(u: ContextUsage | null, onNewSession = vi.fn()) {
   return render(
     <LocaleProvider>
       <ContextStrip usage={u} onNewSession={onNewSession} />
@@ -27,101 +33,132 @@ function renderStrip(u: ContextUsage | null, onNewSession = vi.fn()) {
   );
 }
 
-const track = () => screen.queryByTestId('context-strip');
+const ring = () => screen.queryByTestId('context-ring');
 const fill = () => screen.getByTestId('context-fill');
 const tick = () => screen.getByTestId('context-tick');
+const button = () => screen.getByTestId('context-ring-button');
 
-describe('ContextStrip', () => {
+describe('ContextStrip (the ring)', () => {
   it('renders nothing without a measurement', () => {
     // A session that has never called the model is not "0% full" — it is
     // unmeasured. Painting an empty meter would be a claim we cannot make.
-    renderStrip(null);
-    expect(track()).toBeNull();
+    renderRing(null);
+    expect(ring()).toBeNull();
   });
 
   it('renders nothing when used is null', () => {
-    renderStrip(usage({ used: null }));
-    expect(track()).toBeNull();
+    renderRing(usage({ used: null }));
+    expect(ring()).toBeNull();
   });
 
   it('stays hidden while the context is nowhere near compaction', () => {
-    // Ambient, not a dashboard: the user can do nothing useful at 20%, so it
-    // should not occupy the eye.
-    renderStrip(usage({ used: 40_000 }));
-    expect(track()).toBeNull();
+    renderRing(usage({ used: 40_000 }));
+    expect(ring()).toBeNull();
   });
 
   it('appears as the context approaches the compaction point', () => {
-    renderStrip(usage({ used: 150_000 }));
-    expect(track()).not.toBeNull();
+    renderRing(usage({ used: 150_000 }));
+    expect(ring()).not.toBeNull();
   });
 
-  it('measures the bar against the FULL window, not the threshold', () => {
-    // The window size is what the user recognises ("200k model"), so the bar
-    // has to span it — otherwise the number and the geometry disagree.
-    renderStrip(usage({ used: 150_000 }));
-    expect(fill().style.width).toBe('75%');
+  it('measures the arc against the FULL window, not the threshold', () => {
+    renderRing(usage({ used: 150_000 }));
+    expect(fill().getAttribute('data-pct')).toBe('75');
   });
 
   it('puts the tick where the agent will actually compact', () => {
-    renderStrip(usage({ used: 150_000 }));
-    expect(tick().style.left).toBe('80%');
+    renderRing(usage({ used: 150_000 }));
+    expect(tick().getAttribute('data-pct')).toBe('80');
   });
 
   it('moves the tick with the threshold the server reports', () => {
-    // Small-window models keep the old budget-derived trigger, so the mark
-    // must follow the server rather than assume a flat 80%.
-    renderStrip(usage({ used: 9_000, window: 32_768, threshold: 10_214 }));
-    expect(parseFloat(tick().style.left)).toBeCloseTo(31.2, 1);
+    renderRing(usage({ used: 9_000, window: 32_768, threshold: 10_214 }));
+    expect(parseFloat(tick().getAttribute('data-pct')!)).toBeCloseTo(31.2, 1);
   });
 
-  it('shows used and window in the label', () => {
-    renderStrip(usage({ used: 150_000 }));
+  it('shows no numbers or sentence until hovered or tapped', () => {
+    renderRing(usage({ used: 150_000 }));
+    expect(screen.queryByText(/150K/)).toBeNull();
+    expect(screen.queryByTestId('context-ring-card')).toBeNull();
+    // The accessible name still carries the numbers.
+    expect(button().getAttribute('aria-label')).toBe('Context: 150K of 200K used');
+  });
+
+  it('hover shows the numbers and the sentence; leaving hides them', () => {
+    renderRing(usage({ used: 150_000 }));
+    fireEvent.mouseEnter(ring()!);
+    const card = screen.getByTestId('context-ring-card');
     expect(screen.getByTestId('context-label').textContent).toBe('150K / 200K');
+    expect(card.textContent).toContain('At 160K the agent summarizes earlier messages');
+    fireEvent.mouseLeave(ring()!);
+    expect(screen.queryByTestId('context-ring-card')).toBeNull();
+  });
+
+  it('a tap pins the card open (phones have no hover), a second tap closes it', () => {
+    renderRing(usage({ used: 150_000 }));
+    fireEvent.click(button());
+    expect(screen.getByTestId('context-ring-card')).toBeTruthy();
+    expect(button().getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(button());
+    expect(screen.queryByTestId('context-ring-card')).toBeNull();
+  });
+
+  it('Esc closes a pinned card', () => {
+    renderRing(usage({ used: 150_000 }));
+    fireEvent.click(button());
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('context-ring-card')).toBeNull();
   });
 
   it('offers a new session only in the window where it still helps', () => {
     const onNew = vi.fn();
-    // Well before the mark: nothing to decide yet.
-    const { unmount } = renderStrip(usage({ used: 120_000 }), onNew);
+    const { unmount } = renderRing(usage({ used: 120_000 }), onNew);
     expect(screen.queryByTestId('context-new-session')).toBeNull();
     unmount();
-    // Closing on the mark: this is the moment a fresh session avoids the
-    // summarization entirely.
-    renderStrip(usage({ used: 155_000 }), onNew);
+    // Closing on the mark: a fresh session avoids the summarization.
+    renderRing(usage({ used: 155_000 }), onNew);
     expect(screen.getByTestId('context-new-session')).toBeTruthy();
   });
 
-  it('withdraws the offer once compaction has already happened', () => {
-    // Past the threshold the summarization has run; offering "New session"
-    // there advertises a choice the user no longer has.
-    renderStrip(usage({ used: 165_000 }));
-    expect(screen.queryByTestId('context-new-session')).toBeNull();
+  it('the inline offer gives way on a narrow composer; the card still carries it', () => {
+    const onNew = vi.fn();
+    renderRing(usage({ used: 155_000 }), onNew);
+    expect(screen.getByTestId('context-new-session').className).toContain('@max-[520px]/composer:hidden');
+    fireEvent.click(button());
+    screen.getByTestId('context-new-session-card').click();
+    expect(onNew).toHaveBeenCalledTimes(1);
   });
 
-  it('calls back when the new-session offer is taken', async () => {
+  it('withdraws the offer once compaction has already happened', () => {
+    renderRing(usage({ used: 165_000 }));
+    expect(screen.queryByTestId('context-new-session')).toBeNull();
+    fireEvent.click(button());
+    expect(screen.queryByTestId('context-new-session-card')).toBeNull();
+  });
+
+  it('calls back when the new-session offer is taken', () => {
     const onNew = vi.fn();
-    renderStrip(usage({ used: 155_000 }), onNew);
+    renderRing(usage({ used: 155_000 }), onNew);
     screen.getByTestId('context-new-session').click();
     expect(onNew).toHaveBeenCalledTimes(1);
   });
 
   it('warns in colour once the threshold is crossed', () => {
-    const { unmount } = renderStrip(usage({ used: 150_000 }));
+    const { unmount } = renderRing(usage({ used: 150_000 }));
     const before = fill().getAttribute('data-tone');
     unmount();
-    renderStrip(usage({ used: 165_000 }));
+    renderRing(usage({ used: 165_000 }));
     expect(fill().getAttribute('data-tone')).not.toBe(before);
     expect(fill().getAttribute('data-tone')).toBe('over');
   });
 
-  it('never overflows the track past 100%', () => {
-    renderStrip(usage({ used: 400_000 }));
-    expect(fill().style.width).toBe('100%');
+  it('never overflows the ring past 100%', () => {
+    renderRing(usage({ used: 400_000 }));
+    expect(fill().getAttribute('data-pct')).toBe('100');
   });
 
   it('survives a zero window without dividing by zero', () => {
-    renderStrip(usage({ used: 100, window: 0, threshold: 0 }));
-    expect(track()).toBeNull();
+    renderRing(usage({ used: 100, window: 0, threshold: 0 }));
+    expect(ring()).toBeNull();
   });
 });

@@ -83,7 +83,7 @@ describe('resolveSendTarget', () => {
 });
 
 describe('PinTargetSelect', () => {
-  /** The fused trigger button (logo mark + chevron). */
+  /** The composer trigger (layout 2b): logo + name + chevron. */
   const trigger = () =>
     screen.getByRole('button', { name: 'Choose who this chat talks to' });
 
@@ -99,14 +99,33 @@ describe('PinTargetSelect', () => {
       <PinTargetSelect agents={AGENTS} value={null} onChange={() => {}} />,
     );
     // No agentHandle → the avatar resolves to Orbital's own mark.
-    const restAvatar = trigger().querySelector('[data-testid="message-avatar"]');
+    const restAvatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(restAvatar?.getAttribute('data-agent-handle') ?? null).toBeNull();
     expect(trigger().title).toBe('Orbital — manager');
 
     rerender(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
-    const pinnedAvatar = trigger().querySelector('[data-testid="message-avatar"]');
+    const pinnedAvatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(pinnedAvatar?.getAttribute('data-agent-handle')).toBe('codex');
     expect(trigger().title).toBe('Codex — direct chat, Orbital stays out');
+  });
+
+  it('names who the chat talks to beside the logo; Orbital at rest (layout 2b)', () => {
+    const { rerender } = render(
+      <PinTargetSelect agents={AGENTS} value={null} onChange={() => {}} />,
+    );
+    expect(screen.getByTestId('pin-name').textContent).toBe('Orbital');
+    rerender(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
+    expect(screen.getByTestId('pin-name').textContent).toBe('Codex');
+    // A narrow composer keeps the logo and drops the name.
+    expect(screen.getByTestId('pin-name').className).toContain('@max-[520px]/composer:hidden');
+    // A popup trigger: Esc-to-stop yields to it while it is open.
+    expect(trigger().getAttribute('aria-haspopup')).toBe('listbox');
+  });
+
+  it('the standalone control (queue, automations) stays a logo-only pill', () => {
+    render(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} variant="standalone" />);
+    expect(screen.queryByTestId('pin-name')).toBeNull();
+    expect(trigger().querySelector('[data-testid="message-avatar"]')?.getAttribute('data-agent-handle')).toBe('codex');
   });
 
   it('opens a menu listing Orbital plus every installed agent', () => {
@@ -148,7 +167,7 @@ describe('PinTargetSelect', () => {
     render(
       <PinTargetSelect agents={AGENTS} value="gone-agent" onChange={() => {}} />,
     );
-    const avatar = trigger().querySelector('[data-testid="message-avatar"]');
+    const avatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(avatar?.getAttribute('data-agent-handle')).toBe('gone-agent');
     fireEvent.click(trigger());
     // The bare slug is appended as a selectable row.
@@ -165,6 +184,40 @@ describe('PinTargetSelect', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  describe('in a window too narrow for the menu and its card', () => {
+    const place = (left: number, right: number) =>
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+        .mockReturnValue({ left, right } as DOMRect);
+    const width = window.innerWidth;
+
+    beforeEach(() => { window.innerWidth = 929; });
+    afterEach(() => {
+      window.innerWidth = width;
+      vi.restoreAllMocks();
+    });
+
+    it('slides left so the card stays on screen', () => {
+      place(498, 1106);
+      render(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
+      fireEvent.click(trigger());
+      expect(screen.getByRole('listbox').parentElement!.style.transform).toBe('translateX(-185px)');
+    });
+
+    it('never slides past the left edge', () => {
+      place(100, 1300);
+      render(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
+      fireEvent.click(trigger());
+      expect(screen.getByRole('listbox').parentElement!.style.transform).toBe('translateX(-92px)');
+    });
+
+    it('stays put when everything fits', () => {
+      place(258, 866);
+      render(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
+      fireEvent.click(trigger());
+      expect(screen.getByRole('listbox').parentElement!.style.transform).toBe('');
+    });
   });
 });
 
