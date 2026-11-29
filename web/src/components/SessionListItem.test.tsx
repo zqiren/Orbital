@@ -864,7 +864,7 @@ describe('SessionListItem — move to project (spec 180)', () => {
     expect(screen.queryByTestId('session-three-dot-dropdown')).toBeNull();
     expect(pop.querySelector('[data-testid="wb-opt-auto"]')).toBeNull();
     expect(screen.getByTestId('wb-opt-project-qt')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('wb-opt-project-qt')).toHaveTextContent('Quick Tasks');
+    expect(screen.getByTestId('wb-opt-project-qt')).toHaveTextContent('No project');
     expect(screen.getByTestId('wb-opt-project-priv')).toBeInTheDocument();
     expect(screen.getByTestId('wb-opt-project-fin')).toHaveAttribute('aria-selected', 'false');
   });

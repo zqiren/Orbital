@@ -5125,7 +5125,7 @@ describe('Spec 180: a moved session', () => {
     const row = container.querySelector('[data-testid="chat-session-moved"]');
     expect(row).not.toBeNull();
     // This project's live name, not the stored one.
-    expect(row?.textContent).toBe(`Moved from Quick Tasks to ${project.name}`);
+    expect(row?.textContent).toBe(`Moved from No project to ${project.name}`);
     expect(row?.querySelectorAll('b')).toHaveLength(2);
     expect(container.textContent).not.toContain('The user moved this conversation');
   });

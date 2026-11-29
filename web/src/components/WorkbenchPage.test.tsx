@@ -942,7 +942,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
 
   it('no router agent: the project chip starts on Quick Tasks, never 自动; the headline shows as always', async () => {
     await renderWith(keyless);
-    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick Tasks');
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
     expect(screen.getByTestId('workbench-greeting').textContent).toBe('What are we doing today?');
     expect(screen.getByTestId('workbench-scroller').querySelector('.wb-golden')).not.toBeNull();
   });
@@ -963,7 +963,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
     setAgentAvailability([{ slug: 'claude-code', name: 'Claude Code', installed: true, ready: false }]);
     try {
       await renderWith(keyless);
-      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick Tasks');
+      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
     } finally {
       __resetAgentAvailability();
     }
@@ -976,7 +976,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
     unmount();
     localStorage.setItem(LAST_KEY, 'proj-gone');
     await renderWith(keyless);
-    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick Tasks');
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
   });
 
   it('自动 stays in the picker but is not selectable: muted, no check, a note; a click opens the model settings', async () => {
@@ -993,7 +993,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
       expect(auto).toHaveTextContent('Needs an API key');
       fireEvent.click(auto);
       expect(opened).toEqual([{ section: 'llm' }]);
-      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick Tasks');
+      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
     } finally {
       window.removeEventListener('open-global-settings', onOpen);
     }

@@ -12,8 +12,8 @@ const en = (k: Parameters<typeof translate>[1]) => translate('en', k);
 describe('projectDisplayName', () => {
   it('renders the scratch project through the catalog in each locale', () => {
     const scratch = { name: 'Quick Tasks', is_scratch: true };
-    expect(projectDisplayName(scratch, en)).toBe('Quick Tasks');
-    expect(projectDisplayName(scratch, zh)).toBe('快速任务');
+    expect(projectDisplayName(scratch, en)).toBe('No project');
+    expect(projectDisplayName(scratch, zh)).toBe('无项目');
   });
 
   it('leaves every other project name alone', () => {

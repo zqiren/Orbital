@@ -162,19 +162,19 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
       <Sidebar {...defaultProps} projects={[mockProject, scratchProject]} />,
     );
     // Quick Tasks renders exactly once (pinned, not duplicated).
-    expect(screen.getAllByText('Quick Tasks')).toHaveLength(1);
+    expect(screen.getAllByText('No project')).toHaveLength(1);
 
     // It now lives inside the Projects zone (<nav>) rather than the Workspace
     // block above it, and sorts first even though the prop order puts it last.
     const nav = container.querySelector('nav') as HTMLElement;
-    expect(within(nav).getByText('Quick Tasks')).toBeInTheDocument();
+    expect(within(nav).getByText('No project')).toBeInTheDocument();
     expect(within(nav).getByText('Test Project')).toBeInTheDocument();
 
     const rows = within(nav).getAllByRole('button');
-    expect(rows[0]).toHaveTextContent('Quick Tasks');
+    expect(rows[0]).toHaveTextContent('No project');
 
     // Pinning changes placement only — it still routes like any project row.
-    fireEvent.click(screen.getByText('Quick Tasks'));
+    fireEvent.click(screen.getByText('No project'));
     expect(defaultProps.onSelectProject).toHaveBeenCalledWith('scratch-1');
   });
 
@@ -263,7 +263,7 @@ describe('Sidebar — manual project order (spec 056)', () => {
     expect(handle).not.toHaveAttribute('tabindex');
     expect(handle).toHaveAttribute('aria-hidden', 'true');
     // One focusable row per project, exactly as before the handles existed.
-    expect(navRowNames(container)).toEqual(['Quick Tasks', 'Alpha', 'Beta']);
+    expect(navRowNames(container)).toEqual(['No project', 'Alpha', 'Beta']);
   });
 });
 
@@ -503,3 +503,28 @@ describe('Sidebar — room for the project panel toggle', () => {
   });
 });
 
+// 2026-11-29: on desktop the scratch project is no row; its sessions show
+// under 工作台, which reads as current while one of them is open.
+describe('Sidebar — sessions with no project (hideScratch)', () => {
+  const scratch: Project = { ...mockProject, project_id: 'scratch-1', name: 'Quick Tasks', is_scratch: true };
+
+  it('shows no row for the scratch project', () => {
+    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch />);
+    expect(screen.queryByText('No project')).toBeNull();
+    expect(screen.queryByTestId('pinned-projects')).toBeNull();
+    expect(screen.getByText(mockProject.name)).toBeInTheDocument();
+  });
+
+  it('工作台 is current while a session with no project is open', () => {
+    render(
+      <Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch
+        route={{ name: 'project', projectId: 'scratch-1', sessionId: 's1' }} />,
+    );
+    expect(screen.getByTestId('sidebar-workbench')).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('the phone (no hideScratch) keeps the pinned row', () => {
+    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} />);
+    expect(screen.getByTestId('pinned-projects')).toHaveTextContent('No project');
+  });
+});

@@ -36,6 +36,7 @@ import ProjectPanel, { PANEL_OVERLAY_BELOW } from './components/ProjectPanel';
 import { useWindowCovered } from './hooks/useWindowCover';
 import { panelView, readPanelFolded, writePanelFolded } from './utils/projectPanel';
 import CreateProject from './components/CreateProject';
+import HomeSessionColumn from './components/HomeSessionColumn';
 import ImportProjectsDialog from './components/ImportProjectsDialog';
 import { markFreshSession } from './utils/freshSession';
 import { isFirstRun, needsSetupWizard, wizardLandingProjectId } from './utils/firstRun';
@@ -724,6 +725,7 @@ export default function App() {
   const selectedProject = route.name === 'project'
     ? projects.find((p) => p.project_id === route.projectId)
     : undefined;
+  const scratchProject = projects.find((p) => p.is_scratch);
 
   // The tour shows while a replay is asked for and the user is on the chat
   // tab of a project; finishing or skipping turns the replay off.
@@ -777,6 +779,8 @@ export default function App() {
     onRetryImport: () => { void retryBackgroundImport(); },
     onDismissImportFailure: dismissBackgroundImport,
     onReorderProjects: reorderProjects,
+    // Desktop (2026-11-29): Quick Tasks is no row; its sessions show under 工作台.
+    hideScratch: !isMobile,
     onSettings: () => {
       setGlobalSettingsSection(undefined);
       setRoute({ name: 'settings' });
@@ -797,7 +801,7 @@ export default function App() {
           currentProjectId={route.name === 'project' ? route.projectId : undefined}
           waiting={anythingWaiting}
           onHome={handleGoHome}
-          homeActive={onHome}
+          homeActive={onHome || !!selectedProject?.is_scratch}
           agentStatuses={agentStatuses}
           pendingApprovals={pendingApprovals}
           subAgentsRunning={subAgentsRunning}
@@ -812,6 +816,20 @@ export default function App() {
         <div className={sidebarHidden ? 'hidden' : 'contents'}>
           <Sidebar {...sidebarProps} />
         </div>
+      )}
+
+      {/* 2026-11-29: on the Workbench the session column lists the sessions
+          with no project (the hidden scratch project's), under 工作台. */}
+      {!isMobile && route.name === 'list' && scratchProject && (
+        <HomeSessionColumn
+          scratch={scratchProject}
+          projects={projects}
+          onHome={handleGoHome}
+          onOpenSession={(sessionId) => {
+            setRoute({ name: 'project', projectId: scratchProject.project_id, sessionId });
+            setMobileView('content');
+          }}
+        />
       )}
 
       {/* NOTE: keep a space before `${` — Tailwind's scanner will not extract a

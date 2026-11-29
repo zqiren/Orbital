@@ -36,6 +36,7 @@ import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
+import { HomeColumnHeader, focusWorkbenchComposer } from './HomeSessionColumn';
 
 interface ProjectDetailProps {
   project: Project;
@@ -300,6 +301,11 @@ export default function ProjectDetail({
 
   function handleNewSession() {
     restoreMaximized(project.project_id);
+    if (project.is_scratch && !phone) {
+      // A session with no project starts from the Workbench composer.
+      focusWorkbenchComposer(() => setRoute({ name: 'list' }));
+      return;
+    }
     if (landingHome) {
       if (!onLanding) navigate({ ...route, page: undefined, sessionId: undefined });
       requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
@@ -552,6 +558,16 @@ export default function ProjectDetail({
           style={{ width: dockable ? 260 : 220 }}
           className="project-column relative z-[1] group/column flex flex-col shrink-0 min-h-0 pt-chrome"
         >
+          {project.is_scratch ? (
+            // 2026-11-29: a session with no project — the column is 工作台's,
+            // with no project name, gear or automations line.
+            <HomeColumnHeader
+              onHome={() => setRoute({ name: 'list' })}
+              onNew={() => focusWorkbenchComposer(() => setRoute({ name: 'list' }))}
+              active={false}
+            />
+          ) : (
+          <>
           <div className="flex flex-col gap-1.5 px-4 pt-[18px] pb-1.5 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               {/* No state dot by the name: inside the project the agents' own
@@ -602,6 +618,8 @@ export default function ProjectDetail({
             selected={page === 'tasks'}
             teach={project.manager_ready !== false}
           />
+          </>
+          )}
           <SessionSidebar
             projectId={project.project_id}
             selectedSessionId={route.sessionId}

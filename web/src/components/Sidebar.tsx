@@ -68,6 +68,10 @@ interface SidebarProps {
    *  leaves room for it. Absent everywhere else (Workbench, Settings, the
    *  phone): no toggle there. */
   toggleSpace?: boolean;
+  /** Desktop (2026-11-29): the hidden scratch project (Quick Tasks) is not a
+   *  row; its sessions show under 工作台, which then also reads as current
+   *  while one of them is open. The phone keeps its pinned row. */
+  hideScratch?: boolean;
 }
 
 /** One draggable project row. The whole row is the drag target. */
@@ -179,6 +183,7 @@ export default function Sidebar({
   onSettings,
   onReorderProjects,
   toggleSpace = false,
+  hideScratch = false,
 }: SidebarProps) {
   const t = useT();
   const updatePillShown = useUpdatePillShown();
@@ -226,7 +231,11 @@ export default function Sidebar({
   // Workspace zone before, alongside Calendar and Workbench, which framed it
   // as a global surface rather than the project you can start working in
   // without setting anything up.
-  const scratchProjects = projects.filter((p) => p.is_scratch);
+  const scratchProjects = hideScratch ? [] : projects.filter((p) => p.is_scratch);
+  // 工作台 is current on the Workbench, and (desktop) while a session with no
+  // project is open.
+  const homeCurrent = route.name === 'list' || (hideScratch && route.name === 'project'
+    && projects.some((p) => p.is_scratch && p.project_id === route.projectId));
   const regularProjects = projects.filter((p) => !p.is_scratch);
   const regularIds = regularProjects.map((p) => p.project_id);
 
@@ -393,9 +402,9 @@ export default function Sidebar({
           type="button"
           onClick={onSelectHome}
           data-testid="sidebar-workbench"
-          aria-current={route.name === 'list' ? 'page' : undefined}
+          aria-current={homeCurrent ? 'page' : undefined}
           className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
-            route.name === 'list' ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
+            homeCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
           }`}
         >
           <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
@@ -408,7 +417,7 @@ export default function Sidebar({
               />
             )}
           </span>
-          <span className={`text-caption text-primary block truncate${route.name === 'list' ? ' font-medium' : ''}`}>
+          <span className={`text-caption text-primary block truncate${homeCurrent ? ' font-medium' : ''}`}>
             {t('workbench.title')}
           </span>
         </button>

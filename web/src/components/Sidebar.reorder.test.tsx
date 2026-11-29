@@ -150,7 +150,7 @@ describe('Sidebar reorder — what starts a drag', () => {
 
   it('leaves the pinned scratch row undraggable', () => {
     renderSidebar([scratch, alpha]);
-    fireEvent.mouseDown(screen.getByText('Quick Tasks'));
+    fireEvent.mouseDown(screen.getByText('No project'));
     expect(dnd.onMouseDown).not.toHaveBeenCalled();
   });
 });

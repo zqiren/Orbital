@@ -187,7 +187,7 @@ describe('ScopeChip — popover contents', () => {
     expect(screen.queryByTestId('scope-chip-project-scratch-1')).toBeNull();
 
     expect(popover.textContent).toContain(
-      'Writes always stay in the Quick Tasks workspace.',
+      'Writes always stay in the no-project workspace.',
     );
   });
 

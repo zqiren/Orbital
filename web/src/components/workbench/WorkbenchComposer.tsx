@@ -70,6 +70,7 @@ import SlashMenu, { useSlashPicker } from '../SlashMenu';
 import type { SkillCatalogEntry } from '../../lib/skill-catalog';
 import type { SendChoice, SendDeps } from './sendTask';
 import ProjectPicker from './ProjectPicker';
+import { FOCUS_WORKBENCH_COMPOSER_EVENT } from '../../utils/focusComposer';
 
 const LAST_PROJECT_KEY = 'orbital.wbLastProject';
 
@@ -338,6 +339,13 @@ export default function WorkbenchComposer({
   const ck = (on: boolean) => (
     <span className="wb-ck">{on ? <Check size={14} strokeWidth={2.4} aria-hidden="true" /> : null}</span>
   );
+
+  // The session panel's "+" beside 工作台 (2026-11-29) puts the caret here.
+  useEffect(() => {
+    const onFocus = () => inputRef.current?.focus({ preventScroll: true });
+    window.addEventListener(FOCUS_WORKBENCH_COMPOSER_EVENT, onFocus);
+    return () => window.removeEventListener(FOCUS_WORKBENCH_COMPOSER_EVENT, onFocus);
+  }, []);
 
   const agentLeft = agentChipRef.current?.offsetLeft ?? 84;
 

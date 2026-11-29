@@ -925,18 +925,27 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(next).toMatchObject({ sessionId: undefined, page: undefined });
   });
 
-  it('"New session" in Quick Tasks mints one and opens it in the chat', async () => {
+  // 2026-11-29: Quick Tasks is "sessions with no project" on desktop: its
+  // column reads 工作台 (no project name, gear or automations line) and a new
+  // one starts from the Workbench composer, so New session goes there.
+  it('Quick Tasks: the column reads 工作台 and New session goes to the Workbench composer', async () => {
+    mintMock.newSession.mockClear();
     const setRoute = vi.fn();
     render(
-      <ProjectDetail project={{ ...mockProject, is_scratch: true }} agentStatus="idle"
-        route={{ ...baseRoute, page: 'tasks' }} setRoute={setRoute} />,
+      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
+        route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={setRoute} />,
     );
+    const column = screen.getByTestId('project-column');
+    expect(within(column).getByTestId('home-column-name')).toHaveTextContent('Workbench');
+    expect(within(column).queryByText('Quick Tasks')).toBeNull();
+    expect(within(column).queryByRole('button', { name: /settings/i })).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getByTestId('session-new-button'));
     });
-    expect(mintMock.newSession).toHaveBeenCalledWith('proj-42');
-    const updater = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as (prev: Route) => Route;
-    expect(updater({ ...baseRoute, page: 'tasks' })).toMatchObject({ sessionId: 'sess-new', page: undefined });
+    expect(mintMock.newSession).not.toHaveBeenCalled();
+    expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
+    fireEvent.click(within(column).getByTestId('home-column-name'));
+    expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
   });
 
   it('the project name opens the context page and reads as the open one there', () => {

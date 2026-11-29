@@ -25,7 +25,7 @@ describe('ProjectPicker rows', () => {
     const pop = screen.getByTestId('pp');
     expect([...pop.children].map((c) => c.className)).toEqual(['wb-opt', 'wb-sep', 'wb-opt', 'wb-opt']);
     expect(screen.getByTestId('wb-opt-auto')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('wb-opt-project-qt')).toHaveTextContent('Quick Tasks');
+    expect(screen.getByTestId('wb-opt-project-qt')).toHaveTextContent('No project');
     fireEvent.click(screen.getByTestId('wb-opt-auto'));
     expect(onAuto).toHaveBeenCalledTimes(1);
   });
