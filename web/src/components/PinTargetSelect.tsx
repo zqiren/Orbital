@@ -184,14 +184,17 @@ function StatusDot({ color, pulse, testId, t, small = false }: {
   );
 }
 
-function AvatarWithDot({ slug, dot, dotTestId, t }: {
+function AvatarWithDot({ slug, dot, dotTestId, t, decorative = false }: {
   slug?: string;
   dot: { color: DotColor; pulse: boolean } | null;
   dotTestId: string;
   t: T;
+  /** Inside a menu option the row's own text names it: the logo's alt (the
+   *  slug) and the dot's label would only repeat it, slug first. */
+  decorative?: boolean;
 }) {
   return (
-    <div className="relative shrink-0">
+    <div className="relative shrink-0" aria-hidden={decorative || undefined}>
       <MessageAvatar variant="agent" agentHandle={slug} />
       {dot && <StatusDot {...dot} testId={dotTestId} t={t} />}
     </div>
@@ -666,7 +669,7 @@ function PinTargetSelect({
               onFocus={() => hoverRow(null)}
               className={MENU_ROW}
             >
-              <MessageAvatar variant="agent" />
+              <span aria-hidden className="contents"><MessageAvatar variant="agent" /></span>
               <span className="font-medium whitespace-nowrap">{t('pinAgent.orbital')}</span>
               {orbitalTrailing}
             </button>
@@ -680,6 +683,9 @@ function PinTargetSelect({
                   type="button"
                   role="option"
                   aria-selected={value === a.slug}
+                  // Name and first usage line, as the released rows read; the
+                  // phone stack would otherwise repeat that line.
+                  aria-label={[a.name, lines[0]?.text].filter(Boolean).join(', ')}
                   onClick={() => pick(a.slug)}
                   onMouseEnter={() => hoverRow(a.slug)}
                   onFocus={() => hoverRow(a.slug)}
@@ -690,6 +696,7 @@ function PinTargetSelect({
                     dot={dotFor(a.slug)}
                     dotTestId={`pin-dot-${a.slug}`}
                     t={t}
+                    decorative
                   />
                   <span className="font-medium whitespace-nowrap">{a.name}</span>
                   <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap tabular-nums">
@@ -726,7 +733,7 @@ function PinTargetSelect({
                 onMouseEnter={() => hoverRow(null)}
                 className={MENU_ROW}
               >
-                <MessageAvatar variant="agent" agentHandle={value} />
+                <span aria-hidden className="contents"><MessageAvatar variant="agent" agentHandle={value} /></span>
                 <span className="font-medium">{value}</span>
                 <span className="ml-auto flex items-center gap-2 text-caption text-secondary">
                   <span className="w-3 text-center">✓</span>

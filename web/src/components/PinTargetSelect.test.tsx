@@ -17,7 +17,7 @@
  *    is no longer a one-message aside while pinned.
  */
 
-import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent, act, within } from '@testing-library/react';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 
 const apiMock = vi.hoisted(() => vi.fn());
@@ -451,6 +451,49 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     open();
     expect(line('codex').textContent).toBe('Needs login');
     expect(line('pi').textContent).toBe('Needs login');
+  });
+
+  /** Every option's accessible name, in menu order (testing-library computes it). */
+  const optionNames = (root: HTMLElement) => {
+    const names: string[] = [];
+    within(root).queryAllByRole('option', { name: (n) => { names.push(n); return true; } });
+    return names;
+  };
+
+  it('menu rows are named by their display name; the avatar and dot stay silent', () => {
+    act(() => setAgentAvailability([
+      { slug: 'codex', name: 'Codex', installed: true, ready: false, not_ready: { reason: 'signed_out', detail: null } },
+      { slug: 'claude-code', name: 'Claude Code', installed: true, ready: true },
+    ]));
+    render(<PinTargetSelect agents={[{ slug: 'codex', name: 'Codex' }, { slug: 'claude-code', name: 'Claude Code' }]}
+      value={null} onChange={() => {}} />);
+    open();
+    const listbox = screen.getByRole('listbox', { name: 'Choose who this chat talks to' });
+    const codex = within(listbox).getByRole('option', { name: /^Codex/ });
+    expect(codex.contains(dot('codex'))).toBe(true);
+    within(listbox).getByRole('option', { name: /^Orbital/ });
+    within(listbox).getByRole('option', { name: /^Claude Code/ });
+    const names = optionNames(listbox);
+    expect(names).toHaveLength(3);
+    for (const name of names) {
+      // No slug (img alt) or monogram ahead of the display name.
+      expect(name).not.toMatch(/^[a-z]/);
+      expect(name).not.toMatch(/^Orbital Orbital/);
+    }
+    // The status is read from the row's text, never from the dot image too.
+    const codexName = names.find((n) => n.startsWith('Codex'))!;
+    expect(codexName).not.toMatch(/^Codex Needs login Codex/);
+    expect(codexName.split(/\s+/).filter((w) => w === 'codex')).toHaveLength(0);
+  });
+
+  it('an unknown pinned value is named once, without the avatar repeating it', () => {
+    render(<PinTargetSelect agents={AGENTS} value="gone-agent" onChange={() => {}} />);
+    open();
+    const names = optionNames(screen.getByRole('listbox'));
+    const gone = names.filter((n) => n.includes('gone-agent'));
+    expect(gone).toHaveLength(1);
+    expect(gone[0]).toMatch(/^gone-agent/);
+    expect(gone[0].match(/gone-agent/g)).toHaveLength(1);
   });
 
   it('the running worker pulses green', () => {
