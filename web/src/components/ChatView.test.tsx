@@ -86,6 +86,12 @@ let historyTurnResponse: unknown = null;
 // the responder answers (or throws an ApiError) per test.
 const forkCalls: Array<{ path: string; body: { at: string; name: string } }> = [];
 let forkResponder: (path: string) => unknown = () => ({ session_id: 'fork1', session_uuid: 'fork1', target: null });
+// Layout 2b: the composer's model picker reads GET /settings/sub-agents and
+// GET /settings on mount; the context ring reads GET /sessions/{sid}/context.
+// Default [] (the old catch-all answer: no workers' models, no cards).
+let subAgentSettingsResponse: unknown = [];
+let settingsResponse: unknown = [];
+let contextResponse: unknown = [];
 
 vi.mock('../config', () => ({
   api: vi.fn(async (path: string, opts?: { method?: string; body?: string }) => {
@@ -143,6 +149,9 @@ vi.mock('../config', () => ({
     if (!opts?.method && /\/chat\?limit=\d+/.test(path)) {
       return chatLatestResponse;
     }
+    if (!opts?.method && path === '/api/v2/settings/sub-agents') return subAgentSettingsResponse;
+    if (!opts?.method && path === '/api/v2/settings') return settingsResponse;
+    if (!opts?.method && path.endsWith('/context')) return contextResponse;
     // Anything else → empty list.
     return [];
   }),
@@ -348,6 +357,7 @@ vi.mock('./StreamingMessage', async (importOriginal) => {
 });
 
 import { __resetFileHistoryStores } from '../hooks/useFileHistory';
+import { __resetConversationModels } from '../hooks/useConversationModels';
 import { setAgentAvailability } from '../hooks/useAgentAvailability';
 import ChatView, {
   appendLiveReasoning,
@@ -370,6 +380,7 @@ import type { DisplayItem } from '../utils/chatTransform';
 import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import type { Project } from '../types';
 import { OpenPathContext } from './filePreviewContext';
+import { LocaleProvider } from '../i18n/LocaleContext';
 // Producer↔renderer parity fixture (backlog #23 D2 / #27) — the same file the
 // transform tests and the pytest read. See the marker-row tests at the end.
 import subAgentMarkerFixturesData from '../utils/subAgentMarkerFixtures.json';
@@ -424,6 +435,10 @@ beforeEach(() => {
   historyTurnResponse = null;
   forkCalls.length = 0;
   forkResponder = () => ({ session_id: 'fork1', session_uuid: 'fork1', target: null });
+  subAgentSettingsResponse = [];
+  settingsResponse = [];
+  contextResponse = [];
+  __resetConversationModels();
   __resetForkSendsForTests();
   __resetFileHistoryStores();
   __clearSkillCatalogCacheForTests();
@@ -4843,7 +4858,7 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
   const pinTrigger = () =>
     container.querySelector('[data-testid="pin-target-select"] > button') as HTMLButtonElement;
   const pinnedHandle = () =>
-    pinTrigger().querySelector('[data-testid="message-avatar"]')?.getAttribute('data-agent-handle') ?? null;
+    pinTrigger().querySelector('[data-testid="pin-mark"]')?.getAttribute('data-agent-handle') ?? null;
   const placeholder = () =>
     (container.querySelector('textarea') as HTMLTextAreaElement).placeholder;
   async function send(text: string) {
@@ -4859,7 +4874,7 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     expect(pinnedHandle()).toBe('codex');
     expect(pinTrigger().disabled).toBe(false);
     // The product name, never the slug (the keyless hint uses the same name).
-    expect(placeholder()).toBe('Message Codex...');
+    expect(placeholder()).toBe('Message Codex, / for skills and commands');
 
     await send('hello');
     expect(injectCalls).toHaveLength(1);
@@ -7248,5 +7263,195 @@ describe('appendLiveStatus', () => {
     // A new status opens the next step in the same capsule.
     const twice = appendLiveStatus(once, '写日报', 'management', ts);
     expect((twice[1] as typeof run).items).toHaveLength(2);
+  });
+});
+
+
+// --------------------------------------------------------------------------
+// Layout 2b (2026-11-29): the composer is one box, text on top, one control
+// row inside it: + / agent / access on the left, ring / model / send on the
+// right. Every control lives inside the box.
+// --------------------------------------------------------------------------
+describe('Layout 2b composer', () => {
+  const WORKERS = [
+    { slug: 'claude-code', name: 'Claude Code' },
+    { slug: 'dsh', name: 'DSH' },
+  ];
+  const CARDS = [
+    { id: 'c1', name: 'DeepSeek v4.1 · OpenCode Go', provider: 'opencode-go', is_default: true },
+    { id: 'c2', name: 'Kimi K2.5', provider: 'moonshot', is_default: false },
+  ];
+  const box = () => container.querySelector('[data-testid="composer-box"]') as HTMLElement;
+  const bar = () => container.querySelector('[data-testid="composer-bar"]') as HTMLElement;
+  const textarea = () => container.querySelector('textarea') as HTMLTextAreaElement;
+  /** The bar's controls, left to right, by a stable name. */
+  function barOrder(): string[] {
+    const names: string[] = [];
+    for (const el of Array.from(bar().querySelectorAll<HTMLElement>('[data-testid], button[aria-label="Attach files"]'))) {
+      const id = el.getAttribute('data-testid');
+      if (el.getAttribute('aria-label') === 'Attach files') names.push('attach');
+      else if (id === 'pin-target-select') names.push('agent');
+      else if (id === 'composer-access') names.push('access');
+      else if (id === 'context-ring') names.push('ring');
+      else if (id === 'composer-model') names.push('model');
+      else if (id === 'composer-send' || id === 'composer-stop') names.push('send');
+    }
+    return names;
+  }
+  function seedModels() {
+    settingsResponse = { credential_cards: CARDS, default_card_id: 'c1' };
+    subAgentSettingsResponse = [
+      {
+        slug: 'claude-code',
+        config: { model: 'sonnet' },
+        param_schema: {
+          model: { allowed: ['sonnet', 'opus'], labels: { sonnet: 'Sonnet 5.5', opus: 'Opus 5.5' } },
+          effort: { allowed: ['low', 'high'] },
+        },
+      },
+      // DSH has no model choice in Orbital.
+      { slug: 'dsh', config: {}, param_schema: {} },
+    ];
+  }
+  async function pick(label: string) {
+    await act(async () => { (container.querySelector('[data-testid="pin-target-select"] > button') as HTMLButtonElement).click(); });
+    const option = Array.from(container.querySelectorAll('[role="option"]')).find((el) => el.textContent?.includes(label)) as HTMLButtonElement;
+    await act(async () => { option.click(); });
+    await flushEffects();
+  }
+
+  it('Orbital is the target at rest: + / Orbital / access … model / send, all inside the box', async () => {
+    seedModels();
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    expect(barOrder()).toEqual(['attach', 'agent', 'access', 'model', 'send']);
+    expect(box().contains(bar())).toBe(true);
+    expect(box().contains(textarea())).toBe(true);
+    // Text on top, the control row under it.
+    expect(textarea().compareDocumentPosition(bar()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(container.querySelector('[data-testid="pin-name"]')?.textContent).toBe('Orbital');
+    expect(container.querySelector('[data-testid="composer-model"]')?.textContent).toContain('DeepSeek v4.1 · OpenCode Go');
+    expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
+    // Two lines tall at rest, by min-height (the auto-fit measures the text).
+    expect(textarea().className).toContain('min-h-[3.25em]');
+  });
+
+  it('the model label is read on mount, without opening anything', async () => {
+    seedModels();
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    expect(apiCalls).toContain('/api/v2/settings/sub-agents');
+    expect(apiCalls).toContain('/api/v2/settings');
+  });
+
+  it('a pinned worker: no access level, no ring; the model is the worker\'s', async () => {
+    seedModels();
+    contextResponse = { used: 150_000, window: 200_000, threshold: 160_000, provider: null, model: null };
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    expect(barOrder()).toEqual(['attach', 'agent', 'access', 'ring', 'model', 'send']);
+    await pick('Claude Code');
+    expect(barOrder()).toEqual(['attach', 'agent', 'model', 'send']);
+    expect(container.querySelector('[data-testid="pin-name"]')?.textContent).toBe('Claude Code');
+    expect(container.querySelector('[data-testid="composer-model"]')?.textContent).toContain('Sonnet 5.5');
+    expect(textarea().placeholder).toBe('Message Claude Code, / for skills and commands');
+  });
+
+  it('a worker with no model choice in Orbital (DSH) shows no model picker', async () => {
+    seedModels();
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    await pick('DSH');
+    expect(barOrder()).toEqual(['attach', 'agent', 'send']);
+  });
+
+  it('the access level writes the project\'s Safe mode', async () => {
+    const onRefreshProject = vi.fn();
+    await renderChat({ sessionId: 's1', agents: WORKERS, project: { ...project, safe_mode: true }, onRefreshProject });
+    await flushEffects();
+    const access = () => container.querySelector('[data-testid="composer-access"]') as HTMLButtonElement;
+    expect(access().getAttribute('data-level')).toBe('safe');
+    await act(async () => { access().click(); });
+    const full = Array.from(container.querySelectorAll('[role="menuitemradio"]')).find((el) => el.textContent === 'Full access') as HTMLButtonElement;
+    await act(async () => { full.click(); });
+    await flushEffects();
+    expect(projectPutCalls).toEqual([{ path: '/api/v2/projects/p1', body: { safe_mode: false } }]);
+    expect(onRefreshProject).toHaveBeenCalledWith('p1');
+    // Shown at once, before the project row catches up.
+    expect(access().getAttribute('data-level')).toBe('full');
+  });
+
+  it('a project from before Safe mode reads as safe', async () => {
+    await renderChat({ sessionId: 's1', agents: [] });
+    await flushEffects();
+    expect((container.querySelector('[data-testid="composer-access"]') as HTMLElement).getAttribute('data-level')).toBe('safe');
+  });
+
+  it('no workers installed: no agent picker, the rest of the row stays', async () => {
+    seedModels();
+    await renderChat({ sessionId: 's1', agents: [] });
+    await flushEffects();
+    expect(barOrder()).toEqual(['attach', 'access', 'model', 'send']);
+  });
+
+  it('under an open ask the row is the send button alone', async () => {
+    seedModels();
+    sessionAsksResponse = { asks: [{ id: 'a1', text: 'Which headline?', due: null, options: ['A', 'B'], detail: '' }] };
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    expect(barOrder()).toEqual(['send']);
+    expect(box().contains(container.querySelector('[data-testid="ask-card"]'))).toBe(true);
+  });
+
+  it('the context ring sits in the row, not above the box', async () => {
+    contextResponse = { used: 150_000, window: 200_000, threshold: 160_000, provider: null, model: null };
+    await renderChat({ sessionId: 's1', agents: [] });
+    await flushEffects();
+    const ring = container.querySelector('[data-testid="context-ring"]');
+    expect(ring).not.toBeNull();
+    expect(bar().contains(ring)).toBe(true);
+    expect(container.querySelector('[data-testid="context-strip"]')).toBeNull();
+  });
+
+  it('running with an empty box: the send slot is Stop; typing turns it back to Send', async () => {
+    await renderChat({ sessionId: 's1', agents: [], agentStatus: 'running' });
+    await flushEffects();
+    expect(barOrder()).toEqual(['attach', 'access', 'send']);
+    expect(bar().querySelector('[data-testid="composer-stop"]')).not.toBeNull();
+    await act(async () => { typeInComposer('also this'); });
+    expect(bar().querySelector('[data-testid="composer-send"]')).not.toBeNull();
+  });
+
+  it('Enter while an IME composes does not send (the guard survives the re-layout)', async () => {
+    await renderChat({ sessionId: 's1', agents: [] });
+    await flushEffects();
+    await act(async () => { typeInComposer('你好'); });
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true }));
+    });
+    await flushEffects();
+    expect(injectCalls).toHaveLength(0);
+    await act(async () => {
+      textarea().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await flushEffects();
+    expect(injectCalls).toHaveLength(1);
+  });
+
+  it('zh placeholders', async () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    try {
+      await act(async () => {
+        root.render(
+          <LocaleProvider>
+            <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={[]} sessionId="s1" />
+          </LocaleProvider>,
+        );
+      });
+      await flushEffects();
+      expect(textarea().placeholder).toBe('今天帮你做些什么？/ 调用技能与指令');
+    } finally {
+      localStorage.removeItem('orbital.locale');
+    }
   });
 });
