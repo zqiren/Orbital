@@ -283,16 +283,21 @@ class CodexTransport(AgentTransport):
         self._reasoning_streamed: set[str] = set()
         self._turn_done: asyncio.Event | None = None
         # Display-only usage capture (P3-B). thread/tokenUsage/updated fires
-        # repeatedly within a turn carrying the cumulative `total` and the
-        # per-turn `last`; we want exactly ONE ledger event per (threadId,
-        # turnId) using the LAST `last` value seen. Dedup mechanism:
-        # replace-tracking — store the most recent `last` breakdown keyed by
-        # (threadId, turnId), then emit on the turn boundary (turn/completed)
-        # and drop the key. The map is bounded (one live turn at a time) and a
-        # stuck entry is harmless (display-only, never counts toward
-        # enforcement). Keyed by (threadId, turnId) so a resumed/late
-        # notification for a finished turn can't double-emit.
+        # once per model request carrying the thread's cumulative `total` and
+        # that REQUEST's `last` (a turn with tool calls makes many requests);
+        # we want exactly ONE ledger event per (threadId, turnId), the sum of
+        # the turn's requests. Accumulate each request's `last` keyed by
+        # (threadId, turnId) — a notification repeating the previous one's
+        # `total` is the same request, counted once — then emit on the turn
+        # boundary (turn/completed) and drop the key. The map is bounded (one
+        # live turn at a time) and a stuck entry is harmless (display-only,
+        # never counts toward enforcement). Keyed by (threadId, turnId) so a
+        # resumed/late notification for a finished turn can't double-emit.
+        # (Until 2026-11-30 only the turn's LAST request was kept: a Codex
+        # row of the ledger written before then under-records its turn.)
         self._codex_last_usage: dict[tuple[str, str], dict] = {}
+        # threadId -> the `total` of the last request counted (dedup mark).
+        self._codex_usage_mark: dict[str, object] = {}
         # Spec 099: strong ref to the post-start quota read.
         self._rate_limit_task: asyncio.Task | None = None
         # Spec 197: this turn failed on the usage limit (codexErrorInfo), an
@@ -463,9 +468,10 @@ class CodexTransport(AgentTransport):
                                   (params.get("error") or {}).get("codexErrorInfo"))
             return
         if method == "thread/tokenUsage/updated":
-            # Display-only usage capture (P3-B). Track the latest per-turn
-            # `last` breakdown; the actual ledger emission happens on the turn
-            # boundary (turn/completed). This notification NEVER drives idle.
+            # Display-only usage capture (P3-B). Add this request's `last`
+            # breakdown to the turn's sum; the actual ledger emission happens
+            # on the turn boundary (turn/completed). This notification NEVER
+            # drives idle.
             self._track_token_usage(params)
             return
         if method == "account/rateLimits/updated":
@@ -488,13 +494,16 @@ class CodexTransport(AgentTransport):
         logger.debug("CodexTransport: ignoring notification %s", method)
 
     def _track_token_usage(self, params: dict) -> None:
-        """Record the latest per-turn `last` token breakdown for this turn.
+        """Add one model request's `last` token breakdown to its turn's sum.
 
-        Replace-tracking dedup: the notification fires repeatedly per turn with
-        a cumulative `total` and the per-turn `last`. We keep only the most
-        recent `last` keyed by (threadId, turnId); the single ledger event is
-        emitted on the turn boundary (see ``_emit_token_usage``). Never raises —
-        a malformed notification is logged and skipped, leaving the turn intact.
+        The notification fires once per request with the thread's cumulative
+        `total` and the request's own `last`. A notification whose `total`
+        equals the previous one counted for the thread repeats that request
+        and is skipped (Codex's rollout repeats token_count lines the same
+        way). The sum is keyed by (threadId, turnId); the single ledger event
+        is emitted on the turn boundary (see ``_emit_token_usage``). Never
+        raises — a malformed notification is logged and skipped, leaving the
+        turn intact.
         """
         try:
             thread_id = params.get("threadId")
@@ -510,10 +519,17 @@ class CodexTransport(AgentTransport):
             if (isinstance(window, int) and window > 0
                     and isinstance(used, int) and used >= 0):
                 self.reported_context = (window, used)
-            # Last-write-wins: a later notification for the same turn replaces
-            # the prior `last` (the final notification carries the turn-final
-            # per-turn figures).
-            self._codex_last_usage[(thread_id, turn_id)] = last
+            total = token_usage.get("total")
+            mark = total.get("totalTokens") if isinstance(total, dict) else None
+            if not isinstance(mark, int):
+                mark = tuple(sorted((k, v) for k, v in last.items() if isinstance(v, int)))
+            if self._codex_usage_mark.get(thread_id) == mark:
+                return  # the same request, reported again
+            self._codex_usage_mark[thread_id] = mark
+            acc = self._codex_last_usage.setdefault((thread_id, turn_id), {})
+            for k, v in last.items():
+                if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                    acc[k] = acc.get(k, 0) + v
         except Exception:  # noqa: BLE001 — capture must never break a turn
             logger.warning("CodexTransport: token-usage tracking failed; "
                            "continuing without it.", exc_info=True)
@@ -526,12 +542,12 @@ class CodexTransport(AgentTransport):
         ``sources=["management"]``; the P3-A pinned regression proves
         isolation). NEVER raises.
 
-        Dedup: exactly one event per (threadId, turnId), using the LAST `last`
-        breakdown tracked for that turn. The key is popped on emit so a late
-        duplicate notification cannot double-ledger.
+        Dedup: exactly one event per (threadId, turnId): the sum of the turn's
+        requests' `last` breakdowns (``_track_token_usage``). The key is
+        popped on emit so a late duplicate notification cannot double-ledger.
 
         Codex `last` semantics ([OBSERVED] in
-        artifacts-2026-06-06-codex-lifecycle/.../traces): the per-turn
+        artifacts-2026-06-06-codex-lifecycle/.../traces): one request's
         breakdown is ``{totalTokens, inputTokens, cachedInputTokens,
         outputTokens, reasoningOutputTokens}`` where
         ``totalTokens == inputTokens + outputTokens`` and
@@ -666,7 +682,7 @@ class CodexTransport(AgentTransport):
         else:  # "failed" (schema TurnStatus) or unrecognized
             cause = "error"
         # Display-only usage capture (P3-B): emit the single ledger event for
-        # this turn from the LAST tracked `last` breakdown, BEFORE clearing
+        # this turn (the sum of its requests' `last` breakdowns), BEFORE clearing
         # _turn_id. Prefer the completed turn's own id (the notification carries
         # it) so a turn that completed without _turn_id ever being set on self
         # still attributes correctly; fall back to the in-flight _turn_id.

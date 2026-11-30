@@ -28,6 +28,8 @@ SHARED = os.path.join(ROOT, "web", "src", "vendor", "project-page")
 EXTRAS = {
     "sessions[].agents", "sessions[].token_agents", "sessions[].imported", "sessions[].cause", "sessions[].resets_at",
     "memory.files[].writers", "memory.files[].you", "memory.files[].last",
+    # the route's mark: a stored answer served at once while a fresh one is built
+    "stale",
 }
 
 
@@ -100,6 +102,15 @@ def test_the_answer_has_the_shared_shape(rich):
     assert rich["sessions"] and rich["artifacts"] and rich["tokens_by_day"] and rich["by_agent"]
     assert any(f["entries"] for f in rich["memory"]["files"])
     assert _checker().problems(json.loads(json.dumps(rich)), EXTRAS) == []
+
+
+def test_a_stored_answer_served_stale_has_the_shared_shape(rich, tmp_path, monkeypatch):
+    from agent_os.api.routes import context_page as route
+    monkeypatch.setattr(route, "_data_dir", str(tmp_path / "data"))
+    route._store("p1", rich)
+    stored = route._stored("p1")
+    assert stored == json.loads(json.dumps(rich))
+    assert _checker().problems({**stored, "stale": True}, EXTRAS) == []
 
 
 def test_an_empty_project_and_a_missing_folder_have_the_shared_shape(tmp_path):

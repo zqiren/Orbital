@@ -23,7 +23,23 @@ import './projectPageTheme.css';
 
 // One fetch per project, shared by every mount of the page.
 const cache = new Map<string, ProjectPageData>();
+// The projects whose cached answer is a fresh build (not the server's stored copy).
+const freshIn = new Set<string>();
 const listeners = new Set<() => void>();
+
+/** The route's answer: the page's data, and `stale` when it is the server's stored copy of the last answer, served at
+ *  once while it builds a fresh one (asked for with `?fresh=1`). */
+type ContextAnswer = ProjectPageData & { stale?: boolean };
+
+function keep(projectId: string, d: ContextAnswer | undefined): boolean {
+  if (!d || !Array.isArray(d.sessions)) return false;
+  // A stored copy never replaces a fresh answer already drawn.
+  if (d.stale && freshIn.has(projectId)) return true;
+  if (!d.stale) freshIn.add(projectId);
+  cache.set(projectId, d);
+  listeners.forEach((l) => l());
+  return true;
+}
 
 function useProjectContext(projectId: string, refreshKey: number): ProjectPageData | null {
   const [, bump] = useState(0);
@@ -34,11 +50,12 @@ function useProjectContext(projectId: string, refreshKey: number): ProjectPageDa
   }, []);
   useEffect(() => {
     let live = true;
-    api<ProjectPageData>(`/api/v2/projects/${encodeURIComponent(projectId)}/context`)
+    const url = `/api/v2/projects/${encodeURIComponent(projectId)}/context`;
+    api<ContextAnswer>(url)
       .then((d) => {
-        if (!live || !d || !Array.isArray(d.sessions)) return;
-        cache.set(projectId, d);
-        listeners.forEach((l) => l());
+        if (!live || !keep(projectId, d) || !d.stale) return;
+        // The stored copy is drawn; the fresh build follows.
+        return api<ContextAnswer>(`${url}?fresh=1`).then((f) => { if (live) keep(projectId, f); });
       })
       .catch(() => {});
     return () => { live = false; };

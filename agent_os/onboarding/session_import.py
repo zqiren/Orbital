@@ -338,14 +338,34 @@ def orbital_thread_ids(workspace: str) -> set[str]:
     answers first: a row whose (mtime_ns, size) matches the file and that
     knows its ids saves reading the file. A file read for a row with the
     matching stamp but no ids writes them back, so the next start skips it."""
+    ids: set[str] = set()
+    for found in _orbital_thread_files(workspace).values():
+        ids |= found
+    return ids
+
+
+def orbital_thread_owners(workspace: str) -> dict[str, list[str]]:
+    """``{native id: [session file stem, …]}``: which of the project's own
+    Orbital sessions ran each native thread (its ``sub_agent_thread``
+    records), stems sorted. The stem is the session's ``session_uuid``.
+    Same reads and cache as ``orbital_thread_ids``."""
+    owners: dict[str, list[str]] = {}
+    for name, found in sorted(_orbital_thread_files(workspace).items()):
+        for tid in found:
+            owners.setdefault(tid, []).append(name[:-len(".jsonl")])
+    return owners
+
+
+def _orbital_thread_files(workspace: str) -> dict[str, frozenset]:
+    """``{session file name: the native ids its records hold}`` for the
+    project's sessions folder (see ``orbital_thread_ids``)."""
     from agent_os.agent.project_paths import ProjectPaths
     from agent_os.daemon_v2.session_index import read_thread_ids, store_thread_ids
     sessions_dir = ProjectPaths(workspace).sessions_dir
-    ids: set[str] = set()
     try:
         names = os.listdir(sessions_dir)
     except OSError:
-        return ids
+        return {}
     key = ("orbital-threads", sessions_dir)
     before = _cache_get(key) or {}
     now: dict[str, tuple] = {}
@@ -375,11 +395,10 @@ def orbital_thread_ids(workspace: str) -> set[str]:
                 if current:
                     learned.append((name, stamp[0], stamp[1], found))
         now[name] = (stamp, found)
-        ids |= found
     store_thread_ids(sessions_dir, learned)
     if now != before:
         _cache_put(key, now)
-    return ids
+    return {name: found for name, (_stamp, found) in now.items()}
 
 
 def _thread_ids_in(path: str) -> set[str]:
