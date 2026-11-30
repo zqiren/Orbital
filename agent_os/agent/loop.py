@@ -311,10 +311,23 @@ _UNRECORDED_RUN_LINE = (
     "is durable from it and from this run.")
 
 
+# 1130 item 4: the record row of an automation's run names the PROJECT_STATE
+# entries the same automation's earlier runs wrote (stamped ``trigger:<id>``).
+_AUTOMATION_REPLACE_HEAD = (
+    "This run was started by an automation. Its earlier runs wrote these\n"
+    "PROJECT_STATE.md entries:"
+)
+_AUTOMATION_REPLACE_TAIL = (
+    "Replace them with what this run found (edit those lines in place, or remove\n"
+    "one that is no longer true); do not add another entry for the same reading."
+)
+
+
 def build_memory_record_text(workspace: str, changed_files: list[str],
                              sub_agent_results: list[str], *,
                              trigger: str = "run_end",
-                             unrecorded_files: list[str] | None = None) -> str:
+                             unrecorded_files: list[str] | None = None,
+                             trigger_id: str | None = None) -> str:
     """The ``[MEMORY]`` row (spec 112 A6). Fixed wording; only the changed-file
     line (omitted when none), the sub-agent line and the file excerpts are
     filled from facts. ``trigger`` picks the opening sentence (run end vs
@@ -331,9 +344,16 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
         lines.append("Files this run changed: " + ", ".join(changed_files))
     lines.append("Sub-agent results received: "
                  + (", ".join(sub_agent_results) if sub_agent_results else "none"))
+    state = _read_memory_file(workspace, "PROJECT_STATE.md")
+    if trigger_id:
+        from agent_os.agent import memory_entries as _mem
+        earlier = _mem.trigger_entries(state, trigger_id)
+        if earlier:
+            lines.append(_AUTOMATION_REPLACE_HEAD)
+            lines.extend(b.content_lines[0] for b in earlier)
+            lines.append(_AUTOMATION_REPLACE_TAIL)
     goals = _GOALS_DRAFT_TEXT if project_goals_missing(workspace) else ""
     head = "\n".join(lines) + "\n\n" + goals + _MEMORY_RECORD_BODY
-    state = _read_memory_file(workspace, "PROJECT_STATE.md")
     state_text = state.rstrip("\n") if state is not None else _MISSING_FILE_NOTE
     if state is not None and not state.strip():
         state_text = "(the file is empty)"
@@ -613,6 +633,11 @@ class AgentLoop:
         # Spec 124 §3.10 — the PROJECT_STATE ids this run has seen, bound
         # per snapshot segment for the write path's conservation guard.
         self._seen_ids_token = None
+        self._writer_token = None
+        # 1130 item 4: the automation (trigger id) that started this run, set
+        # by the agent manager for a trigger-started session; None otherwise.
+        self.trigger_id: str | None = None
+        self._run_trigger_id: str | None = None
 
         # Queue integration (Phase 2 — exit_reason; Phase 3 — queue_state)
         # Reset to defaults at the start of every run().
@@ -910,7 +935,10 @@ class AgentLoop:
         prompt = n.uncached_input + n.cache_read + n.cache_write
         if prompt > 0:
             try:
-                overhead = len(json.dumps(tool_schemas)) / 4 if tool_schemas else 0.0
+                # The same estimator as the messages (1130 item 1).
+                from agent_os.agent.token_utils import estimate_text_tokens
+                overhead = (estimate_text_tokens(json.dumps(tool_schemas, ensure_ascii=False))
+                            if tool_schemas else 0.0)
             except (TypeError, ValueError):
                 overhead = 0.0
             record(prompt, overhead_estimate=overhead)
@@ -1213,6 +1241,10 @@ class AgentLoop:
         # Diagnostics: track exit path + appended-row delta for this run.
         self._loop_exit_path = None
         self.last_run_stats = self._fresh_run_stats()
+        # 1130 item 4: the automation that started this session owns this run
+        # only (consumed here); a later message in the session is the user's.
+        self._run_trigger_id = getattr(self, "trigger_id", None)
+        self.trigger_id = None
         self._run_tool_calls = 0
         rows_at_run_start = None  # set before the while; guarded in finally
         iteration = 0  # bound here so the except-backstop can always report it
@@ -2396,11 +2428,27 @@ class AgentLoop:
             logger.warning("seen-set binding failed", exc_info=True)
             return
         self._seen_ids_token = _mem.bind_seen_state_ids(ids)
+        # 1130: who writes, for the write path — the Memory session's removals
+        # are archived, and an automation's PROJECT_STATE entries carry its id.
+        self._writer_token = _mem.bind_writer(
+            memory_session=self._is_memory_session(),
+            trigger_id=getattr(self, "_run_trigger_id", None))
+
+    def _is_memory_session(self) -> bool:
+        return (getattr(self._session, "origin", None) == "memory"
+                or getattr(self._session, "source", None) == "memory")
 
     def _unbind_seen_state_ids(self) -> None:
+        from agent_os.agent import memory_entries as _mem
+        writer_token = getattr(self, "_writer_token", None)
+        if writer_token is not None:
+            try:
+                _mem.unbind_writer(writer_token)
+            except ValueError:
+                pass  # bound in another context
+            self._writer_token = None
         if self._seen_ids_token is None:
             return
-        from agent_os.agent import memory_entries as _mem
         try:
             _mem.unbind_seen_state_ids(self._seen_ids_token)
         except ValueError:
@@ -2770,6 +2818,7 @@ class AgentLoop:
                 workspace, list(self._run_changed_files),
                 self._sub_agent_results_this_run(rows_at_run_start),
                 trigger=trigger, unrecorded_files=carried,
+                trigger_id=getattr(self, "_run_trigger_id", None),
             )
             self._note_record_row_seen(workspace)
             self._session.row_kind = MEMORY_RECORD_KIND
@@ -3104,7 +3153,8 @@ class AgentLoop:
             from agent_os.agent.project_paths import ProjectPaths
             if memory_editor.is_running(self._project_dir):
                 return False       # e.g. the pinned-chat coordinator's pass
-            if not memory_editor.auto_run_due(ProjectPaths(self._project_dir).orbital_dir):
+            if not memory_editor.auto_run_due(ProjectPaths(self._project_dir).orbital_dir,
+                                              over_keys=over_keys):
                 return False
         logger.info(
             "Memory editor: over-budget trigger at iteration %d (%s)",

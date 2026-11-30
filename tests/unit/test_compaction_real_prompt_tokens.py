@@ -5,10 +5,12 @@
 """Spec 086 §8.1: compaction triggers on the prompt size the provider reported.
 
 ``should_compact()`` used to compare the ``len(json.dumps(msg)) / 4`` estimate
-of the prepared prompt with the threshold. That estimate escapes CJK to
-``\\uXXXX`` and counts Chinese about 2x its real size, so once text tool
+of the prepared prompt with the threshold. That estimate escaped CJK to
+``\\uXXXX`` and counted Chinese about 2x its real size, so once text tool
 results stop being pruned a Chinese-heavy session on a 128k card would compact
-at roughly 40% of real usage. The loop now hands the provider's reported
+at roughly 40% of real usage. (Since 1130 the estimate counts one token per
+Chinese character, still above what most providers bill, ~0.6; the fixtures
+below are sized so the estimate alone is past the threshold.) The loop now hands the provider's reported
 prompt tokens for the call it just made to the context manager, and the
 estimate is only the fallback for a call that reported no usage.
 
@@ -85,7 +87,7 @@ def _chinese_session(tmp_path) -> Session:
     """A session whose estimate is past a 128k card's threshold while the real
     prompt (~0.6 tokens per Chinese char) is well under it."""
     session = Session.new("zh_heavy", str(tmp_path))
-    session.append({"role": "user", "content": "请阅读" + "中文内容" * 17_500,
+    session.append({"role": "user", "content": "请阅读" + "中文内容" * 26_250,
                     "source": "user"})
     return session
 
@@ -276,7 +278,7 @@ class TestNoConsolidationBeforeCompaction:
 # The "Context usage" nudge follows the real count
 # ---------------------------------------------------------------------------
 
-def _zh_turns(session: Session, rows: int, chars: int = 2_000) -> None:
+def _zh_turns(session: Session, rows: int, chars: int = 3_000) -> None:
     session.append({"role": "user", "content": "任务：整理所有文档的要点。", "source": "user"})
     for n in range(rows):
         session.append({"role": "assistant", "source": "management",

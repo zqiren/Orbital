@@ -30,13 +30,15 @@ Nothing here archives by age. Archiving is a judgement ("superseded or
 finished") and belongs to the Memory session; the daemon only keeps the
 shape, the ids and the budget of what is injected.
 
-Token accounting uses ``len(text) / 4`` to match the rest of the codebase
-(``token_utils.estimate_message_tokens``, ``context.py``).
+Token accounting uses ``token_utils.estimate_text_tokens`` — the one
+estimator shared with the context window and compaction: ASCII ``len / 4``,
+any other character one token (1130 item 1).
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -45,13 +47,14 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from agent_os.agent import state_blocks, user_flags
+from agent_os.agent.token_utils import estimate_text_tokens
 from agent_os.utils.text_io import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Budgets (len/4). Floors are the measured clean-mature sizes + headroom
+# Budgets (tokens, ``est_tokens``). Floors are the measured clean-mature sizes + headroom
 # (VERIFY-phase1-injection-cap.md Q2), set ABOVE the full clean set so a healthy
 # project injects everything and only a runaway overflows.
 # ---------------------------------------------------------------------------
@@ -295,8 +298,9 @@ def shape_report(content: str | None, key: str) -> str | None:
 
 
 def est_tokens(text: str | None) -> float:
-    """len/4 token estimate — matches ``token_utils`` / ``context.py``."""
-    return len(text) / 4 if text else 0.0
+    """Token estimate — ``token_utils.estimate_text_tokens`` (ASCII ``len /
+    4``, any other character one token), shared with ``context.py``."""
+    return estimate_text_tokens(text)
 
 
 def strip_format_header(content: str | None) -> str:
@@ -1025,23 +1029,23 @@ def _head_within(content: str, budget_tokens: int) -> str:
 
     Returns the SAME object when it already fits (prefix-cache friendly).
     """
-    char_budget = budget_tokens * 4
-    if len(content) <= char_budget:
+    if est_tokens(content) <= budget_tokens:
         return content
-    body_budget = max(1, char_budget - len(_TRIM_NOTE))
+    body_budget = max(0.25, budget_tokens - est_tokens(_TRIM_NOTE))
     kept: list[str] = []
-    used = 0
+    used = 0.0
     for line in content.splitlines():
-        if used + len(line) + 1 > body_budget:
+        cost = est_tokens(line) + 0.25          # + the newline that rejoins it
+        if used + cost > body_budget:
             break
         kept.append(line)
-        used += len(line) + 1
+        used += cost
     return "\n".join(kept) + _TRIM_NOTE
 
 
 def _fits_stripped(text: str, hard_budget: int) -> bool:
     """True if ``text`` fits ``hard_budget`` once mem-comments are excluded."""
-    return len(user_flags.strip_mem_comments(text)) <= hard_budget * 4
+    return est_tokens(user_flags.strip_mem_comments(text)) <= hard_budget
 
 
 # Lines naming an archive file are the ONLY route from a Layer-1 file to its
@@ -1083,7 +1087,13 @@ def _is_pinned(b: state_blocks.Block) -> bool:
 
 
 def inject_view(content: str | None, key: str, hard_budget: int) -> str | None:
-    """The injected view of a Layer-1 file (spec 124 §3.4).
+    """The injected view of a Layer-1 file (spec 124 §3.4); see ``_inject``."""
+    return _inject(content, key, hard_budget)[0]
+
+
+def _inject(content: str | None, key: str, hard_budget: int) -> tuple[str | None, set[int] | None]:
+    """The injected view of a Layer-1 file (spec 124 §3.4), and the start
+    lines of the blocks whose bullet line it shows (None: every bullet).
 
     Entry files (PROJECT_STATE / DECISIONS / LESSONS), one algorithm:
 
@@ -1100,11 +1110,10 @@ def inject_view(content: str | None, key: str, hard_budget: int) -> str | None:
     head-trimmed. Returns the SAME object when nothing had to change.
     """
     if not content:
-        return content
+        return content, None
     if key not in ENTRY_KEYS:
-        return _head_within(content, hard_budget)
+        return _head_within(content, hard_budget), None
 
-    char_budget = hard_budget * 4
     lines, blocks = state_blocks.parse(content)
     by_start = {b.start: b for b in blocks}
     in_block: dict[int, state_blocks.Block] = {}
@@ -1140,34 +1149,36 @@ def inject_view(content: str | None, key: str, hard_budget: int) -> str | None:
 
     all_hot = {b.start for b in blocks}
     full = _render(all_hot)
-    if len(full) <= char_budget:
-        return content if full == content else full
+    if est_tokens(full) <= hard_budget:
+        return (content if full == content else full), None
 
     pinned = {b.start for b in blocks if _is_pinned(b)}
     base = _render(pinned)
-    if len(base) <= char_budget:
+    if est_tokens(base) <= hard_budget:
         ranked = sorted(
             (b for b in blocks if b.start not in pinned and len(b.content_lines) > 1),
             key=lambda b: _recency_key(b, b.start), reverse=True,
         )
         hot = set(pinned)
-        used = len(base)
+        used = est_tokens(base)
         for b in ranked:
-            extra = sum(len(ln) + 1 for ln in b.content_lines[1:])
-            if used + extra > char_budget:
+            extra = sum(est_tokens(ln) + 0.25 for ln in b.content_lines[1:])
+            if used + extra > hard_budget:
                 continue
             hot.add(b.start)
             used += extra
-        return _render(hot)
+        return _render(hot), None
 
     # --- level 3: fold by section -----------------------------------------
-    return _fold_view(lines, blocks, loose, key, char_budget)
+    return _fold_view(lines, blocks, loose, key, hard_budget)
 
 
 def _fold_view(
     lines: list[str], blocks: list[state_blocks.Block], loose: dict[int, str],
-    key: str, char_budget: int,
-) -> str:
+    key: str, hard_budget: int,
+) -> tuple[str, set[int]]:
+    """The level-3 view, and the start lines of the blocks whose bullet line
+    it shows (``state_entries_outside_view`` moves the others out)."""
     filename = f"orbital/{MEMORY_FILENAME[key]}"
     # Sections: (heading line index or None, [blocks]) in file order; the
     # preamble (lines before the first heading / block) is kept verbatim.
@@ -1220,21 +1231,144 @@ def _fold_view(
         return "\n".join(out)
 
     text = _render(shown)
-    used = len(text)
+    used = est_tokens(text)
     ranked = sorted(
         (b for b in blocks if b.start not in shown),
         key=lambda b: _recency_key(b, b.start), reverse=True,
     )
     for b in ranked:
-        cost = len(b.content_lines[0]) + 1 if b.content_lines else 0
-        if used + cost > char_budget:
+        cost = est_tokens(b.content_lines[0]) + 0.25 if b.content_lines else 0
+        if used + cost > hard_budget:
             continue
         shown.add(b.start)
         used += cost
     text = _render(shown)
-    if len(text) > char_budget:
-        return _head_within(text, char_budget // 4)
-    return text
+    if est_tokens(text) > hard_budget:
+        return _head_within(text, hard_budget), shown
+    return text, shown
+
+
+# ---------------------------------------------------------------------------
+# 1130 item 2: PROJECT_STATE kept at its budget by rule (no model)
+# ---------------------------------------------------------------------------
+
+# The files a model cleanup run (the Memory session) is started for when they
+# are over their soft budget. PROJECT_STATE is not one: the daemon keeps it at
+# what the prompt shows (``keep_state_at_budget``).
+MODEL_TIDY_KEYS = ("decisions", "lessons", "index")
+
+# "More than a handful": a single rule-based move of more entries than this
+# copies the live files into the rolling backup first.
+STATE_TRIM_BACKUP_OVER = 5
+# Written into the backup folder a rule-based move made, next to the copies.
+STATE_TRIM_RECORD = "state-trim.json"
+_STATE_TRIM_MAX_ROUNDS = 8
+
+
+def split_state_to_view(text: str | None, hard_budget: int) -> tuple[str, list[state_blocks.Block]]:
+    """Pure. ``(text holding only the entries the injected view shows, the
+    entries that left)``. The view (``_inject`` at ``hard_budget``) already
+    keeps pinned entries and each section's newest one; a moved block leaves
+    whole (bullet, mem comment, detail) and blank runs it leaves behind
+    collapse. Repeated until the view shows every bullet line (removing the
+    view's count lines and loose blank lines can let another round fold), so
+    the result is a fixed point: calling it again moves nothing."""
+    cur = text or ""
+    moved: list[state_blocks.Block] = []
+    for _ in range(_STATE_TRIM_MAX_ROUNDS):
+        _view, shown = _inject(cur, "state", hard_budget)
+        if shown is None:
+            break
+        lines, blocks = state_blocks.parse(cur)
+        hidden = [b for b in blocks if b.start not in shown and not _is_pinned(b)]
+        if not hidden:
+            break
+        gone: set[int] = set()
+        for b in hidden:
+            gone.update(range(b.start, b.end + 1))
+        cur = "\n".join(_collapse_blank_runs([ln for i, ln in enumerate(lines) if i not in gone]))
+        moved.extend(hidden)
+    return cur, moved
+
+
+def _has_state_trim_backup(orbital_dir: str) -> bool:
+    """A backup made before an earlier rule-based move is still on disk."""
+    from agent_os.agent import memory_editor as _editor
+    root = os.path.join(orbital_dir, _editor.BACKUP_DIRNAME)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return False
+    return any(
+        n.startswith(_editor.BACKUP_PREFIX)
+        and os.path.isfile(os.path.join(root, n, STATE_TRIM_RECORD))
+        for n in names
+    )
+
+
+def _backup_before_state_trim(orbital_dir: str, *, moving: int, reason: str) -> bool:
+    """Copy the live files into the rolling backup and mark the folder as a
+    rule-based move's. False when the copy failed (the caller moves nothing)."""
+    from agent_os.agent import memory_editor as _editor
+    dest = _editor.backup_live_files(orbital_dir)
+    if dest is None:
+        return not any(
+            os.path.isfile(os.path.join(orbital_dir, MEMORY_FILENAME[k])) for k in MEMORY_FILENAME
+        )
+    try:
+        with open(os.path.join(dest, STATE_TRIM_RECORD), "w", encoding="utf-8") as f:
+            json.dump({"moved": moving, "reason": reason}, f)
+    except OSError:
+        logger.warning("state trim: could not write %s into %s", STATE_TRIM_RECORD, dest)
+    return True
+
+
+def keep_state_at_budget(
+    orbital_dir: str, text: str, *, today: str | None = None,
+) -> tuple[str, list[str], list[str]]:
+    """Move every PROJECT_STATE entry the injected view does not show to
+    PROJECT_STATE_ARCHIVE.md under ``## [trimmed DATE]`` (1130 item 2).
+
+    Returns ``(live text, moved ids, warnings)``. Order: backup (before the
+    first such move in the project, or a move of more than
+    ``STATE_TRIM_BACKUP_OVER`` entries), then the archive (one atomic write),
+    and only then does the caller write the returned live text. Any failure
+    before the archive is written returns ``text`` unchanged: an entry never
+    leaves the live file without reaching the archive."""
+    kept, moved = split_state_to_view(text, FILE_BUDGETS["state"]["hard"])
+    if not moved:
+        return text, [], []
+    reason = ""
+    if not _has_state_trim_backup(orbital_dir):
+        reason = "first"
+    elif len(moved) > STATE_TRIM_BACKUP_OVER:
+        reason = "large"
+    if reason and not _backup_before_state_trim(orbital_dir, moving=len(moved), reason=reason):
+        logger.warning("state trim: backup failed; leaving PROJECT_STATE.md as written")
+        return text, [], []
+    filename = ARCHIVE_FILENAME[ARCHIVE_OF["state"]]
+    path = os.path.join(orbital_dir, filename)
+    try:
+        archive = append_archive_section(
+            _read(path), filename, f"## [trimmed {today or _today()}]",
+            "\n".join(b.raw for b in moved),
+        )
+        os.makedirs(orbital_dir, exist_ok=True)
+        _atomic_write(path, archive)
+    except OSError as e:
+        logger.warning("state trim: could not write %s (%s); moving nothing", filename, e)
+        return text, [], []
+    ids = [b.id for b in moved if b.id]
+    logger.info("state trim: moved %d PROJECT_STATE entr%s to %s (backup=%s) id=%s",
+                len(moved), "y" if len(moved) == 1 else "ies", filename, reason or "none",
+                ",".join(ids))
+    shown_ids = ", ".join(f"id:{i}" for i in ids[:8]) + (", …" if len(ids) > 8 else "")
+    warnings = [
+        f"{len(moved)} older PROJECT_STATE entr{'y' if len(moved) == 1 else 'ies'} moved to "
+        f"{filename} ({shown_ids}): PROJECT_STATE.md keeps what the prompt shows. "
+        "Re-read it before the next edit; grep the archive by id."
+    ]
+    return kept, ids, warnings
 
 
 # ---------------------------------------------------------------------------
@@ -1296,7 +1430,9 @@ def soft_flag(
     true.
     """
     budgets = FILE_BUDGETS.get(key)
-    if not content or not budgets:
+    if not content or not budgets or key not in MODEL_TIDY_KEYS:
+        # PROJECT_STATE is kept at its budget by the daemon (1130 item 2):
+        # there is nothing for the agent to know or wait for.
         return None
     toks = est_tokens(_budget_text(content, key))
     soft = budgets["soft"]
@@ -1670,6 +1806,85 @@ def seen_state_ids() -> set[str] | None:
     return _SEEN_STATE_IDS.get()
 
 
+@dataclass(frozen=True)
+class Writer:
+    """Who is writing through the tools (1130), bound per run by the loop:
+    the Memory session (its removals are archived, not restored) and the
+    automation (trigger id) that started the run, stamped as ``trigger:``
+    on the PROJECT_STATE entries the run writes."""
+    memory_session: bool = False
+    trigger_id: str | None = None
+
+
+_WRITER: ContextVar[Writer | None] = ContextVar("orbital_memory_writer", default=None)
+
+
+def bind_writer(*, memory_session: bool = False, trigger_id: str | None = None) -> Token:
+    return _WRITER.set(Writer(memory_session=memory_session, trigger_id=trigger_id or None))
+
+
+def unbind_writer(token: Token) -> None:
+    _WRITER.reset(token)
+
+
+def current_writer() -> Writer:
+    return _WRITER.get() or Writer()
+
+
+def stamp_trigger(text: str, prev: str | None, trigger_id: str) -> str:
+    """1130 item 4: every PROJECT_STATE entry this write created (an id the
+    previous file did not have) gets ``trigger:<id>``, the automation whose
+    run wrote it. Entries carried over keep their fields as they are."""
+    old_ids = {b.id for b in state_blocks.parse(prev or "")[1] if b.id}
+    lines, blocks = state_blocks.parse(text)
+    fresh = [b for b in blocks if b.id and b.id not in old_ids and b.fields.get("trigger") != trigger_id]
+    if not fresh:
+        return text
+    for b in reversed(fresh):
+        lines[b.start:b.end + 1] = state_blocks.render(b, {**b.fields, "trigger": trigger_id})
+    return "\n".join(lines)
+
+
+def trigger_entries(text: str | None, trigger_id: str | None) -> list[state_blocks.Block]:
+    """The PROJECT_STATE entries stamped with ``trigger:<trigger_id>``."""
+    if not text or not trigger_id:
+        return []
+    return [b for b in state_blocks.parse(text)[1] if b.fields.get("trigger") == trigger_id]
+
+
+def archive_removed(
+    orbital_dir: str, key: str, text: str, ids: list[str], *, today: str,
+) -> tuple[str, list[str], list[str]]:
+    """1130 item 3b: the Memory session removed these entries (``ids``, put
+    back by the guard) without archiving them; move them to the file's
+    archive under ``## [archived DATE]`` instead (archive written first).
+    Pinned entries stay. Returns ``(text, archived ids, kept ids)``; an
+    archive write failure keeps every entry in the text."""
+    if not ids or key not in ARCHIVE_OF:
+        return text, [], list(ids)
+    lines, blocks = state_blocks.parse(text)
+    wanted = set(ids)
+    leaving = [b for b in blocks if b.id in wanted and not _is_pinned(b)]
+    kept = [i for i in ids if i not in {b.id for b in leaving}]
+    if not leaving:
+        return text, [], kept
+    filename = ARCHIVE_FILENAME[ARCHIVE_OF[key]]
+    path = os.path.join(orbital_dir, filename)
+    try:
+        archive = append_archive_section(
+            _read(path), filename, f"## [archived {today}]", "\n".join(b.raw for b in leaving))
+        os.makedirs(orbital_dir, exist_ok=True)
+        _atomic_write(path, archive)
+    except OSError as e:
+        logger.warning("memory write: could not archive removed entries (%s); keeping them", e)
+        return text, [], list(ids)
+    gone: set[int] = set()
+    for b in leaving:
+        gone.update(range(b.start, b.end + 1))
+    out = "\n".join(_collapse_blank_runs([ln for i, ln in enumerate(lines) if i not in gone]))
+    return out, [b.id for b in leaving], kept
+
+
 def conserve_ids(
     prev: str | None, new: str | None, archive: set[str], *,
     key: str = "state", seen: set[str] | None = None,
@@ -1979,6 +2194,9 @@ def process_on_write(workspace: str, resolved_path: str, content: str, *, today:
             prev, content, today, asks.dropped_texts(orbital_dir, recent=False),
         )
         warnings.extend(x for x in w if "[user] flag" not in x)
+        trigger_id = current_writer().trigger_id
+        if trigger_id:
+            merged = stamp_trigger(merged, prev, trigger_id)
     else:
         merged, w = stamp(content, prev, key, today=today, archive_ids=ids_in_archive)
         warnings.extend(w)
@@ -2000,6 +2218,20 @@ def process_on_write(workspace: str, resolved_path: str, content: str, *, today:
                     f"{ARCHIVE_FILENAME[ARCHIVE_OF[key]]}, replaced by "
                     f'"{_entry_title(r.new)}".'
                 )
+    writer = current_writer()
+    if writer.memory_session and restored:
+        # 1130 item 3b: a cleanup run edits the live file; what it removed
+        # without archiving moves to the archive (pinned entries come back).
+        merged, archived, restored = archive_removed(
+            orbital_dir, key, merged, restored, today=today)
+        for eid in archived:
+            warnings.append(f"id:{eid} moved to {ARCHIVE_FILENAME[ARCHIVE_OF[key]]}.")
+    if key == "state":
+        # 1130 item 2: the daemon keeps PROJECT_STATE at what the prompt
+        # shows; what the view hides moves to the archive (archive first).
+        merged, trimmed, trim_warnings = keep_state_at_budget(orbital_dir, merged, today=today)
+        warnings.extend(trim_warnings)
+        restored = [r for r in restored if r not in set(trimmed)]
     if seen is not None:
         # The writer has now seen what it produced (the restored entries it
         # has not: they came back without its knowledge).
@@ -2014,6 +2246,8 @@ def process_on_write(workspace: str, resolved_path: str, content: str, *, today:
             f"{len(restored)} entr{'y' if len(restored) == 1 else 'ies'} that the write "
             f"dropped {'was' if len(restored) == 1 else 'were'} put back (id:"
             + ", id:".join(restored) + "): entries are never deleted from "
-            f"{MEMORY_FILENAME[key]} — a memory pass archives what is finished."
+            f"{MEMORY_FILENAME[key]} — "
+            + ("what the prompt does not show moves to the archive on its own."
+               if key == "state" else "a memory pass archives what is finished.")
         )
     return merged, warnings

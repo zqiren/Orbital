@@ -191,8 +191,9 @@ async def test_pass_counts_the_ids_that_left_the_live_files(wf):
 
 @pytest.mark.asyncio
 async def test_routine_hands_the_pass_result_to_on_pass_done(wf):
-    big = "\n".join(_bullet(f"recent item {i} " + "r" * 400, f"big{i:03d}", "2026-09-18") for i in range(25))
-    wf.write("state", STATE + big + "\n")
+    # 1130: DECISIONS over budget (PROJECT_STATE no longer buys a model run)
+    big = "\n".join(_bullet(f"recent item {i} " + "r" * 400, f"big{i:03d}", "2026-09-18") for i in range(80))
+    wf.write("decisions", DECISIONS + "\n" + big + "\n")
     seen = []
 
     async def run_turn(task_text):

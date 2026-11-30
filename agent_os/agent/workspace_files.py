@@ -628,12 +628,20 @@ async def run_session_end_routine(
         logger.info("memory pass: no change since the last pass; skipping (no LLM call)")
         return "no_delta"
 
+    # PROJECT_STATE is kept at its budget by rule (1130 item 2): only these
+    # files buy a model run for being over their soft budget.
     over = [
-        k for k in _DELTA_KEYS
+        k for k in _mem.MODEL_TIDY_KEYS
         if _mem.over_soft_budget(workspace_files.read(k), k)
     ]
     if not over and not force:
         return "not_needed"
+    if not force and not memory_editor.grown_since_no_change(workspace_files.dir, over):
+        # 1130 item 3c: the last run changed nothing and the file has not
+        # grown by a real amount since; another run would re-read the same.
+        logger.info("memory pass: last run changed nothing and %s grew <10%% since; skipping",
+                    ", ".join(over))
+        return "no_delta"
 
     if not memory_editor.claim(workspace_files.workspace):
         logger.info("memory pass: a pass is already running for %s", project_id or workspace_files.workspace)
@@ -664,7 +672,8 @@ async def run_session_end_routine(
             # Only a pass whose turn actually ran counts: stamping the files
             # "clean" after a failure or a declined turn would disarm the
             # retry.
-            memory_editor.write_marker(workspace_files.dir, editor_ran_at=started)
+            memory_editor.write_marker(workspace_files.dir, editor_ran_at=started,
+                                       outcome=result.outcome)
     finally:
         memory_editor.release(workspace_files.workspace)
 
@@ -810,6 +819,12 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
             if path not in result.pointer_paths:
                 result.pointer_paths.append(path)
         prepared, warnings = workspace_files.prepare(key, content, today=today)
+        if key == "state":
+            # 1130 item 2: what the injected view hides moves to the archive
+            # by rule (archive written first, inside keep_state_at_budget).
+            prepared, _moved, trim_warnings = _mem.keep_state_at_budget(
+                workspace_files.dir, prepared, today=today)
+            warnings = [*warnings, *trim_warnings]
         if prepared != content:
             workspace_files.write(key, prepared)
             result.touched.append(key)
@@ -835,17 +850,39 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
 
 def postpass_conservation(
     workspace_files: "WorkspaceFileManager", snapshot: dict[str, str], keys=None,
+    *, archive_removed: bool = False, today: str | None = None,
 ) -> list[str]:
     """Id conservation after a pass (spec 124 §3.5): every id ``snapshot``
     had must still be in the live file or in its archive, else the entry
-    comes back verbatim. Returns the restored ids (logged as ``restored=``)."""
+    comes back verbatim. Returns the restored ids (logged as ``restored=``).
+
+    ``archive_removed`` (1130 item 3b, the Memory session's pass): an entry
+    the run removed without archiving moves to the archive instead, under
+    ``## [archived DATE]`` (archive written first); only pinned entries come
+    back."""
+    from agent_os.agent import state_blocks
     restored_all: list[str] = []
     for key in (keys if keys is not None else _mem.ENTRY_KEYS):
         before = snapshot.get(key)
         if not before:
             continue
         current = workspace_files.read(key) or ""
-        in_archive = _mem.archive_ids(workspace_files.read(_mem.ARCHIVE_OF[key]))
+        archive_key = _mem.ARCHIVE_OF[key]
+        in_archive = _mem.archive_ids(workspace_files.read(archive_key))
+        if archive_removed:
+            live = {b.id for b in state_blocks.parse(current)[1] if b.id}
+            leaving = [b for b in state_blocks.parse(before)[1]
+                       if b.id and b.id not in live and b.id not in in_archive
+                       and b.fields.get("tag") != "pinned"]
+            if leaving:
+                _append_archive_section(
+                    workspace_files, archive_key,
+                    f"## [archived {today or date.today().isoformat()}]",
+                    "\n".join(b.raw for b in leaving))   # raises on failure: nothing else moves
+                in_archive |= {b.id for b in leaving}
+                logger.info("memory pass: %s: archived %d entr%s the run removed: %s",
+                            FILE_NAMES[key], len(leaving), "y" if len(leaving) == 1 else "ies",
+                            [b.id for b in leaving])
         text, restored = _mem.restore_missing(before, current, in_archive)
         if restored:
             workspace_files.write(key, text)

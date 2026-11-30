@@ -389,15 +389,16 @@ def test_layer1_snapshot_accessor_exposes_the_injected_rows(tmp_path):
 def test_disk_is_still_read_each_call_for_the_hygiene_flag(tmp_path):
     """The over-budget flag reflects the file on disk NOW (it rides the tail),
     while the injected row stays the snapshot."""
+    # 1130: on DECISIONS (PROJECT_STATE has no flag; kept at budget by rule).
     session, ws, mgr = _snap_rig(tmp_path)
-    ws.write("state", "# S\n- small\n")
+    ws.write("decisions", "# D\n- small\n")
     mgr.begin_run()
     first = mgr.prepare()
     assert "[MEMORY HYGIENE]" not in _runtime_text(first)
-    big = "# S\n" + "".join(f"- line {i} " + "x" * 120 + "\n" for i in range(120))
-    ws.write("state", big)
+    big = "# D\n" + "".join(f"- line {i} " + "x" * 120 + "\n" for i in range(250))
+    ws.write("decisions", big)
     second = mgr.prepare()
-    assert _layer1_rows(second, "PROJECT_STATE.md") == _layer1_rows(first, "PROJECT_STATE.md")
+    assert _layer1_rows(second, "DECISIONS.md") == _layer1_rows(first, "DECISIONS.md")
     assert "[MEMORY HYGIENE]" in _runtime_text(second)
 
 

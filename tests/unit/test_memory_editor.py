@@ -192,7 +192,9 @@ async def test_pass_sees_prepassed_files_and_keeps_every_moved_line_in_an_archiv
 
     result = await E.run_pass(wf, run_turn, today=TODAY)
     assert result.ok and result.outcome == "edited"
-    assert "PROJECT_STATE.md" in seen["task"] and "DECISIONS.md" in seen["task"]
+    # 1130: the task is about DECISIONS / LESSONS / INDEX (PROJECT_STATE is
+    # kept at its budget by rule); an archive the agent writes itself still counts.
+    assert "PROJECT_STATE.md" not in seen["task"] and "DECISIONS.md" in seen["task"]
     archives = (wf.read("state_archive") or "") + (wf.read("decisions_archive") or "")
     for key in ("state", "decisions"):
         now_lines = set(wf.read(key).split("\n"))
@@ -237,7 +239,9 @@ async def test_pass_archives_a_replaced_decision_under_the_replaced_heading(wf):
 
 
 @pytest.mark.asyncio
-async def test_a_bare_deletion_during_the_pass_is_restored_from_the_snapshot(wf, caplog):
+async def test_a_bare_deletion_during_the_pass_is_archived_from_the_snapshot(wf, caplog):
+    """1130 item 3b: the run's removal is a retirement — the daemon moves the
+    entry, intact, to the archive instead of putting it back."""
     async def run_turn(task_text):
         text = wf.read("decisions").replace(_decision("TabTin → watchlist", "tabtin"), "")
         with open(wf._file_path("decisions"), "w", encoding="utf-8") as f:   # not through the write guard
@@ -246,8 +250,10 @@ async def test_a_bare_deletion_during_the_pass_is_restored_from_the_snapshot(wf,
 
     with caplog.at_level("WARNING"):
         result = await E.run_pass(wf, run_turn, today=TODAY)
-    assert result.outcome == "restored" and result.restored == ["tabtin"]
-    assert "- TabTin → watchlist\n  <!--mem id:tabtin" in wf.read("decisions")
+    assert result.outcome == "edited" and result.restored == [] and result.archived == ["tabtin"]
+    assert "id:tabtin" not in wf.read("decisions")
+    assert "- TabTin → watchlist\n  <!--mem id:tabtin" in wf.read("decisions_archive")
+    assert f"## [archived {TODAY}]" in wf.read("decisions_archive")
     assert "- Pinned rule" in wf.read("decisions")
 
 
@@ -276,8 +282,10 @@ async def test_an_index_rewrite_keeps_archive_lines(wf):
 # ---------------------------------------------------------------------------
 
 def _over_budget(wf):
-    big = "\n".join(_bullet(f"recent item {i} " + "r" * 400, f"big{i:03d}", "2026-09-18") for i in range(25))
-    wf.write("state", STATE + big + "\n")
+    # 1130: DECISIONS over its soft budget (7,000 tokens). PROJECT_STATE no
+    # longer buys a model run (kept at its budget by rule).
+    big = "\n".join(_bullet(f"recent item {i} " + "r" * 400, f"big{i:03d}", "2026-09-18") for i in range(80))
+    wf.write("decisions", DECISIONS + "\n" + big + "\n")
 
 
 async def _quiet(task_text):

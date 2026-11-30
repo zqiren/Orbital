@@ -803,6 +803,7 @@ class TriggerManager:
                     initial_message=f"{initial_message}\n\n{TRIGGER_RUN_NOTE}",
                     trigger_source=trigger_type,
                     trigger_name=trigger_name,
+                    trigger_id=trigger_id,
                 )
             logger.info("Trigger %s fired: started agent for project %s", trigger_id, project_id)
 

@@ -63,11 +63,15 @@ def test_soft_budget_excludes_mem_comments_for_state(monkeypatch):
 
 
 def test_soft_budget_still_trips_once_visible_text_itself_is_big(monkeypatch):
-    monkeypatch.setitem(M.FILE_BUDGETS, "state", {"soft": 20, "hard": 300})
+    # 1130: PROJECT_STATE has no flag (kept at budget by rule); the same
+    # entry shape in LESSONS still trips it.
+    monkeypatch.setitem(M.FILE_BUDGETS, "lessons", {"soft": 20, "hard": 300})
     content = _state_entry("x" * 400)  # visible sentence alone is over soft
-    flag = M.soft_flag(content, "state")
+    flag = M.soft_flag(content, "lessons")
     assert flag is not None
     assert "automatically" in flag
+    monkeypatch.setitem(M.FILE_BUDGETS, "state", {"soft": 20, "hard": 300})
+    assert M.soft_flag(content, "state") is None
 
 
 def test_budget_text_counts_bullet_lines_only_for_decisions_and_lessons():

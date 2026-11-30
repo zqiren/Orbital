@@ -228,20 +228,35 @@ def has_delta(orbital_dir: str) -> bool:
     )
 
 
-def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None) -> None:
-    """Record post-pass mtimes (the no-delta gate) and the watermark.
+# 1130 item 3c: the outcome of the last pass whose turn ran. After a
+# "no_change" run the automatic trigger waits until an over-budget file has
+# grown by ``NO_CHANGE_GROWTH`` of its size at that run (the ``*_size`` keys).
+OUTCOME_KEY = "editor_last_outcome"
+NO_CHANGE_GROWTH = 0.10
 
-    Older daemons read only the four mtime keys and ignore the extra one; a
-    marker they rewrite simply loses the watermark, which falls back to the
-    marker's mtime.
+
+def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
+                 outcome: str | None = None) -> None:
+    """Record post-pass mtimes (the no-delta gate), sizes, the watermark and
+    the pass's outcome.
+
+    Older daemons read only the four mtime keys and ignore the extra ones; a
+    marker they rewrite simply loses the watermark (it falls back to the
+    marker's mtime) and the outcome (no back-off until the next pass).
     """
     data: dict = dict(_mtimes(orbital_dir))
     data.update(_byte_sizes(orbital_dir))
-    previous = read_marker(orbital_dir).get(WATERMARK_KEY)
+    stored = read_marker(orbital_dir)
+    previous = stored.get(WATERMARK_KEY)
     if editor_ran_at is not None:
         data[WATERMARK_KEY] = editor_ran_at.astimezone(timezone.utc).isoformat()
-    elif previous:
-        data[WATERMARK_KEY] = previous
+        if outcome:
+            data[OUTCOME_KEY] = outcome
+    else:
+        if previous:
+            data[WATERMARK_KEY] = previous
+        if stored.get(OUTCOME_KEY):
+            data[OUTCOME_KEY] = stored[OUTCOME_KEY]
     try:
         os.makedirs(orbital_dir, exist_ok=True)
         tmp = _marker_path(orbital_dir) + ".tmp"
@@ -252,21 +267,43 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None) -> None:
         logger.warning("memory pass: could not write the cleanup marker (%s)", e)
 
 
-def auto_run_due(orbital_dir: str, *, now: datetime | None = None) -> bool:
+def grown_since_no_change(orbital_dir: str, over_keys) -> bool:
+    """False only when the last pass changed nothing (``no_change``) and no
+    file in ``over_keys`` has grown by ``NO_CHANGE_GROWTH`` of its byte size
+    at that pass. A marker without the outcome or a size (older daemon) is
+    never held back."""
+    stored = read_marker(orbital_dir)
+    if stored.get(OUTCOME_KEY) != "no_change":
+        return True
+    sizes = _byte_sizes(orbital_dir)
+    for key in over_keys or LIVE_KEYS:
+        size_key = _SIZE_KEY.format(key)
+        then, now = stored.get(size_key), sizes.get(size_key)
+        if not isinstance(then, int) or then <= 0 or now is None:
+            return True
+        if now >= then * (1 + NO_CHANGE_GROWTH):
+            return True
+    return False
+
+
+def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=()) -> bool:
     """Gate for the AUTOMATIC over-budget trigger (cheap: stats + one JSON).
 
     Due only when a live file changed since the last pass (the pass already
-    saw these exact bytes otherwise) and the last successful run is at least
+    saw these exact bytes otherwise), the last successful run is at least
     ``EDITOR_AUTO_INTERVAL_S`` old — a file that stays over budget because its
-    content is recent and live must not buy a pass on every write.
+    content is recent and live must not buy a pass on every write — and,
+    after a pass that changed nothing, an over-budget file (``over_keys``)
+    has grown by ``NO_CHANGE_GROWTH`` since (1130 item 3c).
     """
     if not has_delta(orbital_dir):
         return False
     last = _parse_iso(read_marker(orbital_dir).get(WATERMARK_KEY))
-    if last is None:
-        return True
-    now = now or datetime.now(timezone.utc)
-    return (now - last).total_seconds() >= EDITOR_AUTO_INTERVAL_S
+    if last is not None:
+        now = now or datetime.now(timezone.utc)
+        if (now - last).total_seconds() < EDITOR_AUTO_INTERVAL_S:
+            return False
+    return grown_since_no_change(orbital_dir, over_keys)
 
 
 # ---------------------------------------------------------------------------
@@ -374,31 +411,28 @@ _TASK_HEAD = (
     "Tidy this project's memory. You are in the project's own context: the system\n"
     "prompt, tools and memory files above are what the working agent sees. Work on\n"
     "the files directly with read, grep, read_session, edit and write. The daemon\n"
-    "stamps ids and maintains the archive contents tables; you never touch\n"
+    "stamps ids and keeps the archives; you never touch\n"
     "<!--mem …--> lines.\n"
     "Edit these files only with edit and write; never through the shell.\n"
     "\n"
     "SIZES (bullet lines only; indented detail does not count toward soft)\n"
 )
 
+# 1130: PROJECT_STATE is kept at its budget by rule (no model), so the run
+# is about DECISIONS, LESSONS and INDEX only; the agent edits the live files
+# and the daemon moves what it removed to the archive.
 _DO_OVER = {
-    "state": (
-        "PROJECT_STATE.md is over: move entries that are finished or superseded to\n"
-        "   PROJECT_STATE_ARCHIVE.md; merge entries that say the same thing; fold\n"
-        "   indented detail into its line. The sessions listed below are your evidence\n"
-        "   for \"finished\" (read_session with since=…, grep, small limits)."
-    ),
     "decisions": (
-        "DECISIONS.md is over: move decisions that were superseded in practice to\n"
-        "   DECISIONS_ARCHIVE.md; merge entries that say the same thing; fold indented\n"
-        "   detail into its line. The sessions listed below are your evidence for\n"
-        "   \"superseded\" (read_session with since=…, grep, small limits)."
+        "DECISIONS.md is over: retire decisions that were superseded in practice;\n"
+        "   merge entries that say the same thing; fold indented detail into its line.\n"
+        "   The sessions listed below are your evidence for \"superseded\"\n"
+        "   (read_session with since=…, grep, small limits)."
     ),
     "lessons": (
-        "LESSONS.md is over: move lessons that no longer apply to LESSONS_ARCHIVE.md;\n"
-        "   merge entries that say the same thing; fold indented detail into its line.\n"
-        "   The sessions listed below are your evidence (read_session with since=…,\n"
-        "   grep, small limits)."
+        "LESSONS.md is over: retire lessons that no longer apply; merge entries that\n"
+        "   say the same thing; fold indented detail into its line. The sessions\n"
+        "   listed below are your evidence (read_session with since=…, grep, small\n"
+        "   limits)."
     ),
     "index": (
         "INDEX.md is over: merge lines upward into folder or topic lines; a file gets\n"
@@ -421,27 +455,28 @@ _DO_POINTERS = (
 
 _DO_FORCED = (
     "This pass was requested explicitly (checkpoint_state); nothing is over its\n"
-    "   soft budget. Look for entries that are finished or superseded and archive\n"
+    "   soft budget. Look for entries that are finished or superseded and retire\n"
     "   or merge only those."
 )
 
 _DO_ARCHIVE_LINE = (
-    "If you archive into a file, update that archive's line in INDEX.md: the\n"
-    "   one-sentence description of what is in it. The daemon fills count and dates."
+    "If entries left DECISIONS.md or LESSONS.md, update that archive's line in\n"
+    "   INDEX.md: the one-sentence description of what is in it. The daemon fills\n"
+    "   count and dates."
 )
 
 _DO_NOTHING = "If nothing is finished or superseded, say so and stop. Never force cuts."
 
 _RULES = (
     "RULES\n"
-    "- Archive only what is no longer true or no longer live, never because it is\n"
+    "- Edit or rewrite the live file; never copy entries into an archive yourself.\n"
+    "  An entry you delete leaves the live file: the daemon moves it, intact, to\n"
+    "  the file's archive (DECISIONS_ARCHIVE.md, LESSONS_ARCHIVE.md), dated {today}.\n"
+    "- Retire only what is no longer true or no longer live, never because it is\n"
     "  old. A standing decision or lesson stays, however old.\n"
-    "- Move entries intact: the bullet line, its mem comment line, its indented\n"
-    "  detail, appended under `## [archived {today}]` in the archive. Write the\n"
-    "  archive first, then remove from the live file. For a merge, write the merged\n"
-    "  entry in the live file, then move the originals under\n"
-    "  `## [merged {today} into id:<new id>]`. An entry replaced by one that is\n"
-    "  still live goes under `## [replaced {today} by id:<that entry's id>]`.\n"
+    "- To merge entries, write the merged entry with one indented line under it\n"
+    "  per original: supersedes: <the original's bullet line, word for word>. The\n"
+    "  originals then move to the archive, linked to the merged entry.\n"
     "- A merged entry is shorter than its parts and says only what they said.\n"
     "  Never add facts. Never touch entries tagged tag:pinned.\n"
     "- Do not read an archive whole; grep it.\n"
@@ -475,7 +510,7 @@ def build_task_message(
     bytes.
     """
     lines = [_TASK_HEAD]
-    for key in LIVE_KEYS:
+    for key in _mem.MODEL_TIDY_KEYS:
         now, soft, target = sizes[key]
         if key in over:
             lines.append(f"- {FILE_BY_KEY[key]}: {now:,} tokens (soft {soft:,}, target {target:,}) — OVER\n")
@@ -484,7 +519,7 @@ def build_task_message(
     lines.append(f"Folded in the injected view: {', '.join(folded) if folded else 'none'}.\n")
     lines.append("\nDO\n")
     items: list[str] = []
-    for key in LIVE_KEYS:
+    for key in _mem.MODEL_TIDY_KEYS:
         if key in over:
             items.append(_DO_OVER[key])
     for filename in folded:
@@ -493,7 +528,7 @@ def build_task_message(
         items.append(_DO_POINTERS.format(paths=", ".join(pointer_paths)))
     if forced and not over:
         items.append(_DO_FORCED)
-    if any(k in over for k in EDITABLE_KEYS) or forced:
+    if any(k in over for k in ("decisions", "lessons")) or forced:
         items.append(_DO_ARCHIVE_LINE)
     items.append(_DO_NOTHING)
     for n, item in enumerate(items, 1):
@@ -656,7 +691,7 @@ def _sizes(workspace_files) -> dict[str, tuple[int, int, int]]:
 def _folded(workspace_files) -> list[str]:
     """Entry files whose injected view folds (a section count line appears)."""
     out = []
-    for key in _mem.ENTRY_KEYS:
+    for key in ("decisions", "lessons"):     # PROJECT_STATE never folds (1130 item 2)
         raw = workspace_files.read(key)
         if not raw:
             continue
@@ -693,8 +728,8 @@ async def run_pass(
     snapshot = {k: workspace_files.read(k) or "" for k in LIVE_KEYS}
     since = watermark(orbital_dir)
     sessions = sessions_since(list_sessions, workspace_files.workspace, since)
-    over = [k for k in LIVE_KEYS if k in set(over_keys)] or [
-        k for k in LIVE_KEYS if _mem.over_soft_budget(snapshot[k], k)]
+    over = [k for k in _mem.MODEL_TIDY_KEYS if k in set(over_keys)] or [
+        k for k in _mem.MODEL_TIDY_KEYS if _mem.over_soft_budget(snapshot[k], k)]
     task_text = build_task_message(
         sizes=_sizes(workspace_files), folded=_folded(workspace_files), over=over,
         forced=forced, pointer_paths=list(pre.pointer_paths), last_pass=since,
@@ -726,9 +761,17 @@ async def run_pass(
         kept = _keep_archive_lines(current_index, snapshot["index"])
         if kept.strip() != current_index.strip():
             workspace_files.write("index", kept)
-    _wf.refresh_index_archive_lines(workspace_files)
     changed = [k for k in EDITABLE_KEYS if (workspace_files.read(k) or "") != snapshot[k]]
-    result.restored = _wf.postpass_conservation(workspace_files, snapshot, changed)
+    # 1130 item 3b: what the run removed without archiving is archived, not
+    # restored (pinned entries come back).
+    try:
+        result.restored = _wf.postpass_conservation(
+            workspace_files, snapshot, changed, archive_removed=True, today=today)
+    except OSError as e:
+        # The archive could not be written: put everything back instead.
+        logger.warning("memory pass: archiving the run's removals failed (%s); restoring", e)
+        result.restored = _wf.postpass_conservation(workspace_files, snapshot, changed)
+    _wf.refresh_index_archive_lines(workspace_files)
     result.written = [k for k in LIVE_KEYS if (workspace_files.read(k) or "") != snapshot[k]]
     result.archived = _archived_ids(workspace_files, snapshot, changed)
 

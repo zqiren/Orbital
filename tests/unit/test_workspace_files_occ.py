@@ -184,7 +184,9 @@ async def test_user_rewrites_index_during_the_turn_and_keeps_it(tmp_path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_a_mid_turn_deletion_without_archive_is_restored_and_logged(tmp_path, caplog):
+async def test_a_mid_turn_deletion_without_archive_is_archived_and_logged(tmp_path, caplog):
+    """1130 item 3b (was: restored): the Memory run's removal moves to the
+    archive, intact, and the pass log names it."""
     ws = WorkspaceFileManager(str(tmp_path))
     _seed(ws)
 
@@ -195,12 +197,13 @@ async def test_a_mid_turn_deletion_without_archive_is_restored_and_logged(tmp_pa
             f.write(live.replace(b.raw + "\n", ""))
         return memory_editor.TurnResult(mode="disk", llm_calls=1, tool_calls=1, ended="text_complete")
 
-    with caplog.at_level(logging.WARNING, logger="agent_os.agent.workspace_files"):
+    with caplog.at_level(logging.INFO, logger="agent_os.agent.workspace_files"):
         out = await _run(ws, run_turn, "sess_struct", "proj_struct_log")
-    assert out == "restored"
-    assert "id:keep-b" in ws.read("decisions")
-    matching = [r for r in caplog.records if "restored=['keep-b']" in r.getMessage()]
-    assert matching and matching[0].levelno == logging.WARNING
+    assert out == "edited"
+    assert "id:keep-b" not in ws.read("decisions")
+    assert "id:keep-b" in ws.read("decisions_archive")
+    matching = [r for r in caplog.records if "the run removed: ['keep-b']" in r.getMessage()]
+    assert matching
 
 
 # ---------------------------------------------------------------------------

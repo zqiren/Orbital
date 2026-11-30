@@ -23,7 +23,8 @@ from uuid import uuid4
 from agent_os.agent.providers.types import is_rejected_credential
 from agent_os.agent import asks as asks_mod
 from agent_os.agent.context import (
-    ASK_CARD_KIND, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager, ask_card_row,
+    ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager,
+    ask_card_row,
 )
 from agent_os.agent.loop import (
     AgentLoop,
@@ -1194,8 +1195,13 @@ class AgentManager:
                           cold_start: bool = False,
                           cold_start_skeleton: str | None = None,
                           layer1_rows: list[tuple[str, str]] | None = None,
-                          cache_session_id: str | None = None) -> None:
+                          cache_session_id: str | None = None,
+                          trigger_id: str | None = None) -> None:
         """Wire all components and start the loop.
+
+        ``trigger_id`` (1130 item 4): the automation that started this run;
+        the PROJECT_STATE entries the run writes carry it, and its record
+        turn names what the same automation's earlier runs wrote.
 
         ``layer1_rows`` / ``cache_session_id`` are for the Memory session
         (spec 124 §3.7, ``run_memory_turn``): the triggering run's Layer-1
@@ -1242,6 +1248,7 @@ class AgentManager:
                 queue_state=queue_state, session=session,
                 cold_start=cold_start, cold_start_skeleton=cold_start_skeleton,
                 layer1_rows=layer1_rows, cache_session_id=cache_session_id,
+                trigger_id=trigger_id,
             )
         finally:
             if starting.get(sk) is reservation:
@@ -1277,7 +1284,8 @@ class AgentManager:
                                     cold_start: bool,
                                     cold_start_skeleton: str | None,
                                     layer1_rows: list[tuple[str, str]] | None,
-                                    cache_session_id: str | None) -> None:
+                                    cache_session_id: str | None,
+                                    trigger_id: str | None = None) -> None:
         """The body of ``start_agent``, run while it holds the session's
         start reservation."""
         # Spec 155: sessions of one project run in parallel — there is no
@@ -1781,6 +1789,9 @@ class AgentManager:
         # interactive (user) sessions unchanged — they reach this via inject.
         if hasattr(loop, "_queue_state"):
             loop._queue_state = queue_state
+        # 1130 item 4: an automation's run stamps its PROJECT_STATE entries.
+        if trigger_source and trigger_id and not is_memory:
+            loop.trigger_id = trigger_id
         # Spec 167: the record turn that creates the goals file gets the card.
         loop.on_goals_created = self._goals_confirm_hook(project_id, session_id)
         self._note_goals_state_at_run_start(project_id, loop)
@@ -4161,7 +4172,8 @@ class AgentManager:
             "role": "user",
             "content": task_text,
             "source": "daemon",
-            "_meta": {"event": "memory_task", "trigger": trigger},
+            # The Memory session's window starts at this row (1130 item 3a).
+            "_meta": {"event": MEMORY_TASK_EVENT, "trigger": trigger},
         })
         mode = "snapshot" if layer1_rows else "disk"
         if handle is not None:

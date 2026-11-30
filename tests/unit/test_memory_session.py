@@ -86,8 +86,10 @@ def _clear_single_flight():
 
 
 def _over_budget(wf):
-    big = "\n".join(_bullet(f"recent item {i} " + "r" * 400, f"big{i:03d}", "2026-09-18") for i in range(25))
-    wf.write("state", STATE + big + "\n")
+    # 1130: DECISIONS over its soft budget (7,000 tokens). PROJECT_STATE no
+    # longer buys a model run (kept at its budget by rule).
+    big = "\n".join(_bullet(f"recent item {i} " + "r" * 400, f"big{i:03d}", "2026-09-18") for i in range(80))
+    wf.write("decisions", DECISIONS + "\n" + big + "\n")
 
 
 def _turn(**fields) -> E.TurnResult:
@@ -125,37 +127,42 @@ def _sizes():
 
 
 def test_task_message_fields_are_filled_and_the_rest_is_fixed():
+    """1130: the run is about DECISIONS, LESSONS and INDEX (PROJECT_STATE is
+    kept at its budget by rule, so it has no SIZES line and no DO item); the
+    agent edits the live files and the daemon archives what it removed."""
     sessions = [
         {"session_uuid": "orbital-marketing_c2465b5c", "last_activity_at": "2026-10-20T13:02:11+00:00",
          "name": "观猹展位印刷物料"},
         {"session_uuid": "orbital-marketing_008a87f4", "last_activity_at": "2026-10-20T11:40:00+00:00",
          "name": "Hollyclaw 评估"},
     ]
-    text = E.build_task_message(
-        sizes=_sizes(), folded=[], over=["state"], forced=False,
+    kw = dict(
+        sizes=_sizes(), folded=[], over=["decisions"], forced=False,
         pointer_paths=["agent_output/competitor-dynamics/", "agent_output/2026-10-14-dahuang-proposal.md"],
         last_pass=datetime(2026, 10, 20, 9, 3, tzinfo=timezone.utc), sessions=sessions,
         today="2026-10-20", tool_cap=14,
     )
+    text = E.build_task_message(**kw)
     assert text.startswith("Tidy this project's memory. You are in the project's own context: the system\n")
     assert "you never touch\n<!--mem …--> lines." in text
     assert "SIZES (bullet lines only; indented detail does not count toward soft)\n" in text
-    assert "- PROJECT_STATE.md: 3,816 tokens (soft 1,800, target 1,200) — OVER\n" in text
-    assert "- DECISIONS.md: 6,415 (soft 7,000) — within\n" in text
+    assert "PROJECT_STATE" not in text
+    assert "- DECISIONS.md: 6,415 tokens (soft 7,000, target 6,000) — OVER\n" in text
     assert "- LESSONS.md: 4,930 (soft 5,000) — within\n" in text
     assert "- INDEX.md: 1,320 (soft 1,500) — within\n" in text
     assert "Folded in the injected view: none.\n" in text
-    assert ("1. PROJECT_STATE.md is over: move entries that are finished or superseded to\n"
-            "   PROJECT_STATE_ARCHIVE.md; merge entries that say the same thing; fold\n"
-            "   indented detail into its line. The sessions listed below are your evidence\n"
-            "   for \"finished\" (read_session with since=…, grep, small limits).\n") in text
+    assert ("1. DECISIONS.md is over: retire decisions that were superseded in practice;\n"
+            "   merge entries that say the same thing; fold indented detail into its line.\n") in text
     assert ("2. These paths lost their only live mention since the last pass:\n"
             "   agent_output/competitor-dynamics/, agent_output/2026-10-14-dahuang-proposal.md\n"
             "   Decide whether INDEX.md needs a line for them.") in text
-    assert "3. If you archive into a file, update that archive's line in INDEX.md" in text
+    assert "3. If entries left DECISIONS.md or LESSONS.md, update that archive's line in\n   INDEX.md" in text
     assert "4. If nothing is finished or superseded, say so and stop. Never force cuts.\n" in text
-    assert "`## [archived 2026-10-20]`" in text and "`## [merged 2026-10-20 into id:<new id>]`" in text
-    assert "Never touch entries tagged tag:pinned." in text
+    flat = " ".join(text.split())
+    assert "never copy entries into an archive yourself" in flat
+    assert "the daemon moves it, intact, to the file's archive" in flat
+    assert "supersedes: <the original's bullet line, word for word>" in flat
+    assert "Never touch entries tagged tag:pinned." in flat
     assert "Close an ask in orbital/ASKS.md only with the user's own words quoted" in text
     assert "INDEX.md lists folders and topics, not dated files. Keep every *_ARCHIVE.md line.\n" in text
     assert "LAST PASS: 2026-10-20T09:03\n" in text
@@ -164,12 +171,7 @@ def test_task_message_fields_are_filled_and_the_rest_is_fixed():
             "- orbital-marketing_008a87f4  last_activity=2026-10-20T11:40  Hollyclaw 评估\n") in text
     assert text.endswith("At most 14 tool calls. Finish with one line saying what moved and where.")
     # byte-stable
-    assert text == E.build_task_message(
-        sizes=_sizes(), folded=[], over=["state"], forced=False,
-        pointer_paths=["agent_output/competitor-dynamics/", "agent_output/2026-10-14-dahuang-proposal.md"],
-        last_pass=datetime(2026, 10, 20, 9, 3, tzinfo=timezone.utc), sessions=sessions,
-        today="2026-10-20", tool_cap=14,
-    )
+    assert text == E.build_task_message(**kw)
 
 
 def test_task_message_do_items_follow_the_trigger():
@@ -178,7 +180,7 @@ def test_task_message_do_items_follow_the_trigger():
         pointer_paths=[], last_pass=None, sessions=[], today=TODAY, tool_cap=12,
     )
     assert "Folded in the injected view: DECISIONS.md.\n" in text
-    assert "1. DECISIONS.md is over: move decisions that were superseded in practice to\n   DECISIONS_ARCHIVE.md" in text
+    assert "1. DECISIONS.md is over: retire decisions that were superseded in practice;" in text
     assert "2. INDEX.md is over: merge lines upward into folder or topic lines" in text
     assert "3. DECISIONS.md's bullet lines do not fit the injected view" in text
     assert "lost their only live mention" not in text
@@ -192,6 +194,10 @@ def test_task_message_do_items_follow_the_trigger():
     )
     assert "1. This pass was requested explicitly (checkpoint_state)" in forced
     assert "If nothing is finished or superseded, say so and stop." in forced
+    # PROJECT_STATE never gets a DO item, even if a caller names it
+    assert "PROJECT_STATE" not in E.build_task_message(
+        sizes=_sizes(), folded=[], over=["state"], forced=False, pointer_paths=[],
+        last_pass=None, sessions=[], today=TODAY, tool_cap=12)
 
 
 # ---------------------------------------------------------------------------
@@ -224,22 +230,26 @@ async def test_pass_backs_up_prepasses_sends_the_task_and_reports_edited(wf, cap
 
     async def run_turn(task_text):
         seen["task"] = task_text
-        # the agent archives cdm001: archive first, then the live file
-        block = _bullet("Cold-DM automation paused since 08-15", "cdm001", "2026-08-10")
-        wf.write("state_archive", (wf.read("state_archive") or "# A\n") + f"\n## [archived {TODAY}]\n\n{block}\n")
-        wf.write("state", wf.read("state").replace(block + "\n", ""))
+        # the agent retires penguin by deleting it from the live file; the
+        # daemon moves it to the archive (1130 item 3b)
+        block = _bullet("PenguinHarness → watchlist", "penguin") + "\n  **Chose:** B.\n\n"
+        text = wf.read("decisions").replace(block, "")
+        with open(wf._file_path("decisions"), "w", encoding="utf-8") as f:
+            f.write(text)
         return _turn(tool_calls=3)
 
+    _over_budget(wf)
     with caplog.at_level(logging.INFO):
-        result = await E.run_pass(wf, run_turn, today=TODAY, project_id="p1", over_keys=["state"])
+        result = await E.run_pass(wf, run_turn, today=TODAY, project_id="p1", over_keys=["decisions"])
     assert result.ok and result.outcome == "edited"
-    assert result.restored == [] and result.written == ["state", "index"]   # index: the daemon's archive line
-    assert "cdm001" not in wf.read("state") and "id:cdm001" in wf.read("state_archive")
-    assert "- id:cdm001 · " in wf.read("state_archive")                    # contents table
-    assert "- orbital/PROJECT_STATE_ARCHIVE.md — 1 archived entry" in wf.read("index")
-    assert "PROJECT_STATE.md is over" in seen["task"]
+    assert result.restored == [] and result.archived == ["penguin"]
+    assert result.written == ["decisions", "index"]     # index: the daemon's archive line
+    assert "id:penguin" not in wf.read("decisions") and "id:penguin" in wf.read("decisions_archive")
+    assert "- id:penguin · " in wf.read("decisions_archive")                    # contents table
+    assert "- orbital/DECISIONS_ARCHIVE.md — 1 archived entry" in wf.read("index")
+    assert "DECISIONS.md is over" in seen["task"]
     assert f"At most {E.EDITOR_MAX_CALLS} tool calls." in seen["task"]
-    assert os.path.isfile(os.path.join(result.backup_dir, "PROJECT_STATE.md"))
+    assert os.path.isfile(os.path.join(result.backup_dir, "DECISIONS.md"))
     with open(os.path.join(result.backup_dir, "editor-run.json")) as f:
         record = json.load(f)
     assert record["outcome"] == "edited" and record["restored"] == [] and record["turn"]["tool_calls"] == 3
@@ -272,17 +282,19 @@ async def test_pass_outcomes_no_change_index_only_skipped_failed(wf):
 
 
 @pytest.mark.asyncio
-async def test_pass_restores_an_entry_dropped_without_archiving(wf, caplog):
+async def test_pass_archives_an_entry_dropped_without_archiving(wf, caplog):
+    """1130 item 3b (was: restored): the run's removal moves to the archive."""
     async def deleter(task_text):
         text = wf.read("decisions")
         with open(wf._file_path("decisions"), "w", encoding="utf-8") as f:   # bypasses the write guard
             f.write(text.replace(_bullet("TabTin → watchlist", "tabtin") + "\n  **Chose:** A.\n\n", ""))
         return _turn(tool_calls=1)
-    with caplog.at_level(logging.WARNING):
+    with caplog.at_level(logging.INFO):
         r = await E.run_pass(wf, deleter, today=TODAY)
-    assert r.ok and r.outcome == "restored" and r.restored == ["tabtin"]
-    assert "- TabTin → watchlist\n  <!--mem id:tabtin" in wf.read("decisions")
-    assert any("restored=['tabtin']" in rec.getMessage() for rec in caplog.records)
+    assert r.ok and r.outcome == "edited" and r.restored == [] and r.archived == ["tabtin"]
+    assert "id:tabtin" not in wf.read("decisions")
+    assert "- TabTin → watchlist\n  <!--mem id:tabtin" in wf.read("decisions_archive")
+    assert any("archived 1 entry the run removed" in rec.getMessage() for rec in caplog.records)
 
 
 @pytest.mark.asyncio
@@ -892,13 +904,15 @@ def test_task_message_says_edit_and_write_never_the_shell_once():
     assert ("<!--mem …--> lines.\n" + sentence + "\n\nSIZES (bullet lines only") in text
 
 
-def test_rules_name_the_replaced_heading_for_an_entry_replaced_by_a_live_one():
-    """Spec 182 §5.4: the Memory session links a replaced entry to the live
-    entry that replaced it, the way a merge names its new entry."""
+def test_rules_link_a_replaced_entry_through_supersedes():
+    """Spec 182 §5.4, 1130 form: the Memory session links a merged or
+    replaced entry to the live one through supersedes: lines; the daemon
+    writes the ``[replaced … by id:…]`` section, the agent writes no archive."""
     text = E.build_task_message(
         sizes={k: (1, 10, 5) for k in E.LIVE_KEYS}, folded=[], over=["decisions"],
         forced=False, pointer_paths=[], last_pass=None, sessions=[], today="2026-11-16", tool_cap=12,
     )
     flat = " ".join(text.split())
-    assert "`## [replaced 2026-11-16 by id:<that entry's id>]`" in flat
-    assert "`## [archived 2026-11-16]`" in flat and "`## [merged 2026-11-16 into id:<new id>]`" in flat
+    assert "supersedes: <the original's bullet line, word for word>" in flat
+    assert "linked to the merged entry" in flat
+    assert "## [" not in text
