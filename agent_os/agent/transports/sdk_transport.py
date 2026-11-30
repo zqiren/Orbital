@@ -285,6 +285,16 @@ class SDKTransport(AgentTransport):
         # message text collected while the dispatch was pending.
         self._dispatch_done: "asyncio.Future | None" = None
         self._dispatch_text: list[str] = []
+        # Steering (2026-11-26): uuids of user messages written into the
+        # running dispatch that the CLI has not echoed yet
+        # (``--replay-user-messages``). The echo is the moment the model
+        # takes one in. A result that arrives while one is still waiting does
+        # not end the dispatch: the CLI runs that message as its next turn,
+        # and that turn's result ends it (``_held_result``: the result seen).
+        self._steers_waiting: set[str] = set()
+        self._held_result: bool = False
+        self._held_cause: str = "success"
+        self._last_prompt_uuid: str | None = None
         # Spec 197: this turn hit the subscription limit (the CLI's
         # ``rate_limit`` error on its synthetic message, or a rejected
         # rate_limit_event with no paid overage). Read and reset at the
@@ -453,6 +463,11 @@ class SDKTransport(AgentTransport):
             options_kwargs.update(
                 extra_args={"no-session-persistence": None},
                 tools=[], strict_mcp_config=True, max_turns=1)
+        else:
+            # Steering: the CLI echoes each user message we write at the
+            # moment it takes it in, so a message steered into a running
+            # turn is known to be absorbed or still waiting (``steer``).
+            options_kwargs["extra_args"] = {"replay-user-messages": None}
         if self._model is not None:
             options_kwargs["model"] = self._model
         if self._effort is not None and "effort" in getattr(
@@ -579,6 +594,9 @@ class SDKTransport(AgentTransport):
         self._turn_limited = False
         self._held_error_text = []
         self._turn_limit_signals = []
+        self._steers_waiting = set()
+        self._held_result = False
+        self._last_prompt_uuid = prompt_uuid
         if prompt_uuid:
             await self._client.query(_one_prompt(message, prompt_uuid))
         else:
@@ -588,6 +606,56 @@ class SDKTransport(AgentTransport):
         self._dispatch_text = []
         self._dispatch_done = asyncio.get_running_loop().create_future()
         self._ensure_reader()
+
+    #: Steering capability (SubAgentManager reads it before ``steer``).
+    supports_steer = True
+
+    async def steer(self, message: str) -> bool:
+        """Write ``message`` into the dispatch that is running now.
+
+        True: the CLI has it, and it belongs to this dispatch (taken in
+        alongside the next tool result, or run as the CLI's next turn; either
+        way the dispatch ends once, after it). False: no dispatch is running
+        (or the write failed), so the caller sends it as a new dispatch.
+
+        The uuid is registered before the write, with no await between the
+        check and the registration, so a result that lands during the write
+        cannot end the dispatch under it."""
+        if (self._client is None or self._ephemeral or not self._alive
+                or not self._pending_dispatch):
+            return False
+        steer_uuid = str(uuid.uuid4())
+        self._steers_waiting.add(steer_uuid)
+        try:
+            await self._client.query(_one_prompt(message, steer_uuid))
+        except Exception as exc:  # noqa: BLE001 — the caller falls back
+            logger.warning("SDKTransport: steer write failed (%s)", exc)
+            self._steers_waiting.discard(steer_uuid)
+            self._release_held_result()
+            return False
+        return True
+
+    def _release_held_result(self) -> None:
+        """A result was held for a steer that is no longer waiting: end the
+        dispatch with it now."""
+        if self._held_result and not self._steers_waiting and self._pending_dispatch:
+            cause = self._held_cause
+            self._held_result = False
+            self._close_dispatch(cause)
+
+    def _note_user_echo(self, msg) -> bool:
+        """``--replay-user-messages``: the CLI's echo of a user message we
+        wrote. True when it is one (no transcript value: the chat row is the
+        daemon's). A steer's echo means the model has it."""
+        if not isinstance(msg, UserMessage) or not isinstance(msg.content, str):
+            return False
+        echo = getattr(msg, "uuid", None)
+        if not echo:
+            return False
+        if echo in self._steers_waiting:
+            self._steers_waiting.discard(echo)
+            return True
+        return echo == self._last_prompt_uuid
 
     def _ensure_reader(self) -> None:
         """Start the persistent reader if it is not running."""
@@ -717,6 +785,8 @@ class SDKTransport(AgentTransport):
 
     async def _handle_message(self, msg) -> None:
         self._track_background_task(msg)
+        if self._note_user_echo(msg):
+            return
         for event in self._message_to_events(msg):
             if self._pending_dispatch and event.event_type == "message":
                 self._dispatch_text.append(event.raw_text)
@@ -771,6 +841,13 @@ class SDKTransport(AgentTransport):
             self._emit_turn_complete(
                 origin="self", cause="error" if is_error else "success")
             return
+        if self._steers_waiting:
+            # A message steered into this dispatch was not taken in before
+            # the turn ended: the CLI runs it as its next turn (probe
+            # 2026-11-26), which is still this dispatch. Its result ends it.
+            self._held_result = True
+            self._held_cause = "error" if is_error else "success"
+            return
         # The main agent's own result ends the dispatch even while its
         # background agents run: they are background jobs
         # (``background_agents``), and the turn the CLI runs when one ends
@@ -780,6 +857,8 @@ class SDKTransport(AgentTransport):
     def _close_dispatch(self, cause: str) -> None:
         """Emit the pending dispatch's boundary and clear it."""
         self._pending_dispatch = False
+        self._steers_waiting = set()
+        self._held_result = False
         self._emit_turn_complete(origin="dispatch", cause=cause)
         done = self._dispatch_done
         self._dispatch_done = None

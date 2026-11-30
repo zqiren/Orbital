@@ -2081,6 +2081,12 @@ async def inject_message(project_id: str, req: InjectRequest):
         # neither parsed nor changed. The clock clears on the
         # ``sub_agent.dispatched`` / ``sub_agent.queue_dropped`` broadcast
         # carrying this dispatch_id.
+        # Steering (2026-11-26): the message went into the worker's running
+        # turn; its row is written and it is in the chat, no queue row. It
+        # started no dispatch, so no dispatch id is returned.
+        steered_of = getattr(_sub_agent_manager, "was_steered", None)
+        if callable(steered_of) and steered_of(dispatch_id) is True:
+            return {"status": "steered", "handle": req.target}
         position_of = getattr(_sub_agent_manager, "queued_position", None)
         position = (position_of(project_id, mention_session_id, req.target, dispatch_id)
                     if callable(position_of) else None)
@@ -2091,6 +2097,12 @@ async def inject_message(project_id: str, req: InjectRequest):
             # it in the queue block, not as a bubble, until it is sent).
             if held_row is not None and not held_row.persisted:
                 body["held"] = True
+            # ``steers``: this worker takes messages mid-turn, so the queue
+            # block offers no "stop and send now" for it.
+            steers_of = getattr(_sub_agent_manager, "worker_steers", None)
+            if callable(steers_of) and steers_of(
+                    project_id, mention_session_id, req.target) is True:
+                body["steers"] = True
             return body
         if held_row is not None and not held_row.persisted:
             await held_row.persist()

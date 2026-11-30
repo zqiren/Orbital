@@ -235,6 +235,9 @@ class PiRPCTransport(AgentTransport):
         self._text_parts: dict[int, str] = {}
         self._texts_emitted: set[int] = set()
         self._final_texts: list[str] = []
+        # Steering (2026-11-26): texts sent with ``steer`` that pi has not
+        # yet shown the model (its user ``message_start`` is the moment).
+        self._steers_waiting: list[str] = []
         # Spec 161: ``{"url", "token"}`` when this worker holds the seat.
         self.dispatch_mcp: dict | None = dispatch_mcp
         self.dispatch_mounted = False
@@ -321,9 +324,12 @@ class PiRPCTransport(AgentTransport):
             logger.debug("PiRPCTransport: %s outside a turn", rtype)
             return
         if rtype == "message_start":
-            if (record.get("message") or {}).get("role") == "assistant":
+            message = record.get("message") or {}
+            if message.get("role") == "assistant":
                 self._text_parts = {}
                 self._texts_emitted = set()
+            elif message.get("role") == "user":
+                self._note_user_message(message)
         elif rtype == "message_update":
             await self._on_message_update(record.get("assistantMessageEvent") or {})
         elif rtype == "message_end":
@@ -760,6 +766,76 @@ class PiRPCTransport(AgentTransport):
             return
         if not response.get("success"):
             await self._fail_turn(str(response.get("error") or "pi rejected the prompt"))
+
+    #: Steering capability (SubAgentManager reads it before ``steer``).
+    supports_steer = True
+
+    async def steer(self, message: str) -> bool:
+        """pi's ``steer``: the running agent takes ``message`` before its next
+        model call [OBSERVED pi 1.5.0, 2026-11-26]. False when no turn is
+        open or pi refused it; the caller then sends it as a new turn.
+
+        pi accepts a steer even after its loop has ended, and then leaves it
+        in its queue with no turn to take it; ``take_undelivered_steers``
+        collects such a message when the turn closes."""
+        if not self.is_alive() or self._session_id is None or not self._turn_open:
+            return False
+        self._steers_waiting.append(message)
+        try:
+            response = await self._request({"type": "steer", "message": message})
+        except Exception as exc:  # noqa: BLE001 — the caller falls back
+            logger.info("PiRPCTransport: steer failed (%s)", exc)
+            self._forget_steer(message)
+            return False
+        if not response.get("success"):
+            logger.info("PiRPCTransport: steer refused (%s)", response.get("error"))
+            self._forget_steer(message)
+            return False
+        if (response.get("data") or {}).get("disposition") == "handled":
+            # An input handler of the user's own Pi consumed it: delivered.
+            self._forget_steer(message)
+        return True
+
+    def _forget_steer(self, message: str) -> None:
+        with contextlib.suppress(ValueError):
+            self._steers_waiting.remove(message)
+
+    def _note_user_message(self, message: dict) -> None:
+        if not self._steers_waiting:
+            return
+        content = message.get("content")
+        if isinstance(content, str):
+            text = content
+        elif isinstance(content, list):
+            text = "".join(str(b.get("text") or "") for b in content
+                           if isinstance(b, dict) and b.get("type") == "text")
+        else:
+            return
+        self._forget_steer(text)
+
+    async def take_undelivered_steers(self) -> list[str]:
+        """Steered texts the model never saw, taken back out of pi's queue
+        (``clear_queue``) so they are sent once, as the next turn. Called by
+        SubAgentManager when this worker's turn has closed."""
+        waiting, self._steers_waiting = self._steers_waiting, []
+        if not waiting:
+            return []
+        if not self.is_alive():
+            return waiting
+        try:
+            response = await self._request({"type": "clear_queue"})
+        except Exception as exc:  # noqa: BLE001
+            # pi did not answer: it is not running a turn either way, so
+            # sending again is the only path that can deliver.
+            logger.warning("PiRPCTransport: clear_queue failed (%s)", exc)
+            return waiting
+        queued = list(((response.get("data") or {}).get("steering")) or [])
+        out = []
+        for text in waiting:
+            if text in queued:
+                queued.remove(text)
+                out.append(text)
+        return out
 
     async def send(self, message: str) -> str | None:
         """Blocking ABC variant: dispatch, then wait for the settled turn."""
