@@ -483,23 +483,43 @@ describe('Sidebar — background import', () => {
   });
 });
 
-// 2026-11-29: inside the project panel the panel draws the one fold toggle
-// at the left of the wordmark row; the list itself carries no collapse
-// control, and only leaves room for the toggle.
-describe('Sidebar — room for the project panel toggle', () => {
-  it('has no collapse control of its own', () => {
-    render(<Sidebar {...defaultProps} toggleSpace />);
+// 2026-11-18 (restored 2026-11-30 with the edge strip): docked beside the
+// edge strip, the list's header carries the column's collapse chevron (same
+// look as the session column's). It exists only where collapsing does
+// something: App passes onCollapse only then.
+describe('Sidebar — the collapse chevron', () => {
+  it('is absent without onCollapse (Workbench, Settings, phone)', () => {
+    render(<Sidebar {...defaultProps} />);
     expect(screen.queryByTestId('sidebar-collapse')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Collapse projects' })).toBeNull();
   });
 
-  it('leaves room at the left of the wordmark row only inside the panel', () => {
-    const { rerender } = render(<Sidebar {...defaultProps} />);
-    const row = () => screen.getByText('Orbital').parentElement!;
-    expect(row()).toHaveClass('px-2');
-    rerender(<Sidebar {...defaultProps} toggleSpace />);
-    expect(row()).toHaveClass('pl-6');
-    expect(row()).not.toHaveClass('px-2');
+  it('sits in the wordmark row, outside every project row, and collapses the list', () => {
+    const onCollapse = vi.fn();
+    const onSelectProject = vi.fn();
+    render(<Sidebar {...defaultProps} onSelectProject={onSelectProject} narrow onCollapse={onCollapse} />);
+    const button = screen.getByRole('button', { name: 'Collapse projects' });
+    expect(button).toHaveAttribute('data-testid', 'sidebar-collapse');
+    // No hover tip (2026-11-18); the aria-label names it.
+    expect(button).not.toHaveAttribute('title');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    const svg = button.querySelector('svg.lucide-chevron-left');
+    expect(svg).not.toBeNull();
+    // 16px, the gear's size, so it reads as clearly as the session column's.
+    expect(svg).toHaveAttribute('width', '16');
+    expect(svg).toHaveAttribute('stroke-width', '2.5');
+    expect(button).toHaveClass('text-secondary');
+    expect(button.closest('nav')).toBeNull();
+    expect(button.parentElement?.textContent).toContain('Orbital');
+    fireEvent.click(button);
+    expect(onCollapse).toHaveBeenCalledTimes(1);
+    expect(onSelectProject).not.toHaveBeenCalled();
+  });
+
+  it('beside the edge strip the list is 248px wide; elsewhere the full 260', () => {
+    const { container, rerender } = render(<Sidebar {...defaultProps} />);
+    expect(container.querySelector('aside')).toHaveClass('w-[260px]');
+    rerender(<Sidebar {...defaultProps} narrow />);
+    expect(container.querySelector('aside')).toHaveClass('w-[248px]');
   });
 });
 

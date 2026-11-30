@@ -484,13 +484,6 @@ body {
   :root[data-chrome="mac-inline"] [data-testid="edge-strip-wrapper"][data-pinned="false"] ~ main .project-rail + .sheet {
     --sheet-top: var(--titlebar-h);
   }
-  /* 2026-11-29: the strip folds on every route now. Folded beside Settings
-     (nothing between), or beside 工作台's folded session rail, the same
-     rule keeps the traffic lights off the sheet. */
-  :root[data-chrome="mac-inline"] [data-testid="edge-strip-wrapper"][data-pinned="false"] + main .sheet,
-  :root[data-chrome="mac-inline"] [data-testid="edge-strip-wrapper"][data-pinned="false"] + .project-rail + main .sheet {
-    --sheet-top: var(--titlebar-h);
-  }
 }
 .pt-chrome {
   padding-top: var(--chrome-top);
@@ -1124,7 +1117,7 @@ body {
     top: var(--sheet-inset) !important;
     right: var(--sheet-inset) !important;
     bottom: var(--sheet-inset) !important;
-    left: 44px !important;   /* the project panel's folded strip */
+    left: 20px !important;
     z-index: 19 !important;
     width: auto !important;
     max-width: none !important;

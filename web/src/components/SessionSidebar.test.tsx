@@ -56,6 +56,7 @@ vi.mock('../config', () => ({
 }));
 
 import { SessionRail, SessionSidebar } from './SessionSidebar';
+import SessionColumnEdge from './SessionColumnEdge';
 import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
 import { __resetCheckedMarks } from '../hooks/useSeenReplies';
 
@@ -1317,37 +1318,39 @@ describe('SessionRail — the collapsed session column', () => {
     const chevron = screen.getByTestId('session-rail-chevron');
     const svg = chevron.querySelector('svg.lucide-chevron-right');
     expect(svg).not.toBeNull();
-    expect(svg).toHaveAttribute('width', '12');
     // Round 3: at the rail's vertical centre (where the open column's handle
-    // is). 2026-11-29: the handle's own pill, visible at rest.
+    // is). 2026-11-30: the folded right panel's chevron (PanelHandle): 16px
+    // at a 2.5 stroke, secondary at rest, its box lighting on hover. No pill.
+    expect(svg).toHaveAttribute('width', '16');
+    expect(svg).toHaveAttribute('stroke-width', '2.5');
     expect(chevron).toHaveClass('absolute', 'top-1/2', '-translate-y-1/2');
-    expect(chevron).toHaveClass('rounded-full', 'border', 'bg-card', 'group-hover:text-primary');
+    expect(chevron).toHaveClass('h-7', 'w-5', 'rounded-md', 'text-secondary', 'group-hover:bg-chrome-hover', 'group-hover:text-primary');
+    expect(chevron).not.toHaveClass('border');
+    expect(chevron).not.toHaveClass('bg-card');
     expect(chevron.className).not.toMatch(/opacity-/);
     await user.click(expand);
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps New session one click away: an icon button with a label and no hover tip', async () => {
-    const user = userEvent.setup();
+  it('carries only its chevron: no New session, gear, 概览 or panel button (2026-11-30)', () => {
     resetMocks();
-    const onNewSession = vi.fn();
-    const onExpand = vi.fn();
-    render(<SessionRail projectId="p1" onExpand={onExpand} onNewSession={onNewSession} />);
-    const add = screen.getByTestId('session-rail-new');
-    expect(add).toHaveAttribute('aria-label', 'New session');
-    expect(add).not.toHaveAttribute('title');
-    expect(add.textContent).toBe('');
-    await user.click(add);
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-    // A press on New session is not a press on the rail behind it.
-    expect(onExpand).not.toHaveBeenCalled();
+    mockSessions = [replied('a'), replied('b')];
+    render(<SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />);
+    const buttons = screen.getAllByRole('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAttribute('data-testid', 'session-rail-expand');
+    for (const id of ['session-rail-new', 'session-rail-settings', 'session-rail-overview', 'panel-open-button']) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    // The waiting dot is a signal, not a control: it stays.
+    expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
   });
 
   it('nothing on the rail has a hover tip, dot included', () => {
     resetMocks();
     mockSessions = [replied('a'), replied('b')];
     const { container } = render(
-      <SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} onNewSession={vi.fn()} />,
+      <SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />,
     );
     expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
     expect(container.querySelectorAll('[title]')).toHaveLength(0);
@@ -1382,18 +1385,22 @@ describe('SessionRail — the collapsed session column', () => {
     render(<SessionRail projectId="p1" onExpand={vi.fn()} />);
     expect(screen.queryByTestId('session-rail-dot')).toBeNull();
   });
+});
 
-  it('folded, 概览 stays one click away, current while the page shows', async () => {
-    resetMocks();
-    const onOverview = vi.fn();
-    const { rerender } = render(<SessionRail projectId="p1" onExpand={vi.fn()} onOverview={onOverview} overviewActive />);
-    const btn = screen.getByTestId('session-rail-overview');
-    expect(btn).toHaveAccessibleName('Overview');
-    expect(btn).toHaveAttribute('aria-current', 'page');
-    await userEvent.click(btn);
-    expect(onOverview).toHaveBeenCalledTimes(1);
-    rerender(<SessionRail projectId="p1" onExpand={vi.fn()} />);
-    expect(screen.queryByTestId('session-rail-overview')).toBeNull();
+// 2026-11-30: one hairline on the boundary between the project list (or the
+// edge strip) and the session column, open or folded, in the chrome's border
+// token. Absolutely placed so it moves nothing, and it starts below the
+// macOS band so it never runs through the traffic lights.
+describe('SessionColumnEdge — the line on the session column\'s left edge', () => {
+  it('is a 1px border-token line, out of the layout and below the band', () => {
+    render(<div className="relative"><SessionColumnEdge /></div>);
+    const line = screen.getByTestId('session-column-edge');
+    expect(line).toHaveAttribute('aria-hidden', 'true');
+    expect(line).toHaveClass('pointer-events-none', 'absolute', 'left-0', 'bottom-0', 'w-px', 'bg-border');
+    // Above the sticky New session strip (z-[2], it repaints the chrome),
+    // or the line breaks beside it.
+    expect(line).toHaveClass('z-[3]');
+    expect(line.style.top).toBe('var(--titlebar-h)');
   });
 });
 

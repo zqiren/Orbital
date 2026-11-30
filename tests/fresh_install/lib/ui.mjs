@@ -292,24 +292,10 @@ export async function send(page, message) {
 }
 
 /**
- * Show the app's project list. Two shapes, by build:
- *  - the project panel (batch 1129 on): one toggle, `project-panel-toggle`,
- *    folds and unfolds it on every route (`data-open` on the wrapper).
- *  - before it: inside a project the list folds into a 20px edge strip that
- *    a click on "Projects" docks open.
- * No-op when the list is already on screen.
+ * Inside a project the app sidebar is folded into a 20px edge strip; a user
+ * clicks the strip ("Projects") to dock it open. No-op when already open.
  */
 export async function revealSidebar(page) {
-  const toggle = page.getByTestId('project-panel-toggle');
-  if (await toggle.count()) {
-    const folded = page.locator('[data-testid="edge-strip-wrapper"][data-open="false"]');
-    if (await folded.count()) {
-      await toggle.click();
-      await page.locator('[data-testid="edge-strip-wrapper"][data-open="true"]').waitFor({ timeout: 15_000 });
-      await page.waitForTimeout(400);
-    }
-    return;
-  }
   const strip = page.locator('[data-testid="edge-strip-wrapper"][data-pinned="false"]');
   if (await strip.count()) {
     await strip.getByRole('button', { name: 'Projects', exact: true }).first().click();

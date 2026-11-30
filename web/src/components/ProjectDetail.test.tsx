@@ -827,6 +827,8 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     // nothing of its own (no fill, no edge shadow).
     expect(column.className).not.toMatch(/\bbg-|float-panel-column/);
     expect(column.className).not.toMatch(/\bborder/);
+    // 2026-11-30: one hairline on its left edge, against the project list.
+    expect(column.querySelectorAll(':scope > [data-testid="session-column-edge"]')).toHaveLength(1);
     wide.unmount();
 
     setViewportWidth(1000);
@@ -1140,7 +1142,8 @@ describe('ProjectDetail — collapsing the session column', () => {
 
   // Round 3 (2026-11-18): the collapse control is a small handle on the
   // column's right edge, at its vertical centre. 2026-11-29: shown at rest
-  // (hidden until hover, nobody found it).
+  // (hidden until hover, nobody found it). 2026-11-30: in the look of the
+  // folded right panel's chevron (PanelHandle) instead of a raised pill.
   it('the edge handle: a real button on the column, centred, visible at rest', () => {
     setViewportWidth(1440);
     renderProjectDetail();
@@ -1154,17 +1157,19 @@ describe('ProjectDetail — collapsing the session column', () => {
     // never scrolls.
     expect(handle.parentElement).toBe(column);
     expect(within(screen.getByTestId('session-list')).queryByTestId('session-column-handle')).toBeNull();
-    expect(column).toHaveClass('group/column');
-    // Vertically centred, straddling the right edge.
     // Centred on the column's content box (below the chrome's top pad), so it
-    // sits where the folded rail's chevron sits.
-    expect(handle).toHaveClass('absolute', 'top-[calc(50%+var(--chrome-top)/2)]', '-translate-y-1/2', '-right-3');
+    // sits where the folded rail's chevron sits; inside the column's right edge.
+    expect(handle).toHaveClass('absolute', 'top-[calc(50%+var(--chrome-top)/2)]', '-translate-y-1/2', 'right-0');
+    expect(handle).toHaveClass('h-7', 'w-5', 'rounded-md', 'text-secondary', 'hover:bg-chrome-hover', 'hover:text-primary');
+    expect(handle).not.toHaveClass('border');
+    expect(handle).not.toHaveClass('bg-card');
     // On screen and clickable at rest: never faded out, never click-through.
     expect(handle.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
     expect(handle.className).not.toMatch(/(^|\s)pointer-events-none(\s|$)/);
     const svg = handle.querySelector('svg.lucide-chevron-left');
     expect(svg).not.toBeNull();
-    expect(svg).toHaveAttribute('width', '12');
+    expect(svg).toHaveAttribute('width', '16');
+    expect(svg).toHaveAttribute('stroke-width', '2.5');
     // Reachable by Tab.
     expect(handle.tabIndex).toBe(0);
     handle.focus();
@@ -1207,6 +1212,8 @@ describe('ProjectDetail — collapsing the session column', () => {
     const rail = screen.getByTestId('session-rail');
     expect(rail.className).toContain('w-5');
     expect(rail.className).not.toMatch(/\bbg-|float-panel-column/);
+    // The same hairline on the folded rail's left edge.
+    expect(rail.querySelectorAll(':scope > [data-testid="session-column-edge"]')).toHaveLength(1);
     expect(localStorage.getItem(KEY)).toBe('1');
     // The right area stays.
     expect(screen.getByTestId('project-main')).toBeInTheDocument();
@@ -1228,33 +1235,6 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(localStorage.getItem(KEY)).toBe('0');
   });
 
-  it('collapsed, 概览 on the rail is current on the page and goes there from a chat', () => {
-    setViewportWidth(1440);
-    localStorage.setItem(KEY, '1');
-    const setRoute = vi.fn();
-    const { unmount } = renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
-    const btn = screen.getByTestId('session-rail-overview');
-    expect(btn).not.toHaveAttribute('aria-current');
-    fireEvent.click(btn);
-    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined });
-    unmount();
-    renderProjectDetail({ sessionId: undefined });
-    expect(screen.getByTestId('session-rail-overview')).toHaveAttribute('aria-current', 'page');
-  });
-
-  it('collapsed, New session on the rail opens the context page (no mint)', async () => {
-    setViewportWidth(1440);
-    localStorage.setItem(KEY, '1');
-    mintMock.newSession.mockClear();
-    const setRoute = vi.fn();
-    renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('session-rail-new'));
-    });
-    expect(mintMock.newSession).not.toHaveBeenCalled();
-    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined });
-  });
-
   it('applies on a narrow window too', () => {
     setViewportWidth(1000);
     localStorage.setItem(KEY, '1');
@@ -1262,46 +1242,24 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(screen.getByTestId('session-rail')).toBeInTheDocument();
   });
 
-  // 2026-11-19 (Windows report): folded, the header's gear and panel button
-  // went with the column. They stay on the rail, untitled like the rest of it.
-  it('collapsed, the gear stays on the rail at every width and opens Settings', () => {
+  // 2026-11-30: folded, the rail carries only its expand chevron (and the
+  // waiting dot): the gear, New session, 概览 and the narrow-window panel
+  // button that sat on it are gone. They are one click away on the open
+  // column.
+  it.each([
+    ['a chat, wide', 1440, { sessionId: 'sess-xyz' }],
+    ['the context page, wide', 1440, { sessionId: undefined }],
+    ['Settings, wide', 1440, { page: 'settings' as const }],
+    ['a chat, below the dock threshold', 1000, { sessionId: 'sess-xyz' }],
+  ])('collapsed, the rail holds one button, its chevron: %s', (_label, width, route) => {
+    setViewportWidth(width);
     localStorage.setItem(KEY, '1');
-    for (const width of [1440, 1000]) {
-      setViewportWidth(width);
-      const setRoute = vi.fn((update) => (typeof update === 'function' ? update(baseRoute) : update));
-      const { unmount } = renderProjectDetail(undefined, setRoute);
-      const rail = screen.getByTestId('session-rail');
-      const gear = within(rail).getByRole('button', { name: /project settings/i });
-      expect(gear.closest('[data-tour="project-settings"]')).not.toBeNull();
-      act(() => fireEvent.click(gear));
-      expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'settings' }));
-      expect(rail.querySelectorAll('[title]')).toHaveLength(0);
-      unmount();
-    }
-  });
-
-  it('collapsed, the gear reads as chosen while Settings is open', () => {
-    setViewportWidth(1440);
-    localStorage.setItem(KEY, '1');
-    renderProjectDetail({ page: 'settings' });
-    expect(screen.getByTestId('session-rail-settings')).toHaveAttribute('aria-current', 'page');
-  });
-
-  it('collapsed, the panel button stays on the rail below the dock threshold only', () => {
-    localStorage.setItem(KEY, '1');
-    setViewportWidth(1440);
-    const wide = renderProjectDetail();
-    expect(screen.queryByTestId('panel-open-button')).toBeNull();
-    wide.unmount();
-
-    setViewportWidth(1000);
-    renderProjectDetail();
-    const button = within(screen.getByTestId('session-rail')).getByTestId('panel-open-button');
-    expect(button).toHaveAttribute('data-tour', 'panel-button');
-    const panel = renderHook(() => usePanelState('proj-42', 'sess-xyz'));
-    expect(panel.result.current.overlayOpen).toBe(false);
-    act(() => fireEvent.click(button));
-    expect(panel.result.current.overlayOpen).toBe(true);
+    renderProjectDetail(route);
+    const rail = screen.getByTestId('session-rail');
+    const buttons = within(rail).getAllByRole('button');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0]).toHaveAccessibleName('Expand sessions');
+    expect(rail.querySelectorAll('[title]')).toHaveLength(0);
   });
 
   it('a phone has no session column, so there is nothing to collapse', () => {

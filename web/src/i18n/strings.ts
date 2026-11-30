@@ -1461,7 +1461,6 @@ export const STRINGS = {
   "sidebar.allProjects": { en: "All projects", zh: "所有项目" },
   "sidebar.blocked": { en: "Blocked", zh: "待处理" },
   "sidebar.collapse": { en: "Collapse projects", zh: "收起项目栏" },
-  "sidebar.expand": { en: "Expand projects", zh: "展开项目栏" },
   "sidebar.conn.connected": { en: "Connected", zh: "已连接" },
   "sidebar.conn.daemonOffline": { en: "Desktop offline", zh: "离线" },
   "sidebar.conn.disconnected": { en: "Disconnected", zh: "断开连接" },

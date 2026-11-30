@@ -9,11 +9,13 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Project } from '../types';
 
 let lastSidebar: Record<string, unknown> = {};
+let lastRail: Record<string, unknown> = {};
 vi.mock('./SessionSidebar', () => ({
   SessionSidebar: (props: Record<string, unknown>) => { lastSidebar = props; return <div data-testid="session-sidebar" />; },
-  SessionRail: (props: { onExpand: () => void }) => (
-    <button type="button" data-testid="session-rail-expand" onClick={props.onExpand}>expand</button>
-  ),
+  SessionRail: (props: Record<string, unknown>) => {
+    lastRail = props;
+    return <button type="button" data-testid="session-rail-expand" onClick={props.onExpand as () => void}>expand</button>;
+  },
 }));
 
 import HomeSessionColumn from './HomeSessionColumn';
@@ -61,5 +63,25 @@ describe('HomeSessionColumn', () => {
     fireEvent.click(screen.getByTestId('session-rail-expand'));
     expect(screen.getByTestId('home-session-column')).toBeInTheDocument();
     expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('0');
+  });
+
+  // 2026-11-30: the same hairline against the project list as a project's
+  // column, open and folded; the folded rail carries only its chevron.
+  it('draws the edge hairline open and folded, and the rail gets no New session', () => {
+    localStorage.setItem('orbital:sessionSidebar.collapsed', '0');
+    const first = render(<HomeSessionColumn scratch={scratch} onHome={vi.fn()} onOpenSession={vi.fn()} />);
+    const column = screen.getByTestId('home-session-column');
+    expect(column.querySelectorAll(':scope > [data-testid="session-column-edge"]')).toHaveLength(1);
+    const handle = screen.getByTestId('session-column-handle');
+    expect(handle).toHaveClass('right-0', 'h-7', 'w-5', 'rounded-md', 'text-secondary', 'hover:bg-chrome-hover');
+    expect(handle).not.toHaveClass('border');
+    expect(handle.querySelector('svg')).toHaveAttribute('width', '16');
+    first.unmount();
+    localStorage.setItem('orbital:sessionSidebar.collapsed', '1');
+    render(<HomeSessionColumn scratch={scratch} onHome={vi.fn()} onOpenSession={vi.fn()} />);
+    const rail = screen.getByTestId('session-rail');
+    expect(rail.querySelectorAll(':scope > [data-testid="session-column-edge"]')).toHaveLength(1);
+    expect(lastRail.onNewSession).toBeUndefined();
+    localStorage.removeItem('orbital:sessionSidebar.collapsed');
   });
 });

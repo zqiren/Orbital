@@ -4,7 +4,7 @@
 
 /**
  * Sessions with no project (2026-11-29). The hidden scratch project (Quick
- * Tasks) is no longer a row in the project panel; its sessions show in the
+ * Tasks) is no longer a row in the project list; its sessions show in the
  * session column while 工作台 is selected, under a 工作台 header with no
  * project name. Nothing on disk moves: the list is the scratch project's
  * sessions, as before. A new one starts from the Workbench composer (its
@@ -15,10 +15,10 @@
  */
 
 import { useState } from 'react';
-import { ChevronLeft } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { usePanelDockable } from '../hooks/usePanelState';
 import { SessionRail, SessionSidebar } from './SessionSidebar';
+import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
 import { FOCUS_WORKBENCH_COMPOSER_EVENT } from '../utils/focusComposer';
 import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
 import type { Project } from '../types';
@@ -72,7 +72,8 @@ export default function HomeSessionColumn({ scratch, onOpenSession, onHome, proj
         aria-label={t('workbench.title')}
         className="project-rail relative z-[1] w-5 shrink-0 min-h-0 pt-chrome"
       >
-        <SessionRail projectId={scratch.project_id} onExpand={() => setCollapsed(false)} onNewSession={onNew} />
+        <SessionColumnEdge />
+        <SessionRail projectId={scratch.project_id} onExpand={() => setCollapsed(false)} />
       </aside>
     );
   }
@@ -82,6 +83,7 @@ export default function HomeSessionColumn({ scratch, onOpenSession, onHome, proj
       style={{ width: dockable ? 260 : 220 }}
       className="project-column relative z-[1] flex flex-col shrink-0 min-h-0 pt-chrome"
     >
+      <SessionColumnEdge />
       <HomeColumnHeader onHome={onHome} active />
       <SessionSidebar
         projectId={scratch.project_id}
@@ -90,17 +92,8 @@ export default function HomeSessionColumn({ scratch, onOpenSession, onHome, proj
         onNewSession={onNew}
         projects={projects}
       />
-      {/* The project column's fold handle, verbatim (ProjectDetail). */}
-      <button
-        type="button"
-        data-testid="session-column-handle"
-        aria-label={t('sessionSidebar.collapse')}
-        aria-expanded={true}
-        onClick={() => setCollapsed(true)}
-        className="absolute top-[calc(50%+var(--chrome-top)/2)] -right-3 z-10 flex h-9 w-[18px] -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-secondary transition-[color,background-color] duration-150 hover:bg-card-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-      >
-        <ChevronLeft size={12} strokeWidth={2.25} aria-hidden="true" />
-      </button>
+      {/* The project column's fold handle (ProjectDetail). */}
+      <SessionColumnHandle label={t('sessionSidebar.collapse')} onCollapse={() => setCollapsed(true)} />
     </aside>
   );
 }

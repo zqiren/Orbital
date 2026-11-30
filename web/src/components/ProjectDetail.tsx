@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
-import { ChevronLeft, PanelRight, Plus } from 'lucide-react';
+import { PanelRight, Plus } from 'lucide-react';
 import type { AgentRunStatus, FileContent, Project, Trigger } from '../types';
 import type { ProjectPage, ProjectRoute, Route } from '../route';
 import { pageTrail, routeUp } from '../route';
@@ -37,6 +37,7 @@ import { useScrollHairline } from '../hooks/useScrollHairline';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
 import { HomeColumnHeader, focusWorkbenchComposer } from './HomeSessionColumn';
+import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
 
 interface ProjectDetailProps {
   project: Project;
@@ -538,17 +539,13 @@ export default function ProjectDetail({
           aria-label={projectName}
           className="project-rail relative z-[1] w-5 shrink-0 min-h-0 pt-chrome"
         >
+          <SessionColumnEdge />
+          {/* 2026-11-30: the rail carries only its expand chevron; the gear,
+              New session, 概览 and the panel button are on the open column. */}
           <SessionRail
             projectId={project.project_id}
             selectedSessionId={route.sessionId}
             onExpand={() => setCollapsed(false)}
-            onNewSession={handleNewSession}
-            // The header's gear and panel button stay reachable folded.
-            onOpenSettings={handleSettingsClick}
-            settingsSelected={settingsOpen}
-            onOpenPanel={dockable ? undefined : panel.openOverlay}
-            onOverview={landingHome ? handleOpenLanding : undefined}
-            overviewActive={onLanding}
           />
         </aside>
       ) : (
@@ -560,6 +557,8 @@ export default function ProjectDetail({
           style={{ width: dockable ? 260 : 220 }}
           className="project-column relative z-[1] group/column flex flex-col shrink-0 min-h-0 pt-chrome"
         >
+          {/* The hairline against the project list (2026-11-30). */}
+          <SessionColumnEdge />
           {project.is_scratch ? (
             // 2026-11-29: a session with no project — the column is 工作台's,
             // with no project name, gear or automations line.
@@ -628,27 +627,9 @@ export default function ProjectDetail({
             onSessionMoved={sessionNav.sessionMoved}
             overview={landingHome ? { active: onLanding, onOpen: handleOpenLanding } : undefined}
           />
-          {/* The collapse handle (2026-11-18, round 3): a small chevron on the
-              column's right edge, at the column's vertical centre, where the
-              rail's expand chevron sits too, so folding and unfolding happen
-              under the same pointer. A child of the column, not of the
-              scrolling list: never clipped, never scrolls. It straddles the
-              edge (6px in, 12px out) so it stays clear of the rows' ⋯ and
-              times, which end ~16px inside. Hidden until the pointer is over
-              the column (its own few outside pixels count: they are the
-              column's DOM) or it has keyboard focus. 2026-11-29: visible at
-              rest, because hidden-until-hover meant the owner never found
-              it; stronger on hover. No hover tip; the aria-label names it. */}
-          <button
-            type="button"
-            data-testid="session-column-handle"
-            aria-label={t('sessionSidebar.collapse')}
-            aria-expanded={true}
-            onClick={() => setCollapsed(true)}
-            className="absolute top-[calc(50%+var(--chrome-top)/2)] -right-3 z-10 flex h-9 w-[18px] -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-secondary transition-[color,background-color] duration-150 hover:bg-card-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-          >
-            <ChevronLeft size={12} strokeWidth={2.25} aria-hidden="true" />
-          </button>
+          {/* The collapse handle: a direct child of the column, not of the
+              scrolling list, so it is never clipped and never scrolls. */}
+          <SessionColumnHandle label={t('sessionSidebar.collapse')} onCollapse={() => setCollapsed(true)} />
         </aside>
       )}
       {/* The right area: the chat, or the page opened from the column. One

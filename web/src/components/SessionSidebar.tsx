@@ -69,7 +69,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, PanelRight, Plus, Settings } from 'lucide-react';
+import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, Plus } from 'lucide-react';
 import { useSessions } from '../hooks/useSessions';
 import { useSeenReplies } from '../hooks/useSeenReplies';
 import { hasUnseenReply, seenKey } from '../utils/sessionUnread';
@@ -619,46 +619,28 @@ export interface SessionRailProps {
   projectId: string | null;
   selectedSessionId?: string | null;
   onExpand: () => void;
-  onNewSession?: () => void;
-  /** The open column's header gear, kept on the rail (2026-11-19). */
-  onOpenSettings?: () => void;
-  /** Settings (or a page under it) fills the right area: the gear is lit. */
-  settingsSelected?: boolean;
-  /** The header's panel button, only below the dock threshold (2026-11-19). */
-  onOpenPanel?: () => void;
-  /** 概览 (2026-11-29): the context page, reachable while folded. */
-  onOverview?: () => void;
-  overviewActive?: boolean;
 }
 
 /**
  * SessionRail — the session column folded to 20px (2026-11-18), modelled on
  * the project list's edge strip: the whole rail is the expand toggle, with
  * its chevron at the vertical centre, where the open column's edge handle
- * is (round 3). New session stays one click away
- * (a sibling stacked above the rail: a button cannot hold a button), and a
- * single dot says that some other session waits on the user, by the same
- * `isWaiting` predicate the automation groups count with — no count, no
- * second definition. The session being viewed never lights it, as its row
- * never shows unread. The rail carries no hover tips (2026-11-18): its
- * controls are named by aria-label only.
+ * is (round 3), and a single dot says that some other session waits on the
+ * user, by the same `isWaiting` predicate the automation groups count with —
+ * no count, no second definition. The session being viewed never lights it,
+ * as its row never shows unread. The rail carries no hover tips
+ * (2026-11-18): it is named by aria-label only.
  *
- * The open column's header controls stay on the rail (2026-11-19: folded,
- * the gear and, below the dock threshold, the panel button were out of
- * reach). The gear sits on the header's own line, where it is when the
- * column is open; the panel button, which exists only on a narrow window,
- * goes under New session so its coming and going moves nothing else.
+ * 2026-11-30: the rail carries only its chevron (and the dot, a signal, not
+ * a control). The New session, gear, 概览 and narrow-window panel buttons
+ * that were stacked on it are gone; each is one click away on the open
+ * column. The chevron is the folded right panel's (PanelHandle): 16px at a
+ * 2.5 stroke, secondary at rest, its box lighting while the rail is hovered.
  */
 export function SessionRail({
   projectId,
   selectedSessionId,
   onExpand,
-  onNewSession,
-  onOpenSettings,
-  settingsSelected = false,
-  onOpenPanel,
-  onOverview,
-  overviewActive = false,
 }: SessionRailProps) {
   const t = useT();
   const { sessions } = useSessions(projectId);
@@ -673,10 +655,8 @@ export function SessionRail({
       {/* The whole rail expands. Its chevron sits at the rail's vertical
           centre, where the open column's collapse handle is (round 3,
           2026-11-18), so folding and unfolding happen under one pointer
-          position. 2026-11-29: the same pill as the open column's handle,
-          visible at rest, stronger on rail hover. The dot
-          keeps its place at the top, under where the chevron used to be: the
-          edge strip keeps its own dot on that line. */}
+          position. The dot keeps its place near the top: the edge strip
+          keeps its own dot on that line. */}
       <button
         type="button"
         data-testid="session-rail-expand"
@@ -687,9 +667,9 @@ export function SessionRail({
       >
         <span
           data-testid="session-rail-chevron"
-          className="absolute left-px top-1/2 flex h-9 w-[18px] -translate-y-1/2 items-center justify-center rounded-full border border-border bg-card text-secondary transition-[color,background-color] duration-150 group-hover:bg-card-hover group-hover:text-primary"
+          className="absolute left-0 top-1/2 flex h-7 w-5 -translate-y-1/2 items-center justify-center rounded-md text-secondary transition-colors group-hover:bg-chrome-hover group-hover:text-primary"
         >
-          <ChevronRight size={12} strokeWidth={2.25} aria-hidden="true" />
+          <ChevronRight size={16} strokeWidth={2.5} aria-hidden="true" />
         </span>
         {waiting && (
           <span
@@ -700,67 +680,6 @@ export function SessionRail({
           />
         )}
       </button>
-      {/* 概览 (2026-11-29), then New session, stacked above the rail at fixed
-          heights so the dot coming and going never moves them. */}
-      {onOverview && (
-        <button
-          type="button"
-          data-testid="session-rail-overview"
-          aria-label={t('sessionSidebar.overview')}
-          aria-current={overviewActive ? 'page' : undefined}
-          onClick={onOverview}
-          className={`absolute left-0 top-16 ${RAIL_BUTTON} ${
-            overviewActive
-              ? 'bg-card text-primary shadow-[0_1px_2px_rgb(0_0_0/0.06)]'
-              : 'text-secondary hover:bg-chrome-hover hover:text-primary'
-          }`}
-        >
-          <Layers size={13} strokeWidth={2} aria-hidden="true" />
-        </button>
-      )}
-      <button
-        type="button"
-        data-testid="session-rail-new"
-        aria-label={t('sessionSidebar.newSessionRow')}
-        onClick={onNewSession}
-        className={`absolute left-0 ${onOverview ? 'top-[94px]' : 'top-16'} flex h-7 w-5 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent max-md:min-h-[44px]`}
-      >
-        <Plus size={14} strokeWidth={2} aria-hidden="true" />
-      </button>
-      {onOpenSettings && (
-        <span data-tour="project-settings" className="absolute left-0 top-[18px] inline-flex">
-          <button
-            type="button"
-            data-testid="session-rail-settings"
-            aria-label={t('settingsIcon.aria')}
-            aria-current={settingsSelected ? 'page' : undefined}
-            onClick={onOpenSettings}
-            className={`${RAIL_BUTTON} ${
-              settingsSelected
-                ? 'bg-card text-primary shadow-[0_1px_2px_rgb(0_0_0/0.06)]'
-                : 'text-secondary hover:bg-chrome-hover hover:text-primary'
-            }`}
-          >
-            <Settings size={14} aria-hidden="true" />
-          </button>
-        </span>
-      )}
-      {onOpenPanel && (
-        <button
-          type="button"
-          data-testid="panel-open-button"
-          data-tour="panel-button"
-          aria-label={t('projectDetail.openPanel')}
-          onClick={onOpenPanel}
-          className={`absolute left-0 ${onOverview ? 'top-[124px]' : 'top-[94px]'} ${RAIL_BUTTON} text-secondary hover:bg-chrome-hover hover:text-primary`}
-        >
-          <PanelRight size={14} aria-hidden="true" />
-        </button>
-      )}
     </div>
   );
 }
-
-/** A rail control's box: New session's, 20 × 28. */
-const RAIL_BUTTON =
-  'flex h-7 w-5 items-center justify-center rounded-md transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-accent';

@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
+import { ChevronLeft, ChevronUp, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
 import {
   DndContext,
   MouseSensor,
@@ -62,12 +62,17 @@ interface SidebarProps {
    *  Receives the COMPLETE ordered id list. The caller applies it
    *  optimistically and reverts if the write fails. */
   onReorderProjects: (orderedIds: string[]) => Promise<unknown>;
-  /** Rendered inside the project panel (a project route on desktop,
-   *  2026-11-29): the panel draws its one fold toggle at the left of this
-   *  list's wordmark row, in the same place folded and open, so the row
-   *  leaves room for it. Absent everywhere else (Workbench, Settings, the
-   *  phone): no toggle there. */
-  toggleSpace?: boolean;
+  /** 248px at x=12 with no left inset instead of 260 with a 12px one:
+   *  rendered beside the 20px EdgeStrip rail on a project route, so rail +
+   *  list is the same 260 every other route gives the full Sidebar, `<main>`
+   *  never moves, and the list's content sits at the same x in both (spec
+   *  078 pin amendment). */
+  narrow?: boolean;
+  /** Docked beside the edge strip (a project route, desktop): the list can
+   *  collapse back into the strip, and the wordmark row carries the chevron
+   *  that does it (2026-11-18). Absent everywhere collapsing does nothing
+   *  (Workbench, Settings, the phone), so no chevron is drawn there. */
+  onCollapse?: () => void;
   /** Desktop (2026-11-29): the hidden scratch project (Quick Tasks) is not a
    *  row; its sessions show under 工作台, which then also reads as current
    *  while one of them is open. The phone keeps its pinned row. */
@@ -182,7 +187,8 @@ export default function Sidebar({
   onDismissImportFailure,
   onSettings,
   onReorderProjects,
-  toggleSpace = false,
+  narrow = false,
+  onCollapse,
   hideScratch = false,
 }: SidebarProps) {
   const t = useT();
@@ -358,10 +364,10 @@ export default function Sidebar({
   // or going (leaving one) never shifts it — only the chevron comes and
   // goes. Mobile has no rail and no insets (max-md:w-full).
   return (
-    <aside className="w-[260px] md:pl-3 md:pr-1 shrink-0 flex flex-col h-full max-md:w-full pt-chrome">
+    <aside className={`${narrow ? 'w-[248px] pr-1' : 'w-[260px] md:pl-3 md:pr-1'} shrink-0 flex flex-col h-full max-md:w-full pt-chrome`}>
       {/* Wordmark — plain again (2026-11-04): the way home is the 工作台 row
           under 工作区 below, which the edge strip's glyph lines up with. */}
-      <div className={`mx-2 mt-2 mb-1 ${toggleSpace ? 'pl-6 pr-2' : 'px-2'} pt-2 pb-2 flex items-center gap-2 max-md:min-h-[44px]`}>
+      <div className="mx-2 mt-2 mb-1 px-2 pt-2 pb-2 flex items-center gap-2 max-md:min-h-[44px]">
         {/* Served straight from web/public (vite copies it to the dist root, so
             it resolves in the desktop bundle too) — no new asset, no import.
             Decorative: the text beside it already names the app, so alt=""
@@ -378,6 +384,22 @@ export default function Sidebar({
         <span className="text-title font-semibold text-primary">
           {t('sidebar.wordmark')}
         </span>
+        {/* The column's collapse chevron: the same control as the session
+            column's (16px at a 2.5 stroke, as heavy as the gear), at the right of the column's top
+            row. In the header, never in a project row (rows are drag
+            targets). No hover tip (2026-11-18); the aria-label names it. */}
+        {onCollapse && (
+          <button
+            type="button"
+            data-testid="sidebar-collapse"
+            aria-label={t('sidebar.collapse')}
+            aria-expanded={true}
+            onClick={onCollapse}
+            className="ml-auto -mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px]"
+          >
+            <ChevronLeft size={16} strokeWidth={2.5} aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       {/* The global "Blocked" row used to sit here. It was removed because it
