@@ -13,6 +13,7 @@ import copy
 import dataclasses
 import glob
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -33,12 +34,14 @@ from agent_os.utils.subprocess_flags import win_no_window_flags
 logger = logging.getLogger(__name__)
 
 
-# Cache TTL for SetupEngine.check_all() results in seconds. The check_all path
-# spawns one subprocess per agent (auth-status check, install probes, etc.),
-# which can take several seconds on a cold call. The cache keeps the response
-# snappy for back-to-back requests; explicit invalidation clears it after any
-# action that could change the result (install, login, refresh).
-CHECK_ALL_CACHE_TTL_SECONDS = 60
+# Spec 200: the cached ``check_all()`` sweep never expires by age. A sweep
+# launches about 10 agent CLIs (~4.7 s on a busy Mac), and a 60 s expiry ran
+# one roughly every minute a session was in use. It is replaced only by an
+# event: daemon start (``warm``), the Settings agents page opening, Refresh,
+# an install/login (``invalidate_cache``); one agent is re-checked
+# (``refresh_agent``) after a change inside Orbital, when its file appeared or
+# changed (``notice_file_changes``, at turn start) or when a dispatch to it is
+# about to be refused. There is no timer of any length.
 
 # Spec 136: the sweep runs every agent's probes at once on a pool of its own
 # (never asyncio's default executor, which the routes' ``to_thread`` work
@@ -54,9 +57,10 @@ ORBITAL_DATA_DIR_TOKEN = "${ORBITAL_DATA_DIR}"
 
 
 class StaleOkView:
-    """A ``check_all()`` view that serves an expired result instead of
-    re-probing (spec 101), for code that takes an engine and calls plain
-    ``check_all()`` on the event loop (``resolve_visible_sub_agent_slugs``)."""
+    """A ``check_all()`` view for code that takes an engine and calls plain
+    ``check_all()`` on the event loop (``resolve_visible_sub_agent_slugs``,
+    spec 101). Since spec 200 a filled cache is served by every call; the view
+    keeps the turn-start callers explicit about it."""
 
     def __init__(self, engine) -> None:
         self._engine = engine
@@ -239,6 +243,21 @@ def agent_store_has(store: dict, env: dict | None = None) -> bool:
     return isinstance(node, str) and bool(node.strip())
 
 
+def invalidate_with_cause(engine, cause: str) -> None:
+    """``engine.invalidate_cache(cause=cause)``, or the plain call for an
+    engine (a test double) whose ``invalidate_cache`` takes no cause. The
+    cause names the sweep that follows in the log (spec 200 §5.6)."""
+    invalidate = engine.invalidate_cache
+    try:
+        takes_cause = "cause" in inspect.signature(invalidate).parameters
+    except (TypeError, ValueError):
+        takes_cause = False
+    if takes_cause:
+        invalidate(cause=cause)
+    else:
+        invalidate()
+
+
 def spawn_fingerprint(config_dict: dict, params: dict | None) -> str:
     """A digest of everything a spawn is launched with.
 
@@ -297,7 +316,7 @@ class SetupEngine:
         self._resolved_sources: dict[str, dict] = {}
         # ACP handshake verdicts keyed by the binary's identity (path, mtime,
         # size, app version): re-run only when the binary changes, so a
-        # 60 s status sweep never re-spawns every agent.
+        # status sweep never re-spawns every agent.
         self._handshakes: dict[tuple, dict] = {}
         # In-flight handshakes, one per identity. A sweep starts every ACP
         # agent's handshake up front so they overlap with the other agents'
@@ -308,10 +327,11 @@ class SetupEngine:
         self._sweep_local = threading.local()
         self._handshake_pool: "concurrent.futures.ThreadPoolExecutor | None" = None
         # In-memory cache of the last check_all() result. Tuple of
-        # (results, expires_at_monotonic). None when empty or invalidated.
+        # (results, swept_at_monotonic). None when empty or invalidated.
+        # Never expires by age (spec 200); ``swept_at`` is informational.
         self._check_all_cache: tuple[list[AgentSetupStatus], float] | None = None
         # Every read-modify-write of ``_check_all_cache`` (the sweep's write,
-        # a refused turn's patch, a failed handshake's expiry, an
+        # a refused turn's patch, a late handshake verdict, an
         # invalidation) runs under this lock, so no writer's change is
         # overwritten by another's stale copy. Held only around the cache
         # update itself, never around a probe or a listener call.
@@ -324,6 +344,11 @@ class SetupEngine:
         # invalidation may have probed an agent before the install/login
         # finished, so its result is returned to its caller but not cached.
         self._cache_generation = 0
+        # Spec 200 §5.6: what the next sweep is for, for its log line.
+        # ``invalidate_cache(cause=...)`` sets it; None names it from state
+        # ("start" before the first sweep, "invalidated" after).
+        self._pending_cause: str | None = None
+        self._ever_swept = False
         self._refresh_thread: threading.Thread | None = None
         self._sweep_pool: concurrent.futures.ThreadPoolExecutor | None = None
         # Spec 136 B.3: ``--version`` output keyed by the binary's identity
@@ -338,11 +363,19 @@ class SetupEngine:
         # What each successful start check printed, same key: the version a
         # ``binary_choice: newest`` manifest compares its copies by.
         self._start_outputs: dict[tuple, str] = {}
-        # Spec 136 B.4: slugs whose binary was not found, with when that
-        # answer expires (the sweep TTL). Read by sweeps only, so a missing
-        # agent stops spawning its check command through a shell every sweep
-        # while a single-agent check (locate, install done) looks afresh.
-        self._resolved_misses: dict[str, float] = {}
+        # Spec 136 B.4: slugs whose binary was not found, with the serial of
+        # the sweep that looked. Read inside that same sweep only (the
+        # handshake start and the agent's own check both resolve an ACP
+        # agent), so a missing agent spawns its check command once per sweep;
+        # spec 200: the next sweep, an event, looks afresh, and so does a
+        # single-agent check (locate, install done).
+        self._resolved_misses: dict[str, int] = {}
+        self._sweep_serial = 0
+        # Spec 200 §5.4: what each agent's files looked like when its cached
+        # status was probed (``_file_mark``), and the turn-start lookup that
+        # compares them, single-flight.
+        self._file_marks: dict[str, tuple] = {}
+        self._file_lookup_thread: threading.Thread | None = None
         # Spec 136 decision 2: the last answer each ``oauth_cli`` probe gave,
         # kept when a later probe times out (Cursor's ``agent status`` hangs
         # several times a day; a timeout used to read as signed out).
@@ -754,8 +787,8 @@ class SetupEngine:
         try:
             return dict(future.result(timeout=wait))
         except concurrent.futures.TimeoutError:
-            # Still running: unknown never blocks, and a "failed" verdict
-            # expires the sweep cache when it lands (_run_handshake_inner).
+            # Still running: unknown never blocks, and the verdict is patched
+            # into the cached sweep when it lands (_run_handshake_inner).
             return {"state": "unknown", "detail": None, "pending": True,
                     "agent_name": None, "agent_version": None}
         except Exception:  # noqa: BLE001 — a crashed probe is "unknown", never "failed"
@@ -829,22 +862,31 @@ class SetupEngine:
             # until the binary changes.
             with self._handshake_lock:
                 self._handshakes[identity] = dict(result)
-        if result["state"] == "failed":
-            # A sweep may already have reported this agent "unknown" while
-            # the handshake ran; let the next caller see the verdict. (A sweep
-            # still in flight checks for it before it caches: _probe_all.)
+        if result["state"] != "unknown":
+            # A sweep may already have reported this agent pending ("unknown",
+            # which reads ready) while the handshake ran. Nothing expires by
+            # age any more (spec 200), so the verdict is written into the
+            # cached entry now and announced, with no re-probe. (A sweep still
+            # in flight applies it before it caches: _probe_all.)
             with self._cache_lock:
                 cached = self._check_all_cache
-                if cached is not None:
-                    self._check_all_cache = (cached[0], 0.0)
+                patched = (self._with_landed_handshakes(cached[0])
+                           if cached is not None else None)
+                if patched is not None and patched is not cached[0]:
+                    self._check_all_cache = (patched, cached[1])
+                else:
+                    patched = None
+            if patched is not None:
+                self._publish(patched)
         return result
 
-    def _hides_failed_handshake(self, results) -> bool:
-        """Whether a sweep result reports a handshake as pending whose
-        "failed" verdict has landed since it was read. Such a result is
-        cached already expired, so the next read re-probes and shows the
-        verdict instead of "unknown" (which reads ready) for the whole TTL."""
-        for status in results:
+    def _with_landed_handshakes(self, results):
+        """``results`` with every pending handshake whose verdict has landed
+        since it was read replaced by that verdict; the same list when there
+        is none. Called under ``_cache_lock`` (spec 136: a "failed" verdict
+        must never stay hidden behind "unknown", which reads ready)."""
+        out = None
+        for index, status in enumerate(results):
             handshake = getattr(status, "handshake", None)
             if not (isinstance(handshake, dict) and handshake.get("pending")):
                 continue
@@ -854,9 +896,14 @@ class SetupEngine:
             identity = self._binary_identity(status.slug, binary)
             with self._handshake_lock:
                 verdict = self._handshakes.get(identity)
-            if verdict is not None and verdict.get("state") == "failed":
-                return True
-        return False
+            if verdict is None:
+                continue
+            if out is None:
+                out = list(results)
+            status = copy.copy(status)
+            status.handshake = dict(verdict)
+            out[index] = status
+        return results if out is None else out
 
     def _binary_identity(self, slug: str, binary: str) -> tuple:
         try:
@@ -904,13 +951,13 @@ class SetupEngine:
         return None
 
     def check_all_cached(self) -> list[AgentSetupStatus] | None:
-        """The last ``check_all`` sweep's statuses, stale or not — never
-        probes, never waits. A missing or expired result starts one
-        background sweep; None until a sweep has finished. For routes that
-        must answer at once (``GET /settings`` is also the desktop shell's
-        boot health check)."""
+        """The last ``check_all`` sweep's statuses, however old — never
+        probes, never waits. A missing (never filled, or invalidated) result
+        starts one background sweep; None until a sweep has finished. For
+        routes that must answer at once (``GET /settings`` is also the
+        desktop shell's boot health check)."""
         cached = self._check_all_cache
-        if cached is None or time.monotonic() >= cached[1]:
+        if cached is None:
             self._refresh_in_background()
         return None if cached is None else cached[0]
 
@@ -923,39 +970,50 @@ class SetupEngine:
 
     def check_all(self, allow_stale: bool = False, *,
                   handshake_wait: float = 0.0,
-                  refresh_if_stale: bool = True) -> list[AgentSetupStatus]:
+                  refresh_if_stale: bool = True,
+                  cause: str | None = None) -> list[AgentSetupStatus]:
         """Status check for all registered agents.
 
-        Cached for ``CHECK_ALL_CACHE_TTL_SECONDS``. Use ``invalidate_cache()``
-        to force a re-check (e.g. after an install or login action).
+        Spec 200: a filled cache is served by every call, however old — no
+        reader starts a sweep because of age (the composer, Workbench, the
+        pin menu and turn starts all read it; opening a menu never starts a
+        scan). Only a cache that was never filled, or was invalidated
+        (``invalidate_cache()``, after an install or login), probes before
+        returning.
 
-        ``allow_stale=True`` is for callers on a latency-critical path (turn
-        start, spec 101): an expired result is returned at once and a single
-        background sweep refreshes it. Only a cache that was never filled, or
-        was invalidated, still probes before returning.
+        ``cause`` is an event asking for a sweep (the Settings agents page
+        opening: "settings"; Refresh: "refresh"). With a cached result it is
+        returned at once and one background sweep runs (its changes arrive
+        as ``sub_agents.updated``); without one this call's own probe is that
+        sweep. It names the sweep in the log.
 
-        ``refresh_if_stale=False`` (with ``allow_stale``) is a pure read for
-        the pin menu: opening a menu never starts a scan. Sweeps come from
-        Settings and turn starts, and announce changes over the WS.
+        ``allow_stale`` and ``refresh_if_stale`` are accepted for the callers
+        that pass them; since spec 200 nothing is stale, so neither changes
+        anything.
         """
         cached = self._check_all_cache
         if cached is not None:
-            results, expires_at = cached
-            if time.monotonic() < expires_at:
-                return results
-            if allow_stale:
-                if refresh_if_stale:
-                    self._refresh_in_background()
-                return results
-        return self._probe_all(handshake_wait=handshake_wait)
+            if cause is not None:
+                self._refresh_in_background(cause=cause, force=True)
+            return cached[0]
+        return self._probe_all(handshake_wait=handshake_wait, cause=cause)
 
-    def _probe_all(self, *, handshake_wait: float = 0.0) -> list[AgentSetupStatus]:
-        """Run the sweep once, however many callers ask at the same time."""
+    def _probe_all(self, *, handshake_wait: float = 0.0, cause: str | None = None,
+                   force: bool = False) -> list[AgentSetupStatus]:
+        """Run the sweep once, however many callers ask at the same time.
+
+        ``force``: sweep even when a result is cached (an event asked)."""
         with self._probe_lock:
             # Another caller may have finished a sweep while we waited.
             cached = self._check_all_cache
-            if cached is not None and time.monotonic() < cached[1]:
+            if cached is not None and not force:
                 return cached[0]
+            if cause is None:
+                cause = self._pending_cause or ("invalidated" if self._ever_swept
+                                                else "start")
+            self._pending_cause = None
+            self._ever_swept = True
+            self._sweep_serial += 1
             generation = self._cache_generation
             started = time.monotonic()
             self._sweep_local.in_sweep = True
@@ -980,7 +1038,9 @@ class SetupEngine:
                 local.dep_memo = memo
                 t0 = time.monotonic()
                 try:
-                    return self.check_agent(slug)
+                    status = self.check_agent(slug)
+                    self._record_file_mark(slug)
+                    return status
                 finally:
                     timings[slug] = time.monotonic() - t0
                     local.handshake_wait = None
@@ -992,18 +1052,19 @@ class SetupEngine:
             results = [f.result() for f in [pool.submit(_one, s) for s in slugs]]
             if timings:
                 slowest = max(timings, key=timings.get)
-                logger.info("check_all sweep: %d agents in %.2fs (slowest: %s %.2fs)",
-                            len(results), time.monotonic() - started,
+                logger.info("check_all sweep (%s): %d agents in %.2fs (slowest: %s %.2fs)",
+                            cause, len(results), time.monotonic() - started,
                             slowest, timings[slowest])
             written = False
             with self._cache_lock:
                 if generation == self._cache_generation:
-                    # A failed verdict that landed after its agent was read
-                    # expires nothing yet (this sweep is not cached), so it
-                    # is checked here, under the lock its expiry also takes.
-                    expires_at = (0.0 if self._hides_failed_handshake(results)
-                                  else time.monotonic() + CHECK_ALL_CACHE_TTL_SECONDS)
-                    self._check_all_cache = (results, expires_at)
+                    # A handshake verdict that landed after its agent was read
+                    # found no cache entry to patch yet (this sweep was not
+                    # cached), so it is applied here, under the lock its
+                    # patch also takes (spec 136: a failed handshake must
+                    # not read "unknown", i.e. ready).
+                    results = self._with_landed_handshakes(results)
+                    self._check_all_cache = (results, time.monotonic())
                     written = True
             if written:
                 self._publish(results)
@@ -1015,20 +1076,26 @@ class SetupEngine:
                 max_workers=SWEEP_MAX_WORKERS, thread_name_prefix="check-all")
         return self._sweep_pool
 
-    def refresh_agent(self, slug: str) -> AgentSetupStatus:
+    def refresh_agent(self, slug: str, *, cause: str = "change") -> AgentSetupStatus:
         """Re-probe one agent and patch it into the cached sweep (spec 136 A.5).
 
         For the single-agent changes — a login, logout, saved credential,
         located binary, finished install — so the next read costs this
-        agent's probe instead of every agent's. The expiry is kept. Under the
+        agent's probe instead of every agent's. Spec 200 adds two causes: the
+        agent's file appeared or changed ("file", ``notice_file_changes``) and
+        a dispatch the cached status would refuse ("dispatch"). Under the
         probe lock, so a sweep in flight finishes first (its answer for this
         agent may predate the change); not written when the cache was dropped
         meanwhile. Waits for an ACP handshake verdict, like any single-agent
-        check.
+        check. Logs one line naming ``cause``.
         """
         with self._probe_lock:
             generation = self._cache_generation
+            started = time.monotonic()
             status = self.check_agent(slug)
+            self._record_file_mark(slug)
+            logger.info("agent re-check (%s): %s in %.2fs", cause, slug,
+                        time.monotonic() - started)
             results = None
             with self._cache_lock:
                 cached = self._check_all_cache
@@ -1039,6 +1106,124 @@ class SetupEngine:
             if results is not None:
                 self._publish(results)
             return status
+
+    # ------------------------------------------------------------------
+    # Spec 200 §5.4: an agent's file appeared or changed (turn start)
+    # ------------------------------------------------------------------
+
+    def _file_mark(self, slug: str) -> tuple | None:
+        """What the files that decide ``slug``'s status look like now, read
+        with file operations only — ``stat``, ``shutil.which``, globs, a
+        desktop app's Info.plist (no Spotlight query), the agent's own
+        credential file. Never a process. None for an agent with nothing to
+        look at (built-in, or not a manifest this engine can read).
+
+        Covers the binary the cached status was built on (the user-chosen
+        location, the pinned path), the places a not-installed agent would
+        appear (PATH, ``auto_detect``, the desktop app locations), and the
+        sign-in state a manifest names as a file (``agent_store``: dsh's
+        credentials). Sign-in states only a CLI launch can read (every
+        ``oauth_cli`` probe) are not covered.
+        """
+        manifest = self._registry.get(slug)
+        if not isinstance(manifest, AgentManifest) or manifest.runtime.adapter == "built_in":
+            return None
+        current_os = detect_os()
+
+        def stamp(path):
+            if not path:
+                return None
+            try:
+                real = os.path.realpath(path)
+                st = os.stat(real)
+            except OSError:
+                return (path, None)
+            return (path, real, st.st_mtime_ns, st.st_size)
+
+        parts: list = []
+        override = self._override_for(slug)
+        if override:
+            parts.append(("override", stamp(override.get("binary"))))
+        parts.append(("pinned", stamp(self._resolved_paths.get(slug))))
+        command = manifest.runtime.command
+        if command:
+            parts.append(("path", stamp(shutil.which(command))))
+        for raw_path in manifest.setup.auto_detect.get(current_os, []):
+            for candidate in _expand_auto_detect_entry(self._expand_auto_detect_raw(raw_path)):
+                if os.path.isfile(candidate):
+                    parts.append(("auto_detect", stamp(candidate)))
+        if manifest.setup.desktop_apps:
+            from agent_os.agents.desktop_apps import find_desktop_app
+            for app in manifest.setup.desktop_apps:
+                # ``mdfind`` is a process: only the fixed install locations.
+                hit = find_desktop_app(app, current_os, mdfind=lambda _bundle_id: [])
+                parts.append(("desktop_app", app.label, None if hit is None
+                              else (stamp(hit.executable), hit.version)))
+        for cred in manifest.setup.credentials:
+            if cred.agent_store:
+                parts.append(("agent_store", cred.key,
+                              stamp(agent_store_path(cred.agent_store))))
+        return tuple(parts)
+
+    def _record_file_mark(self, slug: str) -> None:
+        """Remember ``slug``'s files as they are now: its status was just
+        probed, so this is what the cached status was built on."""
+        try:
+            mark = self._file_mark(slug)
+        except Exception:  # noqa: BLE001 — a bad mark only skips the lookup
+            logger.debug("file mark failed for %s", slug, exc_info=True)
+            mark = None
+        if mark is None:
+            self._file_marks.pop(slug, None)
+        else:
+            self._file_marks[slug] = mark
+
+    def changed_agent_files(self) -> list[str]:
+        """The agents in the cached sweep whose files differ from the ones
+        their status was probed with. File operations only; [] without a
+        cached sweep (the next sweep looks at everything anyway)."""
+        cached = self._check_all_cache
+        if cached is None:
+            return []
+        changed: list[str] = []
+        for status in cached[0]:
+            slug = getattr(status, "slug", None)
+            recorded = self._file_marks.get(slug) if isinstance(slug, str) else None
+            if recorded is None:
+                continue
+            try:
+                now = self._file_mark(slug)
+            except Exception:  # noqa: BLE001 — never re-check on a lookup error
+                logger.debug("file lookup failed for %s", slug, exc_info=True)
+                continue
+            if now != recorded:
+                changed.append(slug)
+        return changed
+
+    def notice_file_changes(self) -> None:
+        """At turn start: look, on a thread of its own, for agents whose file
+        appeared or changed since their status was probed, and re-check only
+        those (``refresh_agent``, cause "file"). Returns at once — a turn
+        never waits on it (spec 101). One lookup at a time; none while a
+        sweep runs (it reads every agent afresh) or before the first one."""
+        if self._check_all_cache is None or self._probe_lock.locked():
+            return
+        thread = self._file_lookup_thread
+        if thread is not None and thread.is_alive():
+            return
+
+        def _run() -> None:
+            try:
+                for slug in self.changed_agent_files():
+                    # Found again from scratch: a new copy may now win.
+                    self.invalidate_resolved_path(slug)
+                    self.refresh_agent(slug, cause="file")
+            except Exception:
+                logger.warning("agent file lookup failed", exc_info=True)
+
+        thread = threading.Thread(target=_run, name="agent-file-lookup", daemon=True)
+        self._file_lookup_thread = thread
+        thread.start()
 
     def set_status_listener(self, listener) -> None:
         """``listener(results)`` is called, from the sweeping thread, when a
@@ -1063,10 +1248,12 @@ class SetupEngine:
     def warm(self) -> None:
         """Start the first sweep in the background (daemon start), so the
         first Settings open finds a result instead of running the sweep."""
-        self._refresh_in_background()
+        self._refresh_in_background(cause="start")
 
-    def _refresh_in_background(self) -> None:
-        """Start one daemon-thread sweep unless one is already running."""
+    def _refresh_in_background(self, cause: str | None = None,
+                               force: bool = False) -> None:
+        """Start one daemon-thread sweep unless one is already running.
+        ``force`` sweeps even over a cached result (an event asked)."""
         if self._probe_lock.locked():
             return
         thread = self._refresh_thread
@@ -1075,7 +1262,7 @@ class SetupEngine:
 
         def _run() -> None:
             try:
-                self._probe_all()
+                self._probe_all(cause=cause, force=force)
             except Exception:
                 logger.warning("background check_all refresh failed", exc_info=True)
 
@@ -1083,7 +1270,7 @@ class SetupEngine:
         self._refresh_thread = thread
         thread.start()
 
-    def invalidate_cache(self) -> None:
+    def invalidate_cache(self, cause: str | None = None) -> None:
         """Drop the cached ``check_all()`` result.
 
         Call this after any orbital-driven action that could change
@@ -1091,10 +1278,15 @@ class SetupEngine:
         the next ``check_all()`` re-probes the system. This also drops the
         copy ``allow_stale`` would serve, and keeps a sweep already in flight
         from writing its (possibly pre-install) result back.
+
+        ``cause`` names the sweep this leads to in the log ("install"); the
+        default is "invalidated".
         """
         with self._cache_lock:
             self._cache_generation += 1
             self._check_all_cache = None
+            if cause is not None:
+                self._pending_cause = cause
 
     def invalidate_resolved_path(self, slug: str) -> None:
         """Forget the cached binary path for one agent.
@@ -1262,14 +1454,14 @@ class SetupEngine:
                         slug, cached)
             self.invalidate_resolved_path(slug)
 
-        # Spec 136 B.4: inside a sweep, a recent "not found" stands.
-        miss = self._resolved_misses.get(slug)
-        if (miss is not None and time.monotonic() < miss
-                and getattr(self._sweep_local, "in_sweep", False)):
+        # Spec 136 B.4: inside a sweep, that same sweep's "not found" stands.
+        in_sweep = getattr(self._sweep_local, "in_sweep", False)
+        if in_sweep and self._resolved_misses.get(slug) == self._sweep_serial:
             return None
         found = self._resolve_uncached(manifest)
         if found is None:
-            self._resolved_misses[slug] = time.monotonic() + CHECK_ALL_CACHE_TTL_SECONDS
+            if in_sweep:
+                self._resolved_misses[slug] = self._sweep_serial
         else:
             self._resolved_misses.pop(slug, None)
         return found
@@ -1380,18 +1572,7 @@ class SetupEngine:
 
         # Strategy 3: auto_detect paths for current OS
         for raw_path in manifest.setup.auto_detect.get(current_os, []):
-            # ${ORBITAL_DATA_DIR} is resolved before expandvars: it is not an
-            # environment variable, and dev daemons never export one.
-            substituted = raw_path.replace(
-                ORBITAL_DATA_DIR_TOKEN, self._data_dir)
-            expanded = os.path.expandvars(os.path.expanduser(substituted))
-            if ORBITAL_DATA_DIR_TOKEN in raw_path:
-                # Token entries mix separators on Windows (the manifest half
-                # is written with forward slashes, the data dir is OS-native).
-                # isfile() tolerates that; the spawn command should not.
-                # Scoped to token entries only: plain auto_detect paths are
-                # returned verbatim, as they always were.
-                expanded = os.path.normpath(expanded)
+            expanded = self._expand_auto_detect_raw(raw_path)
             for candidate in _expand_auto_detect_entry(expanded):
                 if not os.path.isfile(candidate) or not fresh(candidate):
                     continue
@@ -1405,6 +1586,21 @@ class SetupEngine:
         hit = self._desktop_app_binary(manifest, current_os, "after_cli")
         if hit is not None and fresh(hit):
             yield hit, dict(self._resolved_sources.get(manifest.slug) or {}), None
+
+    def _expand_auto_detect_raw(self, raw_path: str) -> str:
+        """One ``auto_detect`` entry with its placeholders expanded."""
+        # ${ORBITAL_DATA_DIR} is resolved before expandvars: it is not an
+        # environment variable, and dev daemons never export one.
+        substituted = raw_path.replace(ORBITAL_DATA_DIR_TOKEN, self._data_dir)
+        expanded = os.path.expandvars(os.path.expanduser(substituted))
+        if ORBITAL_DATA_DIR_TOKEN in raw_path:
+            # Token entries mix separators on Windows (the manifest half
+            # is written with forward slashes, the data dir is OS-native).
+            # isfile() tolerates that; the spawn command should not.
+            # Scoped to token entries only: plain auto_detect paths are
+            # returned verbatim, as they always were.
+            expanded = os.path.normpath(expanded)
+        return expanded
 
     def _newest_of(self, manifest: AgentManifest, found: list) -> tuple:
         """The copy whose version check reported the highest version. One

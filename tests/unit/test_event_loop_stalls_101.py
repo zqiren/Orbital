@@ -10,9 +10,12 @@ synchronously at turn start, and every request of every project queued behind
 it: "after sending a message, creating or switching a session anywhere freezes
 for 2-3 s". These tests pin the fix:
 
-  - ``check_all`` serves an expired result (``allow_stale``) and refreshes it
-    in ONE background sweep; concurrent cold callers share one sweep;
-    ``invalidate_cache`` drops the stale copy too.
+  - ``check_all`` serves the cached result at once, however old (spec 200:
+    a sweep never expires by age, so a turn start never starts one);
+    concurrent cold callers share one sweep; ``invalidate_cache`` drops the
+    cached copy, and the next caller probes.
+  - the turn-start file lookup (spec 200 §5.4) runs on its own thread: the
+    config build never waits on it.
   - the config build, the hydrate-on-inject load and the pinned recap's
     session read run in worker threads, so a slow one leaves the loop free.
 """
@@ -62,9 +65,10 @@ def _sweeps(probes, slugs=("claude-code", "codex")):
     return len(probes) / len(slugs)
 
 
-def _expire(engine):
+def _age(engine, seconds=3600.0):
+    """Make the cached sweep look ``seconds`` old."""
     results, _ = engine._check_all_cache
-    engine._check_all_cache = (results, time.monotonic() - 1)
+    engine._check_all_cache = (results, time.monotonic() - seconds)
 
 
 async def _max_loop_gap(coro, tick=0.02):
@@ -102,29 +106,22 @@ class TestCheckAllStaleServe:
         assert engine.check_all(allow_stale=True) is first
         assert _sweeps(probes) == 1
 
-    def test_default_call_still_reprobes_an_expired_cache(self, tmp_path):
-        engine, probes = _engine(tmp_path)
-        engine.check_all()
-        _expire(engine)
-        engine.check_all()
-        assert _sweeps(probes) == 2
-
-    def test_allow_stale_returns_expired_copy_at_once_and_refreshes_once(self, tmp_path):
+    def test_an_old_cache_is_served_by_every_reader_without_a_sweep(self, tmp_path):
+        """Spec 200: no reader starts a sweep because of age — not the
+        default call, not the turn start's ``allow_stale`` one."""
         engine, probes = _engine(tmp_path, delay=0.3)
         first = engine.check_all()
-        _expire(engine)
+        _age(engine, 24 * 3600)
 
         start = time.monotonic()
         served = [engine.check_all(allow_stale=True) for _ in range(5)]
+        served.append(engine.check_all())
         elapsed = time.monotonic() - start
 
         assert all(r is first for r in served)
-        assert elapsed < 0.2, f"stale serve waited for the probe ({elapsed:.2f}s)"
-        engine._refresh_thread.join(timeout=5)
-        assert _sweeps(probes) == 2  # the initial one + ONE background refresh
-        fresh = engine.check_all()
-        assert fresh is not first
-        assert _sweeps(probes) == 2  # the refresh filled the cache
+        assert elapsed < 0.2, f"an old cache waited for a probe ({elapsed:.2f}s)"
+        assert engine._refresh_thread is None  # no background sweep either
+        assert _sweeps(probes) == 1
 
     def test_allow_stale_on_an_empty_cache_probes(self, tmp_path):
         engine, probes = _engine(tmp_path)
@@ -150,7 +147,7 @@ class TestCheckAllStaleServe:
     def test_invalidate_drops_the_stale_copy(self, tmp_path):
         engine, probes = _engine(tmp_path)
         first = engine.check_all()
-        _expire(engine)
+        _age(engine)
         engine.invalidate_cache()
         result = engine.check_all(allow_stale=True)
         assert result is not first  # re-probed, not the pre-invalidation copy
@@ -169,8 +166,10 @@ class TestCheckAllStaleServe:
         engine.check_all()
         assert _sweeps(probes) == 2
 
-    def test_ttl_constant_unchanged(self):
-        assert setup_engine_mod.CHECK_ALL_CACHE_TTL_SECONDS == 60
+    def test_there_is_no_ttl_to_tune(self):
+        """Spec 200: no timer of any length. The constant is gone so nothing
+        can quietly bring an age expiry back."""
+        assert not hasattr(setup_engine_mod, "CHECK_ALL_CACHE_TTL_SECONDS")
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +227,32 @@ async def test_config_build_with_a_slow_probe_leaves_the_loop_free(tmp_path):
     # Same enabled list as before: installed, minus built-in and the denylist.
     assert cfg.enabled_sub_agents == ["claude-code", "codex"]
     assert cfg.disabled_sub_agents == ["gemini-cli"]
+
+
+@pytest.mark.asyncio
+async def test_config_build_asks_for_the_file_lookup_and_never_waits_on_it(tmp_path):
+    """Spec 200 §5.4: each turn start asks for the no-process file lookup;
+    a slow disk under it holds neither the loop nor the build."""
+    engine, _probes = _engine(tmp_path)
+    engine.check_all()
+    release = threading.Event()
+    looked = []
+
+    def slow_lookup():
+        looked.append(threading.current_thread() is threading.main_thread())
+        release.wait(5)
+        return []
+
+    engine.changed_agent_files = slow_lookup
+    mgr = _manager(tmp_path, setup_engine=engine)
+    started = time.monotonic()
+    _cfg, gap = await _max_loop_gap(mgr._abuild_agent_config_from_project(PID))
+    elapsed = time.monotonic() - started
+    release.set()
+    engine._file_lookup_thread.join(3)
+    assert looked == [False]
+    assert gap < 0.3
+    assert elapsed < 1.0, f"the build waited {elapsed:.2f}s on the lookup"
 
 
 def _idle_handle():
@@ -367,12 +392,12 @@ async def test_recap_session_read_leaves_the_loop_free():
 def _spawn_manager(tmp_path, *, probe_delay=0.0, resolver=None):
     """A SubAgentManager whose spawn stops right after the resume decision
     (transport construction raises), with a REAL SetupEngine whose check_all
-    cache has expired and whose probe sweep is slow."""
+    cache is old and whose probe sweep is slow."""
     from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
 
     engine, probes = _engine(tmp_path, delay=probe_delay)
     engine.check_all()
-    _expire(engine)
+    _age(engine)
     engine.get_adapter_config = MagicMock(return_value={
         "command": "codex", "workspace": str(tmp_path), "env": {}})
     manifest = SimpleNamespace(
@@ -391,7 +416,7 @@ def _spawn_manager(tmp_path, *, probe_delay=0.0, resolver=None):
 
 
 @pytest.mark.asyncio
-async def test_worker_spawn_with_an_expired_probe_cache_leaves_the_loop_free(tmp_path):
+async def test_worker_spawn_with_an_old_probe_cache_leaves_the_loop_free(tmp_path):
     resolver_threads = []
 
     def slow_resolver(project_id, session_id):
@@ -408,9 +433,9 @@ async def test_worker_spawn_with_an_expired_probe_cache_leaves_the_loop_free(tmp
     assert result.startswith("Error: unsupported transport")  # reached the end
     assert gap < 0.3, f"event loop stalled {gap:.2f}s on worker spawn"
     assert resolver_threads and resolver_threads[0] is not threading.main_thread()
-    # The stale list was served; the refresh ran in the background.
-    engine._refresh_thread.join(timeout=5)
-    assert _sweeps(probes) == 2
+    # The old list was served, and (spec 200) no sweep started because of age.
+    assert engine._refresh_thread is None
+    assert _sweeps(probes) == 1
 
 
 @pytest.mark.asyncio

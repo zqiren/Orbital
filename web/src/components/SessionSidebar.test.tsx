@@ -809,6 +809,118 @@ describe('SessionSidebar — filter and automation groups', () => {
     expect(ids()).toEqual(['session-list-item-chat-new', 'session-list-item-chat-old']);
   });
 
+  // Spec 201: an opened group shows its 5 most recent runs, then one
+  // "Show older (n)" row; closing it goes back to 5. Selected and non-resting
+  // runs stay visible past the cap; the header counts waiting runs not shown.
+  describe('an opened group is capped at 5 runs (spec 201)', () => {
+    // Recent, inside the 14-day unread window: run-0 is the newest.
+    const minsAgo = (i: number) => new Date(Date.now() - (i + 1) * 60 * 1000).toISOString();
+    const manyRuns = (n: number, extra: Record<number, Partial<SessionListEntry>> = {}) =>
+      Array.from({ length: n }, (_, i) => daily(`run-${i}`, minsAgo(i), extra[i] ?? {}));
+    const groupRunIds = () =>
+      within(screen.getByTestId('session-automation-group'))
+        .queryAllByTestId(/^session-list-item-/)
+        .map((el) => el.getAttribute('data-testid')!.replace('session-list-item-', ''));
+    const toggle = () => screen.getByTestId('session-automation-group-toggle');
+
+    it('8 idle runs: collapsed 0; open 5 + Show older (3); reveal shows 8; close and reopen shows 5', async () => {
+      const user = userEvent.setup();
+      resetMocks();
+      mockSessions = manyRuns(8);
+      render(<SessionSidebar projectId="p1" />);
+      expect(groupRunIds()).toEqual([]);
+      expect(screen.queryByTestId('session-group-show-older')).toBeNull();
+
+      await user.click(toggle());
+      expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4']);
+      const older = screen.getByTestId('session-group-show-older');
+      expect(older).toHaveTextContent(/^Show older \(3\)$/);
+      // Inside the group's indented block, after its runs.
+      const group = screen.getByTestId('session-automation-group');
+      expect(group.contains(older)).toBe(true);
+
+      await user.click(older);
+      expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4', 'run-5', 'run-6', 'run-7']);
+      expect(screen.queryByTestId('session-group-show-older')).toBeNull();
+      // The whole-list cap is untouched.
+      expect(screen.queryByTestId('session-show-older')).toBeNull();
+
+      await user.click(toggle());
+      expect(groupRunIds()).toEqual([]);
+      await user.click(toggle());
+      expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4']);
+      expect(screen.getByTestId('session-group-show-older')).toHaveTextContent('Show older (3)');
+    });
+
+    it('a group of exactly 5 runs opens to all 5 and no Show older row', async () => {
+      const user = userEvent.setup();
+      resetMocks();
+      mockSessions = manyRuns(5);
+      render(<SessionSidebar projectId="p1" />);
+      await user.click(toggle());
+      expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4']);
+      expect(screen.queryByTestId('session-group-show-older')).toBeNull();
+    });
+
+    it('the selected run past the cap stays visible in place; n counts the rest', async () => {
+      const user = userEvent.setup();
+      resetMocks();
+      mockSessions = manyRuns(8);
+      render(<SessionSidebar projectId="p1" selectedSessionId="run-7" />);
+      await user.click(toggle());
+      expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4', 'run-7']);
+      expect(screen.getByTestId('session-group-show-older')).toHaveTextContent('Show older (2)');
+    });
+
+    it('a run whose worker is running past the cap stays visible while capped (spec 102)', async () => {
+      const user = userEvent.setup();
+      resetMocks();
+      mockSessions = manyRuns(8, { 6: { worker_running: true } });
+      render(<SessionSidebar projectId="p1" />);
+      await user.click(toggle());
+      expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4', 'run-6']);
+      expect(screen.getByTestId('session-group-show-older')).toHaveTextContent('Show older (2)');
+    });
+
+    it('a hidden unread run is counted on the header while capped, and not once revealed', async () => {
+      const user = userEvent.setup();
+      resetMocks();
+      mockSessions = manyRuns(8, {
+        7: { last_reply_at: minsAgo(7), last_user_at: minsAgo(30), checked_reply_at: null },
+      });
+      render(<SessionSidebar projectId="p1" />);
+      // Collapsed: counted, as before.
+      expect(screen.getByTestId('session-group-waiting-count')).toHaveTextContent(/^1$/);
+
+      await user.click(toggle());
+      expect(groupRunIds()).not.toContain('run-7');
+      expect(screen.getByTestId('session-group-waiting-count')).toHaveTextContent(/^1$/);
+
+      await user.click(screen.getByTestId('session-group-show-older'));
+      expect(groupRunIds()).toContain('run-7');
+      expect(screen.queryByTestId('session-group-waiting-count')).toBeNull();
+      expect(
+        within(screen.getByTestId('session-list-item-run-7')).queryByTestId('session-unread-dot'),
+      ).not.toBeNull();
+    });
+
+    it('the reveal belongs to its project: a same-named group in another project opens capped', async () => {
+      const user = userEvent.setup();
+      resetMocks();
+      mockSessions = manyRuns(8);
+      const { rerender } = render(<SessionSidebar projectId="p1" />);
+      await user.click(toggle());
+      await user.click(screen.getByTestId('session-group-show-older'));
+      expect(groupRunIds()).toHaveLength(8);
+
+      rerender(<SessionSidebar projectId="p2" />);
+      // Open state is left as it is today; only the reveal is per project.
+      if (toggle().getAttribute('aria-expanded') !== 'true') await user.click(toggle());
+      expect(groupRunIds()).toHaveLength(5);
+      expect(screen.getByTestId('session-group-show-older')).toHaveTextContent('Show older (3)');
+    });
+  });
+
   it('a pinned automation stays in the pinned block', () => {
     resetMocks();
     mockSessions = [

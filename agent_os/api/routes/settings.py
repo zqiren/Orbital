@@ -31,7 +31,7 @@ from agent_os.telemetry.diagnostics import (
     install_kind_of,
 )
 from agent_os.agents.handshake import HANDSHAKE_TIMEOUT_S
-from agent_os.agents.setup_engine import agent_store_has
+from agent_os.agents.setup_engine import agent_store_has, invalidate_with_cause
 from agent_os.agents.setup_types import not_ready, status_ready
 from agent_os.agents.installer import (
     InstallInProgress,
@@ -1376,29 +1376,38 @@ async def _augment_codex_live_models(entries: list[dict]) -> list[dict]:
 
 
 @router.get("/settings/sub-agents")
-async def list_sub_agent_settings():
+async def list_sub_agent_settings(check: bool = False):
     """List all sub-agents with install status, auth status, and current config.
 
     Response is one entry per registered agent. Built-in agents are excluded
     because they have no installable binary and no daemon-level config.
+
+    ``?check=1`` is the Settings agents page opening (spec 200 §5.3): the
+    cached list is still returned at once, and one background sweep runs
+    whose changes arrive as ``sub_agents.updated``. Every other reader of
+    this route (the composer, Workbench, that page's own refetch after the
+    push) leaves the flag off and starts nothing.
     """
     if _setup_engine is None:
         return []
-    # Spec 136 A.1: the last sweep at once, however old; an expired one
-    # starts one background sweep whose changes arrive as
-    # ``sub_agents.updated``. Built in the same thread: the entries read the
-    # keychain for optional credentials.
-    entries = await asyncio.to_thread(_status_entries, True)
+    # Spec 136 A.1: the last sweep at once, however old. Built in the same
+    # thread: the entries read the keychain for optional credentials.
+    entries = await asyncio.to_thread(
+        _status_entries, True, cause="settings" if check else None)
     return await _augment_live_models(entries)
 
 
-def _status_entries(allow_stale: bool, handshake_wait: float | None = None) -> list[dict]:
+def _status_entries(allow_stale: bool, handshake_wait: float | None = None, *,
+                    cause: str | None = None) -> list[dict]:
     check_all = _setup_engine.check_all
+    params = inspect.signature(check_all).parameters
     kwargs = {}
     if allow_stale:
         kwargs["allow_stale"] = True
-    if handshake_wait is not None and "handshake_wait" in inspect.signature(check_all).parameters:
+    if handshake_wait is not None and "handshake_wait" in params:
         kwargs["handshake_wait"] = handshake_wait
+    if cause is not None and "cause" in params:
+        kwargs["cause"] = cause
     return [_build_sub_agent_status_entry(s)
             for s in check_all(**kwargs) if s.slug != "built-in"]
 
@@ -1641,7 +1650,8 @@ async def refresh_sub_agent_status():
     # The user asked for current state: a fresh sweep, waiting for the
     # handshakes (they run in parallel, so this costs the slowest one)
     # instead of reporting them pending the way the routine sweep does.
-    entries = await asyncio.to_thread(_status_entries, False, HANDSHAKE_TIMEOUT_S)
+    entries = await asyncio.to_thread(_status_entries, False, HANDSHAKE_TIMEOUT_S,
+                                      cause="refresh")
     return await _augment_live_models(entries)
 
 
@@ -2005,7 +2015,7 @@ async def _run_login_job(slug: str, job_id: str, command: str,
         # changed. This has to come before the re-check below so the list the
         # UI refetches and the verdict we broadcast read the same fresh state.
         if _setup_engine is not None and hasattr(_setup_engine, "invalidate_cache"):
-            _setup_engine.invalidate_cache()
+            invalidate_with_cause(_setup_engine, "install")
         if is_update and _setup_engine is not None                 and hasattr(_setup_engine, "invalidate_resolved_path"):
             # The updater may have moved the binary (npm → native migration
             # into ~/.local/bin) or removed it; the next probe must find the

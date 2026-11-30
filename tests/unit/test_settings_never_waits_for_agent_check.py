@@ -72,16 +72,17 @@ def test_cold_cache_returns_none_at_once_and_checks_in_the_background(tmp_path):
     assert sorted(calls) == ["claude-code", "codex"]  # one check, not one per call
 
 
-def test_expired_cache_is_served_while_one_refresh_runs(tmp_path):
+def test_an_old_cache_is_served_at_once_and_starts_no_sweep(tmp_path):
+    """Spec 200: age alone never starts a sweep."""
     engine, calls = _slow_engine(tmp_path, delay=0.0)
     engine.check_all()
     results, _ = engine._check_all_cache
-    engine._check_all_cache = (results, time.monotonic() - 1)  # expire it
+    engine._check_all_cache = (results, time.monotonic() - 3600)  # an hour old
     engine.check_agent = lambda slug: (time.sleep(SLOW), agent_status(slug))[1]
     started = time.monotonic()
     assert [s.slug for s in engine.check_all_cached()] == ["claude-code", "codex"]
     assert time.monotonic() - started < 0.2
-    assert _wait_for(lambda: engine._check_all_cache[1] > time.monotonic())
+    assert engine._refresh_thread is None
 
 
 # ---------------------------------------------------------------------------

@@ -11,7 +11,8 @@ tests pin the fix:
   - the sweep runs the agents in parallel (slowest agent, not the sum), keeps
     registry order, and stays single-flight;
   - one dependency check per sweep, version output cached by binary identity,
-    "not found" remembered for the sweep TTL;
+    "not found" remembered for the rest of the sweep that found it (spec 200:
+    sweeps are rare events now, so the next one looks afresh);
   - ``refresh_agent`` re-probes one agent into the cached list;
   - a listener hears about a sweep only when its result changed;
   - a sign-in probe that times out keeps the last verdict (Cursor's
@@ -83,11 +84,6 @@ def _stub_engine(tmp_path, slugs, delay=0.0):
 
     engine.check_agent = check_agent
     return engine, seen, state
-
-
-def _expire(engine):
-    results, _ = engine._check_all_cache
-    engine._check_all_cache = (results, time.monotonic() - 1)
 
 
 # ---------------------------------------------------------------------------
@@ -279,18 +275,25 @@ def test_version_cache_follows_a_repointed_symlink(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# B.4 "not found" remembered for the sweep TTL
+# B.4 "not found" remembered for the rest of its sweep (spec 200)
 # ---------------------------------------------------------------------------
 
-def test_a_missing_agent_is_not_resolved_again_every_sweep(tmp_path, monkeypatch):
-    registry = _registry(_manifest("ghost", command="orbital-test-no-such-cli"))
+def _missing_acp(slug="ghost"):
+    manifest = _manifest(slug, command="orbital-test-no-such-cli")
+    manifest.runtime.transport = "acp-sdk"  # resolved by the handshake start too
+    return manifest
+
+
+def test_a_missing_agent_is_resolved_once_per_sweep(tmp_path):
+    registry = _registry(_missing_acp())
     engine = SetupEngine(registry, data_dir=str(tmp_path))
     calls = []
     engine._run_check_command = lambda cmd: calls.append(cmd) and None
     engine.check_all()
+    assert len(calls) == 1  # the handshake start and the agent's check share it
     engine.invalidate_cache()
     engine.check_all()
-    assert len(calls) == 1  # strategy 5's shell spawn ran once, not per sweep
+    assert len(calls) == 2  # the next sweep looks afresh (an outside install)
 
 
 def test_invalidate_resolved_path_forgets_the_miss(tmp_path):
@@ -315,33 +318,21 @@ def test_a_single_agent_check_always_resolves_afresh(tmp_path):
     assert len(calls) == 2
 
 
-def test_the_miss_expires_with_the_sweep_ttl(tmp_path, monkeypatch):
-    from agent_os.agents import setup_engine as mod
-    registry = _registry(_manifest("ghost", command="orbital-test-no-such-cli"))
-    engine = SetupEngine(registry, data_dir=str(tmp_path))
-    calls = []
-    engine._run_check_command = lambda cmd: calls.append(cmd) and None
-    monkeypatch.setattr(mod, "CHECK_ALL_CACHE_TTL_SECONDS", 0)
-    engine.check_all()
-    engine.check_all()
-    assert len(calls) == 2
-
-
 # ---------------------------------------------------------------------------
 # A.5 refresh_agent
 # ---------------------------------------------------------------------------
 
-def test_refresh_agent_patches_one_entry_and_keeps_the_expiry(tmp_path):
+def test_refresh_agent_patches_one_entry_and_keeps_the_sweep_time(tmp_path):
     engine, seen, state = _stub_engine(tmp_path, ["a", "b"])
     engine.check_all()
-    _results, expires_at = engine._check_all_cache
+    _results, swept_at = engine._check_all_cache
     seen.clear()
     state["version"] = "2"
     status = engine.refresh_agent("b")
     assert status.version == "2"
     assert [s for s, _w, _n in seen] == ["b"]  # one agent, not the sweep
-    results, expires_after = engine._check_all_cache
-    assert expires_after == expires_at
+    results, swept_after = engine._check_all_cache
+    assert swept_after == swept_at
     assert [(r.slug, r.version) for r in results] == [("a", "1"), ("b", "2")]
 
 
@@ -371,8 +362,7 @@ def test_refresh_agent_waits_for_a_sweep_in_flight(tmp_path):
     overwrite the refreshed entry afterwards."""
     engine, _, state = _stub_engine(tmp_path, ["a"], delay=0.3)
     engine.check_all()
-    _expire(engine)
-    sweep = threading.Thread(target=lambda: engine._probe_all())
+    sweep = threading.Thread(target=lambda: engine._probe_all(force=True))
     sweep.start()
     time.sleep(0.05)
     state["version"] = "2"
@@ -391,12 +381,10 @@ def test_listener_is_told_when_a_sweep_changes_the_result(tmp_path):
     engine.set_status_listener(lambda results: heard.append([r.version for r in results]))
     engine.check_all()            # the first sweep is the baseline
     assert heard == []
-    _expire(engine)
-    engine._probe_all()           # same result: nothing to say
+    engine._probe_all(force=True)  # same result: nothing to say
     assert heard == []
     state["version"] = "2"
-    _expire(engine)
-    engine._probe_all()
+    engine._probe_all(force=True)
     assert heard == [["2"]]
 
 
@@ -406,8 +394,9 @@ def test_listener_hears_a_background_refresh(tmp_path):
     engine.set_status_listener(lambda results: heard.set())
     engine.check_all()
     state["version"] = "2"
-    _expire(engine)
-    stale = engine.check_all(allow_stale=True)
+    # An event (the Settings page opening) asks for a sweep: the cached list
+    # is served at once and the sweep runs in the background.
+    stale = engine.check_all(allow_stale=True, cause="settings")
     assert stale[0].version == "1"  # served at once
     assert heard.wait(2.0)
     assert engine.check_all()[0].version == "2"
@@ -434,8 +423,7 @@ def test_a_failing_listener_does_not_fail_the_sweep(tmp_path):
     engine.set_status_listener(boom)
     engine.check_all()
     state["version"] = "2"
-    _expire(engine)
-    assert engine._probe_all()[0].version == "2"
+    assert engine._probe_all(force=True)[0].version == "2"
 
 
 def test_warm_starts_one_background_sweep(tmp_path):

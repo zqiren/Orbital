@@ -461,10 +461,10 @@ def test_sweep_reports_a_running_handshake_as_unknown(tmp_path):
         assert status.handshake["state"] == "unknown"
         assert status_ready(status) is True
         gate.set()
-        # The verdict lands and expires the cached sweep, so the next caller
-        # sees it instead of the stale "unknown" for a full TTL.
+        # The verdict lands and is patched into the cached sweep (spec 200:
+        # nothing expires), so the next caller sees it, with no re-probe.
         for _ in range(100):
-            if engine._check_all_cache[1] == 0.0:
+            if engine._check_all_cache[0][0].handshake["state"] == "failed":
                 break
             import time
             time.sleep(0.05)

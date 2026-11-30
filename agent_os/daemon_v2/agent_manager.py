@@ -2425,12 +2425,19 @@ class AgentManager:
 
         # Available sub-agents = installed minus the project's
         # disabled_sub_agents denylist. Legacy ``enabled_sub_agents`` is
-        # informational-only in v1. Stale-ok (spec 101): this runs at every
-        # turn start, and an expired result refreshes in the background
-        # instead of re-probing ~13 CLIs before the turn may begin.
+        # informational-only in v1. This runs at every turn start: it reads
+        # the cached sweep however old (specs 101 and 200), and asks for the
+        # no-process file lookup that re-checks only an agent whose binary
+        # or credential file appeared or changed. Neither waits on a probe.
         disabled = set(project.get("disabled_sub_agents", []) or [])
         if self._setup_engine is not None:
             available = self._setup_engine.check_all(allow_stale=True)
+            notice = getattr(self._setup_engine, "notice_file_changes", None)
+            if callable(notice):
+                try:
+                    notice()
+                except Exception:  # noqa: BLE001 — the lookup is best-effort
+                    logger.warning("agent file lookup failed to start", exc_info=True)
             enabled_sub_agents = [
                 a.slug for a in available
                 if a.installed and a.slug != "built-in"

@@ -33,7 +33,9 @@
  *   project until the sidebar moves to another one. Importing a heavy Claude
  *   Code / Codex history can add hundreds of rows; the cap applies to the whole
  *   list, imported or not. An automation group counts as one row; n counts
- *   the sessions behind the hidden rows.
+ *   the sessions behind the hidden rows. Inside an opened group the same cap
+ *   applies at 5 runs (spec 201), with its own "Show older (n)" row; closing
+ *   the group resets it.
  * First row (item 157): "+ 新建会话", styled like a session row on a white
  *   tint (--card / --elevated), sticky at the top while the list scrolls. The
  *   bottom button is gone. Calls onNewSession (no implementation here).
@@ -47,9 +49,9 @@
  * not checked on any device, carries a dot (`hasUnseenReply` = the one
  * `isUnchecked` predicate, with its 14-day window). The row being viewed
  * never shows it — its reply is checked the moment the list learns of it —
- * and the user's own newer message clears it without a write. A collapsed
- * automation group shows how many of its runs wait on the user (a number)
- * (spec 150, folded into 154).
+ * and the user's own newer message clears it without a write. An automation
+ * group's header shows how many of its runs that are not rendered wait on the
+ * user (a number) (spec 150, folded into 154; spec 201).
  *
  * Selection is CONTROLLED: the highlighted (active) session is driven by the
  * `selectedSessionId` prop, NOT an internal hook. ChatTab owns the single
@@ -91,6 +93,10 @@ const FILTER_OPEN_KEY = 'orbital:sessionSidebar.filterOpen';
 
 /** Rows shown below the pins before "Show older (n)". */
 const SESSION_ROW_CAP = 50;
+
+/** Runs an opened automation group shows before its own "Show older (n)"
+ * (spec 201): one daily task reached 130 runs, a wall in one click. */
+const GROUP_RUN_CAP = 5;
 
 const FILTERS: { key: SessionFilter; labelKey: StringKey }[] = [
   { key: 'all', labelKey: 'sessionSidebar.filter.all' },
@@ -267,14 +273,34 @@ export function SessionSidebar({
   // something up, and a sidebar that remembers every expansion drifts back to
   // the wall of runs this grouping exists to remove.
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
+  // Spec 201: opened groups whose runs past the cap were revealed, keyed
+  // `${projectId}|${group.key}` (two projects can hold a same-named trigger).
+  // In memory only, for the reason above, and closing a group drops its key
+  // so it opens at the cap again.
+  const [revealedGroups, setRevealedGroups] = useState<ReadonlySet<string>>(() => new Set());
   const toggleGroup = useCallback((key: string) => {
+    // Whether this click closes the group is read from the rendered set, not
+    // from inside the updater below (React 19 may defer it; see CLAUDE.md).
+    const closing = openGroups.has(key);
     setOpenGroups((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  }, []);
+    if (closing) {
+      const revealKey = `${projectId}|${key}`;
+      setRevealedGroups((prev) => {
+        if (!prev.has(revealKey)) return prev;
+        const next = new Set(prev);
+        next.delete(revealKey);
+        return next;
+      });
+    }
+  }, [openGroups, projectId]);
+  const revealGroup = useCallback((key: string) => {
+    setRevealedGroups((prev) => new Set(prev).add(`${projectId}|${key}`));
+  }, [projectId]);
 
   const handleSelect = useCallback(
     (sessionId: string) => {
@@ -364,25 +390,31 @@ export function SessionSidebar({
 
   function renderGroup(group: AutomationGroup) {
     const open = openGroups.has(group.key);
+    const revealed = revealedGroups.has(`${projectId}|${group.key}`);
     // Collapsed hides only resting runs: a running/waiting/blocked run and the
     // session being viewed always stay visible. A run whose worker is working
     // (spec 102) counts as running, exactly like a manager-running run.
-    const visibleRuns = open
-      ? group.runs
-      : group.runs.filter(
-          (r) =>
-            r.session_id === selectedSessionId ||
-            !getStatusDisplay(rowDisplayStatus(r)).resting,
-        );
+    // Open (spec 201), the 5 most recent runs show, plus — by that same rule —
+    // any older run that is live or viewed, in place; revealed, all of them.
+    const alwaysShown = (r: SessionListEntry) =>
+      r.session_id === selectedSessionId || !getStatusDisplay(rowDisplayStatus(r)).resting;
+    const visibleRuns = !open
+      ? group.runs.filter(alwaysShown)
+      : revealed
+        ? group.runs
+        : group.runs.filter((r, i) => i < GROUP_RUN_CAP || alwaysShown(r));
+    const hiddenCount = open ? group.runs.length - visibleRuns.length : 0;
     const kindLabel = t(GROUP_KIND_KEY[group.kind]);
     const KindIcon = GROUP_KIND_ICON[group.kind];
-    // Spec 150 (folded into 154), as a number since 2026-11-04: a collapsed
-    // group shows how many of its runs wait on the user, by the one
-    // `isWaiting` predicate the project count uses. Open, the runs carry their
-    // own dots and the header shows nothing extra.
-    const waitingRuns = open ? 0 : group.runs.filter(
-      (r) => r.session_id !== selectedSessionId &&
-        isWaiting({ ...r, checked_reply_at: seenAt(seenKey(r)) ?? null }),
+    // Spec 150 (folded into 154), as a number since 2026-11-04, by the one
+    // `isWaiting` predicate the project count uses: the header counts the
+    // runs waiting on the user that are NOT rendered (spec 201) — a rendered
+    // run carries its own dot. Collapsed that is (nearly) every waiting run;
+    // open and capped, the ones behind "Show older"; revealed, none. The
+    // viewed run is always rendered, so it never counts.
+    const shown = new Set(visibleRuns);
+    const waitingRuns = group.runs.filter(
+      (r) => !shown.has(r) && isWaiting({ ...r, checked_reply_at: seenAt(seenKey(r)) ?? null }),
     ).length;
     const waitingLabel = t(
       waitingRuns === 1 ? 'sidebar.project.waiting.one' : 'sidebar.project.waiting.other',
@@ -440,6 +472,19 @@ export function SessionSidebar({
         {visibleRuns.length > 0 && (
           <div className="ml-[13px] pl-1.5 border-l border-border/60 flex flex-col gap-0.5">
             {visibleRuns.map((r) => renderRow(r, true))}
+            {/* Spec 201: the list's own Show older row, inside the group. No
+                "show less": the header chevron closes the group, and closing
+                resets the cap. */}
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                data-testid="session-group-show-older"
+                onClick={() => revealGroup(group.key)}
+                className="w-full px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-secondary hover:text-primary hover:bg-session-selected/50 transition-colors"
+              >
+                {t('session.showOlder', { n: hiddenCount })}
+              </button>
+            )}
           </div>
         )}
       </div>

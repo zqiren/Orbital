@@ -133,6 +133,8 @@ async def _wait_for(predicate, timeout=3.0):
 # ---------------------------------------------------------------------------
 
 def test_list_serves_the_last_sweep_at_once_and_updates_in_the_background(env):
+    """The Settings agents page opening (``?check=1``, spec 200) is the
+    event that asks for the background sweep."""
     async def scenario():
         routes.start_sub_agent_status_updates(env.engine, env.ws)
         await _wait_for(lambda: env.engine._check_all_cache is not None)
@@ -140,7 +142,7 @@ def test_list_serves_the_last_sweep_at_once_and_updates_in_the_background(env):
         env.agents.delay = 0.4
         env.agents.expire()
         started = time.monotonic()
-        stale = await routes.list_sub_agent_settings()
+        stale = await routes.list_sub_agent_settings(check=True)
         elapsed = time.monotonic() - started
         assert elapsed < 0.3, f"read waited {elapsed:.2f}s for the sweep"
         assert {e["version"] for e in stale} == {"1"}
@@ -157,8 +159,7 @@ def test_an_unchanged_background_sweep_says_nothing(env):
         routes.start_sub_agent_status_updates(env.engine, env.ws)
         await _wait_for(lambda: env.engine._check_all_cache is not None)
         probes = len(env.agents.probes)
-        env.agents.expire()
-        await routes.list_sub_agent_settings()
+        await routes.list_sub_agent_settings(check=True)
         await _wait_for(lambda: len(env.agents.probes) >= probes + 2)
         await asyncio.sleep(0.1)
         assert env.ws.updates() == []

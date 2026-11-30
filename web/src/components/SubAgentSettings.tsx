@@ -321,11 +321,16 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
   // "Change location" on a detected card opens the locate row under it.
   const [locating, setLocating] = useState<Record<string, boolean>>({});
 
-  const load = useCallback(async () => {
+  // `check` only from the mount (spec 200): opening this page is the event
+  // that asks the daemon to look at the agents again. The cached list still
+  // comes back at once; what the background check changes arrives as
+  // `sub_agents.updated`. Every other load, and that refetch, asks nothing.
+  const load = useCallback(async (opts?: { check?: boolean }) => {
     setLoading(true);
     setError(null);
     try {
-      const data = await api<SubAgentEntry[]>('/api/v2/settings/sub-agents');
+      const data = await api<SubAgentEntry[]>(
+        opts?.check === true ? '/api/v2/settings/sub-agents?check=1' : '/api/v2/settings/sub-agents');
       setEntries(data);
       // Every card action ends here: the pin menu follows a login or a locate.
       refreshAgentAvailability();
@@ -337,7 +342,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load({ check: true }); }, [load]);
 
   // Spec 136 A.2: the list is served from the daemon's last sweep, however
   // old; a background sweep (or a late model list) that changes it says so
