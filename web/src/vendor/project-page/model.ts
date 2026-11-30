@@ -6,6 +6,7 @@
 // estimate in its place.
 
 import type { TreeIn } from './canopy/scene.ts';
+import type { RootIn } from './canopy/roots.ts';
 import { inSlotOrder } from './agents.ts';
 import type { PageArtifact, ProjectPageData } from './data.ts';
 import type { T } from './strings.ts';
@@ -47,12 +48,33 @@ export function pictureAgents(d: ProjectPageData): string[] {
   return inSlotOrder([...sessionAgents(d), ...d.artifacts.flatMap((a) => Object.keys(a.agents))]);
 }
 
+/** An agent is recorded writing it (an empty `agents`: a file the folder holds that no agent is recorded writing: the
+ *  user's, a command's, or from before the history). */
+export const made = (a: PageArtifact): boolean => Object.keys(a.agents).length > 0;
+
+/** The page's data with only what agents made: the figures, the orbit, the line's 产出 N and the artifact sheet count
+ *  and list these; only the tree draws the folder's own files too. The same object when there are none. */
+export function agentMade(d: ProjectPageData): ProjectPageData {
+  return d.artifacts.every(made) ? d : { ...d, artifacts: d.artifacts.filter(made) };
+}
+
 /** Nothing accumulated yet: no session, no artifact, no memory entry or goals text. The page then shows only its
  *  head and the line under it. */
 export function isBlank(d: ProjectPageData): boolean {
-  return d.sessions.length === 0 && d.artifacts.length === 0
+  return d.sessions.length === 0 && !d.artifacts.some(made)
     && d.memory.files.every((f) => !f.exists || (f.entries.length === 0 && f.tokens === 0));
 }
+
+/** The pictures a project can draw, the first the one it falls back to: none while it is blank; the tree alone before
+ *  an agent's first artifact inside the folder (the folder's own files as quiet leaves, or a bare stem on its roots, its
+ *  agents' marks round it: the orbit, which places agents' work, would have nothing); then both. */
+export function pictures(d: ProjectPageData): Picture[] {
+  if (isBlank(d)) return [];
+  return d.artifacts.some((a) => inside(a) && made(a)) ? ['tree', 'orbit'] : ['tree'];
+}
+
+/** The tree has roots: the project has memory with at least one of its files. */
+export const hasRoots = (d: ProjectPageData): boolean => d.memory.exists && d.memory.files.some((f) => f.exists);
 
 /** Inside the project folder: drawn in the tree, opened by its path. */
 export const inside = (a: PageArtifact): a is PageArtifact & { rel: string } => !!a.rel && !a.rel.startsWith('../');
@@ -77,8 +99,9 @@ export const serverNow = (d: ProjectPageData): number => ms(d.now) || Date.now()
 /** The start of the recent window, by the server's clock. */
 export const recentSince = (d: ProjectPageData): number => serverNow(d) - RECENT_DAYS * DAY;
 
-/** The tree's input: the artifacts inside the project folder, edits per agent in `agents`' order. `fresh` (drawn a
- *  little lighter): first written in the last 7 days. */
+/** The tree's input: the artifacts inside the project folder, edits per agent in `agents`' order (all zero: a file the
+ *  folder holds that no agent is recorded writing, a quiet leaf). `fresh` (drawn a little lighter): an agent's, first
+ *  written in the last 7 days. `born`: the first agent write. */
 export function treeInput(d: ProjectPageData, agents: string[]): TreeIn {
   const since = recentSince(d);
   const seen = new Set<string>();
@@ -86,10 +109,27 @@ export function treeInput(d: ProjectPageData, agents: string[]): TreeIn {
   for (const a of d.artifacts) {
     if (!inside(a) || seen.has(a.rel)) continue;
     seen.add(a.rel);
-    files.push({ path: a.rel, ed: agents.map((s) => a.agents[s] ?? 0), fresh: ms(a.first_at) >= since, t: ms(a.first_at) });
+    files.push({ path: a.rel, ed: agents.map((s) => a.agents[s] ?? 0), fresh: made(a) && ms(a.first_at) >= since, t: ms(a.first_at) });
   }
-  const times = d.artifacts.map((a) => ms(a.first_at)).filter(Number.isFinite);
+  const times = d.artifacts.filter(made).map((a) => ms(a.first_at)).filter(Number.isFinite);
   return { id: d.project.id, key: d.project.id, name: d.project.name, born: times.length ? Math.min(...times) : NaN, files };
+}
+
+/** The memory files as the tree's roots: each existing file, its entries with the agent that wrote each (its
+ *  index in `agents`, -1 none or not drawn), when, and new since the last visit (created or touched in the last 7 days, the
+ *  leaves' window). None when the project has no memory. */
+export function rootsInput(d: ProjectPageData, agents: string[]): RootIn[] {
+  if (!hasRoots(d)) return [];
+  const since = recentSince(d);
+  return d.memory.files.filter((f) => f.exists).map((f) => ({
+    key: f.key,
+    count: f.count,
+    entries: f.count === null ? [] : f.entries.map((e) => ({
+      a: e.by ? agents.indexOf(e.by) : -1,
+      t: ms(e.created),
+      fresh: Math.max(ms(e.created) || -Infinity, ms(e.touched) || -Infinity) >= since,
+    })),
+  }));
 }
 
 /** Which edges of a scrolled list fade: `top` once rows are hidden above, `bottom` while rows are hidden below; ''
@@ -147,12 +187,15 @@ export function sinceDay(t: number, now: number, locale: 'en' | 'zh'): string {
 }
 
 /** For the tree's growth when the page opens: each file's place in the project's story, 0 (first written) to 1
- *  (last), by its first write's time; a file with no time comes last. */
+ *  (last), by its first write's time; a file with no time comes last. The folder's own files (no agent) are there
+ *  from the start (0). */
 export function growthOrder(d: ProjectPageData): (rel: string) => number {
-  const t = new Map(d.artifacts.filter(inside).map((a) => [a.rel, ms(a.first_at)]));
+  const ground = new Set(d.artifacts.filter((a) => inside(a) && !made(a)).map((a) => a.rel));
+  const t = new Map(d.artifacts.filter((a) => inside(a) && made(a)).map((a) => [a.rel, ms(a.first_at)]));
   const known = [...t.values()].filter(Number.isFinite);
   const lo = known.length ? Math.min(...known) : 0, hi = known.length ? Math.max(...known) : 0;
   return (rel) => {
+    if (ground.has(rel)) return 0;
     const x = t.get(rel);
     if (x === undefined || !Number.isFinite(x)) return 1;
     return hi > lo ? (x - lo) / (hi - lo) : 0;

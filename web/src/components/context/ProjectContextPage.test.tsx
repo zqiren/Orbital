@@ -160,16 +160,13 @@ describe('ProjectContextPage', () => {
     expect(screen.getByTestId('context-artifacts-open')).toBeDisabled();
   });
 
-  it('one line under the picture: the four memory files with their entries, then 产出 N; no 会话 or 文件 tabs', async () => {
-    const { onOpenFile } = await show(full());
+  it('one line under the picture: 产出 N alone while the tree draws the memory files as its roots; no 会话 or 文件 tabs', async () => {
+    await show(full());
     const nav = screen.getByTestId('context-nav');
-    const words = within(nav).getAllByTestId('context-memory-row');
-    expect(words.map((w) => w.getAttribute('data-k'))).toEqual(['goals', 'state', 'decisions', 'lessons']);
-    expect(words[0]).toHaveTextContent(/^Goals$/); // goals is one text: no count
-    expect(words[2]).toHaveTextContent('Decisions12');
-    fireEvent.click(words[2]);
-    expect(onOpenFile).toHaveBeenCalledWith('orbital/DECISIONS.md');
+    expect(within(nav).queryAllByTestId('context-memory-row')).toHaveLength(0);
     expect(within(nav).getByTestId('context-artifacts-open')).toHaveTextContent('Artifacts3');
+    // the tree opens a root's file through the host's openFile
+    expect(treeProps[treeProps.length - 1].openFile).toBeTypeOf('function');
     expect(screen.queryByRole('tablist')).toBeNull();
     expect(screen.queryByText('Sessions')).toBeNull();
     expect(screen.queryByText('Files')).toBeNull();
@@ -178,12 +175,33 @@ describe('ProjectContextPage', () => {
     expect(screen.getByTestId('project-context').lastElementChild).toBe(nav);
   });
 
+  it('with the orbit up, the four memory files come back to the line, each opening its file', async () => {
+    const { onOpenFile } = await show(full());
+    fireEvent.click(screen.getByTestId('context-view-orbit'));
+    const words = within(screen.getByTestId('context-nav')).getAllByTestId('context-memory-row');
+    expect(words.map((w) => w.getAttribute('data-k'))).toEqual(['goals', 'state', 'decisions', 'lessons']);
+    expect(words[0]).toHaveTextContent(/^Goals$/); // goals is one text: no count
+    expect(words[2]).toHaveTextContent('Decisions12');
+    fireEvent.click(words[2]);
+    expect(onOpenFile).toHaveBeenCalledWith('orbital/DECISIONS.md');
+  });
+
+  it('no artifact yet: the tree still stands (a stem on its roots), with no orbit to switch to', async () => {
+    localStorage.setItem('orbital:context.picture', 'orbit');
+    await show({ ...full(), artifacts: [] });
+    expect(screen.getByTestId('context-tree')).toBeInTheDocument();
+    expect(screen.queryByTestId('context-orbit')).toBeNull();
+    expect(screen.queryByTestId('context-view-orbit')).toBeNull();
+    expect(within(screen.getByTestId('context-nav')).queryAllByTestId('context-memory-row')).toHaveLength(0);
+  });
+
   it('in Chinese: the page\'s own words', async () => {
     localStorage.setItem('orbital.locale', 'zh');
     try {
       await show(full());
       expect(screen.getByTestId('context-delta')).toHaveTextContent('+1.2M 今天');
       expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('产出3');
+      fireEvent.click(screen.getByTestId('context-view-orbit'));
       expect(within(screen.getByTestId('context-nav')).getAllByTestId('context-memory-row')[2]).toHaveTextContent('决策12');
     } finally { localStorage.removeItem('orbital.locale'); }
   });

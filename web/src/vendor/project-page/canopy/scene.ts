@@ -23,6 +23,7 @@
 // weeks are gone: everything is drawn grown.
 
 import { layoutCrown, type Twig } from './layouts.ts';
+import { layoutRoots, type RootGeo, type RootIn } from './roots.ts';
 
 export type V = [number, number, number];
 
@@ -48,6 +49,8 @@ export interface TreeIn {
   /** When it began (ms), for the forest's order; NaN when unknown. */
   born: number;
   files: FileIn[];
+  /** the memory files, drawn as the tree's roots; absent or empty: no roots */
+  roots?: RootIn[];
 }
 
 export interface CFile extends FileIn {
@@ -115,6 +118,8 @@ export interface Scene {
   units?: Unit[];
   uix?: { sc: Scene; map: Array<CNode | null> };
   cal?: Record<string, { corr: number; midY: number; y0: number; y1: number; mx: number; kc: number }>;
+  /** (one project) the memory files as roots */
+  R?: RootGeo;
 }
 
 /* ------------------------------------------------------------------ seeded helpers (lifted) */
@@ -189,7 +194,7 @@ function capDir(axis: V, alpha: number, h1: number, h2: number) { const c = 1 - 
 /** One project on its own page: a small one stands on a shorter trunk with its first branches rising more steeply (a young
  *  plant, not a stick with a few leaves spread flat on top), growing to the full trunk and spread by about fifty files.
  *  The forest keeps every tree's own full shape. */
-export const stemShare = (leaves: number) => clamp(0.4 + leaves / 80, 0.4, 1);
+export const stemShare = (leaves: number) => (leaves ? clamp(0.4 + leaves / 80, 0.4, 1) : 0.3);   // no file yet: a bare stem, shorter still
 
 /* one of the forest's trees: every position hashed from its path (see the top) */
 function layoutTree(root: CNode, ox: number, oz: number, treeKey: string) {
@@ -334,12 +339,18 @@ export function buildScene(input: TreeIn[], kind: 'all' | 'project', nA: number)
     byPath: new Map(), fileIx: new Map(), T };
   if (kind === 'project') {
     sc.byPath = new Map(folders.map((n) => [n.path, n])); sc.fileIx = new Map(files.map((f, i) => [f.path, i]));
+    // the roots: as wide as a share of the crown's reach, so a sapling has small ones
+    const rin = trees[0]?.p.roots;
+    if (rin?.length) sc.R = layoutRoots(rin, { key: trees[0].p.key, hash, scale: rootScale(sc.fin.rh, sc.fin.top) });
     // in one project the links land on its main folders, the ones the tree names; a folder inside one counts toward it
     const un = unitIndex(sc, sc, treeUnits(sc));
     for (let i = 0; i < nL; i++) { const u = un[L.par[i]]; if (u) L.tgt[i] = u.idx; }
   }
   return sc;
 }
+
+/** how far the fullest root reaches, by the crown's reach and height: shallow beside it, never its match */
+export const rootScale = (rh: number, top: number) => clamp(0.36 * Math.min(rh, top * 0.75), 0.3, 1.4);
 
 /* The units a level is made of. A project's tree: its main folders, as named on the plate (a folder that only holds another is passed
    through; a very large one is opened into its parts). An open folder: its subfolders, a folder holding only one other passed through. */

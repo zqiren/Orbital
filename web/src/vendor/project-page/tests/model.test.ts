@@ -5,7 +5,7 @@
 
 import { eq, near, ok, test } from './harness.ts';
 import {
-  artifactsIn, cumulative, edgeFade, firstDay, fmtTok, growthOrder, isBlank, pictureAgents, sessionAgents, sinceDay,
+  artifactsIn, cumulative, edgeFade, firstDay, fmtTok, agentMade, growthOrder, hasRoots, isBlank, made, pictureAgents, pictures, rootsInput, sessionAgents, sinceDay,
   sortedArtifacts, sparkPath, todayTokens, treeInput, when,
 } from '../model.ts';
 import { STRINGS, translate, translator } from '../strings.ts';
@@ -66,6 +66,46 @@ test('a project with nothing accumulated is blank', () => {
   ok(isBlank(page()), 'empty');
   ok(!isBlank(page({ memory: { exists: true, loads: 3, files: [file({ entries: [{ id: 'a', text: 'x', section: null, created: null, touched: null, by: null, edited: null, pinned: false, tokens: 2 }] })] } })), 'an entry');
   ok(!isBlank(page({ sessions: [sess('s', null, null)] })), 'a session');
+});
+
+test('a project with no artifact yet still draws its tree (a stem on its roots, its agents round it), never the orbit', () => {
+  const entry = { id: 'a', text: 'x', section: null, created: null, touched: null, by: 'codex', edited: null, pinned: false, tokens: 2 };
+  const mem = { exists: true, loads: 3, files: [file({ key: 'lessons', path: 'orbital/LESSONS.md', entries: [entry], count: 1 })] };
+  eq(pictures(page()), [], 'blank: no picture');
+  // memory and sessions, no artifact (openclaw-research, Harness-test)
+  const young = page({ memory: mem, sessions: [sess('s', '2026-11-20T00:00:00Z', 5)],
+    by_agent: { orbital: { sessions: 1, tokens: 5, artifacts: 0, edits: 0, entries: 0 } } });
+  eq(pictures(young), ['tree'], 'the tree alone');
+  ok(hasRoots(young), 'with roots');
+  eq(treeInput(young, pictureAgents(young)).files, [], 'and no leaf');
+  eq(pictureAgents(young), ['orbital'], "the session's agent keeps its mark");
+  eq(rootsInput(young, ['codex']).map((r) => [r.key, r.count, r.entries[0].a]), [['lessons', 1, 0]], 'the roots carry the entries');
+  // sessions only: just the stem and its agents' marks
+  const stem = page({ sessions: [sess('s', null, null)] });
+  eq(pictures(stem), ['tree'], 'a stem');
+  ok(!hasRoots(stem) && rootsInput(stem, []).length === 0, 'no roots without memory');
+  // an artifact outside the folder is not drawn, so it does not bring the orbit either
+  eq(pictures(page({ sessions: [sess('s', null, null)], artifacts: [art('../x.md', null)] })), ['tree'], 'outside only');
+  eq(pictures(page({ artifacts: [art('a.md', null)] })), ['tree', 'orbit'], 'an artifact: both');
+});
+
+test("the folder's own files (no agent): quiet leaves in the tree only; the rest of the page counts what agents made", () => {
+  const ground = (rel: string, at: string) => ({ ...art(rel, at, at, {}), edits: 0, sessions: 0 });
+  const d = page({ sessions: [sess('s', null, null)], artifacts: [
+    art('docs/a.md', '2026-11-20T00:00:00Z'), ground('video/final.mp4', '2026-11-28T00:00:00Z'), ground('old.pdf', '2019-01-01T00:00:00Z')] });
+  ok(made(d.artifacts[0]) && !made(d.artifacts[1]), 'empty agents: not made');
+  eq(agentMade(d).artifacts.map((a) => a.rel), ['docs/a.md'], 'the figures, orbit, 产出 N and sheet');
+  const plain = page({ artifacts: [art('x.md', null)] });
+  ok(agentMade(plain) === plain, 'nothing to drop: the same object');
+  const tree = treeInput(d, ['orbital']);
+  eq(tree.files.map((f) => [f.path, f.ed, f.fresh]), [['docs/a.md', [1], false], ['video/final.mp4', [0], false], ['old.pdf', [0], false]],
+    'the tree draws all three; a recent file of the folder is not fresh');
+  eq(tree.born, Date.parse('2026-11-20T00:00:00Z'), 'born at the first agent write, not the oldest file');
+  eq(growthOrder(d)('old.pdf'), 0, 'the ground is there from the start');
+  // the folder's files alone: still the tree (its leaves), no orbit, and a project with nothing else stays blank
+  const only = page({ sessions: [sess('s', null, null)], artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] });
+  eq(pictures(only), ['tree'], 'the tree alone');
+  ok(isBlank(page({ artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] })), 'a new project with files only is blank');
 });
 
 test('artifacts: the most edited first, then the latest', () => {
@@ -177,5 +217,6 @@ test('a small project stands on a shorter trunk, full by about fifty files; its 
   const { NAMED_LEAVES } = await import('../canopy/render.ts');
   eq([stemShare(1), stemShare(7), stemShare(48), stemShare(299)].map((x) => +x.toFixed(2)), [0.41, 0.49, 1, 1]);
   ok(stemShare(7) < stemShare(20) && stemShare(20) < stemShare(40), 'grows with the files');
+  ok(stemShare(0) < stemShare(1), 'a bare stem (no file yet) is shorter than any tree with a leaf');
   eq(NAMED_LEAVES, 12);
 });

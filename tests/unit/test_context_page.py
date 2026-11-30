@@ -148,6 +148,7 @@ def test_codex_reads_usage_records_and_no_usage_is_none(tmp_path):
     ("src/app.py", False), ("data.csv", False), ("shot.png", False),
     ("orbital/DECISIONS.md", False), ("AGENTS.md", False), ("CLAUDE.md", False),
     (".claude/notes.md", False), ("a/.codex/x.md", False),
+    ("cut/final.mp4", True), ("raw/take.MOV", True), ("clip.webm", True), ("a.m4v", True),
 ])
 def test_artifact_rule(rel, ok):
     assert art.is_artifact(rel) is ok
@@ -253,6 +254,90 @@ def test_build_of_an_empty_project_has_no_figures(tmp_path):
                      native_written={}, versions=[], mem=_mem(ws), unfinished={})
     assert out["sessions"] == [] and out["artifacts"] == [] and out["by_agent"] == {}
     assert out["tokens"] is None and out["learnings"] == 0
+
+
+def test_files_an_automation_run_wrote_are_artifacts_of_the_project(tmp_path):
+    """launch-vid: every page its automations wrote was dropped (their runs are
+    not listed sessions), so the page found 0 artifacts. A write of any session
+    of the project counts, listed or not; ``orbital/**`` still does not."""
+    ws = str(tmp_path)
+    entries = [
+        _entry("o1"),
+        _entry("run1", trigger="schedule", pinned="claude-code", name="Daily digest"),
+        _entry("mem1"),
+    ]
+    entries[2]["origin"] = "memory"
+    v = lambda path, sid, agent, kind="create", ts="2026-11-25T09:00:00+00:00": {   # noqa: E731
+        "path": path, "ts": ts, "kind": kind, "sessions": [{"session_id": sid, "agents": [agent]}],
+        "user": False, "orbital": False}
+    versions = [
+        v("site/index.html", "o1", "orbital"),
+        v("content-ai/day-1.md", "run1", "claude-code"),
+        v("content-ai/day-1.md", "run1", "claude-code", "modify", "2026-11-25T10:00:00+00:00"),
+        v("content-ai/day-2.md", "run1", "claude-code"),
+        v("site/index.html", "run1", "claude-code", "modify", "2026-11-25T11:00:00+00:00"),
+        v("orbital/LESSONS.md", "run1", "claude-code", "modify"),          # memory: never an artifact
+        v("orbital/DECISIONS.md", "mem1", "orbital", "modify"),
+        v("notes/old.md", "gone_session", "codex"),                        # a session since deleted
+    ]
+    out = page.build(workspace=ws, entries=entries, ledger={}, native={}, native_paths={},
+                     native_written={}, versions=versions, mem=_mem(ws), unfinished={})
+    arts = {a["rel"]: a for a in out["artifacts"]}
+    assert set(arts) == {"site/index.html", "content-ai/day-1.md", "content-ai/day-2.md", "notes/old.md"}
+    day1 = arts["content-ai/day-1.md"]
+    assert day1["agents"] == {"claude-code": 2} and day1["sessions"] == 1
+    # the lineage keeps the run's real id (not a listed session: the page names no session for it)
+    assert [(r["session"], r["edits"], r["created"]) for r in day1["lineage"]] == [("run1", 2, True)]
+    assert arts["site/index.html"]["agents"] == {"orbital": 1, "claude-code": 1}
+    assert arts["notes/old.md"]["agents"] == {"codex": 1}
+    # counted for its agent
+    assert out["by_agent"]["claude-code"]["artifacts"] == 3 and out["by_agent"]["claude-code"]["edits"] == 4
+    # automation runs stay out of the sessions; a listed session's own count is unchanged
+    assert [s["id"] for s in out["sessions"]] == ["o1"]
+    assert out["sessions"][0]["artifacts"] == 1
+    assert out["sessions"][0]["agents"] == ["orbital"]
+
+
+def test_files_found_in_the_folder_that_no_agent_wrote(tmp_path):
+    """The folder's own files (the user's, a command's, from before the
+    history) are listed too, with no agent; skipped: hidden folders, the
+    agents' own, dependency and build folders, symlinks, code and images."""
+    ws = str(tmp_path)
+    for rel in ("notes/plan.md", "video/final.mp4", "deck.pdf", "orbital/LESSONS.md", ".hidden/x.md",
+                "node_modules/pkg/readme.md", "dist/index.html", "venv2/lib/x.md", "app.py", "shot.png",
+                ".claude/notes.md", "AGENTS.md", "site/index.html"):
+        _write(os.path.join(ws, *rel.split("/")), "x")
+    _write(os.path.join(ws, "venv2", "pyvenv.cfg"), "home = /usr")
+    os.symlink(os.path.join(ws, "notes"), os.path.join(ws, "linked"))
+    os.utime(os.path.join(ws, "deck.pdf"), (1764000000, 1764000000))
+    found = art.found_files(ws)
+    assert sorted(found) == ["deck.pdf", "notes/plan.md", "site/index.html", "video/final.mp4"]
+    assert found["deck.pdf"].startswith("2025-11-24T")
+    # site/index.html was written by a session: an agent's artifact, not listed twice
+    versions = [{"path": "site/index.html", "ts": "2026-11-25T09:00:00+00:00", "kind": "create",
+                 "sessions": [{"session_id": "o1", "agents": ["orbital"]}], "user": False, "orbital": False}]
+    out = page.build(workspace=ws, entries=[_entry("o1")], ledger={}, native={}, native_paths={},
+                     native_written={}, versions=versions, mem=_mem(ws), unfinished={}, found=found)
+    arts = {a["rel"]: a for a in out["artifacts"]}
+    assert sorted(arts) == ["deck.pdf", "notes/plan.md", "site/index.html", "video/final.mp4"]
+    assert out["artifacts"][0]["rel"] == "site/index.html"          # an agent's work first
+    deck = arts["deck.pdf"]
+    assert deck["agents"] == {} and deck["edits"] == 0 and deck["sessions"] == 0 and deck["lineage"] == []
+    assert deck["exists"] is True and deck["first_at"] == deck["at"] == found["deck.pdf"]
+    # the per-agent and per-session counts stay agent-made
+    assert out["by_agent"]["orbital"]["artifacts"] == 1 and out["sessions"][0]["artifacts"] == 1
+
+
+def test_found_files_are_cached_and_see_a_new_file(tmp_path):
+    ws = str(tmp_path)
+    _write(os.path.join(ws, "a", "one.md"), "x")
+    assert sorted(art.found_files(ws)) == ["a/one.md"]
+    _write(os.path.join(ws, "a", "two.md"), "x")
+    os.utime(os.path.join(ws, "a"), ns=(os.stat(os.path.join(ws, "a")).st_mtime_ns + 10**9,) * 2)
+    assert sorted(art.found_files(ws)) == ["a/one.md", "a/two.md"]
+    os.remove(os.path.join(ws, "a", "one.md"))
+    os.utime(os.path.join(ws, "a"), ns=(os.stat(os.path.join(ws, "a")).st_mtime_ns + 2 * 10**9,) * 2)
+    assert sorted(art.found_files(ws)) == ["a/two.md"]
 
 
 def test_build_imported_session_edits_become_artifacts(tmp_path):

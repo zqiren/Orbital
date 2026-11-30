@@ -21,8 +21,10 @@ already has instead of the plugin's own scan:
   figure. ``tokens_by_day``: the same figures by local day, from the first
   day with tokens to today (every day listed, zero where none), summing to
   ``tokens``;
-* **artifacts** — ``artifacts.py``: the file history's attributed writes and
-  the imported sessions' own edits, by the plugin's artifact rule;
+* **artifacts** — ``artifacts.py``: the file history's attributed writes (of
+  any session of the project's: automation runs and deleted sessions too, see
+  ``build``) and the imported sessions' own edits, by the plugin's artifact
+  rule;
 * **memory** — ``memory.py`` (the plugin's reader), each file with who wrote
   it (the entries' ``by`` marks and the file history of the file);
 * **unfinished** — the app's own left-off rule (``left_off_for_project``),
@@ -81,7 +83,7 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
           versions: list[dict], mem: dict, unfinished: dict[str, dict],
           ledger_days: dict | None = None, native_days: dict | None = None,
           threads: dict[str, list[str]] | None = None,
-          today: str | None = None) -> dict:
+          today: str | None = None, found: dict[str, str] | None = None) -> dict:
     """Pure assembly (no I/O but ``os.path.isfile`` for an artifact's
     ``exists``).
 
@@ -95,7 +97,14 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     session id: {agent: {day: tokens}}}`` (``tokens.read_ledger_days``);
     ``native_days``: ``{native path: {day: tokens}}``; ``threads``: ``{native
     id: [Orbital session stem, …]}`` (``session_import.orbital_thread_owners``);
-    ``today``: the local date (default: now).
+    ``today``: the local date (default: now). ``found``: ``{rel: mtime
+    ISO}`` of the files in the folder the artifact rule takes
+    (``artifacts.found_files``).
+
+    **The folder's own files**: a found file no session is recorded writing
+    is an artifact too, listed after the agents' (``agents`` empty,
+    ``edits`` and ``sessions`` 0, no lineage, ``first_at`` and ``at`` its
+    modification time). It counts in no agent's or session's figures.
 
     **The total is the project's spend**: every ledger row counts, whoever
     its session was. A row goes to a listed session when its id is that
@@ -157,15 +166,21 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         if at and (row["at"] is None or at > row["at"]):
             row["at"] = at
 
+    # A write of any session of the project's is an artifact of it: a listed
+    # session's, an automation run's (not a conversation, still the
+    # project's work), a deleted session's. The lineage row keeps the id it
+    # was written under; only a listed one is in ``sessions``.
     for v in versions:
         if not art.is_artifact(v["path"]):
             continue
         for s in v["sessions"]:
-            sid = alias.get(s["session_id"])
-            if sid is None:
-                continue
+            key = s["session_id"]
+            sid = alias.get(key)
+            if sid is not None:
+                worked[sid].update(s["agents"])
+            else:
+                sid = other_alias.get(key, key)
             add(v["path"], sid, s["agents"], v["ts"], 1, v["kind"] == "create")
-            worked[sid].update(s["agents"])
     by_session_entry = {e["session_id"]: e for e in listed}
     for sid, written in native_written.items():
         if sid not in ids:
@@ -282,6 +297,15 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
                          "edits": r["edits"], "created": r["created"]} for r in lineage],
         })
     out_arts.sort(key=lambda x: (x["at"] or "", x["rel"]), reverse=True)
+    # the folder's own files, after the agents' work
+    ground = []
+    for rel, at in (found or {}).items():
+        if rel in arts or not art.is_artifact(rel):
+            continue
+        ground.append({"rel": rel, "name": rel.rsplit("/", 1)[-1], "dir": rel.rsplit("/", 1)[0] if "/" in rel else "",
+                       "exists": True, "agents": {}, "edits": 0, "sessions": 0,
+                       "first_at": at, "at": at, "lineage": []})
+    ground.sort(key=lambda x: (x["at"] or "", x["rel"]), reverse=True)
 
     # -- per agent: the column's sessions (automation runs too) once each,
     # under its own agent; every token of the ledger
@@ -327,7 +351,7 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     known = [s["tokens"] for s in sessions if s["tokens"] is not None] + list(rest.values())
     return {
         "sessions": sessions,
-        "artifacts": out_arts,
+        "artifacts": out_arts + ground,
         "by_agent": by_agent,
         "tokens": sum(known) if known else None,
         "tokens_by_day": _series(series, today) if known else [],
@@ -453,8 +477,19 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                  native_paths=native_paths, native_written=native_written,
                  versions=versions, mem=mem, unfinished=unfinished,
                  ledger_days=ledger_days, native_days=native_days, threads=threads,
-                 today=tok.today())
+                 today=tok.today(), found=_found(project, workspace))
     return {"project": header, **data, "now": _now()}
+
+
+def _found(project: dict, workspace: str) -> dict[str, str]:
+    """The folder's own files (not Quick Tasks' scratch folder)."""
+    if project.get("is_scratch"):
+        return {}
+    try:
+        return art.found_files(workspace)
+    except Exception:
+        logger.warning("context page: folder walk failed", exc_info=True)
+        return {}
 
 
 def _native_written(project: dict, workspace: str, scanner, imported: dict) -> dict:

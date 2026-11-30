@@ -5,18 +5,21 @@
 // around the picture, its thin curves into the files it wrote. A folder
 // clicked opens it; a file clicked shows a small card whose Open opens the
 // file. Out again: a click on empty space, Esc, or the folder line at the
-// picture's foot. Only files agents really wrote are drawn (the artifacts
-// inside the project folder); those first written in the last 7 days a
-// little lighter. With `intro` the tree grows in once, in the order the
+// picture's foot. Under the trunk the four memory files are its roots
+// (canopy/roots.ts), each opening its file. The leaves are the artifacts
+// inside the project folder: a file an agent wrote in its agent's colour
+// (first written in the last 7 days, a fine outline); a file the folder holds
+// that no agent is recorded writing a smaller, quiet stone leaf, the ground
+// the agents' work grows among. With `intro` the tree grows in once, in the order the
 // project wrote its files (not under reduced motion). With `saveImage` a
 // quiet icon saves the picture (wide or square; file names never appear).
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectPageData } from './data.ts';
 import type { AgentMark } from './host.ts';
-import { fmtN, serverNow, sinceDay, treeInput } from './model.ts';
+import { fmtN, rootsInput, serverNow, sinceDay, treeInput } from './model.ts';
 import { esc, escapeIsFree, markHtml } from './bits.ts';
-import type { Locale, T } from './strings.ts';
+import type { Key, Locale, T } from './strings.ts';
 import { treeAgents } from './canopy/agents.ts';
 import type { Words } from './canopy/render.ts';
 import { Canopy, type Counts } from './canopy/view.ts';
@@ -47,6 +50,8 @@ export interface TreeProps {
   saveImage?: { icon: string; name: string };
 }
 
+const MEM_WORD: Record<string, Key> = { goals: 'mem.goals', state: 'mem.state', decisions: 'mem.decisions', lessons: 'mem.lessons' };
+
 export default function Tree({ data, agents, t, locale, dark, agentName, agentMark, openFile, intro, onGrown, reserve, layoutKey, saveImage }: TreeProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -54,7 +59,8 @@ export default function Tree({ data, agents, t, locale, dark, agentName, agentMa
   const pinRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<Canopy | null>(null);
-  const tree = useMemo(() => treeInput(data, agents), [data, agents]);
+  // the files as its crown, the memory files as its roots
+  const tree = useMemo(() => ({ ...treeInput(data, agents), roots: rootsInput(data, agents) }), [data, agents]);
   // What the picture's callbacks read, always the latest (written after each render, read only by them).
   const live = useRef({ data, t, locale, openFile, tree, intro, onGrown, reserve, dark, agentName, agentMark });
   useLayoutEffect(() => { live.current = { data, t, locale, openFile, tree, intro, onGrown, reserve, dark, agentName, agentMark }; });
@@ -66,6 +72,7 @@ export default function Tree({ data, agents, t, locale, dark, agentName, agentMa
   const words = useMemo<Words>(() => ({
     files: (n) => live.current.t(n === 1 ? 'tree.files.one' : 'tree.files.other', { n: fmtN(n) }),
     story: () => '',
+    root: (key, n) => [live.current.t(MEM_WORD[key] ?? 'mem.goals'), n ? fmtN(n) : ''],
   }), []);
 
   useEffect(() => {
@@ -81,6 +88,8 @@ export default function Tree({ data, agents, t, locale, dark, agentName, agentMa
       intro: first, reserve: () => L().reserve?.() ?? { left: 0, top: 0 }, dark: () => L().dark,
       topRight: saveImage ? 104 : 66, brand: saveImage,
       onOpenFile: (rel) => L().openFile(rel),
+      // a root opens its memory file, as the file's word on the line did
+      onOpenRoot: (key) => { const f = L().data.memory.files.find((x) => x.key === key); if (f) L().openFile(f.path); },
       onChoose: (c) => setFolder(!c ? null : c.kind === 'folder' ? c.path : c.path.includes('/') ? c.path.slice(0, c.path.lastIndexOf('/')) : null),
       fileInfo: (path) => {
         const a = L().data.artifacts.find((x) => x.rel === path);
@@ -94,7 +103,8 @@ export default function Tree({ data, agents, t, locale, dark, agentName, agentMa
       counts: (_lv, f): Counts => {
         const d = L().data;
         if (f) return { conv: AG.map(() => 0), files: f.leaves, learn: null, since: NaN, folder: true };
-        return { conv: AG.map((g) => d.by_agent[g.slug]?.sessions ?? 0), files: L().tree.files.length, learn: d.learnings, since: L().tree.born, folder: false };
+        // the files agents made (the saved picture's figure, as 产出 N), not the folder's own
+        return { conv: AG.map((g) => d.by_agent[g.slug]?.sessions ?? 0), files: L().tree.files.filter((f) => f.ed.some((e) => e > 0)).length, learn: d.learnings, since: L().tree.born, folder: false };
       },
       posterWords: {
         sessions: L().t('sessions.other'), files: L().t('tree.files.word'), learnings: L().t('learnings.other'),

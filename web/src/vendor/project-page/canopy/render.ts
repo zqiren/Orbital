@@ -28,6 +28,8 @@ export interface Pal {
   bg: string; bgc: RGB; branch: RGB; branchA: number; twigA: number; band: number[]; ring: number; fresh: RGB; freshA: number;
   sel: number; step: number; lit: number; text: string; text2: string; muted: string; tile: string | null; halo: string;
   gcol: RGB[]; gleafA: number[]; agent: RGB[]; link: number[];
+  /** a file no agent is recorded writing: a quiet stone leaf */
+  ground: RGB; groundA: number;
 }
 
 export function PAL(dark: boolean, AG: TreeAgent[]): Pal {
@@ -35,10 +37,12 @@ export function PAL(dark: boolean, AG: TreeAgent[]): Pal {
     bg: '#16181C', bgc: [22, 24, 28] as RGB, branch: [214, 210, 200] as RGB, branchA: .42, twigA: .17, band: [0.36, 0.66, 1],
     ring: 1.15, fresh: [255, 244, 232] as RGB, freshA: .62, sel: .7, step: .9, lit: .5,
     text: '#E8EAED', text2: '#B4B8BF', muted: '#7F848D', tile: '#FFFFFF', halo: '#16181C',
+    ground: [138, 150, 128] as RGB, groundA: .62,
   } : {
     bg: '#FFFFFF', bgc: [255, 255, 255] as RGB, branch: [20, 20, 24] as RGB, branchA: .62, twigA: .2, band: [0.5, 0.76, 1],
     ring: 1.3, fresh: [20, 20, 24] as RGB, freshA: .5, sel: .72, step: .9, lit: .55,
     text: '#111114', text2: '#4A4A52', muted: '#8A8A94', tile: null, halo: '#FFFFFF',
+    ground: [146, 158, 136] as RGB, groundA: .78,
   };
   const t = dark ? 1 : 0;
   const gcol = AG.map((a) => a.col[t]);
@@ -48,6 +52,8 @@ export function PAL(dark: boolean, AG: TreeAgent[]): Pal {
 }
 export const rgba = (c: RGB, a: number) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 export const FONT = (w: number, px: number) => `${w} ${px}px Geist, 'PingFang SC', 'Microsoft YaHei', sans-serif`;
+/** a leaf of the folder's own (no agent) against an agent's of the same edits: a little smaller */
+const GROUND_K = 0.88;
 const WB = [0.45, 0.65, 0.9, 1.25, 1.7, 2.3, 3.1, 4.2];
 const RB = [0.8, 1.1, 1.5, 2.0, 2.6, 3.4];
 const LB = [0.4, 0.6, 0.85, 1.2, 1.65, 2.25, 3.0];
@@ -88,6 +94,8 @@ export interface Words {
   files: (n: number) => string;
   /** A tree's one line in the forest: when it began, its files, what is new. */
   story: (t: Tree) => string;
+  /** a root's label: the memory file's name and its count ('' for none) */
+  root?: (key: string, count: number | null) => [string, string];
 }
 
 export interface Hit { box: Box }
@@ -109,6 +117,9 @@ export interface Buf {
   /** a small project's file names beside their leaves (a click opens the file) */
   leafHits: Array<{ i: number; box: Box }>;
   marks: Array<{ a: number; x: number; y: number; r: number; al: number }>;
+  /** the roots' labels on screen, and every root stretch (not rootlets) for pointing at a root */
+  rootHits: Array<{ root: number; key: string; box: Box }>;
+  rootSegs: Array<{ root: number; x0: number; y0: number; x1: number; y1: number }>;
   cardSlot: { x: number; y: number; side: number } | null; moving: boolean; box: Box | null;
   proj: (x: number, y: number, z: number) => [number, number, number];
   k: number; cx: number; cy: number; zx: number; zy: number; folder: number;
@@ -126,12 +137,14 @@ function bufs(sc: Scene, key: string): Buf {
     lx: l(), ly: l(), lr: l(), lz: l(), lb: new Uint8Array(nL), lmask: new Uint32Array(nL), led: Array.from({ length: nA }, l),
     fge: Array.from({ length: nA }, f), ftot: f(), lsx: l(), lsy: l(), vis: new Uint8Array(nL),
     tx0: t(), ty0: t(), tx1: t(), ty1: t(), tb: new Uint8Array(nT), tw: new Uint8Array(nT), lax: l(), lay: l(), lux: l(), luy: l(), lhl: l(), lhw: l(),
-    P3: [0, 0, 0], labels: [], unitHits: [], callHits: [], subHits: [], leafHits: [], marks: [], cardSlot: null, moving: false, box: null,
+    P3: [0, 0, 0], labels: [], unitHits: [], callHits: [], subHits: [], leafHits: [], marks: [], rootHits: [], rootSegs: [], cardSlot: null, moving: false, box: null,
     proj: () => [0, 0, 0], k: 1, cx: 0, cy: 0, zx: 0, zy: 0, folder: 0,
   });
 }
 
 /* Measure how big the finished scene really projects, over a full turn, so framing is tight but does not pulse as it spins. */
+/** the young plant a bare stem is framed as: its crown's reach and height (world units) */
+const BARE = { r: 0.55, h: 1.25 };
 function calib(sc: Scene, pitch: number, fit: Fit) {
   // with a clear corner: how far it is from the box's middle and foot
   const cdx = fit.clear ? Math.round(fit.cx - fit.clear[0]) : 0, cdy = fit.clear ? Math.round(fit.cy + fit.fitH / 2 - fit.clear[1]) : 0;
@@ -146,6 +159,10 @@ function calib(sc: Scene, pitch: number, fit: Fit) {
   const step = Math.max(1, Math.floor(sc.nL / 3000));
   for (let i = 0; i < sc.nL; i += step) pts.push(sc.L.x[i], sc.L.y[i], sc.L.z[i]);
   for (let i = 0; i < sc.nF; i++) pts.push(sc.F.bx[i], sc.F.by[i], sc.F.bz[i]);
+  if (sc.R) for (const q of sc.R.pts) pts.push(q);   // the roots are framed with the crown
+  // a bare stem (no file yet) is framed as the young plant it will grow into (a small crown's height and reach), so it stands
+  // as a sapling in the lower part of the picture, never blown up to fill it
+  if (sc.scope === 'project' && !sc.nL) for (let a = 0; a < 8; a++) pts.push(Math.cos(a * TAU / 8) * BARE.r, BARE.h, Math.sin(a * TAU / 8) * BARE.r);
   for (let a = 0; a < 12; a++) {
     const yaw = a / 12 * Math.PI * 2, cY = Math.cos(yaw), sY = Math.sin(yaw);
     for (let j = 0; j < pts.length; j += 3) {
@@ -227,6 +244,8 @@ export interface RenderOpts {
   homeCam?: (c: Cam) => Cam;
   /** how far each folder and file has grown in, 0..1 (by scene index): a branch reaching out, a leaf opening */
   grow?: { folder: Float32Array; file: Float32Array } | null;
+  /** the root under the pointer (by memory-file index), and how far the roots have grown in, 0..1 */
+  hoverRoot?: number; rootGrow?: number;
 }
 
 interface Paint { ctx: CanvasRenderingContext2D; sc: Scene; B: Buf; P: Pal; u: number; zoomS: number; dark: boolean; anchors: Array<[number, number]>; row: boolean; AG: TreeAgent[] }
@@ -256,6 +275,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
     const y2 = dy * cP - z1 * sP, z2 = dy * sP + z1 * cP;
     const s = C.D / Math.max(C.D * 0.2, C.D - z2);
     PX = C.sx + x1 * s * C.k; PY = C.sy - y2 * s * C.k; PS = s; PZ = (z2 + zOff) / C.R;
+    PXo.x = PX; PXo.y = PY; PXo.z = PZ; PXo.s = PS;
   };
   B.proj = (x, y, z) => { proj(x, y, z); B.P3[0] = PX; B.P3[1] = PY; B.P3[2] = PZ; return B.P3; };
   B.k = C.k; B.cx = C.sx; B.cy = C.sy; B.folder = C.folder;
@@ -278,7 +298,8 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
       B.f1x[i] = B.f0x[i] + (PX - B.f0x[i]) * gF; B.f1y[i] = B.f0y[i] + (PY - B.f0y[i]) * gF; B.fsx[i] = B.f1x[i]; B.fsy[i] = B.f1y[i];
     }
     B.fb[i] = bandOf(PZ);
-    const w = clamp(wK * Math.sqrt(Math.max(fc[i], 0.5)), 0.4, wMax) * u * Math.sqrt(PS);
+    // a bare stem (no file yet) is drawn as a young plant's, not a hairline
+    const w = clamp(wK * Math.sqrt(Math.max(fc[i], !nL && !F.depth[i] ? 80 : 0.5)), 0.4, wMax) * u * Math.sqrt(PS);
     let b = 0; while (b < WB.length - 1 && WB[b + 1] * u <= w) b++;
     B.fw[i] = b;
     if (fc[i] > 0) {
@@ -362,6 +383,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   const veil = (a: number) => { ctx.fillStyle = rgba(P.bgc, a); ctx.fillRect(0, 0, frame.W, frame.H); };
   const thrA = 1 - C.folder;   // the agents' links belong to the whole picture; inside a folder the pointers say who did what
   if (anchors.length && thrA > 0.01) paintLinks(paint, all, 1, thrA);
+  if (sc.R) paintRoots(paint, proj3(proj), opts.rootGrow ?? 1, -1);
   paintTree(paint, all);
   const isF = (s: CamSpec | null | undefined): s is { kind: 'folder'; node: CNode } => s?.kind === 'folder';
   const lead = (mm: number, early: boolean) => (early ? 1 - Math.pow(1 - mm, 3) : mm * mm * mm);
@@ -384,6 +406,8 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
       if (isF(sB) && m > 0) { ctx.globalAlpha = sA && isF(sA) ? m : 1; paintTree(paint, sB.node); }
       ctx.globalAlpha = 1;
     }
+    // a root under the pointer: it alone at full strength over a veil
+    if (sc.R && (opts.hoverRoot ?? -1) >= 0) { veil(P.lit * 0.7); paintRoots(paint, proj3(proj), opts.rootGrow ?? 1, opts.hoverRoot!); }
     // a folder under the pointer: its subtree lit, with the agents' links into it; the rest a little back
     if (opts.hoverUnit) {
       veil(P.lit * (C.folder > 0.5 ? 0.6 : 1));
@@ -417,7 +441,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   }
 
   // names, units and pointers
-  B.labels = []; B.unitHits = []; B.callHits = []; B.subHits = []; B.leafHits = []; B.cardSlot = null; B.moving = false; B.box = null;
+  B.labels = []; B.unitHits = []; B.callHits = []; B.subHits = []; B.leafHits = []; B.rootHits = []; B.cardSlot = null; B.moving = false; B.box = null;
   const lo: LabelOpts = { focus: opts.focus ?? -1, selected: opts.selected ?? -1, avoid: frame.avoid || [], big: !!opts.export, W: frame.W, H: frame.H,
     names: !!opts.names, hoverUnit: opts.hoverUnit || null, hits: opts.hits || null, title: opts.title !== false, alpha: 1, words: opts.words, AG,
     hoverLeaf: opts.hover ?? -1 };
@@ -426,6 +450,10 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   } else {
     lo.alpha = clamp(1 - C.folder * 1.8, 0, 1) * (opts.labelsA ?? 1);
     if (lo.alpha > 0.01) B.unitHits = drawTreeLabels(ctx, sc, B, P, u, lo);
+    if (sc.R && opts.words.root && lo.alpha > 0.01 && (opts.names !== false)) {
+      B.rootHits = drawRootLabels(ctx, sc, P, u, { ...lo, avoid: [...lo.avoid, ...B.unitHits.map((h) => h.box), ...B.leafHits.map((h) => h.box)] },
+        opts.hoverRoot ?? -1, opts.rootGrow ?? 1, proj3(proj));
+    }
     const layers: Array<[CNode, number]> = [];
     if (isF(sA) && m < 1) layers.push([sA.node, 1 - m]);
     if (isF(sB) && m > 0) layers.push([sB.node, sA ? m : 1]);
@@ -437,6 +465,90 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
     }
   }
   return B;
+}
+
+/* ------------------------------------------------------------------ the roots */
+
+type Proj3 = (x: number, y: number, z: number) => [number, number, number, number];
+/* the frame's projection as a function returning [x, y, depth, scale] */
+function proj3(proj: (x: number, y: number, z: number) => void): Proj3 {
+  return (x, y, z) => { proj(x, y, z); return [PXo.x, PXo.y, PXo.z, PXo.s]; };
+}
+/* the last projection (render's closure writes it here through `proj`) */
+const PXo = { x: 0, y: 0, z: 0, s: 1 };
+/** earth: a warm grey, quieter than the crown's wood */
+const EARTH = { light: [128, 112, 96] as RGB, dark: [168, 156, 140] as RGB };
+/* The roots, under the crown: thinner and fainter than its branches, the farther the fainter; a rootlet tinted at its tip by the
+   agent that wrote its entry; one new since the last visit drawn in the fresh ink. `only` >= 0: that root alone, at full strength. */
+function paintRoots(S: Paint, pr: Proj3, g: number, only: number) {
+  const { ctx, B, P, u, sc, dark } = S, R = sc.R!;
+  const ink = dark ? EARTH.dark : EARTH.light, hot = only >= 0, base = hot ? 0.95 : dark ? 0.5 : 0.55;
+  if (!hot) B.rootSegs = [];
+  const k = Math.sqrt(Math.max(0.5, B.k / 120));
+  const tipsBy = new Map<number, Path2D>(); const fresh = new Path2D(); let anyFresh = false;
+  for (const s of R.segs) {
+    if (hot && s.root !== only) continue;
+    const f = s.d1 > s.d0 ? clamp((g * 1.02 - s.d0) / (s.d1 - s.d0), 0, 1) : (g >= s.d0 ? 1 : 0);
+    if (f <= 0) continue;
+    const [x0, y0, z0] = pr(s.from[0], s.from[1], s.from[2]);
+    const [x1r, y1r] = pr(s.to[0], s.to[1], s.to[2]);
+    const x1 = x0 + (x1r - x0) * f, y1 = y0 + (y1r - y0) * f;
+    const A = hot ? 1 : z0 < -0.28 ? 0.55 : z0 < 0.3 ? 0.8 : 1;
+    if (!s.tip) {
+      if (!hot) B.rootSegs.push({ root: s.root, x0, y0, x1, y1 });
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+      ctx.lineWidth = clamp(0.35 + 0.2 * Math.sqrt(s.w), 0.45, 2.4) * u * k;
+      ctx.strokeStyle = rgba(hot ? P.branch : ink, base * A * (hot ? 0.75 : 0.9)); ctx.stroke();
+      continue;
+    }
+    // a rootlet: hairline; its last part in its agent's colour, faint
+    const mx = x0 + (x1 - x0) * 0.55, my = y0 + (y1 - y0) * 0.55;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(s.a >= 0 ? mx : x1, s.a >= 0 ? my : y1);
+    ctx.lineWidth = 0.5 * u * k; ctx.strokeStyle = rgba(hot ? P.branch : ink, base * A * (hot ? 0.6 : 0.7)); ctx.stroke();
+    if (s.a >= 0) { let p = tipsBy.get(s.a); if (!p) tipsBy.set(s.a, p = new Path2D()); p.moveTo(mx, my); p.lineTo(x1, y1); }
+    if (s.fresh) { fresh.moveTo(x0, y0); fresh.lineTo(x1, y1); anyFresh = true; }
+  }
+  for (const [a, p] of tipsBy) { ctx.lineWidth = 0.9 * u * k; ctx.strokeStyle = rgba(P.gcol[a] ?? ink, hot ? 0.85 : 0.5); ctx.stroke(p); }
+  // new since the last visit: drawn in the fresh ink, a little stronger, as a new leaf's fine outline is
+  if (anyFresh) { ctx.lineWidth = 0.6 * u * k; ctx.strokeStyle = rgba(P.fresh, P.freshA * (hot ? 0.9 : 0.6)); ctx.stroke(fresh); }
+}
+/* each root's name and count at its end, on its outer side; the taproot's under it. Never over another name: a label that would
+   be is moved a line up or down. */
+function drawRootLabels(ctx: CanvasRenderingContext2D, sc: Scene, P: Pal, uu: number, o: LabelOpts, hover: number, g: number, pr: Proj3) {
+  const u = Math.max(uu, 0.9), R = sc.R!, out: Array<{ root: number; key: string; box: Box }> = [], placed = o.avoid.slice();
+  if (g < 0.6) return out;
+  const al = o.alpha * smooth((g - 0.6) / 0.4);
+  const fs = 12 * u, [fx, fy] = pr(0, 0, 0);
+  // the nearest first, so a far one gives way
+  const ends = R.ends.map((e, i) => { const [x, y, z] = pr(e.at[0], e.at[1], e.at[2]); return { e, i, x, y, z }; }).sort((a, b) => b.z - a.z);
+  for (const { e, x, y, z } of ends) {
+    const root = e.root;
+    const [name, n] = o.words.root!(e.key, e.count);
+    const hov = root === hover;
+    ctx.font = FONT(hov ? 500 : 400, fs); const nw = ctx.measureText(name).width;
+    ctx.font = FONT(400, fs); const cw = n ? ctx.measureText(n).width + 4 * u : 0;
+    const tw = nw + cw;
+    let dx = x - fx, dy = y - fy; const d = Math.hypot(dx, dy) || 1; dx /= d; dy /= d;
+    // beside its end on its outer side (the taproot: under it); a root seen end on, under its end
+    // (a root seen end on starts its name clear of the trunk)
+    const side = e.tap ? 0 : x >= fx ? 1 : -1;
+    const ax = side === 0 ? x : side > 0 ? Math.max(x, fx + 6 * u) + 7 * u : Math.min(x, fx - 6 * u) - 7 * u;
+    const ay = side === 0 ? y + 11 * u : y + Math.max(0, dy) * 4 * u;
+    const box0 = (yy: number): Box => {
+      const x0 = side === 0 ? ax - tw / 2 : side > 0 ? ax : ax - tw;
+      return [x0 - 3 * u, yy - fs * 0.72, x0 + tw + 3 * u, yy + fs * 0.72];
+    };
+    const tries = [0, 1.25, -1.25, 2.5, -2.5, 3.75].map((q) => ay + q * fs);
+    let yy = tries.find((t) => !hits(box0(t), placed)) ?? ay;
+    if (box0(yy)[3] > o.H - 2) yy -= box0(yy)[3] - (o.H - 2);
+    const box = box0(yy); placed.push(box);
+    const x0 = box[0] + 3 * u;
+    ctx.textBaseline = 'middle'; ctx.font = FONT(hov ? 500 : 400, fs);
+    label(ctx, name, x0, yy, P, hov ? P.text : z < -0.2 ? P.muted : P.text2, al, u, 'left');
+    if (n) { ctx.font = FONT(400, fs); label(ctx, n, x0 + nw + 4 * u, yy, P, P.muted, al, u, 'left'); }
+    out.push({ root, key: e.key, box });
+  }
+  return out;
 }
 
 function threadPath(ctx: CanvasRenderingContext2D, ax: number, ay: number, lx: number, ly: number, u: number, clear = 0) {
@@ -525,6 +637,15 @@ function paintNodes(S: Paint, rg: Range, band: number, A: number) {
 function paintLeaves(S: Paint, rg: Range, test: (i: number) => boolean, A: number, k = 1) {
   if (S.sc.L.dx) return paintLeafShapes(S, rg, test, A, k);
   const { ctx, B, P, u, zoomS } = S, NG = S.AG.length;
+  {
+    // the folder's own files (no agent): quiet, under the agents' work
+    ctx.beginPath(); let any = false;
+    for (let i = rg.l0; i < rg.l1; i++) {
+      if (!B.vis[i] || B.lmask[i] !== 0 || !test(i)) continue;
+      const r = B.lr[i] * k * GROUND_K; ctx.moveTo(B.lx[i] + r, B.ly[i]); ctx.arc(B.lx[i], B.ly[i], r, 0, TAU); any = true;
+    }
+    if (any) { ctx.fillStyle = rgba(P.ground, P.groundA * A); ctx.fill(); }
+  }
   for (let g = 0; g < NG; g++) {
     ctx.beginPath(); let any = false;
     for (let i = rg.l0; i < rg.l1; i++) {
@@ -578,6 +699,15 @@ function leafOutline(B: Buf, i: number, k: number, out: number[]) {
    several agents edited a leaf of the page with its edge split between them by their edits (as a dot's ring is) */
 function paintLeafShapes(S: Paint, rg: Range, test: (i: number) => boolean, A: number, k: number) {
   const { ctx, B, P, u, zoomS } = S, NG = S.AG.length;
+  {
+    // the folder's own files (no agent): a smaller stone leaf with no midrib, drawn under the agents' work
+    const path = new Path2D(); let any = false;
+    for (let i = rg.l0; i < rg.l1; i++) {
+      if (!B.vis[i] || B.lmask[i] !== 0 || !test(i)) continue;
+      leafPath(path, B, i, k * GROUND_K); any = true;
+    }
+    if (any) { ctx.fillStyle = rgba(P.ground, P.groundA * A); ctx.fill(path); }
+  }
   const rib = new Path2D(); let anyRib = false;
   for (let g = 0; g < NG; g++) {
     const path = new Path2D(); let any = false;

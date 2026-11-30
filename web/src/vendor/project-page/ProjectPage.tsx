@@ -6,11 +6,14 @@
 // the tree (or the orbit) takes all the room; the figures sit over its
 // top-left corner (the token total since the first day, what today added and
 // a thin line of its growth, sessions per agent, learnings, what a new
-// session loads, the day its history starts). The line under it: the four
-// memory files, each opening its file, the host's own items, and 产出 at its
-// end, which raises the artifact list as a sheet over the picture's lower
-// part (Esc or a press outside lowers it). The tree grows in once when the
-// page opens.
+// session loads, the day its history starts). The tree stands on the four
+// memory files, drawn as its roots (a root clicked opens its file). The line
+// under the picture: the host's own items, and 产出 at its end, which raises
+// the artifact list as a sheet over the picture's lower part (Esc or a press
+// outside lowers it); with the orbit up, the four memory files come back to
+// its start. A project with no artifact yet still has its tree: a bare stem on
+// its roots, with its agents' marks (pictures() in model.ts). The tree grows
+// in once when the page opens.
 //
 // Every number is the server's recorded figure or absent (model.ts).
 
@@ -18,7 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { MemoryKey, PageArtifact, ProjectPageData } from './data.ts';
 import type { PageTab, ProjectPageProps } from './host.ts';
 import {
-  artifactsIn, cumulative, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, inside, isBlank, pictureAgents, readPicture, serverNow,
+  artifactsIn, cumulative, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, agentMade, hasRoots, inside, isBlank, pictureAgents, pictures, readPicture, serverNow,
   sessionAgents, sinceDay, sortedArtifacts, sparkPath, todayTokens, when, writePicture, type Picture,
 } from './model.ts';
 import { inSlotOrder } from './agents.ts';
@@ -58,12 +61,16 @@ type LandingProps = ProjectPageProps & { data: ProjectPageData; t: T };
 /** What the sheet shows: nothing, the artifacts (all, or a folder chosen in the orbit), or one of the host's tabs. */
 type Sheet = null | { kind: 'artifacts'; folder: string | null } | { kind: 'tab'; key: string };
 
-function Landing({ data, t, locale, theme, openFile, agentName, agentMark, Logo, picture, figuresExtra, tabs, initialSheet, saveImage, covered }: LandingProps) {
+function Landing({ data: all, t, locale, theme, openFile, agentName, agentMark, Logo, picture, figuresExtra, tabs, initialSheet, saveImage, covered }: LandingProps) {
+  // what agents made: everything but the tree, which draws the folder's own files too (quiet leaves)
+  const data = useMemo(() => agentMade(all), [all]);
   const blank = isBlank(data);
   const agents = useMemo(() => pictureAgents(data), [data]);
   const grown = useRef(false);
   const [ownView, setOwnView] = useState<Picture>(readPicture);
-  const view = picture?.view ?? ownView;
+  const can = pictures(data);
+  // a picture the project cannot draw (the orbit, before any artifact) gives way to the one it can
+  const view: Picture = can.includes(picture?.view ?? ownView) ? (picture?.view ?? ownView) : 'tree';
   const [sheet, setSheet] = useState<Sheet>(() => initialSheet === 'artifacts' ? { kind: 'artifacts', folder: null }
     : initialSheet && tabs?.some((x) => x.key === initialSheet) ? { kind: 'tab', key: initialSheet } : null);
   const setView = (v: Picture) => {
@@ -92,12 +99,14 @@ function Landing({ data, t, locale, theme, openFile, agentName, agentMark, Logo,
   }, [blank]);
 
   // The tree grows in once per opening of the page, not when the picture is switched back.
-  const order = useMemo(() => growthOrder(data), [data]);
+  const order = useMemo(() => growthOrder(all), [all]);
   const intro = useCallback(() => (grown.current ? undefined : order), [order]);
   const onGrown = useCallback(() => { grown.current = true; }, []);
 
   const dark = theme === 'dark';
-  const hasPicture = !blank && data.artifacts.some(inside);
+  const hasPicture = can.length > 0;
+  // the tree draws the memory files as its roots, so their words leave the line under it
+  const rooted = hasPicture && view === 'tree' && hasRoots(data);
   const tab = sheet?.kind === 'tab' ? tabs?.find((x) => x.key === sheet.key) ?? null : null;
   return (
     <>
@@ -105,19 +114,19 @@ function Landing({ data, t, locale, theme, openFile, agentName, agentMark, Logo,
         {hasPicture && (
           <div className="cx-stage" ref={stageRef} data-view={view} data-testid="context-stage">
             {view === 'tree'
-              ? <Tree data={data} agents={agents} t={t} locale={locale} dark={dark} agentName={agentName} agentMark={agentMark} openFile={openFile}
+              ? <Tree data={all} agents={agents} t={t} locale={locale} dark={dark} agentName={agentName} agentMark={agentMark} openFile={openFile}
                   intro={intro} onGrown={onGrown} reserve={reserve} layoutKey={layoutKey} saveImage={saveImage} />
               : <Orbit data={data} agents={agents} t={t} dark={dark} agentMark={agentMark} chosen={chosen}
                   onChoose={(f) => setSheet(f === null ? null : { kind: 'artifacts', folder: f })}
                   openFile={openFile} reserve={reserve} layoutKey={layoutKey} />}
-            <PictureSwitch view={view} onView={setView} t={t} />
+            {can.length > 1 && <PictureSwitch view={view} onView={setView} t={t} />}
           </div>
         )}
         {!blank && <Figures data={data} innerRef={figsRef} t={t} locale={locale} Logo={Logo} agentName={agentName} extra={figuresExtra} />}
         <ArtifactSheet data={data} sheet={sheet} tab={tab} onClearFolder={() => setSheet({ kind: 'artifacts', folder: null })} onClose={closeSheet}
           openFile={openFile} t={t} Logo={Logo} covered={covered} />
       </section>
-      <Nav data={data} sheet={sheet} tabs={tabs ?? []} onSheet={(s) => setSheet((cur) => (same(cur, s) ? null : s))} openFile={openFile} t={t} />
+      <Nav data={data} sheet={sheet} tabs={tabs ?? []} onSheet={(s) => setSheet((cur) => (same(cur, s) ? null : s))} openFile={openFile} t={t} memory={!rooted} />
     </>
   );
 }
@@ -234,14 +243,16 @@ function PictureSwitch({ view, onView, t }: { view: Picture; onView: (v: Picture
 }
 
 /** One quiet line: the four memory files, then the host's items and 产出 at the end. */
-function Nav({ data, sheet, tabs, onSheet, openFile, t }: {
+function Nav({ data, sheet, tabs, onSheet, openFile, t, memory = true }: {
   data: ProjectPageData; sheet: Sheet; tabs: PageTab[]; onSheet: (s: Sheet) => void; openFile: (rel: string) => void; t: T;
+  /** the four memory words (off while the tree draws them as its roots) */
+  memory?: boolean;
 }) {
   const n = data.artifacts.length;
   return (
     <nav className="cx-nav" data-testid="context-nav" aria-label={t('nav')}>
       <span className="cx-mem" data-testid="context-memory">
-        {data.memory.files.map((f) => (
+        {memory && data.memory.files.map((f) => (
           <button key={f.key} type="button" data-testid="context-memory-row" data-k={f.key} data-over={f.over_soft ? 'true' : undefined}
             title={f.count ? t(f.count === 1 ? 'mem.entries.one' : 'mem.entries.other', { n: fmtN(f.count) }) : undefined}
             onClick={() => openFile(f.path)}>

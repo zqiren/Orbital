@@ -7,7 +7,8 @@
 **What counts** is the Orbit plugin's rule (``src/orbital_plugin/core/
 artifacts.py`` ``is_artifact``, copied; same owner, GPL-3.0-or-later): a file
 a session made or edited for a person to read — Markdown, HTML and
-documents (PDF, slides, sheets, word-processor files) — never the agents'
+documents (PDF, slides, sheets, word-processor files) and finished video
+(the app's addition; the plugin's rule has no video) — never the agents'
 own notes (anything under ``orbital/`` or an agent's own folder, and the
 instruction files written for agents). Code, images, data and logs are the
 work itself, not what was made.
@@ -33,12 +34,16 @@ from __future__ import annotations
 import json
 import os
 import threading
+from datetime import datetime, timezone
 
 PAGES = (".md", ".markdown", ".html", ".htm")
 # PDF, slides, sheets, word-processor files. Not .csv (data).
 DOCUMENTS = (".pdf", ".pptx", ".ppt", ".key", ".xlsx", ".xls", ".numbers",
              ".docx", ".doc", ".pages")
-EXTENSIONS = PAGES + DOCUMENTS
+# Finished video (a video project's outputs). Not images (a design or site
+# folder holds tens of thousands).
+VIDEOS = (".mp4", ".mov", ".webm", ".m4v")
+EXTENSIONS = PAGES + DOCUMENTS + VIDEOS
 # The instruction files written for agents, and the agents' own folders
 # (the plugin's shared ones plus each of its adapters' ``instruction_file``
 # and ``own_folders``).
@@ -169,3 +174,91 @@ def memory_writers(rows: list[dict], rel: str) -> dict:
                 if a not in agents:
                     agents.append(a)
     return {"agents": agents, "you": you, "last": last}
+
+
+# --------------------------------------------------------------------------
+# The folder's own files: what is there, whoever made it
+# --------------------------------------------------------------------------
+
+# Folders never walked, besides hidden ones and the agents' own: dependencies,
+# build output, caches. A folder holding ``pyvenv.cfg`` is a virtualenv.
+SKIP_FOLDERS = frozenset({"node_modules", "bower_components", "venv", "env", "__pycache__", "site-packages",
+                          "build", "dist", "out", "target", "coverage", "vendor"})
+
+
+class _Dir:
+    __slots__ = ("mtime", "files", "dirs")
+
+    def __init__(self, mtime: int, files: dict[str, str], dirs: list[str]):
+        self.mtime = mtime
+        self.files = files      # name -> mtime (ISO, UTC)
+        self.dirs = dirs
+
+
+_found: dict[str, dict[str, _Dir]] = {}
+_found_lock = threading.Lock()
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat(timespec="seconds")
+
+
+def found_files(workspace: str) -> dict[str, str]:
+    """``{rel: mtime ISO}``: every file in the folder the artifact rule takes,
+    whoever made it. Hidden folders, the agents' own (``OWN_FOLDERS``),
+    ``SKIP_FOLDERS`` and virtualenvs are not walked; symlinks are not
+    followed. Cached per folder by its modification time: a later call only
+    stats each folder and lists again the ones whose entries changed (a file
+    edited in place keeps the time it was first seen with)."""
+    root = os.path.normpath(workspace)
+    with _found_lock:
+        cache = _found.setdefault(root, {})
+        seen: set[str] = set()
+        out: dict[str, str] = {}
+        stack = [""]
+        while stack:
+            rel = stack.pop()
+            path = os.path.join(root, *rel.split("/")) if rel else root
+            try:
+                mtime = os.stat(path, follow_symlinks=False).st_mtime_ns
+            except OSError:
+                continue
+            seen.add(rel)
+            d = cache.get(rel)
+            if d is None or d.mtime != mtime:
+                d = _list(path, rel, mtime, d)
+                cache[rel] = d
+            for name, at in d.files.items():
+                out[rel + "/" + name if rel else name] = at
+            stack.extend(rel + "/" + n if rel else n for n in d.dirs)
+        for gone in set(cache) - seen:
+            del cache[gone]
+        return out
+
+
+def _list(path: str, rel: str, mtime: int, old: "_Dir | None") -> _Dir:
+    files: dict[str, str] = {}
+    dirs: list[str] = []
+    try:
+        with os.scandir(path) as it:
+            entries = list(it)
+    except OSError:
+        return _Dir(mtime, {}, [])
+    if any(e.name == "pyvenv.cfg" for e in entries) and rel:
+        return _Dir(mtime, {}, [])
+    for e in entries:
+        name = e.name
+        if name.startswith("."):
+            continue
+        try:
+            if e.is_dir(follow_symlinks=False):
+                if name.lower() not in OWN_FOLDERS and name not in SKIP_FOLDERS:
+                    dirs.append(name)
+            elif e.is_file(follow_symlinks=False):
+                r = rel + "/" + name if rel else name
+                if is_artifact(r):
+                    known = old.files.get(name) if old else None
+                    files[name] = known or _iso(e.stat(follow_symlinks=False).st_mtime)
+        except OSError:
+            continue
+    return _Dir(mtime, files, dirs)

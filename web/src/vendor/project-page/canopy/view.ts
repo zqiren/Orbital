@@ -31,6 +31,12 @@ import { FONT, PAL, drawGlyph, fmtN, homeBox, label, render, roundRect, type Box
 const GROW_MS = 900;
 /** the app's growth when the picture opens (`intro`): the first file starts after INTRO_WAIT, the last INTRO_MS later */
 const INTRO_WAIT = 160, INTRO_MS = 1300;
+/** with roots, they grow in first (ROOT_MS), and the crown waits ROOT_LEAD longer */
+const ROOT_MS = 1000, ROOT_LEAD = 520;
+const segDist = (px: number, py: number, x0: number, y0: number, x1: number, y1: number) => {
+  const dx = x1 - x0, dy = y1 - y0, L = dx * dx + dy * dy, t = L ? clamp(((px - x0) * dx + (py - y0) * dy) / L, 0, 1) : 0;
+  return Math.hypot(px - x0 - dx * t, py - y0 - dy * t);
+};
 
 export type Level = { kind: 'all' } | { kind: 'tree' } | { kind: 'folder'; path: string; file?: string | null };
 
@@ -92,6 +98,8 @@ export interface CanopyOptions {
   topRight?: number;
   /** (a host) the saved image's brand, top left: its icon's address and its name (default: none) */
   brand?: { icon: string; name: string };
+  /** a root clicked: its memory file's key */
+  onOpenRoot?: (key: string) => void;
 }
 
 const DUR = { into: 900, out: 800 };
@@ -113,6 +121,8 @@ export class Canopy {
   view: ViewState = { yaw: 0.5, pitch: 0.6, zoom: 1, panX: 0, panY: 0 };
   W = 0; H = 0; DPR = 1;
   hover = -1; hoverTree = -1; hoverUnit: CNode | null = null; hoverFile = -1; selPath: string | null = null;
+  /** the root under the pointer (memory-file index), and when the roots began growing in */
+  hoverRoot = -1; private rootBorn = -Infinity;
   CAM: { a: CamSpecLv | null; b: CamSpecLv; m: number; t0: number; dur: number; st?: Stage; yaw?: [number, number]; pitch?: [number, number] } = { a: null, b: { kind: 'home' }, m: 1, t0: 0, dur: 0 };
   QUEUE: Stage[] = [];
   CALL = new Map<number, { y: number; s: number }>();
@@ -232,7 +242,7 @@ export class Canopy {
     if (first) { this.view.yaw = this.SC.yaw0; this.view.pitch = this.homePitch(); }
     if (this.LV.kind === 'folder' && !this.SC.byPath.has(this.LV.path)) this.LV = { kind: 'tree' };
     this.markBorn(first);
-    this.hover = -1; this.hoverTree = -1; this.hoverUnit = null; this.hoverFile = -1;
+    this.hover = -1; this.hoverTree = -1; this.hoverUnit = null; this.hoverFile = -1; this.hoverRoot = -1;
     this.fillCard(); this.renderList(); this.kick();
   }
 
@@ -250,13 +260,16 @@ export class Canopy {
   private markBorn(first: boolean) {
     const SC = this.SC!, t0 = performance.now(); const born = this.live ? t0 : -Infinity;
     const intro = first && this.o.motion && this.o.intro ? this.o.intro : null;
+    // the roots grow in first, then the crown
+    const lead = intro && SC.R ? ROOT_LEAD : 0;
+    if (intro && SC.R) this.rootBorn = t0;
     const keyOf = (proj: number, kind: string, path: string) => `${SC.trees[proj]?.p.key ?? ''}\u0000${kind}${path}`;
     this.bornF = new Float64Array(SC.nF); this.bornL = new Float64Array(SC.nL);
     this.growF = new Float32Array(SC.nF); this.growL = new Float32Array(SC.nL);
     for (let i = 0; i < SC.nL; i++) {
       const f = SC.L.file[i], k = keyOf(f.proj, 'f:', f.path);
       let b = this.bornAt.get(k);
-      if (b == null) { b = intro ? t0 + INTRO_WAIT + clamp(intro(f.path), 0, 1) * INTRO_MS : born; this.bornAt.set(k, b); }
+      if (b == null) { b = intro ? t0 + INTRO_WAIT + lead + clamp(intro(f.path), 0, 1) * INTRO_MS : born; this.bornAt.set(k, b); }
       this.bornL[i] = b;
     }
     for (let i = 0; i < SC.nF; i++) {
@@ -279,6 +292,7 @@ export class Canopy {
     const g = (born: number) => { if (born === -Infinity) return 1; const x = smooth((now - born) / GROW_MS); if (x < 1) any = true; return x; };
     for (let i = 0; i < this.bornF.length; i++) this.growF[i] = g(this.bornF[i]);
     for (let i = 0; i < this.bornL.length; i++) this.growL[i] = g(this.bornL[i]);
+    if (this.rootBorn > -Infinity && now - this.rootBorn < ROOT_MS) any = true;
     this.growing = any;
     return any ? { folder: this.growF, file: this.growL } : null;
   }
@@ -401,7 +415,8 @@ export class Canopy {
       focus: all ? this.hoverTree : -1, selected: all ? this.hoverTree : -1,
       hoverUnit: this.hoverUnit, hoverFile: this.hoverFile, selFile: si,
       card: settledAt && !fr.narrow && si >= 0 && this.CARD ? this.CARD : null, state: this.CALL, ease: this.ease,
-      grow: this.growNow(t0), homeCam: this.o.kind === 'all' ? this.easeCam : undefined });
+      grow: this.growNow(t0), homeCam: this.o.kind === 'all' ? this.easeCam : undefined,
+      hoverRoot: this.LV.kind === 'tree' ? this.hoverRoot : -1, rootGrow: this.rootBorn === -Infinity ? 1 : smooth((t0 - this.rootBorn) / ROOT_MS) });
     this.BUF = B;
     this.labelHits = B.labels;
     this.placeCard(B.cardSlot);
@@ -632,11 +647,23 @@ export class Canopy {
     return leaf >= 0 ? this.SC.L.proj[leaf] : -1;
   }
   /* what is under the pointer, at this level: a folder (a unit), a file, or nothing */
-  private pick(mx: number, my: number): { type: 'none' } | { type: 'unit'; node: CNode } | { type: 'file'; i: number } | { type: 'leaf'; i: number } {
+  private pick(mx: number, my: number): { type: 'none' } | { type: 'unit'; node: CNode } | { type: 'file'; i: number } | { type: 'leaf'; i: number }
+    | { type: 'root'; root: number; key: string } {
     const B = this.BUF, SC = this.SC;
     if (this.CAM.dur || !B || !SC || B.sc !== SC) return { type: 'none' };
     // one project: a folder's name or its node; a leaf stands for the folder whose seed head it is in
     if (this.LV.kind === 'tree') {
+      // a root: its name, or near one of its stretches (not at the trunk's foot, where they all meet)
+      for (const h of B.rootHits) if (inBox(h.box, mx, my)) return { type: 'root', root: h.root, key: h.key };
+      if (SC.R) {
+        const fx = B.rootSegs.length ? B.rootSegs[0].x0 : 0, fy = B.rootSegs.length ? B.rootSegs[0].y0 : 0;
+        let best = -1, bd = 6 * Math.max(1, this.liveFrame().u);
+        for (const s of B.rootSegs) {
+          const d = segDist(mx, my, s.x0, s.y0, s.x1, s.y1);
+          if (d < bd && Math.hypot(mx - fx, my - fy) > 10) { bd = d; best = s.root; }
+        }
+        if (best >= 0) { const e = SC.R.ends.find((x) => x.root === best); if (e) return { type: 'root', root: best, key: e.key }; }
+      }
       for (const h of B.leafHits) if (inBox(h.box, mx, my)) return { type: 'leaf', i: h.i };   // a small project's file name
       for (const h of B.unitHits) if (inBox(h.box, mx, my)) return { type: 'unit', node: h.node };
       const ni = this.nodeAt(mx, my); if (ni >= 0) return { type: 'unit', node: SC.F.node[ni] };
@@ -675,7 +702,7 @@ export class Canopy {
       if (this.hover !== -1 || this.hoverTree !== -1 || this.hoverUnit || this.hoverFile !== -1) { this.hover = -1; this.hoverTree = -1; this.hoverUnit = null; this.hoverFile = -1; this.kick(); }
       this.showTip(this.o.markTip(ma, this.LV, this.curNode()), mx, my); this.o.canvas.style.cursor = 'default'; return;
     }
-    let h = -1, ht = -1, hu: CNode | null = null, hf = -1;
+    let h = -1, ht = -1, hu: CNode | null = null, hf = -1, hr = -1;
     if ((i !== -1 || mx !== undefined) && mx !== undefined && my !== undefined) {
       if (this.LV.kind === 'all') {
         ht = this.treeAt(mx, my, i); h = i;
@@ -683,15 +710,15 @@ export class Canopy {
         if (onName) h = -1;
       } else {
         const p = this.pick(mx, my);
-        if (this.LV.kind === 'tree') { if (p.type === 'unit') hu = p.node; else if (p.type === 'leaf') h = p.i; }
+        if (this.LV.kind === 'tree') { if (p.type === 'unit') hu = p.node; else if (p.type === 'leaf') h = p.i; else if (p.type === 'root') hr = p.root; }
         else if (p.type === 'file') hf = p.i; else if (p.type === 'unit') hu = p.node;
       }
     }
-    if (h !== this.hover || ht !== this.hoverTree || hu !== this.hoverUnit || hf !== this.hoverFile) {
-      this.hover = h; this.hoverTree = ht; this.hoverUnit = hu; this.hoverFile = hf; this.kick();
+    if (h !== this.hover || ht !== this.hoverTree || hu !== this.hoverUnit || hf !== this.hoverFile || hr !== this.hoverRoot) {
+      this.hover = h; this.hoverTree = ht; this.hoverUnit = hu; this.hoverFile = hf; this.hoverRoot = hr; this.kick();
     }
     this.showTip(null);   // the tree is what you point at: its name and story say it; no file names over it
-    this.o.canvas.style.cursor = this.drag && this.drag.moved > 3 ? '' : ht >= 0 || hu || hf >= 0 || (h >= 0 && this.LV.kind === 'tree') ? 'pointer' : '';
+    this.o.canvas.style.cursor = this.drag && this.drag.moved > 3 ? '' : ht >= 0 || hu || hf >= 0 || hr >= 0 || (h >= 0 && this.LV.kind === 'tree') ? 'pointer' : '';
   }
   /* a click: into a tree, into a folder, onto a file; on nothing, one level up */
   clickAt(mx: number, my: number) {
@@ -706,6 +733,7 @@ export class Canopy {
     if (this.LV.kind === 'tree') {
       if (p.type === 'unit') this.nav({ kind: 'folder', path: p.node.path }, true);
       else if (p.type === 'leaf') this.o.onOpenFile?.(this.SC.L.file[p.i].path);   // a small project's file name opens it
+      else if (p.type === 'root') this.o.onOpenRoot?.(p.key);   // a root opens its memory file
       return;
     }
     if (p.type === 'file') { const path = this.SC.L.file[p.i].path; this.setSel(path === this.selPath ? null : path, true); return; }
@@ -825,6 +853,9 @@ export class Canopy {
       posterTexts: (fmt: 'wide' | 'square' = 'wide', names = true) => { const rec: string[] = []; self.poster(fmt, names, 1, rec); self.draw(); return rec; },
       fileNames: () => (self.SC ? self.SC.L.file.map((f) => f.path.slice(f.path.lastIndexOf('/') + 1)) : []),
       hover: (name: string) => self.hoverName(name),
+      /** the roots' labels on screen; and point at one (by its memory file's key; '' none) */
+      roots: () => (self.BUF ? self.BUF.rootHits.map((h) => ({ key: h.key, box: h.box.map(Math.round) })) : []),
+      hoverRoot: (key: string) => { self.hoverRoot = self.SC?.R?.ends.find((e) => e.key === key)?.root ?? -1; self.draw(); },
       /** where the drawn tree reaches now, in the canvas's pixels (leaves and folder nodes), and the canvas's size, and the host's
        *  corner: the review's framing check over a turn */
       extent: () => {
