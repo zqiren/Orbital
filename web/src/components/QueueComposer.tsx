@@ -8,6 +8,7 @@ import { useT } from '../i18n/useT';
 import { useAttachments } from '../hooks/useAttachments';
 import AttachmentChip from './AttachmentChip';
 import PinTargetSelect from './PinTargetSelect';
+import WeeklyUsageRing from './WeeklyUsageRing';
 
 interface QueueComposerProps {
   /** Owning project — attachments upload into its workspace `uploads/`. */
@@ -139,6 +140,7 @@ export default function QueueComposer({
           managerLabel={t('queue.composer.agent.aria')}
           data-testid="queue-composer-agent"
         />
+        <WeeklyUsageRing slug={agent} />
         <input
           type="file"
           multiple

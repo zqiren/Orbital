@@ -70,6 +70,7 @@ import SlashMenu, { useSlashPicker } from '../SlashMenu';
 import type { SkillCatalogEntry } from '../../lib/skill-catalog';
 import type { SendChoice, SendDeps } from './sendTask';
 import ProjectPicker from './ProjectPicker';
+import WeeklyUsageRing from '../WeeklyUsageRing';
 
 const LAST_PROJECT_KEY = 'orbital.wbLastProject';
 
@@ -457,6 +458,13 @@ export default function WorkbenchComposer({
             )}
             <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
           </button>
+          {/* The picked worker's week (2026-11-30). Only for an explicit pick:
+              beside 自动 a ring would not say whose week it is. */}
+          <WeeklyUsageRing
+            slug={agent && agent !== MAIN_AGENT_HANDLE ? agent : null}
+            cardSide="below"
+            compact
+          />
           <span className="flex-1" />
           {/* The chat composer's send (option B, one size for both). */}
           <SendButton
