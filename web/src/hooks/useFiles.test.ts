@@ -5,7 +5,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../config';
-import { fileContentPath, revealPath, useFileBytes, useFiles } from './useFiles';
+import { fileContentPath, openInBrowser, revealPath, useFileBytes, useFiles } from './useFiles';
 
 const URL_A = '/api/v2/projects/p1/files/preview?path=a.pdf';
 const URL_B = '/api/v2/projects/p1/files/preview?path=b.pdf';
@@ -124,6 +124,32 @@ describe('revealPath (spec 093)', () => {
   it('is exposed on useFiles() for the panel', () => {
     const { result } = renderHook(() => useFiles());
     expect(result.current.revealPath).toBe(revealPath);
+  });
+});
+
+describe('openInBrowser', () => {
+  it('POSTs the workspace-relative path to the open-in-browser route', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ opened: true, path: '报告 草稿/首页.html' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    await expect(openInBrowser('p 1', '报告 草稿/首页.html')).resolves.toBe(true);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('/api/v2/projects/p%201/files/open-in-browser');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ path: '报告 草稿/首页.html' });
+  });
+
+  it('resolves false instead of throwing when the daemon refuses', async () => {
+    fetchMock.mockResolvedValue(new Response('{"detail":"Only HTML files open in the browser"}', { status: 400 }));
+    await expect(openInBrowser('p1', 'notes.md')).resolves.toBe(false);
+  });
+
+  it('is exposed on useFiles() for the panel', () => {
+    const { result } = renderHook(() => useFiles());
+    expect(result.current.openInBrowser).toBe(openInBrowser);
   });
 });
 

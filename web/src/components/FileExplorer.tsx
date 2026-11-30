@@ -17,9 +17,10 @@ import {
 import { api, isRelayMode } from '../config';
 import type { FileEntry, DirectoryListing, FileContent } from '../types';
 import FilePreview from './FilePreview';
-import { revealPath } from '../hooks/useFiles';
+import { openInBrowser, revealPath } from '../hooks/useFiles';
 import { canRevealInFileManager, revealLabelKey } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
+import type { StringKey } from '../i18n/strings';
 import { useWorkspaceUpload } from '../hooks/useWorkspaceUpload';
 
 interface FileExplorerProps {
@@ -71,20 +72,28 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
 
   // Spec 093: Reveal in Finder / Show in File Explorer — tree rows, the
   // preview header and the footer's "Open project folder" ('' = the root).
+  // An HTML file's preview also opens it in the browser, under the same gate.
   const canReveal = canRevealInFileManager();
-  const [revealFailed, setRevealFailed] = useState(false);
+  const [actionFailed, setActionFailed] = useState<StringKey | null>(null);
   const handleReveal = useCallback(
     async (path: string) => {
-      setRevealFailed(false);
-      if (!(await revealPath(projectId, path))) setRevealFailed(true);
+      setActionFailed(null);
+      if (!(await revealPath(projectId, path))) setActionFailed('fileExplorer.revealFailed');
+    },
+    [projectId],
+  );
+  const handleOpenInBrowser = useCallback(
+    async (path: string) => {
+      setActionFailed(null);
+      if (!(await openInBrowser(projectId, path))) setActionFailed('fileExplorer.openInBrowserFailed');
     },
     [projectId],
   );
   useEffect(() => {
-    if (!revealFailed) return;
-    const timer = setTimeout(() => setRevealFailed(false), 4000);
+    if (!actionFailed) return;
+    const timer = setTimeout(() => setActionFailed(null), 4000);
     return () => clearTimeout(timer);
-  }, [revealFailed]);
+  }, [actionFailed]);
 
   const fetchDirectory = useCallback(
     async (path: string): Promise<FileEntry[]> => {
@@ -176,7 +185,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
     setFileContent(null);
     setMobileShowPreview(false);
     clearUploadError();
-    setRevealFailed(false);
+    setActionFailed(null);
 
     fetchDirectory('').then((entries) => {
       if (cancelled) return;
@@ -340,9 +349,9 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
             <p className="text-caption text-error">{uploadError}</p>
           </div>
         )}
-        {revealFailed && (
+        {actionFailed && (
           <div role="status" className="mx-3 mb-3 px-3 py-2 bg-error/10 border border-error/30 rounded-md">
-            <p className="text-caption text-error">{t('fileExplorer.revealFailed')}</p>
+            <p className="text-caption text-error">{t(actionFailed)}</p>
           </div>
         )}
 
@@ -425,6 +434,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
           onSave={saveFileContent}
           history={historyOpts}
           onReveal={canReveal ? (path) => void handleReveal(path) : undefined}
+          onOpenInBrowser={canReveal ? (path) => void handleOpenInBrowser(path) : undefined}
         />
       </div>
       )}

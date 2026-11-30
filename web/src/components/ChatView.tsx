@@ -64,7 +64,7 @@ import {
 import { uploadFile } from '../lib/attachment-upload';
 import { BASE_URL, isRelayMode } from '../config';
 import { buildAttachmentsBlock, parseAttachmentsBlock } from '../lib/attachment-parsing';
-import { buildInlineSkillBlock, buildSkillBlock, parseSkillBlock, skillAwarePreview } from '../lib/skill-parsing';
+import { buildInlineSkillBlock, buildSkillBlock, parseSkillBlock } from '../lib/skill-parsing';
 import { skillSendParts, type SkillCatalogEntry } from '../lib/skill-catalog';
 import SlashMenu, { useSlashPicker } from './SlashMenu';
 import ComposerDisabledPrompt from './ComposerDisabledPrompt';
@@ -5184,9 +5184,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 switch (action) {
                   case 'started':
                     return t('chat.subActivity.started');
-                  case 'sent':
-                    return t('chat.subActivity.sent', { preview: skillAwarePreview(item.preview ?? '') });
                   case 'completed':
+                    // Only when no bubble says the worker finished (the
+                    // transform drops it otherwise).
                     return item.summary
                       ? t('chat.subActivity.completed', { summary: item.summary })
                       : t('chat.subActivity.completed', { summary: '' }).replace(/[:：]\s*$/, '');

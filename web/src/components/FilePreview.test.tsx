@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FilePreview from './FilePreview';
 import type { FileContent } from '../types';
 
@@ -956,6 +956,91 @@ describe('FilePreview — reveal in the file manager (spec 093)', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
     expect(screen.getAllByRole('menuitem').map((i) => i.textContent)).toEqual(['Open full width']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Open an HTML file in the browser, beside the reveal action. Opt-in via
+// `onOpenInBrowser` (the parents pass it where the reveal is offered); only
+// an HTML file's preview carries it.
+// ---------------------------------------------------------------------------
+
+describe('FilePreview — open an HTML file in the browser', () => {
+  function setPlatform(platform: string) {
+    Object.defineProperty(window.navigator, 'platform', { value: platform, configurable: true });
+  }
+  beforeEach(() => setPlatform('MacIntel'));
+  afterEach(() => {
+    delete (window.navigator as unknown as { platform?: string }).platform;
+  });
+
+  it('Files tab: an icon button beside the reveal, labelled by title and aria only', () => {
+    const onOpenInBrowser = vi.fn();
+    render(
+      <FilePreview
+        fileContent={htmlContent({ path: 'site/首页 v2.html' })}
+        loading={false}
+        selectedPath="site/首页 v2.html"
+        onReveal={vi.fn()}
+        onOpenInBrowser={onOpenInBrowser}
+      />,
+    );
+    const button = screen.getByRole('button', { name: 'Open in browser' });
+    expect(button).toHaveAttribute('title', 'Open in browser');
+    expect(button.textContent).toBe('');
+    // Right after the reveal action.
+    const reveal = screen.getByRole('button', { name: 'Reveal in Finder' });
+    expect(reveal.nextElementSibling).toBe(button);
+    fireEvent.click(button);
+    expect(onOpenInBrowser).toHaveBeenCalledWith('site/首页 v2.html');
+  });
+
+  it('panel: a More-menu item right after the reveal', () => {
+    const onOpenInBrowser = vi.fn();
+    render(
+      <FilePreview
+        fileContent={htmlContent({ path: 'report.html' })}
+        loading={false}
+        selectedPath="report.html"
+        panelHeader={panelHeaderProps()}
+        onReveal={vi.fn()}
+        onOpenInBrowser={onOpenInBrowser}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'More actions' }));
+    const labels = screen.getAllByRole('menuitem').map((i) => i.textContent);
+    expect(labels.slice(-2)).toEqual(['Reveal in Finder', 'Open in browser']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Open in browser' }));
+    expect(onOpenInBrowser).toHaveBeenCalledWith('report.html');
+  });
+
+  it('is never offered on a file that is not HTML', () => {
+    const image: FileContent = { path: 'a.png', content: 'AAAA', size: 4, truncated: false, type: 'image', mime: 'image/png' };
+    for (const [content, path] of [
+      [mdContent({ path: 'notes.md' }), 'notes.md'],
+      [image, 'a.png'],
+    ] as [FileContent, string][]) {
+      const { unmount } = render(
+        <FilePreview
+          fileContent={content}
+          loading={false}
+          selectedPath={path}
+          onReveal={vi.fn()}
+          onOpenInBrowser={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole('button', { name: 'Reveal in Finder' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
+      unmount();
+    }
+  });
+
+  it('renders nothing without onOpenInBrowser', () => {
+    render(
+      <FilePreview fileContent={htmlContent()} loading={false} selectedPath="report.html" onReveal={vi.fn()} />,
+    );
+    expect(screen.queryByRole('button', { name: 'Open in browser' })).toBeNull();
   });
 });
 

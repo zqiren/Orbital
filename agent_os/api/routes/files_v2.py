@@ -790,3 +790,88 @@ async def reveal_path(project_id: str, req: RevealRequest, request: Request):
         logger.warning("reveal failed for %s: %s", target, e)
         raise HTTPException(status_code=500, detail="Could not open the file manager")
     return {"revealed": True, "path": req.path}
+
+
+# ---- Open an HTML file in the browser (next to Reveal) ----
+
+
+def _open_in_browser_argv(target: str, platform: str) -> list[str] | None:
+    """The command that opens an HTML ``target`` in the browser.
+
+    Both routes hand the file to the system's default handler for ``.html``,
+    which is the default browser on a normal machine. macOS: ``open`` goes
+    through LaunchServices, so the packaged (hardened-runtime) app raises no
+    Automation prompt; ``webbrowser.open`` is avoided because on macOS it
+    drives the browser through osascript. ``None`` means Windows, which goes
+    through ``os.startfile``. ``target`` is absolute, so never an option.
+    """
+    if platform == "darwin":
+        return ["open", target]
+    if platform == "win32":
+        return None
+    raise ValueError(f"open in browser is not supported on {platform}")
+
+
+def _spawn_open_in_browser(target: str, platform: str) -> None:
+    """Open ``target`` in the browser. Blocking; run it off the loop."""
+    argv = _open_in_browser_argv(target, platform)
+    if argv is None:
+        startfile = getattr(os, "startfile", None)  # Windows-only attribute
+        if startfile is None:
+            raise OSError("os.startfile is unavailable")
+        startfile(target)
+        return
+    result = subprocess.run(
+        argv,
+        check=False,
+        timeout=10,
+        capture_output=True,
+        creationflags=win_no_window_flags(),
+    )
+    if result.returncode != 0:
+        raise OSError(
+            f"open exited {result.returncode}: "
+            + (result.stderr or b"").decode("utf-8", "replace").strip()
+        )
+
+
+def _is_html_name(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in HTML_EXTENSIONS
+
+
+@router.post("/projects/{project_id}/files/open-in-browser")
+async def open_in_browser(project_id: str, req: RevealRequest, request: Request):
+    """Open a workspace ``.html`` / ``.htm`` file in the browser.
+
+    Same guards as :func:`reveal_path` (relay refused on every header value,
+    ``_resolve_path`` containment, 404, 501), plus: only a regular file whose
+    name AND resolved name end in ``.html``/``.htm``. That check is what keeps
+    this endpoint from becoming "run any file with its default handler"; an
+    ``.html`` symlink to a script inside the workspace is refused too, since
+    ``open`` / ``startfile`` follow the link.
+    """
+    if "true" in request.headers.getlist("x-via-relay"):
+        raise HTTPException(
+            status_code=403,
+            detail="Open in browser is only available on the computer running Orbital",
+        )
+    _workspace, target = _resolve_path(project_id, req.path)
+    if not os.path.exists(target):
+        raise HTTPException(status_code=404, detail="Path not found")
+    if not (
+        os.path.isfile(target)
+        and _is_html_name(target)
+        and _is_html_name(os.path.realpath(target))
+    ):
+        raise HTTPException(status_code=400, detail="Only HTML files open in the browser")
+    platform = sys.platform
+    if platform not in _REVEAL_PLATFORMS:
+        raise HTTPException(
+            status_code=501, detail="Open in browser not supported on this platform",
+        )
+    try:
+        await asyncio.to_thread(_spawn_open_in_browser, target, platform)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("open in browser failed for %s: %s", target, e)
+        raise HTTPException(status_code=500, detail="Could not open the browser")
+    return {"opened": True, "path": req.path}

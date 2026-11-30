@@ -791,7 +791,7 @@ function sys(content: string, timestamp = TS): ChatMessage {
 }
 
 describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
-  it('parses [Sub-agent] started / sent / completed lines into sub_agent_activity items', () => {
+  it('parses [Sub-agent] started / completed lines into rows; the sent marker draws none', () => {
     const messages: ChatMessage[] = [
       user('dispatch to claude-code', TS),
       asst({
@@ -808,10 +808,12 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
 
     const items = transformChatHistory(messages);
     const activities = items.filter(i => i.type === 'sub_agent_activity');
-    expect(activities.length).toBe(3);
+    expect(activities.length).toBe(2);
 
+    // The completion stays: no bubble from claude-code says it finished
+    // (this legacy dispatch has no transcript join and no reply in _meta).
     const actions = activities.map(a => a.type === 'sub_agent_activity' ? a.action : '');
-    expect(actions).toEqual(['started', 'sent', 'completed']);
+    expect(actions).toEqual(['started', 'completed']);
 
     for (const a of activities) {
       if (a.type === 'sub_agent_activity') {
@@ -819,14 +821,10 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
       }
     }
 
-    const completed = activities[2];
+    const completed = activities[1];
     if (completed.type === 'sub_agent_activity') {
       expect(completed.action).toBe('completed');
       expect(completed.summary).toBe('2, 3, 5, 7, 11, 13');
-    }
-    const sent = activities[1];
-    if (sent.type === 'sub_agent_activity') {
-      expect(sent.preview).toBe('list primes');
     }
 
     // The final assistant text is still rendered as the agent_message.
@@ -861,7 +859,7 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
     expect(items.length).toBe(0);
   });
 
-  it('an open capsule is finalized before a sub_agent_activity is emitted (chronological order preserved)', () => {
+  it('a sent marker after a dispatch tool call draws nothing and leaves the capsule whole', () => {
     const messages: ChatMessage[] = [
       asst({
         content: null,
@@ -872,9 +870,9 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
       sys('[Sub-agent] Message sent to claude-code: hello', TS3),
     ];
     const items = transformChatHistory(messages);
-    // header marker, agent_run, sub_agent_activity — in that order.
+    // header marker, agent_run — the tool call already says it was sent.
     const types = items.map(i => i.type);
-    expect(types).toEqual(['agent_message', 'agent_run', 'sub_agent_activity']);
+    expect(types).toEqual(['agent_message', 'agent_run']);
   });
 
   it('D2: completed marker uses _meta.display_content — agent-facing guidance never reaches the summary field', () => {
@@ -1142,7 +1140,8 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
 
 interface SubAgentMarkerFixture {
   shape: string;
-  action: string;
+  /** `null`: a shape the chat deliberately draws no row for (the "sent" marker). */
+  action: string | null;
   content: string;
 }
 
@@ -1153,6 +1152,10 @@ describe('transformChatHistory — producer/renderer marker parity fixture', () 
     for (const fixture of subAgentMarkerFixtures) {
       const items = transformChatHistory([sys(fixture.content, TS)]);
       const activity = items.find(i => i.type === 'sub_agent_activity');
+      if (fixture.action === null) {
+        expect(items, `shape "${fixture.shape}" draws no row`).toEqual([]);
+        continue;
+      }
       expect(
         activity,
         `shape "${fixture.shape}" must render, not drop silently (got: ${JSON.stringify(items)})`,
@@ -2754,13 +2757,13 @@ describe('transformChatHistory — import and worker-onboarding rows', () => {
     expect(items.some((it) => it.type === 'sub_agent_activity')).toBe(false);
   });
 
-  it('a live completion whose transcript join already drew the bubble keeps today\'s one-liner', () => {
+  it('a live completion whose transcript join already drew the bubble draws no line (the bubble says it)', () => {
     const items = transformChatHistory([
       user('hi', TS),
       { role: 'assistant', source: 'sub_agent', sub_agent_handle: 'codex', content: 'Hello!', timestamp: TS2 } as ChatMessage,
       reply('codex', 'Hello!', TS3),
     ]);
-    expect(items.map((it) => it.type)).toEqual(['user_message', 'agent_message', 'sub_agent_activity']);
+    expect(items.map((it) => it.type)).toEqual(['user_message', 'agent_message']);
   });
 
   it('a completed row without a reply stays the one-line marker', () => {
@@ -2769,6 +2772,102 @@ describe('transformChatHistory — import and worker-onboarding rows', () => {
       daemon('[Sub-agent] codex completed. Summary: done', { event: 'sub_agent_terminal', kind: 'completed', handle: 'codex' }, TS2),
     ]);
     expect(items.map((it) => it.type)).toEqual(['user_message', 'sub_agent_activity']);
+  });
+});
+
+// --------------------------------------------------------------------------
+// 2026-11-29: the "sent" and "completed" lines repeated the bubble right
+// above them (the user's own message; the worker's reply). The sent line is
+// never drawn; a completion only when nothing else says the worker finished.
+// --------------------------------------------------------------------------
+
+describe('transformChatHistory — no sent / completed lines that repeat a bubble', () => {
+  const daemon = (content: string, _meta: Record<string, unknown> | undefined, timestamp: string): ChatMessage => ({
+    role: 'system', source: 'daemon', content, timestamp, ...(_meta ? { _meta } : {}),
+  } as ChatMessage);
+  const pinnedMarker = (handle: string, text: string, id: string, timestamp: string): ChatMessage => daemon(
+    `[Sub-agent] Message sent to ${handle}: "${text}". Transcript: /t/${handle}.jsonl`,
+    { initiator: 'user_pinned', dispatch_id: id, handle, transcript_path: `/t/${handle}.jsonl`, suppress_wake: true },
+    timestamp,
+  );
+  const run = (handle: string, text: string, timestamp: string): ChatMessage => ({
+    role: 'assistant', source: 'sub_agent', sub_agent_handle: handle, content: text,
+    sub_agent_duration: 2, timestamp,
+  } as ChatMessage);
+  const terminal = (handle: string, kind: string, summary: string, timestamp: string, reply?: string): ChatMessage => {
+    const text = kind === 'completed'
+      ? `[Sub-agent] ${handle} completed. Summary: ${summary}. Transcript: /t/${handle}.jsonl.`
+      : `[Sub-agent] ${handle} failed: ${summary}`;
+    return daemon(text, {
+      event: 'sub_agent_terminal', kind, handle, display_content: text, suppress_wake: true,
+      ...(reply !== undefined ? { reply } : {}),
+    }, timestamp);
+  };
+
+  it('a pinned turn is the user bubble then the worker reply, with no line between or after', () => {
+    const items = transformChatHistory([
+      { role: 'user', source: 'user', content: "how's it now?", target: 'claude-code', timestamp: TS } as ChatMessage,
+      pinnedMarker('claude-code', "how's it now?", 'd1', TS2),
+      run('claude-code', "The builder hasn't reported yet, but the page loads.", TS3),
+      terminal('claude-code', 'completed', "The builder hasn't reported yet", TS4,
+        "The builder hasn't reported yet, but the page loads."),
+    ]);
+    expect(items.some((i) => i.type === 'sub_agent_activity')).toBe(false);
+    expect(items[0].type).toBe('user_message');
+    const replies = items.filter((i) => i.type === 'agent_message' && !i.isHeaderOnly);
+    expect(replies.map((r) => (r.type === 'agent_message' ? r.content : ''))).toEqual([
+      "The builder hasn't reported yet, but the page loads.",
+    ]);
+  });
+
+  it('a queue item assigned to a worker shows its reply without either line', () => {
+    const items = transformChatHistory([
+      { role: 'user', source: 'user', content: 'Check the site', timestamp: TS } as ChatMessage,
+      daemon('[Sub-agent] Message sent to codex: "Check the site". Transcript: /t/codex.jsonl', {
+        initiator: 'queue_item', dispatch_id: 'q1', handle: 'codex', transcript_path: '/t/codex.jsonl', suppress_wake: true,
+      }, TS2),
+      run('codex', 'The site is up.', TS3),
+      terminal('codex', 'completed', 'The site is up', TS4, 'The site is up.'),
+    ]);
+    expect(items.some((i) => i.type === 'sub_agent_activity')).toBe(false);
+    expect(items.some((i) => i.type === 'agent_message' && i.content === 'The site is up.')).toBe(true);
+  });
+
+  it('keeps the completed line when it is the only sign the worker finished', () => {
+    // A turn that wrote no text: no join bubble, no reply in _meta.
+    const items = transformChatHistory([
+      { role: 'user', source: 'user', content: 'rename the files', target: 'codex', timestamp: TS } as ChatMessage,
+      pinnedMarker('codex', 'rename the files', 'd1', TS2),
+      terminal('codex', 'completed', '', TS3),
+    ]);
+    expect(items.map((i) => i.type)).toEqual(['user_message', 'sub_agent_activity']);
+    expect(items[1]).toMatchObject({ action: 'completed', handle: 'codex' });
+  });
+
+  it('a second dispatch in the same turn is judged on its own bubble, not the first one', () => {
+    const items = transformChatHistory([
+      { role: 'user', source: 'user', content: 'two things', timestamp: TS } as ChatMessage,
+      pinnedMarker('codex', 'first', 'd1', TS2),
+      run('codex', 'First done.', TS3),
+      terminal('codex', 'completed', 'First done', TS4, 'First done.'),
+      pinnedMarker('codex', 'second', 'd2', TS5),
+      terminal('codex', 'completed', 'Second done', TS6),
+    ]);
+    const lines = items.filter((i) => i.type === 'sub_agent_activity');
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ action: 'completed', summary: expect.stringContaining('Second done') });
+  });
+
+  it('a failure after the worker spoke still draws its line (its text is the news)', () => {
+    const items = transformChatHistory([
+      { role: 'user', source: 'user', content: 'go', target: 'codex', timestamp: TS } as ChatMessage,
+      pinnedMarker('codex', 'go', 'd1', TS2),
+      run('codex', 'Working on it…', TS3),
+      terminal('codex', 'failed', 'adapter crashed', TS4),
+      daemon('[Sub-agent] codex stopped by user.', undefined, TS5),
+    ]);
+    expect(items.filter((i) => i.type === 'sub_agent_activity').map((i) => i.type === 'sub_agent_activity' && i.action))
+      .toEqual(['failed', 'stopped']);
   });
 });
 
@@ -2806,9 +2905,9 @@ describe('transformChatHistory — spec 129 continued rows (self-initiated worke
       continued('claude-code', 'The render finished: v2 is at out/v2.mp4.', TS4),
     ]);
     expect(items.map((it) => it.type)).toEqual([
-      'user_message', 'agent_message', 'sub_agent_activity', 'agent_message',
+      'user_message', 'agent_message', 'agent_message',
     ]);
-    expect(items[3]).toMatchObject({
+    expect(items[2]).toMatchObject({
       type: 'agent_message', source: 'claude-code',
       content: 'The render finished: v2 is at out/v2.mp4.', timestamp: TS4,
     });
@@ -2816,8 +2915,8 @@ describe('transformChatHistory — spec 129 continued rows (self-initiated worke
 
   it('a continued row is never paired as the reply to the preceding user row', () => {
     // The user's prompt is still unanswered (its dispatch is in flight):
-    // the continued bubble must not be mistaken for the reply, and the
-    // completed row that follows still gets its own one-liner.
+    // the continued bubble must not be mistaken for the reply. The
+    // completion that follows draws no line: the reply bubble says it.
     const items = transformChatHistory([
       user('how is it going?', TS),
       continued('claude-code', 'Re-ran ffmpeg with the fixed flags.', TS2),
@@ -2825,11 +2924,10 @@ describe('transformChatHistory — spec 129 continued rows (self-initiated worke
       completed('claude-code', 'Going well, nearly done.', TS4),
     ]);
     expect(items.map((it) => it.type)).toEqual([
-      'user_message', 'agent_message', 'agent_message', 'sub_agent_activity',
+      'user_message', 'agent_message', 'agent_message',
     ]);
     expect(items[1]).toMatchObject({ source: 'claude-code', content: 'Re-ran ffmpeg with the fixed flags.' });
     expect(items[2]).toMatchObject({ source: 'claude-code', content: 'Going well, nearly done.' });
-    expect(items[3]).toMatchObject({ type: 'sub_agent_activity', action: 'completed' });
   });
 
   it('a continued row without text is a one-line marker with its own action', () => {
@@ -3192,8 +3290,7 @@ describe('transformChatHistory — spec 161 worker result delivery (_kind: worke
     const items = transformChatHistory(rows());
     const users = items.filter((i) => i.type === 'user_message');
     expect(users).toHaveLength(1);
-    expect(items.some((i) => i.type === 'sub_agent_activity' && i.action === 'sent'
-      && (i.preview ?? '').startsWith('"Your dispatched worker'))).toBe(false);
+    expect(JSON.stringify(items)).not.toContain('Your dispatched worker');
     const bubbles = items.filter((i) => i.type === 'agent_message');
     expect(bubbles.map((b) => (b.type === 'agent_message' ? b.content : ''))).toContain(
       'Verified: hello.txt says PONG.');

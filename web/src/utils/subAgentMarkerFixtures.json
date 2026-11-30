@@ -6,7 +6,7 @@
   },
   {
     "shape": "sent",
-    "action": "sent",
+    "action": null,
     "content": "[Sub-agent] Message sent to claude-code: \"run the tests\". Transcript: /tmp/fixture-transcript.jsonl"
   },
   {

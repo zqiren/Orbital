@@ -192,12 +192,36 @@ describe('FileExplorer — reveal in the file manager (spec 093)', () => {
     expect(screen.getByText("Couldn't open the file manager")).toBeInTheDocument();
   });
 
+  it('the preview gets onOpenInBrowser, which POSTs the previewed path', async () => {
+    await renderTree();
+    const onOpen = previewProps.current.onOpenInBrowser as (path: string) => void;
+    expect(typeof onOpen).toBe('function');
+    await act(async () => { onOpen('site/index.html'); });
+    const calls = (apiMock.mock.calls as unknown as [string, RequestInit?][])
+      .filter(([url]) => url.includes('/files/open-in-browser'));
+    expect(calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+      ['/api/v2/projects/project-1/files/open-in-browser', { path: 'site/index.html' }],
+    ]);
+  });
+
+  it('says so when the daemon could not open the browser', async () => {
+    await renderTree();
+    apiMock.mockImplementation((async (url: string) => {
+      if (url.includes('/files/open-in-browser')) throw new Error('Could not open the browser');
+      return TREE_URLS(url);
+    }) as unknown as () => Promise<{ entries: never[] }>);
+    const onOpen = previewProps.current.onOpenInBrowser as (path: string) => void;
+    await act(async () => { onOpen('site/index.html'); });
+    expect(screen.getByText("Couldn't open the browser")).toBeInTheDocument();
+  });
+
   it('offers nothing through the relay', async () => {
     relay.value = true;
     await renderTree();
     expect(screen.queryByRole('button', { name: 'Reveal in Finder' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Open project folder' })).toBeNull();
     expect(previewProps.current.onReveal).toBeUndefined();
+    expect(previewProps.current.onOpenInBrowser).toBeUndefined();
   });
 
   it('offers nothing on a client with no Finder / File Explorer', async () => {

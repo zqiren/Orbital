@@ -3254,7 +3254,8 @@ describe('Spec 167: work first', () => {
 
 const markerFixtures = subAgentMarkerFixturesData as Array<{
   shape: string;
-  action: string;
+  /** `null`: a shape the chat deliberately draws no row for (the "sent" marker). */
+  action: string | null;
   content: string;
 }>;
 
@@ -3269,7 +3270,7 @@ function sysRow(content: string) {
 }
 
 describe('ChatView: [Sub-agent] lifecycle marker rows (backlog #27)', () => {
-  it('renders a row for EVERY producer shape in the parity fixture', async () => {
+  it('renders a row for EVERY producer shape in the parity fixture, except the ones it hides', async () => {
     chatInitialResponse = {
       data: markerFixtures.map((f) => sysRow(f.content)),
       total: markerFixtures.length,
@@ -3277,11 +3278,41 @@ describe('ChatView: [Sub-agent] lifecycle marker rows (backlog #27)', () => {
     await renderChat({ sessionId: 's1' });
     await flushEffects();
 
+    const shown = markerFixtures.filter((f) => f.action !== null);
+    expect(shown.length).toBeLessThan(markerFixtures.length);
     const rows = [...container.querySelectorAll('[data-testid="sub-agent-activity"]')];
-    expect(rows.length).toBe(markerFixtures.length);
+    expect(rows.length).toBe(shown.length);
     expect(rows.map((r) => r.getAttribute('data-action'))).toEqual(
-      markerFixtures.map((f) => f.action),
+      shown.map((f) => f.action),
     );
+  });
+
+  it('a pinned turn shows no sent / completed line around the reply; a later failure keeps its line', async () => {
+    // 2026-11-29: "codex 已发送: …" repeated the user's bubble above it and
+    // "codex 已完成: …" the reply above it.
+    const meta = { initiator: 'user_pinned', dispatch_id: 'd1', handle: 'codex', transcript_path: '/t/codex.jsonl', suppress_wake: true };
+    chatInitialResponse = {
+      data: [
+        { role: 'user', content: "how's it now?", target: 'codex', session_id: 's1', timestamp: '2026-11-29T09:00:00Z' },
+        { ...sysRow('[Sub-agent] Message sent to codex: "how\'s it now?". Transcript: /t/codex.jsonl'), _meta: meta, timestamp: '2026-11-29T09:00:01Z' },
+        { role: 'assistant', content: 'The page loads now.', source: 'sub_agent', sub_agent_handle: 'codex', sub_agent_duration: 2, session_id: 's1', timestamp: '2026-11-29T09:00:02Z' },
+        {
+          ...sysRow('[Sub-agent] codex completed. Summary: The page loads now. Transcript: /t/codex.jsonl.'),
+          _meta: { event: 'sub_agent_terminal', kind: 'completed', handle: 'codex', reply: 'The page loads now.', suppress_wake: true },
+          timestamp: '2026-11-29T09:00:03Z',
+        },
+        { ...sysRow('[Sub-agent] codex failed: adapter crashed.'), timestamp: '2026-11-29T09:00:04Z' },
+      ],
+      total: 5,
+    };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('The page loads now.');
+    expect(text).not.toMatch(/sent:|completed:/);
+    const rows = [...container.querySelectorAll('[data-testid="sub-agent-activity"]')];
+    expect(rows.map((r) => r.getAttribute('data-action'))).toEqual(['failed']);
   });
 
   it('a user stop is never labelled a failure, and says what it killed', async () => {
