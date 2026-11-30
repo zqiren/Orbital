@@ -170,8 +170,11 @@ def _ledger_line(state: _LedgerState, raw: bytes) -> None:
         return
     sid = rec.get("session_id")
     agent = ledger_agent(rec.get("source"))
-    if not isinstance(sid, str) or not sid or agent is None:
+    if agent is None:
         return
+    # A row with no session (a worker turn before its thread had an id) is
+    # still the project's spend: kept under "", no session's.
+    sid = sid if isinstance(sid, str) else ""
     n = sum(_int(rec.get(k)) for k in LEDGER_FIELDS)
     per = state.by_session.setdefault(sid, {})
     per[agent] = per.get(agent, 0) + n

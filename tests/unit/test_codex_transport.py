@@ -868,32 +868,37 @@ def _capturing_transport(workspace):
 
 class TestCodexUsageCapture:
     @pytest.mark.asyncio
-    async def test_repeated_notifications_one_event_with_final_last(self, tmp_path):
-        """The notification fires repeatedly per turn with cumulative `total`
-        and per-turn `last`; we ledger exactly ONE event for the turn using the
-        LAST `last` value seen (replace-tracking, emit on turn boundary)."""
+    async def test_repeated_notifications_one_event_with_the_turn_s_requests(self, tmp_path):
+        """The notification fires once per model request with the thread's
+        cumulative `total` and that request's `last`; a turn of several
+        requests is their sum. We ledger exactly ONE event for the turn (emit
+        on the turn boundary), the sum of each request's `last`; a request
+        reported twice (the same `total`) counts once. Codex's own rollout
+        counts the same way (and the plugin's reader, tokens.read_codex)."""
         t = _capturing_transport(tmp_path)
         t._begin_turn()
         t._turn_id = "U1"
-        # First notification (turn so far): last == total.
+        # First request of the turn: last == total.
         await t._route_server_message(_token_usage_notif(
             "T1", "U1",
             last={"totalTokens": 12189, "inputTokens": 11914,
                   "cachedInputTokens": 9088, "outputTokens": 275,
                   "reasoningOutputTokens": 137}))
-        # Second notification (later in same turn): cumulative total grows, the
-        # per-turn `last` is the FINAL per-turn breakdown — this is what we keep.
-        await t._route_server_message(_token_usage_notif(
+        second = _token_usage_notif(
             "T1", "U1",
             last={"totalTokens": 12308, "inputTokens": 12223,
                   "cachedInputTokens": 11648, "outputTokens": 85,
                   "reasoningOutputTokens": 56},
             total={"totalTokens": 24497, "inputTokens": 24137,
                    "cachedInputTokens": 20736, "outputTokens": 360,
-                   "reasoningOutputTokens": 193}))
+                   "reasoningOutputTokens": 193})
+        # Second request (the cumulative total is the two requests' sum),
+        # reported twice.
+        await t._route_server_message(second)
+        await t._route_server_message(second)
         # No ledger line until the turn boundary.
         assert _ledger_lines(tmp_path) == []
-        # Turn completes → exactly one event from the LAST `last`.
+        # Turn completes → exactly one event: both requests, once each.
         await t._route_server_message({"jsonrpc": "2.0", "method": "turn/completed",
             "params": {"threadId": "T1",
                        "turn": {"id": "U1", "status": "completed"}}})
@@ -903,15 +908,15 @@ class TestCodexUsageCapture:
         assert ev["source"] == "subagent:codex"
         assert ev["provider"] == "openai"
         assert ev["session_id"] == "T1"
-        # Subset semantics: uncached = inputTokens - cachedInputTokens
-        # = 12223 - 11648 = 575; cache_read = 11648; cache_write = 0; out = 85.
-        assert ev["uncached_input"] == 575
-        assert ev["cache_read"] == 11648
+        # Subset semantics per request, summed: uncached = (11914 - 9088) +
+        # (12223 - 11648) = 3401; cache_read = 9088 + 11648; out = 275 + 85.
+        assert ev["uncached_input"] == 3401
+        assert ev["cache_read"] == 20736
         assert ev["cache_write"] == 0
-        assert ev["output"] == 85
-        # Disjoint sum reconstructs the per-turn totalTokens (12308).
+        assert ev["output"] == 360
+        # Disjoint sum reconstructs the turn's growth of the thread's total.
         assert (ev["uncached_input"] + ev["cache_read"]
-                + ev["cache_write"] + ev["output"]) == 12308
+                + ev["cache_write"] + ev["output"]) == 24497
         # Codex emits no cost.
         assert "reported_cost" not in ev
 

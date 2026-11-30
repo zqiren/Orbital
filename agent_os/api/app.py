@@ -841,7 +841,8 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
     app.include_router(onboarding_routes.telemetry_router)
     # The project context page (2026-11-29): one read-only answer per project.
     from agent_os.api.routes import context_page as context_page_routes
-    context_page_routes.configure(project_store, agent_manager)
+    # Its last answer per project is kept under {data_dir}/context-pages/.
+    context_page_routes.configure(project_store, agent_manager, data_dir=store_dir)
     app.include_router(context_page_routes.router)
 
     # (7c5b, the spec 160 background read of imported projects, is gone:

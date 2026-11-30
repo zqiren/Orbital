@@ -207,8 +207,9 @@ class TestCodexCaptureToCost:
                                model="claude-sonnet-4-6", output=1_000_000)
 
         # Drive the REAL Codex capture path: repeated tokenUsage notifications
-        # for one turn, then turn/completed. One ledger event from the LAST
-        # `last` breakdown. Payload verbatim-shaped from the probe traces.
+        # (one per model request) for one turn, then turn/completed. One
+        # ledger event: the requests' `last` breakdowns summed. Payload
+        # verbatim-shaped from the probe traces.
         t = CodexTransport()
         t._workspace = workspace
         t._thread_id = "T1"
@@ -249,10 +250,11 @@ class TestCodexCaptureToCost:
         entry = body["subagents"][0]
         assert entry["source"] == "subagent:codex"
         assert entry["provider"] == "openai"
-        # Subset normalization on the FINAL `last`: uncached = 12151 - 11648 = 503.
-        assert entry["tokens"]["uncached_input"] == 503
-        assert entry["tokens"]["cache_read"] == 11648
+        # Subset normalization per request, the turn's two requests summed:
+        # uncached = (11989 - 9088) + (12151 - 11648) = 3404.
+        assert entry["tokens"]["uncached_input"] == 3404
+        assert entry["tokens"]["cache_read"] == 9088 + 11648
         assert entry["tokens"]["cache_write"] == 0
-        assert entry["tokens"]["output"] == 63
+        assert entry["tokens"]["output"] == 115 + 63
         # Codex emits no cost → null in the display block.
         assert entry["reported_cost"] is None

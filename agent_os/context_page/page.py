@@ -14,15 +14,21 @@ already has instead of the plugin's own scan:
   agents' history), automation runs left out (they are grouped under their
   automation in the column and are not conversations the user had);
 * **tokens** — ``tokens.py``: Orbital's ledger, and the plugin's Claude Code
-  / Codex readers for imported native transcripts. A session with no record
-  has ``None``; an agent with none at all has no figure. ``tokens_by_day``:
-  the same figures by local day, from the first day with tokens to today
-  (every day listed, zero where none), summing to ``tokens``;
+  / Codex readers for imported native transcripts. ``tokens`` is the
+  project's spend: every ledger row, automation runs and sessions no longer
+  listed included (see ``build``), so never less than the ledger's own sum.
+  A session with no record has ``None``; an agent with none at all has no
+  figure. ``tokens_by_day``: the same figures by local day, from the first
+  day with tokens to today (every day listed, zero where none), summing to
+  ``tokens``;
 * **artifacts** — ``artifacts.py``: the file history's attributed writes and
   the imported sessions' own edits, by the plugin's artifact rule;
 * **memory** — ``memory.py`` (the plugin's reader), each file with who wrote
   it (the entries' ``by`` marks and the file history of the file);
-* **unfinished** — the app's own left-off rule (``left_off_for_project``).
+* **unfinished** — the app's own left-off rule (``left_off_for_project``),
+  when the caller passes one. The route does not (the page draws no
+  unfinished rows, and the rule costs seconds on a large project's first
+  read): the fields stay, ``false`` / ``null``.
 
 Nothing is written. Every file read is cached by its modification time and
 size (the ledger and the history are read only past where the last read
@@ -74,25 +80,50 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
           native_written: dict[str, dict[str, tuple[int, bool]]],
           versions: list[dict], mem: dict, unfinished: dict[str, dict],
           ledger_days: dict | None = None, native_days: dict | None = None,
+          threads: dict[str, list[str]] | None = None,
           today: str | None = None) -> dict:
     """Pure assembly (no I/O but ``os.path.isfile`` for an artifact's
     ``exists``).
 
-    ``entries``: the session list rows. ``ledger``: ``{session_id: {agent:
-    tokens}}``. ``native``: ``{native path: tokens or None}``;
+    ``entries``: the session list rows (automation runs included).
+    ``ledger``: ``{ledger session id: {agent: tokens}}`` — every row of the
+    project's ledger. ``native``: ``{native path: tokens or None}``;
     ``native_paths``: ``{session_id: native path}`` of imported sessions.
     ``native_written``: ``{session_id: {rel: (edits, created)}}`` of imported
     sessions. ``versions``: ``artifacts.read_versions`` rows. ``unfinished``:
-    ``{session_id: {"cause", "resets_at"}}``. ``ledger_days``: ``{session_id:
-    {agent: {day: tokens}}}`` (``tokens.read_ledger_days``); ``native_days``:
-    ``{native path: {day: tokens}}``; ``today``: the local date (default: now).
+    ``{session_id: {"cause", "resets_at"}}``. ``ledger_days``: ``{ledger
+    session id: {agent: {day: tokens}}}`` (``tokens.read_ledger_days``);
+    ``native_days``: ``{native path: {day: tokens}}``; ``threads``: ``{native
+    id: [Orbital session stem, …]}`` (``session_import.orbital_thread_owners``);
+    ``today``: the local date (default: now).
 
-    Each session's tokens go on the local days their own rows carry; what has
-    no day (a row with no time, or no day data given) goes on the session's
-    last-activity day, so the series always sums to the total. A day after
-    today (a clock set back) counts as today."""
+    **The total is the project's spend**: every ledger row counts, whoever
+    its session was. A row goes to a listed session when its id is that
+    session's, when it is a worker's native thread id that session's
+    ``sub_agent_thread`` record names (``threads``), or when it is an
+    imported session's own native id; any other row (an automation run, the
+    memory session, a deleted session, a thread no record names) counts in
+    the total, its agent's tokens and the day series, and in no session.
+
+    An imported session's own agent is counted from its transcript, which
+    holds also the replies Orbital's worker added when it was continued here:
+    that agent's ledger rows for it are not added on top. Should the ledger
+    have recorded more for it than the transcript holds (no transcript
+    figure, a transcript cut short), the ledger's figure stands instead:
+    one or the other, never both, never less than the ledger.
+
+    ``by_agent[agent].sessions``: the column's sessions (conversations and
+    automation runs) each counted once, under its own agent, so the figures
+    add up to the session column's count.
+
+    Each figure goes on the local days its own rows carry; what has no day (a
+    row with no time, or no day data given) goes on its session's
+    last-activity day (a row of no session: that id's last dated day, else
+    today), so the series always sums to the total. A day after today (a
+    clock set back) counts as today."""
     ledger_days = ledger_days or {}
     native_days = native_days or {}
+    threads = threads or {}
     today = today or tok.today()
     series: dict[str, int] = {}
     listed = [e for e in entries if is_listed(e) and isinstance(e.get("session_id"), str)]
@@ -103,6 +134,13 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         alias[e["session_id"]] = e["session_id"]
         if isinstance(e.get("session_uuid"), str):
             alias[e["session_uuid"]] = e["session_id"]
+    others = [e for e in entries if not is_listed(e) and isinstance(e.get("session_id"), str)]
+    other_alias = {}
+    for e in others:
+        for key in (e["session_id"], e.get("session_uuid")):
+            if isinstance(key, str) and key not in alias:
+                other_alias[key] = e["session_id"]
+    entry_of = {e["session_id"]: e for e in listed + others}
 
     # -- artifacts: one lineage row per (file, session)
     arts: dict[str, dict] = {}
@@ -138,30 +176,76 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
             if art.is_artifact(rel):
                 add(rel, sid, [agent], at, max(1, edits), created)
 
+    # -- tokens: every ledger row to the listed session it belongs to, or to
+    # the project alone
+    imported_native: dict[tuple[str, str], str] = {}
+    for e in listed:
+        imp = e.get("imported") if isinstance(e.get("imported"), dict) else None
+        if imp and isinstance(imp.get("native_id"), str) and imp["native_id"]:
+            imported_native[(session_agent(e), imp["native_id"])] = e["session_id"]
+
+    def owner(key: str, agent: str) -> tuple[str | None, bool]:
+        """(session id, listed?) of one ledger key's rows of one agent."""
+        if key in alias:
+            return alias[key], True
+        if (agent, key) in imported_native:
+            return imported_native[(agent, key)], True
+        if key in other_alias:
+            return other_alias[key], False
+        stems = threads.get(key) or []
+        for s in stems:
+            if s in alias:
+                return alias[s], True
+        for s in stems:
+            if s in other_alias:
+                return other_alias[s], False
+        return (stems[0] if stems else None), False
+
+    own: dict[str, dict[str, list]] = {}    # listed id -> agent -> [tokens, {day: tokens}]
+    rest: dict[str, int] = {}                # agent -> tokens of no listed session
+    for key, per_agent in ledger.items():
+        key_days = ledger_days.get(key) or {}
+        for g, n in per_agent.items():
+            sid, is_own = owner(key, g)
+            dm = key_days.get(g) or {}
+            if is_own:
+                slot = own.setdefault(sid, {}).setdefault(g, [0, {}])
+                slot[0] += n
+                for d, k in dm.items():
+                    slot[1][d] = slot[1].get(d, 0) + k
+                continue
+            rest[g] = rest.get(g, 0) + n
+            # A row of no listed session: on its own day; with no day, on
+            # its session's last activity, else that id's last dated day.
+            fallback = tok.local_day((entry_of.get(sid) or {}).get("last_activity_at")) if sid else None
+            if fallback is None:
+                dated_days = [d for m in key_days.values() for d in m if d]
+                fallback = max(dated_days) if dated_days else today
+            _put_days(series, [dm], n, fallback, today)
+
     # -- sessions
     sessions = []
     for e in listed:
         sid = e["session_id"]
         agent = session_agent(e)
-        per = {}
-        for key in {sid, e.get("session_uuid")}:
-            if isinstance(key, str):
-                for g, n in (ledger.get(key) or {}).items():
-                    per[g] = per.get(g, 0) + n
+        rows = own.get(sid) or {}
+        per = {g: v[0] for g, v in rows.items()}
+        day_src = {g: v[1] for g, v in rows.items()}
         path = native_paths.get(sid)
         if path is not None:
             # An imported session: its transcript holds its own agent's
             # replies (also those after it was continued here, which resume
             # the same native thread), so that agent's ledger rows are not
-            # added on top.
-            per.pop(agent, None)
+            # added on top; the ledger's figure stands only where the
+            # transcript holds less (see the docstring).
             n = native.get(path)
-            if n is not None:
-                per[agent] = per.get(agent, 0) + n
+            if n is not None and n >= per.get(agent, 0):
+                per[agent] = n
+                day_src[agent] = native_days.get(path) or {}
         total = sum(per.values()) if per else None
         if total:
-            _session_days(series, e, sid, agent, path, native.get(path) if path is not None else None,
-                          ledger_days, native_days, total, today)
+            fallback = min(tok.local_day(e.get("last_activity_at")) or today, today)
+            _put_days(series, list(day_src.values()), total, fallback, today)
         agents_here = {agent} | set(per) | worked.get(sid, set())
         n_art = sum(1 for a in arts.values() if sid in a["lineage"])
         stop = unfinished.get(sid)
@@ -199,14 +283,18 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         })
     out_arts.sort(key=lambda x: (x["at"] or "", x["rel"]), reverse=True)
 
-    # -- per agent
+    # -- per agent: the column's sessions (automation runs too) once each,
+    # under its own agent; every token of the ledger
     by_agent: dict[str, dict] = {}
+    for e in listed + [e for e in others if e.get("trigger_type")]:
+        by_agent.setdefault(session_agent(e), _tally(session_agent(e)))["sessions"] += 1
     for s in sessions:
-        for g in s["agents"]:
-            by_agent.setdefault(g, _tally(g))["sessions"] += 1
         for g, n in s["token_agents"].items():
             b = by_agent.setdefault(g, _tally(g))
             b["tokens"] = (b["tokens"] or 0) + n
+    for g, n in rest.items():
+        b = by_agent.setdefault(g, _tally(g))
+        b["tokens"] = (b["tokens"] or 0) + n
     for a in out_arts:
         for g, n in a["agents"].items():
             b = by_agent.setdefault(g, _tally(g))
@@ -236,7 +324,7 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
                       "count": None if f["key"] == memory.GOALS else len(f["entries"])})
     learnings = sum(len(f["entries"]) for f in mem["files"] if f["key"] in ("decisions", "lessons"))
 
-    known = [s["tokens"] for s in sessions if s["tokens"] is not None]
+    known = [s["tokens"] for s in sessions if s["tokens"] is not None] + list(rest.values())
     return {
         "sessions": sessions,
         "artifacts": out_arts,
@@ -248,32 +336,21 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     }
 
 
-def _session_days(series: dict[str, int], e: dict, sid: str, agent: str, path: str | None,
-                  native_n: int | None, ledger_days: dict, native_days: dict, total: int, today: str) -> None:
-    """Add one session's tokens to ``series`` by day, the same sources its
-    total is made of (see the sessions loop in ``build``)."""
-    days: dict = {}
-    for key in {sid, e.get("session_uuid")}:
-        if not isinstance(key, str):
-            continue
-        for g, dm in (ledger_days.get(key) or {}).items():
-            if path is not None and g == agent:
-                continue        # an imported session: its own agent's tokens are its transcript's
-            for d, n in dm.items():
-                days[d] = days.get(d, 0) + n
-    if path is not None and native_n is not None:
-        for d, n in (native_days.get(path) or {}).items():
-            days[d] = days.get(d, 0) + n
+def _put_days(series: dict[str, int], day_maps: list[dict], total: int, fallback: str, today: str) -> None:
+    """Add ``total`` tokens to ``series``: what ``day_maps`` (``{day or None:
+    tokens}`` each, the sources the total is made of) date on their days,
+    the rest on ``fallback``. A day after today counts as today."""
     dated = 0
-    for d, n in days.items():
-        if not d or n <= 0:
-            continue
-        day = min(d, today)
-        series[day] = series.get(day, 0) + n
-        dated += n
+    for days in day_maps:
+        for d, n in days.items():
+            if not d or n <= 0:
+                continue
+            day = min(d, today)
+            series[day] = series.get(day, 0) + n
+            dated += n
     rest = total - dated
     if rest > 0:
-        day = min(tok.local_day(e.get("last_activity_at")) or today, today)
+        day = min(fallback, today)
         series[day] = series.get(day, 0) + rest
 
 
@@ -363,10 +440,20 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
         if isinstance(u, dict) and isinstance(u.get("session_id"), str):
             unfinished[u["session_id"]] = {"cause": u.get("cause"), "resets_at": u.get("resets_at")}
 
+    # Which Orbital session ran each worker thread: a worker's ledger rows
+    # carry its native thread id, not the session's.
+    try:
+        from agent_os.onboarding.session_import import orbital_thread_owners
+        threads = orbital_thread_owners(workspace)
+    except Exception:
+        logger.warning("context page: thread records unavailable", exc_info=True)
+        threads = {}
+
     data = build(workspace=workspace, entries=entries, ledger=ledger, native=native,
                  native_paths=native_paths, native_written=native_written,
                  versions=versions, mem=mem, unfinished=unfinished,
-                 ledger_days=ledger_days, native_days=native_days, today=tok.today())
+                 ledger_days=ledger_days, native_days=native_days, threads=threads,
+                 today=tok.today())
     return {"project": header, **data, "now": _now()}
 
 

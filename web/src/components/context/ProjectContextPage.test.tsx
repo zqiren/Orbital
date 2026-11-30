@@ -26,6 +26,7 @@ vi.mock('@orbital/project-page/Orbit.tsx', () => ({ default: (p: Record<string, 
 
 import ProjectContextPage from './ProjectContextPage';
 import { LocaleProvider } from '../../i18n/LocaleContext';
+import { api } from '../../config';
 
 const SAMPLE = Object.values(import.meta.glob('../../vendor/project-page/sample.json', { eager: true, import: 'default' }))[0] as ProjectPageData & { _shape?: unknown };
 
@@ -277,6 +278,31 @@ describe('ProjectContextPage', () => {
     expect(within(sheet()).getAllByTestId('context-artifact-row')).toHaveLength(3);
     await act(async () => { (orbitProps.onChoose as (f: string | null) => void)(null); });
     expect(isOpen()).toBe(false);
+  });
+
+  it('a stored answer (stale) is drawn at once, then the fresh one replaces it', async () => {
+    const urls: string[] = [];
+    let release: () => void = () => {};
+    const later = new Promise<void>((r) => { release = r; });
+    vi.mocked(api).mockImplementation(async (url: string) => {
+      urls.push(url);
+      if (url.endsWith('?fresh=1')) { await later; return { ...full(), stale: false }; }
+      return { ...full(), tokens: 5_000_000, stale: true };
+    });
+    try {
+      await show(full(), 'p-stale');
+      expect(screen.getByTestId('context-tokens')).toHaveTextContent('5M');
+      expect(urls).toEqual(['/api/v2/projects/p-stale/context', '/api/v2/projects/p-stale/context?fresh=1']);
+      await act(async () => { release(); await later; });
+      expect(screen.getByTestId('context-tokens')).toHaveTextContent('10M');
+    } finally { vi.mocked(api).mockImplementation(async () => answer); }
+  });
+
+  it('a fresh answer is not asked for twice', async () => {
+    vi.mocked(api).mockClear();
+    await show({ ...full(), stale: false } as ProjectPageData);
+    expect(vi.mocked(api)).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('context-tokens')).toHaveTextContent('10M');
   });
 
   it('the shared shape\'s sample answer renders as a page', async () => {

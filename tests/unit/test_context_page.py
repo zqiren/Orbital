@@ -213,23 +213,28 @@ def test_build_counts_sessions_tokens_and_artifacts(tmp_path):
         {"path": "orbital/DECISIONS.md", "ts": "2026-11-26T11:00:00+00:00", "kind": "modify",
          "sessions": [{"session_id": "c1", "agents": ["claude-code"]}], "user": False, "orbital": False},
     ]
+    ledger["imp_codex_x"]["codex"] = 200              # what the ledger saw of it: its transcript holds more
     out = page.build(workspace=ws, entries=entries, ledger=ledger,
                      native={"/n/x.jsonl": 300}, native_paths={"imp_codex_x": "/n/x.jsonl"},
                      native_written={}, versions=versions, mem=_mem(ws),
                      unfinished={"c1": {"cause": "usage_limit", "resets_at": None}})
     by = {s["id"]: s for s in out["sessions"]}
-    assert set(by) == {"o1", "c1", "k1", "imp_codex_x"}
+    assert set(by) == {"o1", "c1", "k1", "imp_codex_x"}     # the automation run is not a conversation
     assert by["o1"]["tokens"] == 140
     assert by["c1"]["tokens"] == 60 and by["c1"]["unfinished"] and by["c1"]["cause"] == "usage_limit"
     assert by["k1"]["tokens"] is None                       # no record: no figure
     # imported: its transcript's own tokens, not the same agent's ledger rows on top
     assert by["imp_codex_x"]["tokens"] == 300 + 5
-    assert out["tokens"] == 140 + 60 + 305
+    # the project's spend: the automation run's rows count too
+    assert out["tokens"] == 140 + 60 + 305 + 7
     ba = out["by_agent"]
-    assert ba["orbital"]["sessions"] == 2                   # o1 and the imported one (manager rows)
-    assert ba["claude-code"]["sessions"] == 2               # c1, and o1 (it worked there)
+    # each session of the column once, under its own agent (automation runs too)
+    assert ba["orbital"]["sessions"] == 2                   # o1, and the automation run
+    assert ba["claude-code"]["sessions"] == 1               # c1 (o1 only had it as a worker)
     assert ba["kimi-code"]["sessions"] == 1 and ba["kimi-code"]["tokens"] is None
     assert ba["codex"]["sessions"] == 1 and ba["codex"]["tokens"] == 300
+    assert ba["orbital"]["tokens"] == 100 + 5 + 7 and ba["claude-code"]["tokens"] == 100
+    assert sum(b["sessions"] for b in ba.values()) == len(entries)
     # artifacts: index.html only (code and memory are not artifacts)
     assert [a["rel"] for a in out["artifacts"]] == ["site/index.html"]
     a = out["artifacts"][0]
@@ -383,17 +388,18 @@ def test_build_series_sums_to_the_total_on_local_days_up_to_today(tmp_path):
         _entry("o1", at="2026-11-26T10:00:00+00:00"),
         _entry("imp_codex_x", at="2026-11-28T10:00:00+00:00",
                imported={"agent": "codex", "native_id": "x", "materialized": True}),
-        _entry("run1", trigger="schedule"),                       # not listed: not in the total, not in the series
+        _entry("run1", trigger="schedule"),                       # not listed, but its tokens are the project's
     ]
-    ledger = {"o1": {"orbital": 140}, "imp_codex_x": {"codex": 999, "orbital": 5}, "run1": {"orbital": 7}}
+    # the imported session's codex rows (250) are part of its transcript (300): not added on top
+    ledger = {"o1": {"orbital": 140}, "imp_codex_x": {"codex": 250, "orbital": 5}, "run1": {"orbital": 7}}
     ledger_days = {"o1": {"orbital": {"2026-11-20": 100, None: 40}},
-                   "imp_codex_x": {"codex": {"2026-11-28": 999}, "orbital": {"2026-11-28": 5}},
+                   "imp_codex_x": {"codex": {"2026-11-28": 250}, "orbital": {"2026-11-28": 5}},
                    "run1": {"orbital": {"2026-11-29": 7}}}
     out = page.build(workspace=ws, entries=entries, ledger=ledger, ledger_days=ledger_days,
                      native={"/n/x.jsonl": 300}, native_days={"/n/x.jsonl": {"2026-11-22": 200, "2026-11-23": 100}},
                      native_paths={"imp_codex_x": "/n/x.jsonl"}, native_written={}, versions=[], mem=_mem(ws),
                      unfinished={}, today="2026-11-29")
-    assert out["tokens"] == 140 + 305
+    assert out["tokens"] == 140 + 305 + 7
     series = out["tokens_by_day"]
     assert _series_sum(out) == out["tokens"]
     assert [d["day"] for d in series] == [f"2026-11-{n}" for n in range(20, 30)]   # every day, first to today
@@ -402,7 +408,7 @@ def test_build_series_sums_to_the_total_on_local_days_up_to_today(tmp_path):
     assert by["2026-11-26"] == 40                 # the undated rows: the session's last activity day
     assert by["2026-11-22"] == 200 and by["2026-11-23"] == 100   # the imported session on its transcript's own days
     assert by["2026-11-28"] == 5                  # its manager rows; the codex ledger rows are its transcript's
-    assert by["2026-11-29"] == 0                  # today, nothing yet
+    assert by["2026-11-29"] == 7                  # the automation run's rows, on their own day
     assert by["2026-11-21"] == 0
 
 
@@ -429,6 +435,129 @@ def test_build_series_is_empty_with_no_figure(tmp_path):
     out = page.build(workspace=ws, entries=[_entry("k1", pinned="kimi-code")], ledger={}, native={}, native_paths={},
                      native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29")
     assert out["tokens"] is None and out["tokens_by_day"] == []
+
+
+# -------------------------------------------------------------- the project's whole ledger
+
+def test_worker_rows_go_to_the_session_that_ran_the_thread(tmp_path):
+    """A worker's ledger rows carry its native thread id; the Orbital session
+    that ran the thread (its sub_agent_thread record) gets them."""
+    ws = str(tmp_path)
+    entries = [_entry("o1", at="2026-11-26T10:00:00+00:00")]
+    ledger = {"o1": {"orbital": 100}, "67d9d3f1-native": {"claude-code": 40}, "019a-codex": {"codex": 9}}
+    ledger_days = {"o1": {"orbital": {"2026-11-26": 100}}, "67d9d3f1-native": {"claude-code": {"2026-11-25": 40}},
+                   "019a-codex": {"codex": {"2026-11-26": 9}}}
+    out = page.build(workspace=ws, entries=entries, ledger=ledger, ledger_days=ledger_days, native={}, native_paths={},
+                     native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29",
+                     threads={"67d9d3f1-native": ["o1"], "019a-codex": ["o1"]})
+    s = out["sessions"][0]
+    assert s["tokens"] == 149 and s["token_agents"] == {"orbital": 100, "claude-code": 40, "codex": 9}
+    assert set(s["agents"]) == {"orbital", "claude-code", "codex"}
+    ba = out["by_agent"]
+    assert ba["claude-code"]["tokens"] == 40 and ba["codex"]["tokens"] == 9 and ba["orbital"]["tokens"] == 100
+    assert out["tokens"] == 149 and _series_sum(out) == 149
+    assert {d["day"]: d["tokens"] for d in out["tokens_by_day"]}["2026-11-25"] == 40
+
+
+def test_rows_of_no_listed_session_still_count(tmp_path):
+    """Rows whose session is not in the list (a deleted session, the memory
+    session, a thread no record names) are still the project's spend: in the
+    total, their agent's tokens and the day series, never a session's."""
+    ws = str(tmp_path)
+    entries = [_entry("o1", at="2026-11-26T10:00:00+00:00")]
+    ledger = {"o1": {"orbital": 100}, "gone_1": {"orbital": 30}, "proj_memory": {"orbital": 20},
+              "orphan-thread": {"codex": 8}, "": {"codex": 2}}
+    ledger_days = {"o1": {"orbital": {"2026-11-26": 100}}, "gone_1": {"orbital": {"2026-11-20": 30}},
+                   "proj_memory": {"orbital": {"2026-11-27": 20}}, "orphan-thread": {"codex": {None: 8}},
+                   "": {"codex": {"2026-11-28": 2}}}
+    out = page.build(workspace=ws, entries=entries, ledger=ledger, ledger_days=ledger_days, native={}, native_paths={},
+                     native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29",
+                     threads={"memory-thread": ["proj_memory"]})
+    assert [s["id"] for s in out["sessions"]] == ["o1"] and out["sessions"][0]["tokens"] == 100
+    assert out["tokens"] == 160
+    assert out["by_agent"]["orbital"]["tokens"] == 150 and out["by_agent"]["codex"]["tokens"] == 10
+    assert out["by_agent"]["codex"]["sessions"] == 0          # tokens, but no session of its own here
+    assert _series_sum(out) == 160
+    by = {d["day"]: d["tokens"] for d in out["tokens_by_day"]}
+    assert by["2026-11-20"] == 30 and by["2026-11-27"] == 20 and by["2026-11-28"] == 2
+    assert by["2026-11-29"] == 8                              # an undated row of no session: today
+
+
+def test_a_worker_row_of_an_imported_thread_is_not_counted_twice(tmp_path):
+    """An imported session's transcript holds every reply of its thread,
+    also those Orbital's worker added when it was continued here; that
+    worker's ledger rows (under the native id, or the Orbital id the thread
+    record maps them to) are not added on top."""
+    ws = str(tmp_path)
+    entries = [_entry("imp_codex_x", at="2026-11-28T10:00:00+00:00",
+                      imported={"agent": "codex", "native_id": "x-native", "materialized": True})]
+    ledger = {"x-native": {"codex": 120}, "imp_codex_x": {"orbital": 5}}
+    ledger_days = {"x-native": {"codex": {"2026-11-28": 120}}, "imp_codex_x": {"orbital": {"2026-11-28": 5}}}
+    common = dict(workspace=ws, entries=entries, ledger=ledger, ledger_days=ledger_days, native={"/n/x.jsonl": 300},
+                  native_days={"/n/x.jsonl": {"2026-11-27": 300}}, native_paths={"imp_codex_x": "/n/x.jsonl"},
+                  native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29")
+    for threads in ({}, {"x-native": ["imp_codex_x"]}):
+        out = page.build(**common, threads=threads)
+        s = out["sessions"][0]
+        assert s["token_agents"] == {"codex": 300, "orbital": 5}
+        assert out["tokens"] == 305 and _series_sum(out) == 305
+        assert out["by_agent"]["codex"]["tokens"] == 300
+
+
+def test_an_imported_session_never_counts_less_than_its_ledger_rows(tmp_path):
+    """No transcript figure, or one smaller than what the ledger recorded for
+    the same agent: the ledger's rows stand (one or the other, never both)."""
+    ws = str(tmp_path)
+    entries = [_entry("imp_codex_x", imported={"agent": "codex", "native_id": "x-native"}),
+               _entry("imp_claude-code_y", imported={"agent": "claude-code", "native_id": "y-native"})]
+    ledger = {"x-native": {"codex": 500}, "y-native": {"claude-code": 70}}
+    out = page.build(workspace=ws, entries=entries, ledger=ledger, native={"/n/x.jsonl": 300, "/n/y.jsonl": None},
+                     native_paths={"imp_codex_x": "/n/x.jsonl", "imp_claude-code_y": "/n/y.jsonl"},
+                     native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29")
+    by = {s["id"]: s for s in out["sessions"]}
+    assert by["imp_codex_x"]["tokens"] == 500 and by["imp_claude-code_y"]["tokens"] == 70
+    assert out["tokens"] == 570 and _series_sum(out) == 570
+
+
+def test_the_total_is_never_less_than_the_ledger(tmp_path, east8):
+    """Every row of the project's ledger is in the total and the day series,
+    whoever the session was."""
+    ws = str(tmp_path / "ws")
+    rows = [
+        {"ts": "2026-11-20T10:00:00+00:00", "session_id": "o1", "source": "management", "uncached_input": 10, "cache_read": 5, "cache_write": 0, "output": 1},
+        {"ts": "2026-11-21T10:00:00+00:00", "session_id": "run1", "source": "management", "uncached_input": 7, "cache_read": 0, "cache_write": 0, "output": 0},
+        {"ts": "2026-11-22T10:00:00+00:00", "session_id": "t-claude", "source": "subagent:claude-code", "uncached_input": 3, "cache_read": 90, "cache_write": 4, "output": 2},
+        {"ts": "2026-11-23T10:00:00+00:00", "session_id": "t-lost", "source": "subagent:codex", "uncached_input": 6, "cache_read": 0, "cache_write": 0, "output": 1},
+        {"ts": "2026-11-24T10:00:00+00:00", "session_id": "deleted_9", "source": "management", "uncached_input": 11, "cache_read": 0, "cache_write": 0, "output": 0},
+        {"ts": "2026-11-25T10:00:00+00:00", "session_id": "", "source": "subagent:codex", "uncached_input": 4, "cache_read": 0, "cache_write": 0, "output": 0},
+    ]
+    _jsonl(os.path.join(ws, "orbital", "ledger", "usage.jsonl"), rows)
+    # o1 ran the Claude Code thread t-claude
+    _jsonl(os.path.join(ws, "orbital", "sessions", "o1.jsonl"), [
+        {"role": "meta", "event": "session_start", "session_id": "o1", "session_uuid": "o1", "timestamp": "2026-11-20T10:00:00+00:00"},
+        {"role": "meta", "event": "sub_agent_thread", "handle": "claude-code", "timestamp": "2026-11-22T10:00:00+00:00",
+         "thread": {"session_id": "t-claude"}},
+    ])
+    ledger_sum = sum(sum(r[k] for k in tok.LEDGER_FIELDS) for r in rows)
+    out = page.project_context({"project_id": "p1", "name": "P", "workspace": ws},
+                               [_entry("o1"), _entry("run1", trigger="file_watch")], scanner=None)
+    assert out["tokens"] >= ledger_sum and out["tokens"] == ledger_sum
+    assert _series_sum(out) == out["tokens"]
+    o1 = out["sessions"][0]
+    assert o1["token_agents"] == {"orbital": 16, "claude-code": 99}
+    assert out["by_agent"]["codex"]["tokens"] == 11
+
+
+def test_the_thread_owners_name_each_native_id_s_sessions(tmp_path):
+    from agent_os.onboarding.session_import import orbital_thread_ids, orbital_thread_owners
+    ws = str(tmp_path)
+    sd = os.path.join(ws, "orbital", "sessions")
+    _jsonl(os.path.join(sd, "a.jsonl"), [{"role": "meta", "event": "sub_agent_thread", "thread": {"session_id": "n1"}},
+                                         {"role": "meta", "event": "sub_agent_thread", "thread": {"session_id": "n2"}}])
+    _jsonl(os.path.join(sd, "b.jsonl"), [{"role": "meta", "event": "sub_agent_thread", "thread": {"session_id": "n2"}}])
+    _jsonl(os.path.join(sd, "c.jsonl"), [{"role": "user", "content": "hi"}])
+    assert orbital_thread_owners(ws) == {"n1": ["a"], "n2": ["a", "b"]}
+    assert orbital_thread_ids(ws) == {"n1", "n2"}
 
 
 def test_project_context_series_from_disk(tmp_path, monkeypatch, east8):
@@ -487,7 +616,7 @@ def test_route_answers_and_404s(tmp_path):
         def list_sessions(self, pid):
             return [_entry("s1")]
 
-    route.configure(Store(), Manager())
+    route.configure(Store(), Manager(), data_dir=str(tmp_path / "data"))
     app = FastAPI()
     app.include_router(route.router)
     client = TestClient(app)
@@ -495,8 +624,90 @@ def test_route_answers_and_404s(tmp_path):
     assert r.status_code == 200
     body = r.json()
     assert [s["id"] for s in body["sessions"]] == ["s1"]
-    assert body["tokens"] is None
+    assert body["tokens"] is None and body["stale"] is False
     assert client.get("/api/v2/projects/nope/context").status_code == 404
+
+
+def _route_client(tmp_path, monkeypatch, request, *, sessions=None):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from agent_os.api.routes import context_page as route
+
+    ws = str(tmp_path / "ws")
+    os.makedirs(ws, exist_ok=True)
+
+    class Store:
+        def get_project(self, pid):
+            return {"project_id": pid, "name": "P", "workspace": ws, "is_scratch": True} if pid == "p1" else None
+
+    class Manager:
+        def list_sessions(self, pid):
+            return sessions() if sessions else [_entry("s1")]
+
+    data = str(tmp_path / "data")
+    route.configure(Store(), Manager(), data_dir=data)
+    monkeypatch.setattr(route, "_built", set())
+    monkeypatch.setattr(route, "_inflight", {})
+    app = FastAPI()
+    app.include_router(route.router)
+    client = TestClient(app)
+    client.__enter__()                 # one event loop for every request (a background build lives on)
+    request.addfinalizer(lambda: client.__exit__(None, None, None))
+    return client, route, ws, data
+
+
+def test_route_serves_the_stored_answer_at_once_then_the_fresh_one(tmp_path, monkeypatch, request):
+    """First open after a start: the last answer, kept in the app's data dir,
+    marked stale; ``?fresh=1`` answers the fresh build, which is kept."""
+    rows = [[_entry("old")]]
+    client, route, ws, data = _route_client(tmp_path, monkeypatch, request, sessions=lambda: rows[0])
+    first = client.get("/api/v2/projects/p1/context").json()
+    assert first["stale"] is False and [s["id"] for s in first["sessions"]] == ["old"]
+    stored = os.path.join(data, "context-pages", "p1.json")
+    assert os.path.isfile(stored)
+    # a new process: nothing built yet, the list has moved on
+    monkeypatch.setattr(route, "_built", set())
+    rows[0] = [_entry("new")]
+    quick = client.get("/api/v2/projects/p1/context").json()
+    assert quick["stale"] is True and [s["id"] for s in quick["sessions"]] == ["old"]
+    fresh = client.get("/api/v2/projects/p1/context?fresh=1").json()
+    assert fresh["stale"] is False and [s["id"] for s in fresh["sessions"]] == ["new"]
+    # built in this process now: a plain request builds too
+    assert client.get("/api/v2/projects/p1/context").json()["stale"] is False
+    with open(stored, encoding="utf-8") as fh:
+        assert [s["id"] for s in json.load(fh)["answer"]["sessions"]] == ["new"]
+    assert not os.path.exists(os.path.join(ws, "orbital"))          # nothing in the user's folder
+
+
+@pytest.mark.parametrize("content", ["{not json", json.dumps({"v": 0, "answer": {"sessions": []}}),
+                                     json.dumps({"v": 1, "project_id": "other", "answer": {"sessions": []}}),
+                                     json.dumps([1, 2]), ""])
+def test_route_ignores_a_stored_answer_it_cannot_trust(tmp_path, monkeypatch, request, content):
+    """Corrupt, from another version, of another project: built fresh instead."""
+    client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
+    _write(os.path.join(data, "context-pages", "p1.json"), content)
+    body = client.get("/api/v2/projects/p1/context").json()
+    assert body["stale"] is False and [s["id"] for s in body["sessions"]] == ["s1"]
+
+
+def test_route_with_no_data_dir_still_answers(tmp_path, monkeypatch, request):
+    client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
+    monkeypatch.setattr(route, "_data_dir", None)
+    body = client.get("/api/v2/projects/p1/context").json()
+    assert body["stale"] is False and [s["id"] for s in body["sessions"]] == ["s1"]
+
+
+def test_route_does_not_compute_the_left_off_rows(tmp_path, monkeypatch, request):
+    """The page draws no unfinished rows: the route does not pay for them; the
+    fields stay, empty."""
+    from agent_os.onboarding import left_off
+
+    def boom(*a, **k):
+        raise AssertionError("left_off_for_project called")
+    monkeypatch.setattr(left_off, "left_off_for_project", boom)
+    client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
+    s = client.get("/api/v2/projects/p1/context").json()["sessions"][0]
+    assert s["unfinished"] is False and s["cause"] is None and s["resets_at"] is None
 
 
 def test_short_path_names_home_as_tilde():
