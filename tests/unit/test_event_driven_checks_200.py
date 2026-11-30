@@ -105,6 +105,13 @@ def _exe(path, text="#!/bin/sh\necho 1.0\n"):
     return str(path)
 
 
+def _bin(bindir, slug):
+    """A fake agent's file. Windows finds a command on PATH only with an
+    extension in PATHEXT, so the file carries one there; the manifest's
+    command stays bare, as real manifests are."""
+    return bindir / f"orbital-test-200-{slug}{'.cmd' if os.name == 'nt' else ''}"
+
+
 def _manifest(slug, *, command=None, auto_detect=None, credentials=None):
     command = command or f"orbital-test-200-{slug}"
     return AgentManifest(
@@ -364,9 +371,10 @@ def _file_engine(tmp_path, monkeypatch, *, installed=("alpha",), missing=("ghost
     bindir = tmp_path / "bin"
     bindir.mkdir()
     monkeypatch.setenv("PATH", str(bindir))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
     registry = AgentRegistry()
     for slug in installed:
-        _exe(bindir / f"orbital-test-200-{slug}")
+        _exe(_bin(bindir, slug))
         registry.register(_manifest(slug))
     from agent_os.daemon_v2.models import detect_os
     for slug in missing:
@@ -377,6 +385,8 @@ def _file_engine(tmp_path, monkeypatch, *, installed=("alpha",), missing=("ghost
     engine._starts = lambda *a, **k: True
     engine._version_for = lambda *a, **k: "1.0"
     engine.check_all()
+    for slug in installed:  # a fixture the OS cannot find fails here, by name
+        assert engine.cached_status(slug).installed is True, slug
     rechecks: list[tuple[str, str]] = []
     real_refresh = engine.refresh_agent
 
@@ -413,7 +423,7 @@ class TestTurnStartLookup:
     def test_a_changed_binary_rechecks_that_agent_alone(self, tmp_path, monkeypatch):
         engine, bindir, rechecks = _file_engine(tmp_path, monkeypatch,
                                                 installed=("alpha", "beta"))
-        target = bindir / "orbital-test-200-alpha"
+        target = _bin(bindir, "alpha")
         target.write_text("#!/bin/sh\necho 2.0 updated in place\n")
         os.utime(target, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
         patches = _no_processes()
@@ -432,7 +442,7 @@ class TestTurnStartLookup:
 
     def test_a_removed_binary_rechecks_that_agent(self, tmp_path, monkeypatch):
         engine, bindir, rechecks = _file_engine(tmp_path, monkeypatch)
-        os.remove(bindir / "orbital-test-200-alpha")
+        os.remove(_bin(bindir, "alpha"))
         assert engine.changed_agent_files() == ["alpha"]
         engine.notice_file_changes()
         engine._file_lookup_thread.join(3)
@@ -465,7 +475,7 @@ class TestTurnStartLookup:
         engine.invalidate_cache()
         engine.check_all()
         assert engine.cached_status("late").installed is False
-        _exe(bindir / "orbital-test-200-late")
+        _exe(_bin(bindir, "late"))
         assert engine.changed_agent_files() == ["late"]
 
     def test_the_agents_own_credential_file_appearing_rechecks_it(
@@ -482,7 +492,7 @@ class TestTurnStartLookup:
         bindir.mkdir()
         monkeypatch.setenv("PATH", str(bindir))
         monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
-        _exe(bindir / "orbital-test-200-dsh")
+        _exe(_bin(bindir, "dsh"))
         registry = AgentRegistry()
         registry.register(_manifest("dsh", credentials=[cred]))
         engine = SetupEngine(registry, data_dir=str(tmp_path / "data"))
@@ -516,7 +526,7 @@ class TestTurnStartLookup:
 
     def test_an_agent_being_rechecked_is_not_rechecked_again(self, tmp_path, monkeypatch):
         engine, bindir, rechecks = _file_engine(tmp_path, monkeypatch)
-        os.remove(bindir / "orbital-test-200-alpha")
+        os.remove(_bin(bindir, "alpha"))
         gate = threading.Event()
         real = engine.refresh_agent
 
@@ -535,7 +545,7 @@ class TestTurnStartLookup:
 
     def test_the_recheck_logs_its_cause(self, tmp_path, monkeypatch, caplog):
         engine, bindir, _rechecks = _file_engine(tmp_path, monkeypatch)
-        os.remove(bindir / "orbital-test-200-alpha")
+        os.remove(_bin(bindir, "alpha"))
         with caplog.at_level(logging.INFO, logger=LOGGER):
             caplog.clear()  # only this block (an earlier test may leave INFO on)
             engine.notice_file_changes()
