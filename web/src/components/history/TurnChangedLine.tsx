@@ -13,6 +13,9 @@ import type { TurnFiles } from '../../types';
 import { useT } from '../../i18n/useT';
 import { splitTurnFiles, undoneCount } from './historyModel';
 
+/** Chips shown before the rest fold into "+N more" (a turn can touch thousands). */
+export const MAX_FILE_CHIPS = 5;
+
 function FileGlyph() {
   return (
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
@@ -47,6 +50,8 @@ export default function TurnChangedLine({
   const files = splitTurnFiles(turn.files).work;
   const n = files.length;
   const undone = undoneCount(files);
+  const shown = files.slice(0, MAX_FILE_CHIPS);
+  const hidden = n - shown.length;
   return (
     <div
       data-testid="turn-changed-line"
@@ -56,7 +61,7 @@ export default function TurnChangedLine({
         <FileGlyph />
       </span>
       <span>{n === 1 ? t('turn.changed.one', { n }) : t('turn.changed.other', { n })}</span>
-      {files.map((f) => (
+      {shown.map((f) => (
         <button
           key={f.path}
           type="button"
@@ -67,6 +72,21 @@ export default function TurnChangedLine({
           {f.path.split('/').pop()}
         </button>
       ))}
+      {hidden > 0 &&
+        (onUndo ? (
+          <button
+            type="button"
+            onClick={onUndo}
+            data-testid="turn-changed-more"
+            className="whitespace-nowrap rounded-md px-[5px] py-px text-micro text-secondary transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          >
+            {t('turn.changed.more', { n: hidden })}
+          </button>
+        ) : (
+          <span data-testid="turn-changed-more" className="whitespace-nowrap text-micro">
+            {t('turn.changed.more', { n: hidden })}
+          </span>
+        ))}
       {undone > 0 && <span className="text-secondary">· {t('turn.undone', { n: undone })}</span>}
       {onUndo && (
         <button

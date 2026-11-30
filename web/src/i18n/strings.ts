@@ -1842,6 +1842,7 @@ export const STRINGS = {
   // --- spec 065: a turn's changed files under the agent's message + the undo sheet. ---
   "turn.changed.one": { en: "Changed {n} file", zh: "改了 {n} 个文件" },
   "turn.changed.other": { en: "Changed {n} files", zh: "改了 {n} 个文件" },
+  "turn.changed.more": { en: "+{n} more", zh: "还有 {n} 个" },
   "turn.changedLater": { en: "Changed again later by {x}", zh: "之后又被 {x} 改过" },
   "turn.changedLaterUnknown": { en: "Changed again later", zh: "之后又被改过" },
   "turn.close": { en: "Close", zh: "关闭" },
