@@ -5772,6 +5772,24 @@ describe('ChatView: changed-files line (spec 065)', () => {
     expect(decodeURIComponent(turnCall)).toContain(`from_ts=${TS}`);
   });
 
+  it('a turn that changed many files shows five chips and folds the rest into +N more', async () => {
+    seedTurn();
+    historyStatusResponse = { status: 'watching', has_changes: true };
+    historyTurnResponse = {
+      status: 'watching', session_id: 's1',
+      files: Array.from({ length: 12 }, (_, i) => turnFile(`f${i}.md`)),
+      no_history: 0,
+    };
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    await flushEffects();
+    const line = container.querySelector('[data-testid="turn-changed-line"]')!;
+    expect(line.textContent).toContain('Changed 12 files');
+    const chips = Array.from(line.querySelectorAll('button[title]')).map((b) => b.textContent);
+    expect(chips).toEqual(['f0.md', 'f1.md', 'f2.md', 'f3.md', 'f4.md']);
+    expect(line.querySelector('[data-testid="turn-changed-more"]')?.textContent).toBe('+7 more');
+  });
+
   it('memory files are Orbital bookkeeping: not counted, no chip; a memory-only turn shows no line', async () => {
     seedTurn();
     historyStatusResponse = { status: 'watching', has_changes: true };
