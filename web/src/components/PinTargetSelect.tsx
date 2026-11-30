@@ -334,7 +334,9 @@ function hasCard(slug: string | null, info: AgentAvailability | undefined): bool
     || QUOTA_SLUGS.has(slug) || slug === 'cursor';
 }
 
-function QuotaCard({ slug, name, info, now, t, locale }: {
+/** The usage card: the pin menu's hover card, and the composer's weekly
+ *  usage ring's (WeeklyUsageRing). */
+export function QuotaCard({ slug, name, info, now, t, locale }: {
   slug: string; name: string; info: AgentAvailability; now: number;
   t: T; locale: 'en' | 'zh';
 }) {
@@ -443,7 +445,7 @@ function QuotaCard({ slug, name, info, now, t, locale }: {
 }
 
 /** Date.now(), re-read every 30 s while `active` (ages, reset voiding). */
-function useNow(active: boolean): number {
+export function useNow(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;

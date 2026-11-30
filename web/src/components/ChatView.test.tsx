@@ -7672,3 +7672,50 @@ describe('2026-11-29: a lead turn a worker report triggered is a report box', ()
     expect(box()!.getAttribute('data-open')).toBe('false');
   });
 });
+
+// 2026-11-30: the composer's weekly usage ring follows the agent picker.
+describe('composer weekly usage ring', () => {
+  const inH = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();
+  const weekly = (agent: string, used: number) => ({
+    agent, observed_at: new Date().toISOString(), plan: null, limited: false,
+    windows: [
+      { kind: 'five_hour' as const, used_pct: 5, resets_at: inH(3) },
+      { kind: 'weekly' as const, used_pct: used, resets_at: inH(72) },
+    ],
+  });
+  const AGENTS = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+
+  afterEach(() => { setAgentAvailability([]); });
+
+  it('shows the pinned worker\'s week and goes the moment Orbital is picked', async () => {
+    // Opening the menu re-fetches the feed, which this harness answers with
+    // nothing; the feed is seeded again before each pick.
+    const seed = () => setAgentAvailability([
+      { slug: 'claude-code', name: 'Claude Code', installed: true, ready: true, quota: weekly('claude-code', 83) },
+      { slug: 'codex', name: 'Codex', installed: true, ready: true, quota: weekly('codex', 25) },
+    ]);
+    seed();
+    sessionsListResponse = [
+      { session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null, pinned_target: 'claude-code' },
+    ];
+    await renderChat({ sessionId: 's1', agents: AGENTS });
+    await flushEffects();
+    const fill = () => container.querySelector('[data-testid="usage-ring-fill"]') as SVGElement | null;
+    expect(fill()?.getAttribute('data-pct')).toBe('83');
+    // The ring sits in the control row, right after the agent picker.
+    const picker = container.querySelector('[data-testid="pin-target-select"]');
+    expect(picker?.nextElementSibling?.getAttribute('data-testid')).toBe('usage-ring');
+
+    const pick = async (label: string) => {
+      await act(async () => { (container.querySelector('[data-testid="pin-target-select"] > button') as HTMLButtonElement).click(); });
+      await flushEffects();
+      await act(async () => { seed(); });
+      const option = Array.from(container.querySelectorAll('[role="option"]')).find((el) => el.textContent?.includes(label)) as HTMLButtonElement;
+      await act(async () => { option.click(); });
+    };
+    await pick('Codex');
+    expect(fill()?.getAttribute('data-pct')).toBe('25');
+    await pick('Orbital');
+    expect(container.querySelector('[data-testid="usage-ring"]')).toBeNull();
+  });
+});

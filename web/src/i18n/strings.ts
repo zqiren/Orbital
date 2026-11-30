@@ -272,6 +272,8 @@ export const STRINGS = {
   "chat.context.label": { en: "{used} / {window}", zh: "{used} / {window}" },
   "chat.context.newSession": { en: "New session", zh: "新建会话" },
   "chat.context.tooltip": { en: "{used} of {window} context used. At {threshold} the agent summarizes earlier messages to keep going.", zh: "已使用 {window} 上下文中的 {used}。达到 {threshold} 时，助手会总结较早的消息以继续。" },
+  "chat.usage.aria": { en: "{name} usage this week: {n}% used", zh: "{name} 本周用量：已用 {n}%" },
+  "chat.usage.ariaLimited": { en: "{name} usage: limit reached", zh: "{name} 用量：已达上限" },
   "chat.composer.placeholder": { en: "What can I do for you today? / for skills and commands", zh: "今天帮你做些什么？/ 调用技能与指令" },
   "chat.composer.placeholderLanding": { en: "Pick it up, or start something new", zh: "接着做，或开始新的事" },
   "chat.composer.placeholderNoSlash": { en: "What can I do for you today?", zh: "今天帮你做些什么？" },

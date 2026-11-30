@@ -22,6 +22,7 @@ import type { Project } from '../../types';
 import type { SendChoice } from './sendTask';
 import { api } from '../../config';
 import { __clearSkillCatalogCacheForTests } from '../../lib/skill-catalog';
+import { __resetAgentAvailability, setAgentAvailability } from '../../hooks/useAgentAvailability';
 
 const PROJECTS = [{ project_id: 'p1', name: 'Marketing', workspace: '/ws/a' } as Project];
 
@@ -250,5 +251,30 @@ describe('WorkbenchComposer — the / picker', () => {
     expect(names()).toEqual([]);
     await press('Enter');
     expect(onSend.mock.calls[0][0]).toMatchObject({ text: '/tas' });
+  });
+});
+
+describe('WorkbenchComposer — weekly usage ring (2026-11-30)', () => {
+  afterEach(() => act(() => __resetAgentAvailability()));
+
+  it('shows beside an explicitly picked worker with a weekly reading; not on 自动 or Orbital', () => {
+    act(() => setAgentAvailability([{
+      slug: 'claude-code', name: 'Claude Code', installed: true, ready: true,
+      quota: {
+        agent: 'claude-code', observed_at: new Date().toISOString(), plan: null, limited: false,
+        windows: [
+          { kind: 'five_hour', used_pct: 10, resets_at: new Date(Date.now() + 3 * 3600_000).toISOString() },
+          { kind: 'weekly', used_pct: 83, resets_at: new Date(Date.now() + 72 * 3600_000).toISOString() },
+        ],
+      },
+    }]));
+    render(<WorkbenchComposer projects={PROJECTS} agents={WORKERS} onSend={vi.fn()} />);
+    expect(screen.queryByTestId('usage-ring')).toBeNull();
+    fireEvent.click(screen.getByTestId('wb-chip-agent'));
+    fireEvent.click(screen.getByRole('option', { name: /Claude Code/ }));
+    expect(screen.getByTestId('usage-ring-fill').dataset.pct).toBe('83');
+    fireEvent.click(screen.getByTestId('wb-chip-agent'));
+    fireEvent.click(screen.getAllByRole('option').find((o) => o.textContent?.includes('Orbital'))!);
+    expect(screen.queryByTestId('usage-ring')).toBeNull();
   });
 });

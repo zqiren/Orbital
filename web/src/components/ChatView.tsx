@@ -73,6 +73,7 @@ import { useSessionAsks, type SessionAsk } from '../hooks/useSessionAsks';
 import { formatAskAnswer, stripTurnNote } from '../utils/askAnswer';
 import { changeOptionPrefill, isChangeOption } from '../utils/changeOptionPrefill';
 import PinTargetSelect, { resolveSendTarget } from './PinTargetSelect';
+import WeeklyUsageRing from './WeeklyUsageRing';
 import { useConversationModels } from '../hooks/useConversationModels';
 import { resolveCard } from '../hooks/useCredentialCards';
 import { useSessions } from '../hooks/useSessions';
@@ -5835,6 +5836,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               managerReady={managerReady}
               onChange={handlePinChange}
             />}
+            {/* The pinned worker's week (2026-11-30): renders nothing for
+                Orbital or without a current weekly reading. */}
+            {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} />}
             {/* Safe mode speaks for Orbital's own agent only; a pinned worker
                 keeps its own permission system, so this steps aside. */}
             {!bareAsk && !pinnedTarget && (
