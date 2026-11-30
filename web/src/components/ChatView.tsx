@@ -85,6 +85,7 @@ import { COMPOSER_ICON_BTN } from './composerControls';
 import { useContextUsage } from '../hooks/useContextUsage';
 import { useT, translate } from '../i18n/useT';
 import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdown';
+import { liveEnd, useLiveNow } from '../hooks/useLiveNow';
 import { useLocale } from '../i18n/LocaleContext';
 import type { StringKey } from '../i18n/strings';
 import type { BuiltinSkillKey } from '../route';
@@ -598,7 +599,11 @@ function StatusStepLine({
   const [open, setOpen] = useState(false);
   const Chevron = open ? ChevronDown : ChevronRight;
   const breakdown = formatToolBreakdown(step.tool_call_count_by_name, tr);
-  const dur = formatCapsuleDuration(step.started_at, step.ended_at ?? endMs, tr);
+  // The step in progress counts on the clock: the capsule's own end only
+  // moves when an event arrives, which froze the timer between events.
+  const now = useLiveNow(live && step.ended_at === null, step.started_at);
+  const end = step.ended_at ?? (live ? liveEnd(now, endMs) : endMs);
+  const dur = formatCapsuleDuration(step.started_at, end, tr);
   const label = step.status ?? (breakdown || tr('chat.capsule.agentStep'));
   const tools = step.status && breakdown ? breakdown : '';
   return (
@@ -645,13 +650,14 @@ function StatusFold({
 }): React.ReactNode {
   const running = status === 'running';
   const stopped = status === 'error' || status === 'stopped' ? ` ${tr('chat.capsule.stoppedAtError')}` : '';
+  const now = useLiveNow(running && steps.length > 1, item.started_at);
   if (steps.length === 1) {
     return <StatusStepLine step={steps[0]} live={running} endMs={item.ended_at} tr={tr} />;
   }
   const Chevron = isExpanded ? ChevronDown : ChevronRight;
   const label = latestStatus(steps) ?? tr('chat.capsule.agentStep');
   const count = tr(steps.length === 1 ? 'chat.capsule.steps.one' : 'chat.capsule.steps.other', { n: steps.length });
-  const dur = formatCapsuleDuration(item.started_at, item.ended_at, tr);
+  const dur = formatCapsuleDuration(item.started_at, running ? liveEnd(now, item.ended_at) : item.ended_at, tr);
   return (
     <div data-testid="status-fold" data-open={isExpanded || undefined}>
       <button
@@ -701,9 +707,17 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
   const isLocked = derivedStatus === 'running';
   const [seenRef, seen] = useSeenOnce<HTMLDivElement>();
   const turn = useCapsuleTurn(projectId, sessionId, turnFrom, turnTo, turnEnded && !isLocked, seen);
-  const summary = capsuleSummaryText({ ...item, status: derivedStatus }, t, { stripFileEdits: turn !== null });
   const Chevron = isExpanded ? ChevronDown : ChevronRight;
   const steps = useMemo(() => statusSteps(item, { running: isLocked }), [item, isLocked]);
+  // A running capsule's time counts on the clock (the status fold runs its
+  // own, see StatusFold / StatusStepLine).
+  const ticking = isLocked && !steps;
+  const now = useLiveNow(ticking, item.started_at);
+  const summary = capsuleSummaryText(
+    { ...item, status: derivedStatus, ...(ticking ? { ended_at: liveEnd(now, item.ended_at) } : {}) },
+    t,
+    { stripFileEdits: turn !== null },
+  );
   const changed = turn && sessionId && turnFrom && (
     <TurnChangedLine
       turn={turn}

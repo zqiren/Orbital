@@ -7362,6 +7362,23 @@ describe('ChatView: [STATUS: …] fold, live (variant B)', () => {
     // Its status waits for a tool: no empty step line under the reply.
     expect(container.querySelectorAll('[data-status-fold]')).toHaveLength(1);
   });
+
+  it('the running step counts on the clock: its time moves with no event arriving', async () => {
+    runStatusHolder = 's1';
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    await act(async () => { delta('[STATUS: 读猹评]'); });
+    await nextAnimationFrame();
+    await act(async () => { delta('', true); });
+    await nextAnimationFrame();
+    await act(async () => { tool('c1'); });
+    const time = () => container.querySelector('[data-testid="status-step"]')!.textContent ?? '';
+    expect(time()).toContain('<1s');
+    // Silence from the agent: the step's own end stays where the last event
+    // left it, and the timer used to stand still until the next one.
+    await act(async () => { await new Promise((r) => setTimeout(r, 1700)); });
+    expect(time()).toMatch(/· [12]s$/);
+  });
 });
 
 describe('appendLiveStatus', () => {
