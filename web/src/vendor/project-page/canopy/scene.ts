@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The Tree's model and layout, ported from the prototype
-// (prototypes/dashboard/concepts/graph-canopy/index.html, "layout: a stable 3D
-// tree per project" and "scene"), its rules unchanged:
+// The Tree's model and layout. The tree is the project's directory tree. The
+// stem is the project; every folder is a node at the end of a branch from its
+// parent's node.
 //
-// The tree is the project's directory tree. The stem is the project; every
-// folder is a node at the end of a branch from its parent's node; a folder's
-// files are its seed head, on fine stalks around its node. Every position is
-// a pure function of a path: a node lies in a direction hashed from its own
-// path, inside the reach of its parent's branch, at a length set by its
-// depth; a file lies at a point hashed from its own path on its folder's seed
-// head. Nothing depends on how many siblings or files there are, so adding a
-// file, a folder or a project never moves anything already there. Only a
-// seed head grows with its own files, in steps of 8%, so a new file almost
-// never changes it either. The forest plants the projects in the order they
-// began, each on the next spot of a sunflower spiral.
+// One project on its page is a balanced crown (layouts.ts): the heavy limbs
+// over the trunk, every file a leaf at the end of its own twig.
+//
+// The forest (every project, `all`) keeps the prototype's rules
+// (prototypes/dashboard/concepts/graph-canopy/index.html, "layout: a stable 3D
+// tree per project" and "scene"): every position is a pure function of a
+// path: a node lies in a direction hashed from its own path, inside the reach
+// of its parent's branch, at a length set by its depth; a file lies at a point
+// hashed from its own path on its folder's seed head. Nothing depends on how
+// many siblings or files there are, so adding a file, a folder or a project
+// never moves anything already there. Only a seed head grows with its own
+// files, in steps of 8%, so a new file almost never changes it either. The
+// forest plants the projects in the order they began, each on the next spot of
+// a sunflower spiral.
 //
 // Real data has no replay (the prototype embedded opens settled), so the
 // weeks are gone: everything is drawn grown.
+
+import { layoutCrown, type Twig } from './layouts.ts';
 
 export type V = [number, number, number];
 
@@ -29,6 +34,8 @@ export interface FileIn {
   ed: number[];
   /** Made since the last visit. */
   fresh: boolean;
+  /** When it was first written (ms; absent or NaN: unknown): the order of a folder's twigs. */
+  t?: number;
 }
 
 /** A project as the tree takes it. */
@@ -45,6 +52,9 @@ export interface TreeIn {
 
 export interface CFile extends FileIn {
   pos: V;
+  /** (one project) where its stalk starts, the twig of its folder's spray it ends (-1: none, the stalk starts at the
+   *  node), and which way the stalk points (its leaf lies along it) */
+  stalk?: V; tp?: number; dir?: V;
   folder: CNode;
   proj: number;
 }
@@ -59,6 +69,8 @@ export interface CNode {
   parent?: CNode;
   pos: V; base: V; ctrl: V; axis: V;
   head: number;
+  /** (one project) which way its own files' spray faces, turned as a counterweight to its subfolders */
+  face?: V;
   idx: number; proj: number;
   f0: number; f1: number; l0: number; l1: number; o1: number;
   /** Edits per agent under it. */
@@ -87,7 +99,12 @@ export interface Scene {
   L: {
     x: Float32Array; y: Float32Array; z: Float32Array; par: Int32Array; ed: Float32Array[]; proj: Int32Array;
     fresh: Uint8Array; tgt: Int32Array; file: CFile[];
+    /** (one project) where each stalk starts, the way it points (its leaf lies along it), and the spray twig it ends (-1: none) */
+    sx?: Float32Array; sy?: Float32Array; sz?: Float32Array; dx?: Float32Array; dy?: Float32Array; dz?: Float32Array; tp?: Int32Array;
   };
+  /** (one project) the sprays' twigs: from, to, the folder, what each carries, the twig it grows from (-1: the folder's node) */
+  T?: { x0: Float32Array; y0: Float32Array; z0: Float32Array; x1: Float32Array; y1: Float32Array; z1: Float32Array; fol: Int32Array;
+    lv: Float32Array; par: Int32Array; n: number };
   nF: number; nL: number;
   /** how far the whole scene reaches (framing only) */
   fin: { rh: number; top: number };
@@ -174,15 +191,16 @@ function capDir(axis: V, alpha: number, h1: number, h2: number) { const c = 1 - 
  *  The forest keeps every tree's own full shape. */
 export const stemShare = (leaves: number) => clamp(0.4 + leaves / 80, 0.4, 1);
 
-function layoutTree(root: CNode, ox: number, oz: number, treeKey: string, stemK = 1) {
+/* one of the forest's trees: every position hashed from its path (see the top) */
+function layoutTree(root: CNode, ox: number, oz: number, treeKey: string) {
   const key = treeKey + '|';
-  const stem = STEM * stemK * (0.9 + 0.2 * hash(key + 'stem'));
+  const stem = STEM * (0.9 + 0.2 * hash(key + 'stem'));
   const sway = (hash(key + 'sway') - 0.5) * 0.45;
   root.base = [ox, 0, oz]; root.pos = [ox, stem, oz]; root.ctrl = [ox + sway, stem * 0.55, oz - sway * 0.5]; root.axis = UP;
   const place = (n: CNode) => {
     for (const k of n.kids) {
       const kk = key + k.path;
-      const dir = capDir(n.axis, k.depth === 1 ? REACH1 * (0.62 + 0.38 * stemK) : REACHN, 0.1 + 0.9 * hash(kk + '|r'), hash(kk + '|a'));
+      const dir = capDir(n.axis, k.depth === 1 ? REACH1 : REACHN, 0.1 + 0.9 * hash(kk + '|r'), hash(kk + '|a'));
       const len = branchLen(k.depth) * (0.86 + 0.28 * hash(kk + '|l'));
       k.base = n.pos; k.pos = V3.add(n.pos, V3.mul(dir, len));
       // the branch leaves along its parent's way, then bends to its own
@@ -198,6 +216,17 @@ function layoutTree(root: CNode, ox: number, oz: number, treeKey: string, stemK 
     }
   };
   place(root);
+  reachOf(root, ox, oz);
+}
+
+/* one project on its page: the balanced crown (layouts.ts) */
+function layoutProject(root: CNode, treeKey: string): Twig[] {
+  const twigs = layoutCrown(root, { key: treeKey, ox: 0, oz: 0, hash, stemK: stemShare(root.leaves), STEM, REACH1, REACHN, LIFT });
+  reachOf(root, 0, 0);
+  return twigs;
+}
+
+function reachOf(root: CNode, ox: number, oz: number) {
   // for drawing only (framing, names), never for placing: how far the tree reaches, and where its name may go above it
   let R = 0.4, top = root.pos[1];
   const reach = (n: CNode) => {
@@ -238,7 +267,9 @@ export function buildScene(input: TreeIn[], kind: 'all' | 'project', nA: number)
   } else {
     trees = input.slice(0, 1).map((p) => ({ p, gx: 0, gz: 0, root: buildTree(p, nA), f0: 0, f1: 0, l0: 0, l1: 0 }));
   }
-  trees.forEach((t) => layoutTree(t.root, t.gx, t.gz, t.p.key, kind === 'project' ? stemShare(t.root.leaves) : 1));
+  let twigs: Twig[] | null = null;
+  if (kind === 'project') trees.forEach((t) => { twigs = layoutProject(t.root, t.p.key); });
+  else trees.forEach((t) => layoutTree(t.root, t.gx, t.gz, t.p.key));
 
   const folders: CNode[] = [], files: CFile[] = [];
   trees.forEach((t, pi) => {
@@ -279,13 +310,28 @@ export function buildScene(input: TreeIn[], kind: 'all' | 'project', nA: number)
     let t = f.folder; if (kind === 'all') while (t.depth > 1 && t.parent) t = t.parent;
     L.tgt[i] = t.idx;
   });
+  let T: Scene['T'];
+  if (twigs) {
+    const tw: Twig[] = twigs;
+    L.sx = l32(); L.sy = l32(); L.sz = l32(); L.dx = l32(); L.dy = l32(); L.dz = l32(); L.tp = new Int32Array(nL);
+    files.forEach((f, i) => {
+      const s = f.stalk ?? f.folder.pos, d = f.dir ?? UP;
+      L.sx![i] = s[0]; L.sy![i] = s[1]; L.sz![i] = s[2]; L.dx![i] = d[0]; L.dy![i] = d[1]; L.dz![i] = d[2]; L.tp![i] = f.tp ?? -1;
+    });
+    const nT = tw.length, t32 = () => new Float32Array(nT);
+    T = { x0: t32(), y0: t32(), z0: t32(), x1: t32(), y1: t32(), z1: t32(), fol: new Int32Array(nT), lv: t32(), par: new Int32Array(nT), n: nT };
+    tw.forEach((w, i) => {
+      T!.x0[i] = w.from[0]; T!.y0[i] = w.from[1]; T!.z0[i] = w.from[2]; T!.x1[i] = w.to[0]; T!.y1[i] = w.to[1]; T!.z1[i] = w.to[2];
+      T!.fol[i] = w.folder.idx; T!.lv[i] = w.leaves; T!.par[i] = w.par;
+    });
+  }
   // framing: how wide and tall the scene is
   let rh = 0, top = 0;
   for (let i = 0; i < nF; i++) { rh = Math.max(rh, Math.hypot(F.x[i], F.z[i])); top = Math.max(top, F.y[i]); }
   for (let i = 0; i < nL; i++) { rh = Math.max(rh, Math.hypot(L.x[i], L.z[i])); top = Math.max(top, L.y[i]); }
   const sc: Scene = { scope: kind, trees, nA, F, L, nF, nL, fin: { rh: rh || 0.4, top: top || 1 }, pitch: PITCH[kind],
     yaw0: kind === 'all' ? 0.5 : 0.6, treeIx: new Map(trees.map((t, i) => [t.p.key, i])),
-    byPath: new Map(), fileIx: new Map() };
+    byPath: new Map(), fileIx: new Map(), T };
   if (kind === 'project') {
     sc.byPath = new Map(folders.map((n) => [n.path, n])); sc.fileIx = new Map(files.map((f, i) => [f.path, i]));
     // in one project the links land on its main folders, the ones the tree names; a folder inside one counts toward it

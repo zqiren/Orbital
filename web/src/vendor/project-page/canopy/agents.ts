@@ -32,8 +32,9 @@ const LOOK: Record<string, Look> = {
 };
 export const NEUTRAL: [RGB, RGB] = [[146, 152, 160], [140, 146, 155]];
 
-/** Where each slot's mark sits: an angle on an arch over the picture (degrees; 180 = left, 0 = right). Fixed per slot. */
-export const SLOT_ANG = [180, 0, 90, 135, 45, 157.5, 22.5, 112.5];
+/** Where each slot's mark sits: an angle on an arch over the picture (degrees; 180 = left, 0 = right). Fixed per slot.
+ *  The eight known agents' first, then the places an agent with no entry in ../agents.ts takes (see SPARE). */
+export const SLOT_ANG = [180, 0, 90, 135, 45, 157.5, 22.5, 112.5, 67.5, 168.75, 11.25];
 
 export interface TreeAgent {
   slug: string;
@@ -58,7 +59,9 @@ export interface TreeAgent {
 const imgs = new Map<string, HTMLImageElement>();
 
 /* The places an agent with no entry in ../agents.ts may take: those after the known agents' slots first, then the
-   ones no known agent has (Claude Code's and Codex's stay theirs when they are not shown, so nothing moves). */
+   ones no known agent has (Claude Code's and Codex's stay theirs when they are not shown, so nothing moves). Every
+   known agent has a slot of its own, so the first list is never empty: an unknown agent always gets a place on the
+   arch (it once got none, and its mark was not drawn). */
 const KNOWN = new Set(Object.values(SLOTS).map((s) => s - 1));
 const SPARE = [...SLOT_ANG.keys()].filter((i) => i >= OTHER_SLOT - 1).concat([...SLOT_ANG.keys()].filter((i) => i < OTHER_SLOT - 1 && !KNOWN.has(i)));
 

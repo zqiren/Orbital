@@ -81,7 +81,7 @@ test('the tree takes the artifacts inside the folder once each, edits in the age
     art('site/index.html', '2026-11-02T00:00:00Z'), // the same file twice: drawn once
   ] });
   const t = treeInput(d, ['claude-code', 'codex']);
-  eq(t.files, [{ path: 'site/index.html', ed: [6, 2], fresh: false }]);
+  eq(t.files, [{ path: 'site/index.html', ed: [6, 2], fresh: false, t: Date.parse('2026-11-01T00:00:00Z') }]);
   eq(t.born, Date.parse('2026-11-01T00:00:00Z'));
 });
 

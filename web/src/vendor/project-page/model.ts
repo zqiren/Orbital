@@ -86,7 +86,7 @@ export function treeInput(d: ProjectPageData, agents: string[]): TreeIn {
   for (const a of d.artifacts) {
     if (!inside(a) || seen.has(a.rel)) continue;
     seen.add(a.rel);
-    files.push({ path: a.rel, ed: agents.map((s) => a.agents[s] ?? 0), fresh: ms(a.first_at) >= since });
+    files.push({ path: a.rel, ed: agents.map((s) => a.agents[s] ?? 0), fresh: ms(a.first_at) >= since, t: ms(a.first_at) });
   }
   const times = d.artifacts.map((a) => ms(a.first_at)).filter(Number.isFinite);
   return { id: d.project.id, key: d.project.id, name: d.project.name, born: times.length ? Math.min(...times) : NaN, files };
