@@ -38,7 +38,9 @@
  *   the group resets it.
  * First row (item 157): "+ 新建会话", styled like a session row on a white
  *   tint (--card / --elevated), sticky at the top while the list scrolls. The
- *   bottom button is gone. Calls onNewSession (no implementation here).
+ *   bottom button is gone. Calls onNewSession (no implementation here); no
+ *   onNewSession, no row (sessions with no project start from the Workbench
+ *   composer, 2026-11-30).
  *
  * ALL sessions are listed regardless of origin. A collapsed automation group
  * still shows its active runs and the selected one, so nothing live or open
@@ -65,7 +67,8 @@
  *   projectId         — passed to useSessions for the session list.
  *   selectedSessionId — the active session_id to highlight (from ChatTab's
  *                       route resolution). null/undefined → no row highlighted.
- *   onNewSession      — called when the user clicks "+ new session".
+ *   onNewSession      — called when the user clicks "+ new session"; absent,
+ *                       the row is not drawn.
  *   onSessionSelect   — called with the clicked session_id; ChatTab updates the
  *                       route and persists.
  */
@@ -603,6 +606,7 @@ export function SessionSidebar({
             before the first session, whose selected state is a flat pill.
             The sticky wrapper repaints the window's chrome (chrome-fill) so
             rows scrolling under it never show through its gaps. */}
+        {onNewSession && (
         <div
           className="chrome-fill sticky top-0 z-[2] -mx-1.5 shrink-0 px-1.5 pt-0.5 pb-3"
           data-testid="session-new-row"
@@ -619,6 +623,7 @@ export function SessionSidebar({
             <span className="flex-1 min-w-0 truncate">{t('sessionSidebar.newSessionRow')}</span>
           </button>
         </div>
+        )}
         {loading && sortedSessions.length === 0 && (
           <p className="text-caption text-secondary px-2 py-2" data-testid="session-loading">
             {t('sessionSidebar.loading')}

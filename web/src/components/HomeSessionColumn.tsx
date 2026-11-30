@@ -8,10 +8,14 @@
  * session column while 工作台 is selected, under a 工作台 header with no
  * project name. Nothing on disk moves: the list is the scratch project's
  * sessions, as before. A new one starts from the Workbench composer (its
- * router falls back to the scratch project), so the column's New session row
- * puts the caret there; it is the one way to start one here (no header +).
- * The column folds to the same rail as a project's, under the same per-device
- * fold (utils/sessionColumn).
+ * router falls back to the scratch project), the one way to start one, so
+ * the column has no New session row (2026-11-30).
+ *
+ * 2026-11-30: on the Workbench page the column rests folded to its rail on
+ * every arrival (from a project, a session or a reload); the chevron opens
+ * it and its handle folds it again. The open state is not remembered here,
+ * and the projects' per-device fold (utils/sessionColumn) is never read or
+ * written. Inside a session with no project the column is ProjectDetail's.
  */
 
 import { useState } from 'react';
@@ -19,15 +23,7 @@ import { useT } from '../i18n/useT';
 import { usePanelDockable } from '../hooks/usePanelState';
 import { SessionRail, SessionSidebar } from './SessionSidebar';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
-import { FOCUS_WORKBENCH_COMPOSER_EVENT } from '../utils/focusComposer';
-import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
 import type { Project } from '../types';
-
-/** Go to the Workbench (when not there) and put the caret in its composer. */
-export function focusWorkbenchComposer(goHome?: () => void): void {
-  goHome?.();
-  requestAnimationFrame(() => requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_WORKBENCH_COMPOSER_EVENT))));
-}
 
 /** The column header in that state: 工作台, the way back to the Workbench page. */
 export function HomeColumnHeader({ onHome, active }: { onHome: () => void; active: boolean }) {
@@ -59,12 +55,7 @@ export default function HomeSessionColumn({ scratch, onOpenSession, onHome, proj
 }) {
   const t = useT();
   const dockable = usePanelDockable();
-  const [collapsed, setCollapsedState] = useState(readSessionColumnCollapsed);
-  function setCollapsed(next: boolean) {
-    setCollapsedState(next);
-    writeSessionColumnCollapsed(next);
-  }
-  const onNew = () => focusWorkbenchComposer();
+  const [collapsed, setCollapsed] = useState(true);
   if (collapsed) {
     return (
       <aside
@@ -89,7 +80,6 @@ export default function HomeSessionColumn({ scratch, onOpenSession, onHome, proj
         projectId={scratch.project_id}
         selectedSessionId={undefined}
         onSessionSelect={onOpenSession}
-        onNewSession={onNew}
         projects={projects}
       />
       {/* The project column's fold handle (ProjectDetail). */}

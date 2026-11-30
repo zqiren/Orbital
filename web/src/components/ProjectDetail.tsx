@@ -36,7 +36,7 @@ import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
-import { HomeColumnHeader, focusWorkbenchComposer } from './HomeSessionColumn';
+import { HomeColumnHeader } from './HomeSessionColumn';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
 
 interface ProjectDetailProps {
@@ -166,9 +166,24 @@ export default function ProjectDetail({
   // 2026-11-18: the column folds to a 20px rail (SessionRail), like the
   // project list into its edge strip. Remembered per device for every
   // project. The phone has no column, so it never reads this.
-  const [columnCollapsed, setColumnCollapsed] = useState(readSessionColumnCollapsed);
+  // 2026-11-30: a session with no project always arrives with the column
+  // open (it is how the user moves between quick tasks; the Workbench page
+  // keeps its own column folded). A fold there holds while the user stays in
+  // project-less chats and never reads or writes the projects' memory.
+  const [projectFolded, setProjectFolded] = useState(readSessionColumnCollapsed);
+  const [scratchFolded, setScratchFolded] = useState(false);
+  const [inScratch, setInScratch] = useState(!!project.is_scratch);
+  if (inScratch !== !!project.is_scratch) {
+    setInScratch(!!project.is_scratch);
+    setScratchFolded(false);
+  }
+  const columnCollapsed = project.is_scratch ? scratchFolded : projectFolded;
   function setCollapsed(next: boolean) {
-    setColumnCollapsed(next);
+    if (project.is_scratch) {
+      setScratchFolded(next);
+      return;
+    }
+    setProjectFolded(next);
     writeSessionColumnCollapsed(next);
   }
 
@@ -290,8 +305,9 @@ export default function ProjectDetail({
   }
 
   // The project context page (2026-11-29) is where a desktop project starts
-  // a new session: its composer mints the session on the first send. Quick
-  // Tasks and the phone keep minting one here, as before.
+  // a new session: its composer mints the session on the first send. The
+  // phone keeps minting one here, as before (Quick Tasks too: on desktop its
+  // column has no New session, the Workbench composer starts one).
   const landingHome = !phone && !project.is_scratch;
   const onLanding = landingHome && route.sessionId === undefined && page === undefined;
 
@@ -302,11 +318,6 @@ export default function ProjectDetail({
 
   function handleNewSession() {
     restoreMaximized(project.project_id);
-    if (project.is_scratch && !phone) {
-      // A session with no project starts from the Workbench composer.
-      focusWorkbenchComposer(() => setRoute({ name: 'list' }));
-      return;
-    }
     if (landingHome) {
       if (!onLanding || route.contextFile) navigate({ ...route, page: undefined, sessionId: undefined });
       requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
@@ -621,7 +632,9 @@ export default function ProjectDetail({
             selectedSessionId={route.sessionId}
             pageOpen={page !== undefined}
             onSessionSelect={handleSelectSession}
-            onNewSession={handleNewSession}
+            // A session with no project starts from the Workbench composer,
+            // so its column has no New session row (2026-11-30).
+            onNewSession={project.is_scratch ? undefined : handleNewSession}
             onSessionDeleted={handleSessionDeleted}
             projects={projects}
             onSessionMoved={sessionNav.sessionMoved}

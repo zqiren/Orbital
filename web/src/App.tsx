@@ -813,7 +813,8 @@ export default function App() {
       )}
 
       {/* 2026-11-29: on the Workbench the session column lists the sessions
-          with no project (the hidden scratch project's), under 工作台. */}
+          with no project (the hidden scratch project's), under 工作台.
+          2026-11-30: folded to its rail on every arrival here. */}
       {!isMobile && route.name === 'list' && scratchProject && (
         <HomeSessionColumn
           scratch={scratchProject}

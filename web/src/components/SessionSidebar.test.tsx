@@ -225,7 +225,7 @@ describe('SessionSidebar — new session row (item 157)', () => {
   it('renders New session as the first row of the list, not at the bottom', () => {
     resetMocks();
     mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
-    render(<SessionSidebar projectId="proj-1" />);
+    render(<SessionSidebar projectId="proj-1" onNewSession={vi.fn()} />);
     const button = screen.getByTestId('session-new-button');
     expect(button).toHaveTextContent('New session');
     // The row carries a + glyph, so the copy has no leading "+".
@@ -240,7 +240,7 @@ describe('SessionSidebar — new session row (item 157)', () => {
   // scrolls, on a wrapper that repaints the chrome rather than a grey band.
   it('is a solid raised button, sticky while the list scrolls', () => {
     resetMocks();
-    render(<SessionSidebar projectId="proj-1" />);
+    render(<SessionSidebar projectId="proj-1" onNewSession={vi.fn()} />);
     const button = screen.getByTestId('session-new-button');
     expect(button.className).toContain('new-session-raised');
     const row = screen.getByTestId('session-new-row');
@@ -255,13 +255,25 @@ describe('SessionSidebar — new session row (item 157)', () => {
     await userEvent.click(screen.getByTestId('session-new-button'));
     expect(onNewSession).toHaveBeenCalledTimes(1);
   });
+
+  // 2026-11-30: sessions with no project start from the Workbench composer,
+  // so their column passes no handler and gets no row.
+  it('is absent when there is no onNewSession; the first session leads the list', () => {
+    resetMocks();
+    mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
+    render(<SessionSidebar projectId="proj-1" />);
+    expect(screen.queryByTestId('session-new-row')).toBeNull();
+    expect(screen.queryByTestId('session-new-button')).toBeNull();
+    const list = screen.getByTestId('session-list');
+    expect(list.firstElementChild).toBe(screen.getByTestId('session-list-item-a'));
+  });
 });
 
 describe('SessionSidebar — the 概览 row (2026-11-29)', () => {
   it('sits at the very top of the panel, above the header and New session', () => {
     resetMocks();
     mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
-    render(<SessionSidebar projectId="proj-1" overview={{ active: false, onOpen: vi.fn() }} />);
+    render(<SessionSidebar projectId="proj-1" onNewSession={vi.fn()} overview={{ active: false, onOpen: vi.fn() }} />);
     const row = screen.getByTestId('session-overview-row');
     expect(row).toHaveTextContent('Overview');
     const panel = screen.getByTestId('session-sidebar');
@@ -618,7 +630,7 @@ describe('SessionSidebar — filter and automation groups', () => {
   it("folds an automation's runs into ONE collapsed row, placed at its latest run — not parked below the chats", () => {
     resetMocks();
     mockSessions = mixed();
-    render(<SessionSidebar projectId="p1" />);
+    render(<SessionSidebar projectId="p1" onNewSession={vi.fn()} />);
 
     // Runs are folded away; the lone queue item is a plain row (a group of one
     // has nothing to collapse).
@@ -1263,7 +1275,7 @@ describe('SessionSidebar — imported rows and the 50-row cap', () => {
     window.localStorage.setItem('orbital:sessionSidebar.filter', 'chats');
     try {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
-      render(<LocaleProvider><SessionSidebar projectId="p1" /></LocaleProvider>);
+      render(<LocaleProvider><SessionSidebar projectId="p1" onNewSession={vi.fn()} /></LocaleProvider>);
       expect(screen.getByTestId('session-sidebar-header').textContent).toBe('会话·对话·3');
       expect(screen.getByTestId('session-filter-toggle')).toHaveAttribute('title', '筛选');
       expect(screen.getByTestId('session-new-button').textContent).toBe('新建会话');
@@ -1335,7 +1347,7 @@ describe('SessionSidebar — in the project column', () => {
   it('the selected row is a flat pill; New session is the raised button above it', () => {
     resetMocks();
     mockSessions = [makeSession({ session_id: 'sess-a', session_uuid: 'ua' })];
-    render(<SessionSidebar projectId="proj-1" selectedSessionId="sess-a" />);
+    render(<SessionSidebar projectId="proj-1" selectedSessionId="sess-a" onNewSession={vi.fn()} />);
     const row = screen.getByTestId('session-list-item-sess-a');
     expect(row.style.background).toBe('var(--color-session-selected)');
     expect(row.style.boxShadow).toBe('');
