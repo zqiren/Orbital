@@ -19,6 +19,7 @@ status turns not ready, and a successful turn, a sign-in/out or the user's
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import subprocess
 import threading
 from types import SimpleNamespace
@@ -136,7 +137,7 @@ def _engine(refusal_reasons=("region_unavailable",), cls=SetupEngine):
     # one seam both the per-agent read (``_handshake_for``) and the sweep's
     # up-front start (``_start_handshakes``) go through: stubbing only
     # ``_handshake_for`` let every sweep spawn a real handshake against
-    # /x/agy, whose "failed" verdict expired the cached sweep whenever it
+    # /x/agy, whose "failed" verdict rewrote the cached sweep whenever it
     # landed after the sweep was cached (the macOS CI red, 2026-11-25).
     engine._handshake_future = _settled_handshake
     return engine
@@ -298,12 +299,24 @@ class TestCachedSweepRaces:
     def _identity(engine):
         return engine._binary_identity("antigravity", "/x/agy")
 
+    @staticmethod
+    def _cache_pending(engine):
+        """The cached entry as a routine sweep leaves it while the handshake
+        still runs: pending ("unknown", reads ready)."""
+        results, swept_at = engine._check_all_cache
+        status = copy.copy(results[0])
+        status.handshake = {"state": "unknown", "detail": None, "pending": True,
+                            "agent_name": None, "agent_version": None}
+        engine._check_all_cache = ([status], swept_at)
+
     def test_a_failed_handshake_landing_mid_refusal_keeps_the_refusal(self):
         """Handshake thread reads the sweep, a refused turn patches it, the
-        handshake writes its expiry: the refusal must survive."""
+        handshake writes its verdict: both must survive (spec 200: the
+        verdict is patched in, nothing expires)."""
         engine = _engine()
         with patch("agent_os.agents.setup_engine.subprocess.run", side_effect=_run):
             engine.check_all()
+        self._cache_pending(engine)
         hook = _ReadHook(engine._check_all_cache, lambda: engine.note_refusal(
             "antigravity", "region_unavailable", REFUSAL_TEXT))
         engine._check_all_cache = hook
@@ -311,28 +324,31 @@ class TestCachedSweepRaces:
                                     self._identity(engine), _failed_handshake)
         hook.thread.join(5)
         assert self._pin_menu(engine).refusal["reason"] == "region_unavailable"
-        assert engine._check_all_cache[1] == 0.0, "the failed verdict still expires it"
+        assert self._pin_menu(engine).handshake["state"] == "failed", \
+            "the failed verdict is still written in"
 
-    def test_a_refusal_patch_never_undoes_a_failed_handshake_expiry(self):
-        """A refused turn reads the sweep, the failed verdict expires it, the
-        patch writes back: the expiry must survive (else the failed handshake
-        reads "unknown", i.e. ready, until the 60 s TTL)."""
+    def test_a_refusal_patch_never_undoes_a_failed_handshake_verdict(self):
+        """A refused turn reads the sweep, the failed verdict is patched in,
+        the refusal patch writes back: the verdict must survive (else the
+        failed handshake reads "unknown", i.e. ready, until the next event)."""
         engine = _engine()
         with patch("agent_os.agents.setup_engine.subprocess.run", side_effect=_run):
             engine.check_all()
+        self._cache_pending(engine)
         hook = _ReadHook(engine._check_all_cache, lambda: engine._run_handshake_inner(
             engine._registry.get("antigravity"), "/x/agy", self._identity(engine),
             _failed_handshake))
         engine._check_all_cache = hook
         engine.note_refusal("antigravity", "region_unavailable", REFUSAL_TEXT)
         hook.thread.join(5)
-        assert engine._check_all_cache[1] == 0.0
+        assert self._pin_menu(engine).handshake["state"] == "failed"
         assert self._pin_menu(engine).refusal["reason"] == "region_unavailable"
 
-    def test_a_failed_handshake_landing_mid_sweep_is_not_hidden_for_the_ttl(self):
+    def test_a_failed_handshake_landing_mid_sweep_is_not_hidden(self):
         """The sweep reads the handshake as pending ("unknown" reads ready),
-        then the failed verdict lands before the sweep is cached: the next
-        read must see "failed", not the pending copy for 60 s."""
+        then the failed verdict lands before the sweep is cached: the sweep
+        caches (and returns) "failed", never the pending copy (spec 200: no
+        expiry would ever replace it)."""
         engine = _engine()
         del engine._handshake_future  # the real single-flight lookup
         identity = self._identity(engine)
@@ -351,7 +367,7 @@ class TestCachedSweepRaces:
 
         engine.check_agent = check_then_land
         with patch("agent_os.agents.setup_engine.subprocess.run", side_effect=_run):
-            assert engine.check_all()[0].handshake["state"] == "unknown"
+            assert engine.check_all()[0].handshake["state"] == "failed"
             engine.check_agent = real_check
             assert engine.check_all()[0].handshake["state"] == "failed"
 

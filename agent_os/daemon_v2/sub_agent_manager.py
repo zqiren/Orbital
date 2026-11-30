@@ -29,7 +29,7 @@ from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.agents.setup_engine import StaleOkView
-from agent_os.agents.setup_types import handshake_failed
+from agent_os.agents.setup_types import AgentSetupStatus, handshake_failed
 from agent_os.daemon_v2.job_launcher import ensure_launcher, worker_instructions
 from agent_os.daemon_v2.dispatch_tools import (
     TOKEN_ENV as DISPATCH_TOKEN_ENV,
@@ -1439,11 +1439,20 @@ class SubAgentManager:
         """The setup status the pre-dispatch gates decide on: the last status
         sweep's entry when there is one (what the UI shows), else one direct
         ``check_agent`` off the event loop. None when the engine cannot say,
-        which lets the spawn proceed as before."""
+        which lets the spawn proceed as before.
+
+        Spec 200 §5.5: a cached status the gate would refuse for "not
+        installed", "not signed in" or "missing key" may be old (nothing
+        re-checks on a timer), so that one agent is re-checked once, off the
+        loop, and the fresh answer decides. A ready cached status is trusted
+        with no probe."""
         engine = self._setup_engine
         cached = getattr(engine, "cached_status", None)
         status = cached(handle) if callable(cached) else None
         if status is not None:
+            if (getattr(status, "installed", True) is False
+                    or getattr(status, "credentials_configured", True) is False):
+                status = await self._recheck_for_dispatch(handle, status)
             return status
         check = getattr(engine, "check_agent", None)
         if not callable(check):
@@ -1454,6 +1463,20 @@ class SubAgentManager:
             logger.warning("pre-dispatch status check failed for %s", handle,
                            exc_info=True)
             return None
+
+    async def _recheck_for_dispatch(self, handle: str, cached):
+        """One fresh probe of ``handle`` (patched into the cached sweep), or
+        ``cached`` when the engine cannot re-check or the probe fails."""
+        refresh = getattr(self._setup_engine, "refresh_agent", None)
+        if not callable(refresh):
+            return cached
+        try:
+            fresh = await asyncio.to_thread(refresh, handle, cause="dispatch")
+        except Exception:
+            logger.warning("pre-dispatch re-check failed for %s", handle,
+                           exc_info=True)
+            return cached
+        return fresh if isinstance(fresh, AgentSetupStatus) else cached
 
     async def _pre_dispatch_gate(self, project_id: str, handle: str, manifest, *,
                                  started: float) -> str | None:

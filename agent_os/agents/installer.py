@@ -401,7 +401,8 @@ class SubAgentInstaller:
             self._refreshed.discard(slug)
         elif engine is not None:
             if hasattr(engine, "invalidate_cache"):
-                engine.invalidate_cache()
+                from agent_os.agents.setup_engine import invalidate_with_cause
+                invalidate_with_cause(engine, "install")
             if hasattr(engine, "invalidate_resolved_path"):
                 engine.invalidate_resolved_path(slug)
         self._broadcast({

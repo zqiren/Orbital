@@ -967,7 +967,9 @@ describe('SubAgentSettings — Pi', () => {
 // ---------------------------------------------------------------------------
 
 const LIST_PATH = '/api/v2/settings/sub-agents';
-const listCallCount = () => api.mock.calls.filter(c => c[0] === LIST_PATH).length;
+// The page's first load carries `?check=1` (spec 200); every later one is bare.
+const isList = (path: string) => path.split('?')[0] === LIST_PATH;
+const listCallCount = () => api.mock.calls.filter(c => isList(c[0] as string)).length;
 
 describe('SubAgentSettings — Orbital-managed install', () => {
   beforeEach(() => {
@@ -982,7 +984,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
       // The managed-credentials form probes the global LLM settings to decide
       // whether the provider-key checkbox can work at all.
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) return queue.length > 1 ? queue.shift()! : queue[0];
+      if (isList(path)) return queue.length > 1 ? queue.shift()! : queue[0];
       if (path.endsWith('/install')) return { job_id: 'job-1', slug: 'dsh', state: 'installing' };
       throw new Error(`unexpected api call: ${path}`);
     });
@@ -1161,7 +1163,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     let resolvePost: (v: unknown) => void = () => {};
     api.mockImplementation(async (path: string) => {
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) return [makeDshEntry()];
+      if (isList(path)) return [makeDshEntry()];
       if (path.endsWith('/install')) return new Promise(r => { resolvePost = r; });
       throw new Error(`unexpected api call: ${path}`);
     });
@@ -1274,7 +1276,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
       // The managed-credentials form probes the global LLM settings to decide
       // whether the provider-key checkbox can work at all.
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) return [makeDshEntry()];
+      if (isList(path)) return [makeDshEntry()];
       throw new Error('install already running for dsh');
     });
 
@@ -1383,7 +1385,7 @@ describe('SubAgentSettings — managed credentials', () => {
       // The managed-credentials form probes the global LLM settings to decide
       // whether the provider-key checkbox can work at all.
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) return [installedDsh()];
+      if (isList(path)) return [installedDsh()];
       return { slug: 'dsh', key: 'DEEPSEEK_API_KEY', set: true, masked: 'sk-1...cdef' };
     });
 
@@ -1407,7 +1409,7 @@ describe('SubAgentSettings — managed credentials', () => {
       // The managed-credentials form probes the global LLM settings to decide
       // whether the provider-key checkbox can work at all.
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) return [installedDsh()];
+      if (isList(path)) return [installedDsh()];
       return { slug: 'dsh', key: 'DEEPSEEK_API_KEY', set: true, masked: 'sk-1...cdef' };
     });
 
@@ -1428,7 +1430,7 @@ describe('SubAgentSettings — managed credentials', () => {
       // The managed-credentials form probes the global LLM settings to decide
       // whether the provider-key checkbox can work at all.
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) return [installedDsh()];
+      if (isList(path)) return [installedDsh()];
       throw new Error("the global LLM key belongs to provider 'kimi', not deepseek");
     });
 
@@ -1465,7 +1467,7 @@ describe('SubAgentSettings — managed credentials', () => {
       // The managed-credentials form probes the global LLM settings to decide
       // whether the provider-key checkbox can work at all.
       if (path === '/api/v2/settings') return { llm: { provider: 'deepseek', api_key_set: true } };
-      if (path === LIST_PATH) {
+      if (isList(path)) {
         return [installedDsh({
           credentials_configured: true,
           missing_credentials: [],
@@ -1582,7 +1584,7 @@ describe('SubAgentSettings — desktop app sources', () => {
   function mockEntries(entries: Entry[]) {
     api.mockImplementation(async (path: string) => {
       if (path === '/api/v2/settings') return { llm: { provider: 'opencode', api_key_set: true } };
-      if (path === LIST_PATH) return entries;
+      if (isList(path)) return entries;
       throw new Error(`unexpected api call: ${path}`);
     });
   }
@@ -1734,6 +1736,19 @@ describe('SubAgentSettings — desktop app sources', () => {
 // background sweep (or a late model list) changes it, `sub_agents.updated`
 // arrives and the list refetches without dropping back to the spinner.
 describe('SubAgentSettings — background status updates (spec 136)', () => {
+  it('asks for a check on mount only; the push-driven refetch asks nothing (spec 200)', async () => {
+    api.mockReset();
+    api.mockResolvedValue([makeEntry()]);
+    render(<SubAgentSettings />);
+    await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
+    const listCalls = () => api.mock.calls.map(c => c[0] as string).filter(isList);
+    expect(listCalls()).toEqual(['/api/v2/settings/sub-agents?check=1']);
+
+    emit('sub_agents.updated', { reason: 'status' });
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    expect(listCalls()[1]).toBe('/api/v2/settings/sub-agents');
+  });
+
   it('refetches on sub_agents.updated and keeps the cards up meanwhile', async () => {
     let settle: (value: unknown) => void = () => {};
     api.mockResolvedValueOnce([makeEntry({ credentials_configured: false })]);
