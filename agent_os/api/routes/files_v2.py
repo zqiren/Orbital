@@ -11,13 +11,15 @@ Provides directory listing, file content preview, upload, download, and
 import asyncio
 import base64
 import heapq
+import ipaddress
 import logging
 import mimetypes
+import ntpath
 import os
 import stat as stat_mod
 import subprocess
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
@@ -90,6 +92,17 @@ class RevealRequest(BaseModel):
     path: str = ""  # workspace-relative; "" = the workspace root
 
 
+def _is_network_or_device_path(path: str) -> bool:
+    """True for ``\\\\host\\share``, ``//host/share``, ``\\\\?\\…`` and ``\\\\.\\…``.
+
+    Windows only (elsewhere ``//x`` is an ordinary absolute path and a
+    backslash an ordinary character). Either slash counts in either position.
+    """
+    if sys.platform != "win32":
+        return False
+    return path.replace("/", "\\").startswith("\\\\")
+
+
 def _resolve_path(project_id: str, path: str):
     """Resolve a relative path within the project workspace.
 
@@ -100,6 +113,14 @@ def _resolve_path(project_id: str, path: str):
         raise HTTPException(status_code=404, detail="Project not found")
 
     workspace = project["workspace"]
+    # 2026-12-02: a UNC or device path is refused on its spelling, before any
+    # filesystem call. On Windows ``realpath`` below opens the path, and for
+    # ``\\host\share\x`` that is an SMB connection to ``host`` (a stall of
+    # tens of seconds, and the user's credentials offered to that host). It
+    # could never be inside the workspace anyway: joining an absolute path
+    # discards the workspace.
+    if _is_network_or_device_path(path):
+        raise HTTPException(status_code=400, detail="Path outside workspace")
     target = os.path.normpath(os.path.join(workspace, path))
 
     # Path containment. Compare REALPATHS (symlinks fully resolved) so that
@@ -839,6 +860,86 @@ def _is_html_name(path: str) -> bool:
     return os.path.splitext(path)[1].lower() in HTML_EXTENSIONS
 
 
+def _via_relay(request: Request) -> bool:
+    """A relayed request, whatever the header's case, padding or repetition."""
+    return any(
+        part.strip().lower() == "true"
+        for value in request.headers.getlist("x-via-relay")
+        for part in value.split(",")
+    )
+
+
+def _is_loopback_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _origin_is_local(request: Request) -> bool:
+    """Whether the page that sent this request is the Orbital UI itself.
+
+    The daemon answers CORS with ``*``, so a web page the user merely visits
+    can POST here. A browser states the page in ``Origin`` on every
+    cross-origin request and on every POST; this lets through only:
+
+    - no ``Origin`` at all (curl, scripts, the desktop shell's own calls);
+    - a loopback origin: the packaged window loads ``http://127.0.0.1:<port>``
+      and the dev UI ``http://127.0.0.1:5173``, both on this machine;
+    - an origin equal to the request's own ``Host``: the dev UI opened by
+      this machine's LAN address (Vite's proxy forwards ``Host`` unchanged).
+
+    Everything else, ``null`` (a sandboxed frame, a ``file://`` page)
+    included, is foreign.
+    """
+    origins = request.headers.getlist("origin")
+    if not origins:
+        return True
+    own_host = request.headers.get("host", "").strip().lower()
+    for origin in origins:
+        try:
+            parts = urlsplit(origin.strip())
+            host, port = parts.hostname, parts.port
+        except ValueError:
+            return False
+        if parts.scheme not in ("http", "https") or not host:
+            return False
+        if _is_loopback_host(host):
+            continue
+        default = 443 if parts.scheme == "https" else 80
+        if own_host and own_host in (
+            parts.netloc.lower(), f"{host}:{port or default}",
+        ):
+            continue
+        return False
+    return True
+
+
+def _html_target_or_refuse(project_id: str, path: str) -> str:
+    """The absolute path of the workspace HTML file to open, or an HTTPException.
+
+    Blocking (stat / realpath); run it off the loop.
+    """
+    _workspace, target = _resolve_path(project_id, path)
+    # An NTFS alternate data stream (``run.bat:.html``) is a regular file whose
+    # name ends in ``.html`` as far as the checks below can tell. Nothing after
+    # the drive part of a Windows path may hold a colon.
+    if sys.platform == "win32" and ":" in ntpath.splitdrive(path)[1]:
+        raise HTTPException(status_code=400, detail="Only HTML files open in the browser")
+    if not os.path.exists(target):
+        raise HTTPException(status_code=404, detail="Path not found")
+    if not (
+        os.path.isfile(target)
+        and _is_html_name(target)
+        and _is_html_name(os.path.realpath(target))
+    ):
+        raise HTTPException(status_code=400, detail="Only HTML files open in the browser")
+    return target
+
+
 @router.post("/projects/{project_id}/files/open-in-browser")
 async def open_in_browser(project_id: str, req: RevealRequest, request: Request):
     """Open a workspace ``.html`` / ``.htm`` file in the browser.
@@ -849,21 +950,27 @@ async def open_in_browser(project_id: str, req: RevealRequest, request: Request)
     this endpoint from becoming "run any file with its default handler"; an
     ``.html`` symlink to a script inside the workspace is refused too, since
     ``open`` / ``startfile`` follow the link.
+
+    2026-12-02: also refused are a request from a foreign web page
+    (:func:`_origin_is_local`), UNC / device paths before any filesystem call
+    (``_resolve_path``), and alternate data streams. The path checks run off
+    the event loop, and a lookup that fails is a 400.
     """
-    if "true" in request.headers.getlist("x-via-relay"):
+    if _via_relay(request):
         raise HTTPException(
             status_code=403,
             detail="Open in browser is only available on the computer running Orbital",
         )
-    _workspace, target = _resolve_path(project_id, req.path)
-    if not os.path.exists(target):
-        raise HTTPException(status_code=404, detail="Path not found")
-    if not (
-        os.path.isfile(target)
-        and _is_html_name(target)
-        and _is_html_name(os.path.realpath(target))
-    ):
-        raise HTTPException(status_code=400, detail="Only HTML files open in the browser")
+    if not _origin_is_local(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Open in browser is only available from the Orbital window",
+        )
+    try:
+        target = await asyncio.to_thread(_html_target_or_refuse, project_id, req.path)
+    except (OSError, ValueError) as e:
+        logger.warning("open in browser: cannot resolve %r: %s", req.path, e)
+        raise HTTPException(status_code=400, detail="Path cannot be opened")
     platform = sys.platform
     if platform not in _REVEAL_PLATFORMS:
         raise HTTPException(
