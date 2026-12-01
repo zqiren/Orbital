@@ -34,7 +34,7 @@ describe('queueRows', () => {
     expect(queueRows(new Map([['n', own('s1', 'a', 't')]]), [], undefined)).toEqual([]);
   });
 
-  it('offers stop-and-send-now only where the agent cannot take a message mid-turn', () => {
+  it('offers send now on every worker row; it steers where the worker takes one mid-turn', () => {
     const rows = queueRows(
       new Map([['n1', own('s1', 'to my agent', '2026-11-24T10:00:01Z')]]),
       [
@@ -43,8 +43,8 @@ describe('queueRows', () => {
       ],
       's1',
     );
-    expect(rows.map((r) => [r.key, r.canSendNow])).toEqual([
-      ['n:n1', false], ['d:d1', true], ['d:d2', false],
+    expect(rows.map((r) => [r.key, r.canSendNow, r.sendNowSteers])).toEqual([
+      ['n:n1', false, false], ['d:d1', true, false], ['d:d2', true, true],
     ]);
   });
 });

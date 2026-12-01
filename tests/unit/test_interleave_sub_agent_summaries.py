@@ -532,3 +532,120 @@ def test_in_flight_turn_with_only_text_so_far_renders_its_stream(tmp_path):
     assert inj["sub_agent_stream"] == [
         {"kind": "message", "content": "Starting with a listing.", "timestamp": "2026-10-08T12:00:00+00:00"},
     ]
+
+
+# ---------------------------------------------------------------------------
+# Steering (2026-12-01): a message taken into a running turn cuts that turn's
+# display at the message's time, so the reply sits below the question.
+# ---------------------------------------------------------------------------
+
+def _terminal(handle, ts, kind="completed", summary="done"):
+    return {"role": "system", "source": "daemon", "timestamp": ts,
+            "content": f"[Sub-agent] {handle} {kind}. Summary: {summary}",
+            "_meta": {"event": "sub_agent_terminal", "kind": kind}}
+
+
+def _steered_transcript(tmp_path, *, close=True):
+    transcript = tmp_path / "claude-code" / "steer.jsonl"
+    transcript.parent.mkdir(parents=True)
+    rows = [
+        {"content": "[Using tool: Bash]", "chunk_type": "tool_activity",
+         "timestamp": "2026-12-01T05:53:20+00:00", "dispatch_id": "d1"},
+        {"content": "sleeping now", "chunk_type": "response",
+         "timestamp": "2026-12-01T05:53:30+00:00", "dispatch_id": "d1"},
+        {"content": "[Using tool: Read]", "chunk_type": "tool_activity",
+         "timestamp": "2026-12-01T05:54:00+00:00", "dispatch_id": "d1"},
+        {"content": "Yes, you can drag it now", "chunk_type": "response",
+         "timestamp": "2026-12-01T05:54:20+00:00", "dispatch_id": "d1"},
+    ]
+    if close:
+        rows.append(_boundary("2026-12-01T05:54:25+00:00", "d1"))
+    _write_transcript(transcript, rows)
+    return transcript
+
+
+def _steer_messages(transcript, *, stamped=True, close=True):
+    steered = {"role": "user", "target": "claude-code",
+               "content": "can we allow user to drag?",
+               "timestamp": "2026-12-01T05:53:55+00:00"}
+    if stamped:
+        steered["_meta"] = {"steered_into": "d1"}
+    messages = [
+        {"role": "user", "target": "claude-code", "content": "make the band",
+         "timestamp": "2026-12-01T05:53:10+00:00"},
+        _routed("claude-code", "make the band", transcript,
+                "2026-12-01T05:53:11+00:00", dispatch_id="d1", session_id="s1"),
+        steered,
+    ]
+    if close:
+        messages.append(_terminal("claude-code", "2026-12-01T05:54:25+00:00"))
+    return messages
+
+
+def _shape(out):
+    return [(m.get("role"), m.get("source") == "sub_agent", m.get("content")) for m in out]
+
+
+def test_steered_row_cuts_its_dispatch_turn(tmp_path):
+    transcript = _steered_transcript(tmp_path)
+    out = _interleave_sub_agent_summaries(_steer_messages(transcript))
+    assert _shape(out)[:5] == [
+        ("user", False, "make the band"),
+        ("system", False, out[1]["content"]),
+        ("assistant", True, "sleeping now"),                 # first piece
+        ("user", False, "can we allow user to drag?"),
+        ("assistant", True, "Yes, you can drag it now"),     # reply below it
+    ]
+    first, second = _subs(out)
+    assert [r["name"] for r in first["sub_agent_tool_rows"]] == ["Bash"]
+    assert [r["name"] for r in second["sub_agent_tool_rows"]] == ["Read"]
+    assert [r["kind"] for r in first["sub_agent_stream"]] == ["tool", "message"]
+    assert [r["kind"] for r in second["sub_agent_stream"]] == ["tool", "message"]
+    assert first["timestamp"] == "2026-12-01T05:53:11+00:00"
+    assert second["timestamp"] == "2026-12-01T05:53:55+00:00"  # the steered row's
+    assert second["sub_agent_handle"] == "claude-code"
+    assert second["session_id"] == "s1"
+    assert out[-1]["content"].startswith("[Sub-agent] claude-code completed")
+
+
+def test_legacy_steered_row_without_meta_is_cut_the_same(tmp_path):
+    """Rows the 2026-11-26 build wrote carry no stamp: a target row inside an
+    open dispatch, no marker of its own before the terminal row."""
+    transcript = _steered_transcript(tmp_path)
+    out = _interleave_sub_agent_summaries(_steer_messages(transcript, stamped=False))
+    assert [c for _r, _s, c in _shape(out)][2:5] == [
+        "sleeping now", "can we allow user to drag?", "Yes, you can drag it now"]
+
+
+def test_in_flight_turn_is_cut_and_only_its_last_piece_runs(tmp_path):
+    transcript = _steered_transcript(tmp_path, close=False)
+    out = _interleave_sub_agent_summaries(_steer_messages(transcript, close=False))
+    first, second = _subs(out)
+    assert out.index(first) == 2 and out.index(second) == 4
+    assert out[3]["content"] == "can we allow user to drag?"
+    assert "sub_agent_in_flight" not in first
+    assert first["content"] == "sleeping now"
+    assert second["sub_agent_in_flight"] is True
+    assert second["content"] == ""
+
+
+def test_queued_row_with_its_own_later_marker_is_not_steered(tmp_path):
+    """A message queued before rows were held was written at send time and
+    sent after the turn: its own marker follows the terminal row."""
+    transcript = _steered_transcript(tmp_path)
+    messages = _steer_messages(transcript, stamped=False)
+    messages.append(_routed("claude-code", "can we allow user to drag?", transcript,
+                            "2026-12-01T05:54:26+00:00", dispatch_id="d2"))
+    out = _interleave_sub_agent_summaries(messages)
+    [only] = [m for m in _subs(out) if m["timestamp"].startswith("2026-12-01T05:53:11")]
+    assert only["content"] == "Yes, you can drag it now"      # one piece, uncut
+    assert out.index(only) == 2
+
+
+def test_dropped_queue_row_is_not_steered(tmp_path):
+    transcript = _steered_transcript(tmp_path)
+    messages = _steer_messages(transcript, stamped=False)
+    messages.insert(3, _terminal("claude-code", "2026-12-01T05:53:56+00:00",
+                                 kind="queue_dropped", summary="stopped"))
+    out = _interleave_sub_agent_summaries(messages)
+    assert len(_subs(out)) == 1 and _subs(out)[0]["content"] == "Yes, you can drag it now"

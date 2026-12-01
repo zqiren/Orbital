@@ -2515,14 +2515,10 @@ class SubAgentManager:
                 held_row=held_row,
             )
             if prompt_key in self._prompt_active:
-                # Steering (2026-11-26): the user's message goes into the
-                # worker's running turn when its protocol takes one. Same
-                # turn, same dispatch id, no recap; a refusal (the turn just
-                # ended) falls through to the queue, which sends it next.
-                if await self._steer_into_turn(adapter, queued, project_id,
-                                               session_id, handle):
-                    return (f"Message steered into {handle}'s current turn. "
-                            f"Transcript: {transcript_path}")
+                # Queue first, for every worker (owner, 2026-12-01): the
+                # message waits as a row above the composer and goes out when
+                # the turn ends. The row's "send now" is what steers it into
+                # the running turn (``send_queued_now``).
                 self._prompt_queues.setdefault(prompt_key, deque()).append(queued)
                 position = len(self._prompt_queues[prompt_key])
                 return (
@@ -2551,29 +2547,64 @@ class SubAgentManager:
 
     def worker_steers(self, project_id: str, session_id: str | None,
                       handle: str) -> bool:
-        """Whether this worker takes a message into its running turn (the
-        queue block offers "stop and send now" only when it cannot)."""
+        """Whether this worker's protocol takes a message into its running
+        turn (Claude Code, Codex, Pi)."""
         session_id = self._resolve_session_id(session_id)
         adapter = self._adapters.get(make_session_key(project_id, session_id), {}).get(handle)
         return self._steer_transport(adapter) is not None
 
+    def _note_turn_owner(self, prompt: _QueuedPrompt) -> None:
+        """Remember whether this dispatch is the user's own turn: their
+        message to the worker, not a daemon turn (memory record, worker
+        result, job message), not Orbital's or another worker's task, and
+        not a worker command. Only such a turn takes a steered message."""
+        owners = self.__dict__.setdefault("_user_turn_ids", deque(maxlen=256))
+        if (prompt.initiator == "user_pinned" and not prompt.daemon_turn
+                and not self._sends_alone(prompt)):
+            owners.append(prompt.dispatch_id)
+
+    def _running_user_turn(self, project_id: str, session_id: str,
+                           handle: str) -> str | None:
+        """The dispatch id of the turn running on this worker when it is the
+        user's own turn (``_note_turn_owner``), else None."""
+        if (project_id, session_id, handle) not in self._prompt_active:
+            return None
+        current = getattr(self._process_manager, "current_dispatch", None)
+        if not callable(current):
+            return None
+        try:
+            dispatch_id = current(project_id, handle, session_id=session_id)
+        except Exception:
+            return None
+        owners = self.__dict__.get("_user_turn_ids") or ()
+        return dispatch_id if dispatch_id and dispatch_id in owners else None
+
+    def steers_now(self, project_id: str, session_id: str | None,
+                   handle: str) -> bool:
+        """Whether a queued row's "send now" steers right now: the worker
+        takes messages mid-turn and the running turn is the user's own. Any
+        other turn (Orbital's task, the memory record turn) keeps the stop-
+        and-send action every other worker has."""
+        session_id = self._resolve_session_id(session_id)
+        return (self.worker_steers(project_id, session_id, handle)
+                and self._running_user_turn(project_id, session_id, handle) is not None)
+
     async def _steer_into_turn(self, adapter, prompt: _QueuedPrompt,
                                project_id: str, session_id: str,
-                               handle: str) -> bool:
-        """Under the session lock, with a turn active for this worker: write
-        the user's message into that turn. True when the worker has it; its
-        chat row is written now, the moment it went in.
+                               handle: str, into: str) -> bool:
+        """Under the session lock: write the user's queued message into the
+        running turn ``into`` (the user's own, ``_running_user_turn``). True
+        when the worker has it; its chat row is written now, the moment it
+        went in, stamped ``_meta.steered_into`` so /chat draws what the
+        worker did after it below it.
 
-        Only a user's own message (the composer's held row) steers: the
-        manager's dispatches and the daemon's turns need their own turn end.
-        A worker command (``/compact``) must start a prompt, and a message
-        with others already waiting keeps its place behind them."""
+        Only the user's own message (the composer's held row) steers, and a
+        worker command (``/compact``) must start a prompt of its own."""
         from agent_os.daemon_v2.recap import is_worker_command
         held = prompt.held_row
         if (not isinstance(held, HeldUserRow) or held.persisted
                 or prompt.daemon_turn
-                or is_worker_command(prompt.message)
-                or self._prompt_queues.get((project_id, session_id, handle))):
+                or is_worker_command(prompt.message)):
             return False
         transport = self._steer_transport(adapter)
         if transport is None:
@@ -2584,25 +2615,39 @@ class SubAgentManager:
             logger.exception("steer into %s/%s raised", project_id, handle)
             accepted = False
         if accepted is not True:
-            logger.info("steer: %s/%s did not take it mid-turn; queued for "
-                        "its next turn", project_id, handle)
+            logger.info("steer: %s/%s did not take it mid-turn; it stays "
+                        "queued for its next turn", project_id, handle)
             return False
-        logger.info("steer: user message went into %s/%s's running turn "
-                    "(session %s, no new dispatch)", project_id, handle, session_id)
+        logger.info("steer: user message went into %s/%s's running turn %s "
+                    "(no new dispatch)", project_id, handle, into)
         self._note_worker_activity(project_id, session_id)
+        meta = held.row.get("_meta")
+        held.row["_meta"] = {**(meta if isinstance(meta, dict) else {}),
+                             "steered_into": into}
         await held.persist()
-        steered = self.__dict__.setdefault("_steered_ids", deque(maxlen=64))
-        steered.append(prompt.dispatch_id)
         return True
 
-    def was_steered(self, dispatch_id: str) -> bool:
-        """True once for a send whose message went into the running turn
-        instead of a dispatch (the route's answer to the composer)."""
-        steered = self.__dict__.get("_steered_ids")
-        if steered and dispatch_id in steered:
-            steered.remove(dispatch_id)
-            return True
-        return False
+    def _broadcast_steered(self, project_id: str, session_id: str,
+                           handle: str, dispatch_id: str) -> None:
+        """The queued message went out (into the running turn): the same
+        event a dispatched queue row gets, so every open chat draws its
+        bubble and drops its row. No initiator: it opens no card, and
+        ``steered`` says no dispatch started."""
+        ws = self._ws()
+        if ws is None:
+            return
+        try:
+            ws.broadcast(project_id, {
+                "type": "sub_agent.dispatched",
+                "project_id": project_id,
+                "session_id": session_id,
+                "handle": handle,
+                "dispatch_id": dispatch_id,
+                "steered": True,
+            })
+        except Exception:
+            logger.exception("could not broadcast the steer of %s/%s",
+                             project_id, handle)
 
     async def _requeue_undelivered_steers(self, adapter, project_id: str,
                                           session_id: str, handle: str) -> None:
@@ -2663,7 +2708,7 @@ class SubAgentManager:
         for (pid, sid, handle), queue in list(self._prompt_queues.items()):
             if pid != project_id:
                 continue
-            steers = self.worker_steers(pid, sid, handle)
+            steers = self.steers_now(pid, sid, handle)
             for idx, prompt in enumerate(queue, start=1):
                 held = getattr(prompt, "held_row", None)
                 if not isinstance(held, HeldUserRow) or held.persisted:
@@ -2679,7 +2724,8 @@ class SubAgentManager:
                     "position": idx,
                     "kind": "worker",
                     "queued_at": held.queued_at,
-                    # It takes messages mid-turn: no "stop and send now".
+                    # Its "send now" steers into the running turn (the
+                    # user's own); otherwise it stops that turn and sends.
                     "steers": steers,
                 })
         return out
@@ -2717,16 +2763,35 @@ class SubAgentManager:
 
         The queue is taken out before the stop (a stop drops whatever is
         still queued) and handed back through ``send()``, which respawns
-        the worker resuming its thread, exactly as a rebuild does."""
+        the worker resuming its thread, exactly as a rebuild does.
+
+        A worker that takes messages mid-turn (``steers_now``: Claude Code,
+        Codex, Pi, running the user's own turn) is not stopped: this one
+        message goes into its running turn and the rest stay queued in
+        order. If the worker refuses it (the turn just ended), it simply
+        stays queued and goes out as the next turn."""
         session_id = self._resolve_session_id(session_id)
         async with self._get_lock(project_id, session_id=session_id):
             key, queue, prompt = self._find_queued(project_id, session_id, dispatch_id)
             if prompt is None:
                 return False
+            handle = key[2]
+            adapter = self._adapters.get(
+                make_session_key(project_id, session_id), {}).get(handle)
+            into = (self._running_user_turn(project_id, session_id, handle)
+                    if self._steer_transport(adapter) is not None else None)
+            if into is not None:
+                if not await self._steer_into_turn(adapter, prompt, project_id,
+                                                   session_id, handle, into):
+                    return True
+                queue.remove(prompt)
+                if not queue:
+                    self._prompt_queues.pop(key, None)
+                self._broadcast_steered(project_id, session_id, handle, dispatch_id)
+                return True
             queue.remove(prompt)
             queue.appendleft(prompt)
             pending = self._prompt_queues.pop(key, None)
-        handle = key[2]
         await self.stop_for_user(project_id, handle, session_id=session_id)
         while pending:
             item = pending.popleft()
@@ -2773,6 +2838,7 @@ class SubAgentManager:
             if setter is not None:
                 setter(project_id, handle, prompt.initiator,
                        session_id=session_id)
+        self._note_turn_owner(prompt)
         self._process_manager.set_active_dispatch(
             project_id, handle, prompt.dispatch_id, session_id=session_id)
         if self._sends_alone(prompt):
