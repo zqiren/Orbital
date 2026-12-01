@@ -1162,11 +1162,12 @@ interface ChatViewProps {
    * chat (the mark, the examples, the left-off cards) while no session is
    * open. The composer under it is this same composer: the first send
    * mints a new session (`onStartSession`, the "+ new session" primitive)
-   * and goes into it, then `onLandingSent` opens that session.
+   * and `onLandingSent` opens it in the same render that draws the user's
+   * bubble, with the text sent (the session's title until the list has it).
    */
   landing?: React.ReactNode;
   onStartSession?: () => Promise<string | undefined>;
-  onLandingSent?: (sessionId: string) => void;
+  onLandingSent?: (sessionId: string, text: string) => void;
 }
 
 /** Spec 195: a pinned message waiting in a worker's queue. `held` (the
@@ -2495,6 +2496,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     setAgentError(null);
   }, [projectId, sessionId]);
 
+  // The session the context page's send just opened with its bubble drawn
+  // (sendComposer); the load effect below adopts that bubble once.
+  const landingHandoffRef = useRef<string | undefined>(undefined);
+
   // Per-session history load. Re-runs when the viewed sessionId changes so
   // switching sessions shows that session's own history (and its own loading
   // state). Skips while sessionId is undefined (active session not yet
@@ -2524,6 +2529,21 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       setLoadedOffset(0);
       setLoading(false);
       setHistoryFor(undefined);
+      return;
+    }
+
+    // The context page's first send opened this session (sendComposer): it
+    // was minted a moment ago, so it has no history but the user's message,
+    // which is already on screen as the optimistic bubble (in `items` and
+    // `rawMessages`). Keep it: no fetch, no skeleton, nothing cleared. The
+    // turn's usual catch-up replaces the bubble with the persisted row, as in
+    // any send. Consumed once.
+    if (landingHandoffRef.current === sessionId) {
+      landingHandoffRef.current = undefined;
+      setTotalMessages(0);
+      setLoadedOffset(CHAT_PAGE_SIZE);
+      setLoading(false);
+      setHistoryFor(sessionId);
       return;
     }
 
@@ -4429,7 +4449,22 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       setAnnotationsOpen(false);
     }
 
-    const accepted = await postToInject({
+    // The context page's send opens its session NOW, in the same render as
+    // the optimistic bubble postToInject paints below (no await between):
+    // one switch from the page to the chat. Opening it after the inject
+    // answered showed the bubble under the page's layout, then the session's
+    // heading over a loading skeleton (its history fetch), then the chat.
+    // The load effect adopts the bubble instead of fetching (handoff ref).
+    if (fromLanding && sendSessionId !== undefined) {
+      landingHandoffRef.current = sendSessionId;
+      // The agent control keeps the agent it just sent to: the session has
+      // no pin record yet, and the project's effective pin can differ (a
+      // worker not signed in reads as Orbital there).
+      setLocalPin({ sessionId: sendSessionId, slug: pinnedTarget });
+      onLandingSent?.(sendSessionId, skill ? '' : text);
+    }
+
+    await postToInject({
       sessionId: sendSessionId,
       content,
       wireContent,
@@ -4447,7 +4482,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // user is told the image did not make it.
       notice: annotationUploadFailed ? t('chat.uploadError') : null,
     });
-    if (fromLanding && accepted && sendSessionId !== undefined) onLandingSent?.(sendSessionId);
   }
 
   /**
@@ -4473,7 +4507,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // (this chat's agent is mid-turn, or the pinned worker is busy) the
     // bubble waits for the daemon's answer; otherwise it is drawn at once,
     // as always, and taken back if the answer says it queued.
-    const likelyQueued = target ? runningSubAgents.includes(target) : agentStatus === 'running';
+    // `agentStatus` is the viewed session's; a send into another session (the
+    // one the context page just minted) cannot queue behind it.
+    const likelyQueued = target
+      ? runningSubAgents.includes(target)
+      : agentStatus === 'running' && sid === sessionId;
     let painted = false;
     const paint = () => {
       if (painted) return;

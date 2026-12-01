@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, it, expect } from 'vitest';
-import { classifySessionName } from './sessionLabel';
+import { classifySessionName, provisionalSessionName } from './sessionLabel';
 
 describe('classifySessionName', () => {
   // ---------------------------------------------------------------- plain
@@ -119,5 +119,28 @@ describe('classifySessionName', () => {
     const r = classifySessionName("please explain [Triggered by schedule 'x'] syntax");
     expect(r.kind).toBe('plain');
     expect(r.displayName).toBe("please explain [Triggered by schedule 'x'] syntax");
+  });
+});
+
+// The heading's title for a session the context page just opened, before the
+// list has it. Expected values are what agent_os/agent/session.py
+// `_derive_name` returns for the same text, so the title never changes when
+// the real name arrives.
+describe('provisionalSessionName', () => {
+  it('matches the daemon for short, long, CJK and one-long-word text', () => {
+    expect(provisionalSessionName('  Fix the hero copy  ')).toBe('Fix the hero copy');
+    expect(provisionalSessionName(
+      'Please look through the readme and tell me which sections are outdated and need a rewrite',
+    )).toBe('Please look through the readme and tell me which…');
+    expect(provisionalSessionName(
+      '请帮我把这个项目的说明文件通读一遍，然后告诉我哪些部分已经过时需要重写，另外再列出三个最需要补充的地方，谢谢',
+    )).toBe('请帮我把这个项目的说明文件通读一遍，然后告诉我哪些部分已经过时需要重写，另外再列出三个最需要补充的地…');
+    expect(provisionalSessionName(
+      'Averyveryveryveryveryveryveryveryveryveryveryverylongwordthatgoeson and more',
+    )).toBe('Averyveryveryveryveryveryveryveryveryveryveryveryl…');
+  });
+
+  it('is null for empty text', () => {
+    expect(provisionalSessionName('   ')).toBeNull();
   });
 });

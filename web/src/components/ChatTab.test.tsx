@@ -1673,12 +1673,29 @@ describe('ChatTab — the project context page (desktop, no session)', () => {
     expect(mockNewSession).toHaveBeenCalledWith('proj-1');
   });
 
-  it('after the send, the new session opens', async () => {
+  it('the send opens the new session', async () => {
     const { setRoute, route } = await renderLanding();
-    act(() => (lastChatViewProps.onLandingSent as (sid: string) => void)('sess_minted_new'));
+    act(() => (lastChatViewProps.onLandingSent as (sid: string, text: string) => void)('sess_minted_new', 'Fix the hero copy'));
     const updated = (setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route)(route);
     expect(updated).toMatchObject({ name: 'project', sessionId: 'sess_minted_new' });
     expect(mockSetActiveSessionId).toHaveBeenCalledWith('sess_minted_new');
+  });
+
+  it('its heading reads the sent text until the list has the session, never "New session"', async () => {
+    const setRoute = vi.fn();
+    const route = makeRoute();
+    const view = await act(async () =>
+      render(<ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={route} setRoute={setRoute} />));
+    act(() => (lastChatViewProps.onLandingSent as (sid: string, text: string) => void)('sess_minted_new', 'Fix the hero copy'));
+    await act(async () => {
+      view.rerender(<ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={makeRoute({ sessionId: 'sess_minted_new' })} setRoute={setRoute} />);
+    });
+    expect(screen.getByTestId('session-heading-title')).toHaveTextContent('Fix the hero copy');
+    // Another session opened later without a name still reads "New session".
+    await act(async () => {
+      view.rerender(<ChatTab project={PROJECT} agentStatus="idle" agents={[]} route={makeRoute({ sessionId: 'sess-other' })} setRoute={setRoute} />);
+    });
+    expect(screen.getByTestId('session-heading-title')).toHaveTextContent('New session');
   });
 
   it('Quick Tasks gets no context page', async () => {

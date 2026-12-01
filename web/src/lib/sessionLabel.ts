@@ -120,3 +120,26 @@ export function classifySessionName(
 
   return { kind: 'plain', displayName: n || null };
 }
+
+/** The daemon's title budget (`_NAME_MAX_LEN` in agent_os/agent/session.py). */
+const NAME_MAX_LEN = 50;
+
+/**
+ * The name the daemon will give a session whose first message is `text`
+ * (`_derive_name` in agent_os/agent/session.py, for plain typed text): the
+ * text, or its first 50 characters cut back to a word boundary plus "…".
+ * The heading shows it for a session the context page just opened, until
+ * the session list carries the real name, so the title is right from the
+ * first frame instead of reading "New session" for a moment. Null for empty
+ * text (the heading then says "New session").
+ */
+export function provisionalSessionName(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const chars = Array.from(trimmed); // code points, as Python's len()
+  if (chars.length <= NAME_MAX_LEN) return trimmed;
+  let head = chars.slice(0, NAME_MAX_LEN).join('');
+  const cut = head.lastIndexOf(' ');
+  if (cut > 0) head = head.slice(0, cut);
+  return `${head.trimEnd()}…`;
+}

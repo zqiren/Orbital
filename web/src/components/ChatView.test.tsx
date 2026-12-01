@@ -18,7 +18,7 @@
 // log and rendered DOM.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 // React requires this flag to allow act(...) in a test runner. Vitest's
@@ -7677,4 +7677,76 @@ describe('composer weekly usage ring', () => {
     await pick('Orbital');
     expect(container.querySelector('[data-testid="usage-ring"]')).toBeNull();
   }, 20000);  // opens the pin menu twice over the full ChatView: past the 5 s default on a slow CI runner
+});
+
+// ─── 2026-12-01: the context page's first send is one switch ───────────────
+// Sending from the project page used to open the new session only after the
+// inject answered: the bubble showed under the page's layout first, then the
+// session's heading over a loading skeleton (its /chat fetch), then the chat.
+// Now the session opens in the same render as the bubble and its history is
+// not fetched: the bubble already is its history.
+describe('ChatView: the context page send opens its session with the bubble', () => {
+  async function sendFromLanding(opts: { agentStatus?: string } = {}) {
+    let releaseInject: (v: unknown) => void = () => {};
+    injectMessageMock = () => new Promise((r) => { releaseInject = r; });
+    const order: string[] = [];
+    let setSid: (s: string | undefined) => void = () => {};
+    const landingSent: Array<[string, string]> = [];
+    function Host() {
+      const [sid, setSidState] = useState<string | undefined>(undefined);
+      setSid = setSidState;
+      return (
+        <ChatView
+          projectId="p1"
+          project={project}
+          agentStatus={(opts.agentStatus ?? 'idle') as never}
+          agents={[]}
+          sessionId={sid}
+          {...(sid === undefined ? {
+            landing: <div data-testid="landing-page">page</div>,
+            onStartSession: async () => { order.push('mint'); return 'sess_new'; },
+            onLandingSent: (s: string, text: string) => {
+              order.push(`open:${injectCalls.length}`);
+              landingSent.push([s, text]);
+              setSid(s);
+            },
+          } : {})}
+        />
+      );
+    }
+    await act(async () => { root.render(<Host />); });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="landing-page"]')).toBeTruthy();
+    const fetchesBefore = apiWithTotalCalls.length;
+    await act(async () => { typeInComposer('Fix the hero copy'); });
+    await act(async () => { pressKey('Enter'); });
+    await flushEffects();
+    return { order, landingSent, fetchesBefore, releaseInject };
+  }
+
+  it('opens the session before the inject answers, with the bubble and no history fetch', async () => {
+    const { order, landingSent, fetchesBefore, releaseInject } = await sendFromLanding();
+    // Opened after the mint and before the post (same tick: one render
+    // carries the route change and the bubble); the inject is unanswered.
+    expect(order).toEqual(['mint', 'open:0']);
+    expect(landingSent).toEqual([['sess_new', 'Fix the hero copy']]);
+    expect(injectCalls).toHaveLength(1);
+    expect(injectCalls[0][5]).toBe('sess_new');
+    // The new session's chat: the page is gone, the bubble is there, and no
+    // skeleton or /chat fetch stands between them.
+    expect(container.querySelector('[data-testid="landing-page"]')).toBeNull();
+    expect(container.querySelector('[data-testid="user-message"]')?.textContent).toContain('Fix the hero copy');
+    expect(container.querySelector('.animate-pulse')).toBeNull();
+    expect(apiWithTotalCalls.slice(fetchesBefore).filter((p) => p.includes('/chat?'))).toEqual([]);
+    // Still there once the daemon answers.
+    await act(async () => { releaseInject({ status: 'started' }); });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="user-message"]')?.textContent).toContain('Fix the hero copy');
+  });
+
+  it('another session running in the project does not hold the bubble back', async () => {
+    // agentStatus on the page is the project's; the new session cannot queue.
+    await sendFromLanding({ agentStatus: 'running' });
+    expect(container.querySelector('[data-testid="user-message"]')?.textContent).toContain('Fix the hero copy');
+  });
 });

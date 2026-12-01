@@ -20,6 +20,9 @@ interface SessionHeadingProps {
   /** The open session's list entry; undefined for a session that does not
    *  exist yet (the composer is open, nothing sent) or is not in the list. */
   session: SessionListEntry | undefined;
+  /** The title for a `session` the list does not carry yet: the context
+   *  page's first send, named as the daemon will name it. */
+  pendingName?: string | null;
 }
 
 /**
@@ -42,7 +45,7 @@ interface SessionHeadingProps {
  *
  * The phone keeps its project header and never mounts this.
  */
-export default function SessionHeading({ session }: SessionHeadingProps) {
+export default function SessionHeading({ session, pendingName }: SessionHeadingProps) {
   const t = useT();
   const name = session?.name;
   const origin = session?.origin;
@@ -51,7 +54,7 @@ export default function SessionHeading({ session }: SessionHeadingProps) {
   let title: string;
   let eyebrow: string | null = null;
   if (!session || !info) {
-    title = t('sessionHeading.new');
+    title = pendingName || t('sessionHeading.new');
   } else {
     const kindKey = KIND_KEY[info.kind];
     const kindText = kindKey ? t(kindKey) : null;
