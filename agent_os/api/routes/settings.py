@@ -1605,6 +1605,18 @@ def _forget_quota(slug: str) -> None:
         store.clear(slug)
 
 
+@router.post("/settings/sub-agents/focus-check")
+async def focus_check_sub_agents():
+    """The app window came back from being away (1202): ask for an agent
+    check. The engine starts at most one background sweep per
+    ``FOCUS_RECHECK_MIN_INTERVAL_SECONDS`` however many windows ask; what it
+    changes arrives as ``sub_agents.updated``. Answers at once."""
+    check = getattr(_setup_engine, "check_on_focus", None)
+    if not callable(check):
+        return {"started": False}
+    return {"started": bool(check())}
+
+
 @router.post("/settings/sub-agents/refresh")
 async def refresh_sub_agent_status():
     """Invalidate the SetupEngine cache and return fresh status."""

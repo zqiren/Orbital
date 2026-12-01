@@ -295,6 +295,12 @@ class SDKTransport(AgentTransport):
         self._held_result: bool = False
         self._held_cause: str = "success"
         self._last_prompt_uuid: str | None = None
+        # The hold is bounded (2026-12-02): ``_held_echo_seen`` says a steer's
+        # echo arrived since the result was held (its turn is running, so the
+        # next result is that turn's); with none, ``_steer_echo_timer`` ends
+        # the dispatch after ``STEER_ECHO_TIMEOUT_S`` of silence.
+        self._held_echo_seen: bool = False
+        self._steer_echo_timer: "asyncio.TimerHandle | None" = None
         # Spec 197: this turn hit the subscription limit (the CLI's
         # ``rate_limit`` error on its synthetic message, or a rejected
         # rate_limit_event with no paid overage). Read and reset at the
@@ -596,6 +602,8 @@ class SDKTransport(AgentTransport):
         self._turn_limit_signals = []
         self._steers_waiting = set()
         self._held_result = False
+        self._held_echo_seen = False
+        self._cancel_steer_echo_timer()
         self._last_prompt_uuid = prompt_uuid
         if prompt_uuid:
             await self._client.query(_one_prompt(message, prompt_uuid))
@@ -609,6 +617,13 @@ class SDKTransport(AgentTransport):
 
     #: Steering capability (SubAgentManager reads it before ``steer``).
     supports_steer = True
+    #: How long a result held for a steered message waits, with nothing
+    #: arriving from the CLI, for a sign that the message's turn started: its
+    #: ``init`` (within milliseconds of the result, live 2026-12-02) or the
+    #: message's echo (with the turn's first output). Silence this long after
+    #: a result means no such turn is coming: the dispatch ends with the held
+    #: result instead of staying open until the user presses Stop.
+    STEER_ECHO_TIMEOUT_S = 60.0
 
     async def steer(self, message: str) -> bool:
         """Write ``message`` into the dispatch that is running now.
@@ -646,16 +661,60 @@ class SDKTransport(AgentTransport):
     def _note_user_echo(self, msg) -> bool:
         """``--replay-user-messages``: the CLI's echo of a user message we
         wrote. True when it is one (no transcript value: the chat row is the
-        daemon's). A steer's echo means the model has it."""
-        if not isinstance(msg, UserMessage) or not isinstance(msg.content, str):
+        daemon's). A steer's echo means the model has it.
+
+        Matched by the uuid we chose, whatever shape the content has (a
+        string, or a list of content blocks): a tool result or a command's
+        output frame carries a uuid of the CLI's own."""
+        if not isinstance(msg, UserMessage):
             return False
         echo = getattr(msg, "uuid", None)
         if not echo:
             return False
         if echo in self._steers_waiting:
             self._steers_waiting.discard(echo)
+            # Its turn is running (or it was taken into the running one):
+            # the next result is that turn's, however long it takes.
+            self._held_echo_seen = True
+            self._cancel_steer_echo_timer()
             return True
         return echo == self._last_prompt_uuid
+
+    def _cancel_steer_echo_timer(self) -> None:
+        timer = self._steer_echo_timer
+        self._steer_echo_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_steer_echo_timer(self) -> None:
+        """(Re)start the wait for a steer's echo after a held result."""
+        self._cancel_steer_echo_timer()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._steer_echo_timer = loop.call_later(
+            self.STEER_ECHO_TIMEOUT_S, self._steer_echo_timed_out)
+
+    def _steer_echo_timed_out(self) -> None:
+        self._steer_echo_timer = None
+        if not (self._held_result and self._steers_waiting and self._pending_dispatch):
+            return
+        self._end_hold_without_echo(
+            self._held_cause,
+            f"nothing arrived for {self.STEER_ECHO_TIMEOUT_S:g}s after the held result")
+
+    def _end_hold_without_echo(self, cause: str, why: str) -> None:
+        """End the dispatch although a steered message was never echoed. We
+        cannot tell whether the model saw it, so it is not sent again (that
+        could deliver it twice); the warning is the record."""
+        logger.warning(
+            "SDKTransport: %d steered message(s) were never echoed by the CLI "
+            "(%s); ending the dispatch (%s) instead of holding it open. The "
+            "model may not have seen them.",
+            len(self._steers_waiting), why, cause)
+        self._steers_waiting = set()
+        self._close_dispatch(cause)
 
     def _ensure_reader(self) -> None:
         """Start the persistent reader if it is not running."""
@@ -787,6 +846,20 @@ class SDKTransport(AgentTransport):
         self._track_background_task(msg)
         if self._note_user_echo(msg):
             return
+        if (self._steer_echo_timer is not None
+                and not isinstance(msg, ResultMessage)):
+            if (isinstance(msg, SystemMessage)
+                    and getattr(msg, "subtype", None) == "init"):
+                # The CLI opened another turn right after the held result
+                # (live 2026-12-02: ``init`` follows the result within
+                # milliseconds, the steer's echo only with the turn's first
+                # output, however long the model thinks first). That turn's
+                # result ends the dispatch, echo or not: stop the clock.
+                self._cancel_steer_echo_timer()
+            else:
+                # Other output after the held result: silence is counted
+                # from the CLI's last message.
+                self._arm_steer_echo_timer()
         for event in self._message_to_events(msg):
             if self._pending_dispatch and event.event_type == "message":
                 self._dispatch_text.append(event.raw_text)
@@ -842,11 +915,21 @@ class SDKTransport(AgentTransport):
                 origin="self", cause="error" if is_error else "success")
             return
         if self._steers_waiting:
+            if self._held_result and not self._held_echo_seen:
+                # A second result with no echo since the one we held: the
+                # turn the CLI ran after it is over, and holding again would
+                # hold for ever (2026-12-02). This result ends the dispatch.
+                self._end_hold_without_echo(
+                    "error" if is_error else "success",
+                    "a second result arrived with no echo in between")
+                return
             # A message steered into this dispatch was not taken in before
             # the turn ended: the CLI runs it as its next turn (probe
             # 2026-11-26), which is still this dispatch. Its result ends it.
             self._held_result = True
             self._held_cause = "error" if is_error else "success"
+            self._held_echo_seen = False
+            self._arm_steer_echo_timer()
             return
         # The main agent's own result ends the dispatch even while its
         # background agents run: they are background jobs
@@ -859,6 +942,8 @@ class SDKTransport(AgentTransport):
         self._pending_dispatch = False
         self._steers_waiting = set()
         self._held_result = False
+        self._held_echo_seen = False
+        self._cancel_steer_echo_timer()
         self._emit_turn_complete(origin="dispatch", cause=cause)
         done = self._dispatch_done
         self._dispatch_done = None

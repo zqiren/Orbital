@@ -816,7 +816,9 @@ def _hidden_sub_agents() -> list[str]:
 
 @router.post("/projects", status_code=201)
 async def create_project(req: CreateProjectRequest):
-    if not os.path.isdir(req.workspace):
+    # A relative path ("." above all) would resolve against the daemon's own
+    # working directory, not a folder the user chose.
+    if not os.path.isabs(req.workspace) or not os.path.isdir(req.workspace):
         raise HTTPException(status_code=400, detail="Workspace path does not exist")
     _warn_legacy_llm_fields("POST /projects")
     return await create_project_from_request(req)
@@ -2339,9 +2341,13 @@ async def send_pending_now(project_id: str, req: PendingCancelRequest) -> dict:
     out first; a worker that takes messages mid-turn (Claude Code, Codex,
     Pi, running the user's own turn) is not stopped: the message goes into
     its running turn (or, refused, stays queued for the next one).
-    ``{"status": "sent"|"gone", "sent": bool}``; ``sent`` is False
+    ``{"status": "sent"|"gone"|"refused", "sent": bool}``; ``sent`` is False
     when the message had already gone out or been removed, so nothing is
-    sent twice.
+    sent twice, and when the worker refused the steer: then ``status`` is
+    ``refused``, ``queued`` is True (it is still waiting) and ``reason`` says
+    why (``turn_ended``, ``timeout``, ``not_steerable``). ``fallback:
+    "stop_and_send"`` on a sent answer: the worker could not take a message
+    mid-turn at all, so its task was stopped and the message sent.
     """
     return await _agent_manager.send_queued_now(
         project_id, req.session_id, nonce=req.nonce, dispatch_id=req.dispatch_id,

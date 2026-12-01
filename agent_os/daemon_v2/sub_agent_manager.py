@@ -1464,19 +1464,44 @@ class SubAgentManager:
                            exc_info=True)
             return None
 
-    async def _recheck_for_dispatch(self, handle: str, cached):
+    async def _recheck_for_dispatch(self, handle: str, cached, *,
+                                    cause: str = "dispatch"):
         """One fresh probe of ``handle`` (patched into the cached sweep), or
         ``cached`` when the engine cannot re-check or the probe fails."""
         refresh = getattr(self._setup_engine, "refresh_agent", None)
         if not callable(refresh):
             return cached
         try:
-            fresh = await asyncio.to_thread(refresh, handle, cause="dispatch")
+            fresh = await asyncio.to_thread(refresh, handle, cause=cause)
         except Exception:
             logger.warning("pre-dispatch re-check failed for %s", handle,
                            exc_info=True)
             return cached
         return fresh if isinstance(fresh, AgentSetupStatus) else cached
+
+    async def _recheck_after_failed_spawn(self, handle: str) -> None:
+        """1202: the spawn found no binary while the cached sweep still says
+        installed (nothing re-checks on a timer, spec 200). That one agent is
+        re-checked, off the loop, so the pin menu and Settings stop saying
+        installed. A cache that already agrees is left alone, so repeated
+        sends to a missing agent probe nothing."""
+        cached = getattr(self._setup_engine, "cached_status", None)
+        status = cached(handle) if callable(cached) else None
+        if getattr(status, "installed", None) is True:
+            await self._recheck_for_dispatch(handle, status, cause="spawn_failed")
+
+    def _notice_agent_file_changes(self) -> None:
+        """1202: a send the user started straight to a worker is a turn start
+        too. Ask for the no-process file lookup a management turn start asks
+        for (spec 200 §5.4); it runs on a thread of its own and returns at
+        once."""
+        notice = getattr(self._setup_engine, "notice_file_changes", None)
+        if not callable(notice):
+            return
+        try:
+            notice()
+        except Exception:  # noqa: BLE001 — the lookup is best-effort
+            logger.warning("agent file lookup failed to start", exc_info=True)
 
     async def _pre_dispatch_gate(self, project_id: str, handle: str, manifest, *,
                                  started: float) -> str | None:
@@ -1624,6 +1649,7 @@ class SubAgentManager:
             )
         except ValueError as e:
             self._note_start_failure(project_id, handle, "spawn", exc=e, started=started)
+            await self._recheck_after_failed_spawn(handle)
             return f"Error: {e}"
         # Taken before anything below appends to argv (the rendered
         # composition's per-spawn path would make every spawn look changed).
@@ -2454,6 +2480,8 @@ class SubAgentManager:
         # the first send's start (``_start_from_registry_once``) and then
         # dispatches into the same worker, so the worker is spawned once.
         spawn_clause = ""
+        if initiator in TOP_INITIATORS:
+            self._notice_agent_file_changes()
         if handle not in self._adapters.get(sk, {}):
             start_result = await self.start(
                 project_id, handle, depth=depth,
@@ -2589,6 +2617,20 @@ class SubAgentManager:
         return (self.worker_steers(project_id, session_id, handle)
                 and self._running_user_turn(project_id, session_id, handle) is not None)
 
+    #: Why the last ``_steer_into_turn`` returned False (see there).
+    _last_steer_refusal: "str | None" = None
+
+    @staticmethod
+    def _steerable_prompt(prompt: _QueuedPrompt) -> bool:
+        """Whether this queued prompt is one that may go into a running turn
+        at all: the user's own held message, not a daemon turn, and not a
+        worker command (which must start a prompt of its own)."""
+        from agent_os.daemon_v2.recap import is_worker_command
+        held = getattr(prompt, "held_row", None)
+        return (isinstance(held, HeldUserRow) and not held.persisted
+                and not prompt.daemon_turn
+                and not is_worker_command(prompt.message))
+
     async def _steer_into_turn(self, adapter, prompt: _QueuedPrompt,
                                project_id: str, session_id: str,
                                handle: str, into: str) -> bool:
@@ -2599,13 +2641,18 @@ class SubAgentManager:
         worker did after it below it.
 
         Only the user's own message (the composer's held row) steers, and a
-        worker command (``/compact``) must start a prompt of its own."""
-        from agent_os.daemon_v2.recap import is_worker_command
-        held = prompt.held_row
-        if (not isinstance(held, HeldUserRow) or held.persisted
-                or prompt.daemon_turn
-                or is_worker_command(prompt.message)):
+        worker command (``/compact``) must start a prompt of its own
+        (``_steerable_prompt``).
+
+        False leaves why in ``_last_steer_refusal`` for ``send_queued_now``:
+        ``turn_ended`` (nothing is running any more: it goes out next),
+        ``timeout`` (no answer: not known to have failed), or ``failed`` (the
+        worker cannot take it while its turn runs: an RPC error, a CLI
+        without steering, a steer that raised, a row that never steers)."""
+        self._last_steer_refusal = "failed"
+        if not self._steerable_prompt(prompt):
             return False
+        held = prompt.held_row
         transport = self._steer_transport(adapter)
         if transport is None:
             return False
@@ -2613,11 +2660,17 @@ class SubAgentManager:
             accepted = await transport.steer(prompt.message)
         except Exception:
             logger.exception("steer into %s/%s raised", project_id, handle)
-            accepted = False
-        if accepted is not True:
-            logger.info("steer: %s/%s did not take it mid-turn; it stays "
-                        "queued for its next turn", project_id, handle)
             return False
+        if accepted is not True:
+            # The transport's own word when it gives one (``steer_refusal``);
+            # one that says nothing refused because its turn was over.
+            said = getattr(transport, "steer_refusal", None)
+            self._last_steer_refusal = (
+                said if said in ("failed", "timeout") else "turn_ended")
+            logger.info("steer: %s/%s did not take it mid-turn (%s)",
+                        project_id, handle, self._last_steer_refusal)
+            return False
+        self._last_steer_refusal = None
         logger.info("steer: user message went into %s/%s's running turn %s "
                     "(no new dispatch)", project_id, handle, into)
         self._note_worker_activity(project_id, session_id)
@@ -2769,30 +2822,79 @@ class SubAgentManager:
         Codex, Pi, running the user's own turn) is not stopped: this one
         message goes into its running turn and the rest stay queued in
         order. If the worker refuses it (the turn just ended), it simply
-        stays queued and goes out as the next turn."""
+        stays queued and goes out as the next turn.
+
+        The bool form of ``send_queued_now_outcome``: True while the row was
+        still waiting when asked, whatever then happened to it."""
+        outcome = await self.send_queued_now_outcome(project_id, session_id, dispatch_id)
+        return outcome.get("status") != "gone"
+
+    async def send_queued_now_outcome(self, project_id: str, session_id: str | None,
+                                      dispatch_id: str) -> dict:
+        """``send_queued_now`` with an honest answer (2026-12-02), the body
+        of POST /pending/send-now:
+
+        - ``{"status": "sent", "sent": True}``: it went out, after stopping
+          the worker's task; ``"steered": True`` when it went into the
+          running turn instead; ``"fallback": "stop_and_send"`` when the
+          steer was tried and the worker could not take one at all (an RPC
+          error, a CLI without steering), so the task was stopped after all
+          rather than the button doing nothing.
+        - ``{"status": "refused", "sent": False, "queued": True, "reason":
+          "turn_ended" | "timeout" | "not_steerable"}``: not steered and
+          nothing stopped; it goes out when the turn ends. The turn was just
+          over, or the worker did not answer in time (it may yet have taken
+          it, so stopping or re-sending now could deliver it twice), or the
+          row is a worker command, which never goes into a running turn.
+        - ``{"status": "gone", "sent": False}``: no longer waiting."""
         session_id = self._resolve_session_id(session_id)
+        fallback = False
         async with self._get_lock(project_id, session_id=session_id):
             key, queue, prompt = self._find_queued(project_id, session_id, dispatch_id)
             if prompt is None:
-                return False
+                return {"status": "gone", "sent": False}
             handle = key[2]
             adapter = self._adapters.get(
                 make_session_key(project_id, session_id), {}).get(handle)
             into = (self._running_user_turn(project_id, session_id, handle)
                     if self._steer_transport(adapter) is not None else None)
+            if into is not None and not self._steerable_prompt(prompt):
+                # A worker command behind the user's own turn: it must start
+                # a prompt of its own, and this turn is not stopped for it
+                # (pinned by test_manager_dispatch_and_worker_commands_never_
+                # steer). It waits for the turn to end; say so.
+                return {"status": "refused", "sent": False, "queued": True,
+                        "reason": "not_steerable"}
             if into is not None:
-                if not await self._steer_into_turn(adapter, prompt, project_id,
-                                                   session_id, handle, into):
-                    return True
-                queue.remove(prompt)
-                if not queue:
-                    self._prompt_queues.pop(key, None)
-                self._broadcast_steered(project_id, session_id, handle, dispatch_id)
-                return True
+                if await self._steer_into_turn(adapter, prompt, project_id,
+                                               session_id, handle, into):
+                    queue.remove(prompt)
+                    if not queue:
+                        self._prompt_queues.pop(key, None)
+                    self._broadcast_steered(project_id, session_id, handle, dispatch_id)
+                    return {"status": "sent", "sent": True, "steered": True}
+                reason = self._last_steer_refusal or "turn_ended"
+                if reason != "failed":
+                    return {"status": "refused", "sent": False, "queued": True,
+                            "reason": reason}
+                logger.warning(
+                    "send now: %s/%s cannot take a message mid-turn; stopping "
+                    "its task and sending it instead", project_id, handle)
+                fallback = True
             queue.remove(prompt)
             queue.appendleft(prompt)
             pending = self._prompt_queues.pop(key, None)
-        await self.stop_for_user(project_id, handle, session_id=session_id)
+        try:
+            await self.stop_for_user(project_id, handle, session_id=session_id)
+        except Exception:
+            # The queue is in our hands now: a stop that raises (live
+            # 2026-12-02, Windows: the process-tree reap raised
+            # psutil.AccessDenied) must not take the user's queued messages
+            # with it. They are handed to send() all the same, which
+            # respawns the worker, queues behind a turn that survived, or
+            # writes each one's row and "not sent" marker.
+            logger.exception("send now: stopping %s/%s raised; sending its "
+                             "queued messages anyway", project_id, handle)
         while pending:
             item = pending.popleft()
             try:
@@ -2812,7 +2914,10 @@ class SubAgentManager:
                     why="the sub-agent was no longer available before dispatch",
                 )
                 break
-        return True
+        out = {"status": "sent", "sent": True}
+        if fallback:
+            out["fallback"] = "stop_and_send"
+        return out
 
     async def _dispatch_prompt_locked(
         self, adapter, prompt: _QueuedPrompt, project_id: str,
@@ -4046,20 +4151,43 @@ class SubAgentManager:
         import psutil as _psutil
         if not victims:
             return True
-        _, alive = _psutil.wait_procs(victims, timeout=grace_s)
+
+        def _is_alive(p) -> bool:
+            try:
+                return p.is_running() and p.status() != _psutil.STATUS_ZOMBIE
+            except _psutil.NoSuchProcess:
+                return False
+            except _psutil.Error:
+                return True     # cannot tell: not confirmed dead
+
+        def _wait(procs: list) -> list:
+            """Who is still alive after ``grace_s``. ``wait_procs`` raises
+            ``AccessDenied`` on Windows for a process we may not open for
+            waiting (seen mid-tool under a Codex worker, 2026-12-02); that
+            must not abort the stop, so those are polled instead."""
+            try:
+                return _psutil.wait_procs(procs, timeout=grace_s)[1]
+            except _psutil.Error:
+                deadline = time.monotonic() + grace_s
+                alive = [p for p in procs if _is_alive(p)]
+                while alive and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                    alive = [p for p in alive if _is_alive(p)]
+                return alive
+
+        alive = _wait(victims)
         for p in alive:
             try:
                 p.terminate()
             except _psutil.Error:
                 pass
-        _, alive = _psutil.wait_procs(alive, timeout=grace_s)
+        alive = _wait(alive)
         for p in alive:
             try:
                 p.kill()
             except _psutil.Error:
                 pass
-        _, alive = _psutil.wait_procs(alive, timeout=grace_s)
-        return not alive
+        return not _wait(alive)
 
     async def _kill_confirm_and_release(self, project_id: str,
                                         session_id: str, handle: str) -> str:

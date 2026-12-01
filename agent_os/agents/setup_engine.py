@@ -9,6 +9,7 @@ binaries and satisfied dependencies, and reports what is available.
 """
 
 import concurrent.futures
+import contextlib
 import copy
 import dataclasses
 import glob
@@ -47,6 +48,13 @@ logger = logging.getLogger(__name__)
 # (never asyncio's default executor, which the routes' ``to_thread`` work
 # shares), so a cold sweep costs the slowest agent instead of the sum.
 SWEEP_MAX_WORKERS = 8
+
+# 1202: the web app asks for a check when its window comes back from being
+# away (a sign-in changed in a terminal is invisible to every file lookup).
+# That ask starts a sweep only when no sweep of any cause finished, and no
+# focus check was started, within this many seconds. Enforced here, so several
+# windows cannot stack sweeps. Not a timer: nothing runs unless a window asks.
+FOCUS_RECHECK_MIN_INTERVAL_SECONDS = 180.0
 
 # The one placeholder in the manifest system, expanded in ``setup.auto_detect``
 # entries only. Agents Orbital installs itself land under the daemon's data dir,
@@ -376,6 +384,12 @@ class SetupEngine:
         # compares them, single-flight.
         self._file_marks: dict[str, tuple] = {}
         self._file_lookup_thread: threading.Thread | None = None
+        # 1202: True while ``refresh_agent`` (one agent, not a sweep) holds
+        # the probe lock, so an event asking for a sweep meanwhile queues one
+        # behind it instead of being dropped (``_refresh_in_background``).
+        self._single_recheck = False
+        # 1202: when the last focus check was started (``check_on_focus``).
+        self._last_focus_check: float | None = None
         # Spec 136 decision 2: the last answer each ``oauth_cli`` probe gave,
         # kept when a later probe times out (Cursor's ``agent status`` hangs
         # several times a day; a timeout used to read as signed out).
@@ -1070,6 +1084,25 @@ class SetupEngine:
                 self._publish(results)
             return results
 
+    def check_on_focus(self) -> bool:
+        """The app window came back from being away (1202). Starts one
+        background sweep (cause "focus"; its changes arrive as
+        ``sub_agents.updated``) and returns True, unless a sweep of any cause
+        finished or a focus check was started less than
+        ``FOCUS_RECHECK_MIN_INTERVAL_SECONDS`` ago. Returns at once either
+        way and never probes on the caller's thread."""
+        now = time.monotonic()
+        with self._cache_lock:
+            cached = self._check_all_cache
+            recent = [t for t in (self._last_focus_check,
+                                  cached[1] if cached is not None else None)
+                      if t is not None]
+            if recent and now - max(recent) < FOCUS_RECHECK_MIN_INTERVAL_SECONDS:
+                return False
+            self._last_focus_check = now
+        self._refresh_in_background(cause="focus", force=True)
+        return True
+
     def _sweep_executor(self) -> concurrent.futures.ThreadPoolExecutor:
         if self._sweep_pool is None:
             self._sweep_pool = concurrent.futures.ThreadPoolExecutor(
@@ -1089,7 +1122,7 @@ class SetupEngine:
         meanwhile. Waits for an ACP handshake verdict, like any single-agent
         check. Logs one line naming ``cause``.
         """
-        with self._probe_lock:
+        with self._single_recheck_lock():
             generation = self._cache_generation
             started = time.monotonic()
             status = self.check_agent(slug)
@@ -1106,6 +1139,16 @@ class SetupEngine:
             if results is not None:
                 self._publish(results)
             return status
+
+    @contextlib.contextmanager
+    def _single_recheck_lock(self):
+        """The probe lock, marked as held by a single-agent re-check."""
+        with self._probe_lock:
+            self._single_recheck = True
+            try:
+                yield
+            finally:
+                self._single_recheck = False
 
     # ------------------------------------------------------------------
     # Spec 200 §5.4: an agent's file appeared or changed (turn start)
@@ -1253,8 +1296,12 @@ class SetupEngine:
     def _refresh_in_background(self, cause: str | None = None,
                                force: bool = False) -> None:
         """Start one daemon-thread sweep unless one is already running.
-        ``force`` sweeps even over a cached result (an event asked)."""
-        if self._probe_lock.locked():
+        ``force`` sweeps even over a cached result (an event asked).
+
+        A sweep in flight answers the ask, so nothing starts. A single-agent
+        re-check holding the lock does not (it reads one agent): an event's
+        sweep (``force``) then starts and waits its turn behind it."""
+        if self._probe_lock.locked() and not (force and self._single_recheck):
             return
         thread = self._refresh_thread
         if thread is not None and thread.is_alive():

@@ -325,6 +325,20 @@ class ContextManager:
     def model_context_limit(self) -> int:
         return self._model_context_limit
 
+    def rebind_model(self, model: str, *, model_context_limit: int | None = None) -> None:
+        """The session's model changed (a card switch on a live session).
+
+        What this manager took from the model at construction must follow, or
+        the next prompt names the old model in its ``Runtime:`` line and
+        compaction, the usage percentage and the memory budgets stay sized
+        for the old context window. A missing or non-positive window keeps
+        the current one. Everything else in the prompt context is untouched.
+        """
+        if model and model != self._base_ctx.model:
+            self._base_ctx = replace(self._base_ctx, model=model)
+        if model_context_limit and model_context_limit > 0:
+            self._model_context_limit = model_context_limit
+
     @property
     def compaction_threshold_tokens(self) -> int:
         """This session's compaction trigger — see the module-level function."""

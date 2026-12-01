@@ -1399,6 +1399,8 @@ class CodexTransport(AgentTransport):
     supports_steer = True
     #: A steer answers at once (probe 2026-11-26: same millisecond).
     STEER_TIMEOUT_S = 10.0
+    #: Why the last ``steer`` returned False (see there); None after a True.
+    steer_refusal: "str | None" = None
 
     async def steer(self, message: str) -> bool:
         """``turn/steer``: add ``message`` to the turn running now.
@@ -1407,10 +1409,19 @@ class CodexTransport(AgentTransport):
         turn is over ("no active turn to steer") or another is running, and
         the caller then sends it as a new turn. True only on Codex's own
         acceptance; nothing is half-delivered (codex-cli 0.157.1 and
-        0.171.0-alpha.13 share the schema)."""
+        0.171.0-alpha.13 share the schema).
+
+        False leaves why in ``steer_refusal`` (SubAgentManager reads it):
+        ``no_turn`` (nothing to steer: no turn open here, or Codex's own
+        -32600 refusal, so the message goes out as the next turn),
+        ``timeout`` (no answer in ``STEER_TIMEOUT_S``: Codex may yet apply
+        it), ``failed`` (the turn is running and this Codex cannot take it:
+        any other RPC error, e.g. -32601 from a CLI without ``turn/steer``,
+        or a broken pipe)."""
         turn_id = self._turn_id
         if (not self._alive or self._thread_id is None or not self._turn_open
                 or not turn_id or self._ephemeral):
+            self.steer_refusal = "no_turn"
             return False
         text_input = {"type": "text", "text": message}
         try:
@@ -1420,8 +1431,17 @@ class CodexTransport(AgentTransport):
                 "input": [text_input],
             }, timeout=self.STEER_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001 — the caller falls back
-            logger.info("CodexTransport: turn/steer refused (%s)", exc)
+            if isinstance(exc, asyncio.TimeoutError):
+                self.steer_refusal = "timeout"
+            elif (not self._turn_open or self._turn_id != turn_id
+                    or (isinstance(exc, CodexRpcError) and exc.code == -32600)):
+                self.steer_refusal = "no_turn"
+            else:
+                self.steer_refusal = "failed"
+            logger.info("CodexTransport: turn/steer refused (%s): %s",
+                        self.steer_refusal, exc)
             return False
+        self.steer_refusal = None
         if self._last_input is not None:
             # A model re-pick re-sends the turn's input: it carries this too.
             self._last_input = [*self._last_input, text_input]

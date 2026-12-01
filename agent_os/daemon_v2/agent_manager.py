@@ -4438,9 +4438,16 @@ class AgentManager:
         queue), it is delivered as a new message. An outside agent
         (``dispatch_id``): that agent's current task is stopped and this
         prompt dispatched first. ``sent`` is False when the message is no
-        longer waiting (it already went out or was removed)."""
+        longer waiting (it already went out or was removed), and when a
+        worker refused to take it into its running turn: ``status`` is then
+        ``refused`` and ``queued`` True (it is still waiting and goes out as
+        the next turn); see ``SubAgentManager.send_queued_now_outcome``."""
         gone = {"status": "gone", "sent": False}
         if dispatch_id is not None:
+            outcome_of = getattr(self._sub_agent_manager, "send_queued_now_outcome", None)
+            if callable(outcome_of):
+                outcome = await outcome_of(project_id, session_id, dispatch_id)
+                return outcome if isinstance(outcome, dict) else gone
             sender = getattr(self._sub_agent_manager, "send_queued_now", None)
             if not callable(sender) or not await sender(project_id, session_id, dispatch_id):
                 return gone
@@ -7270,7 +7277,7 @@ class AgentManager:
         if self._handles.get(sk) is not handle or handle.task is not task_before:
             return
         if fresh_cfg is not None and self._provider_config_changed(handle, fresh_cfg):
-            provider, fallback_providers, utility_provider, _info = (
+            provider, fallback_providers, utility_provider, model_info = (
                 self._build_llm_providers(fresh_cfg)
             )
             handle.provider = provider
@@ -7278,6 +7285,17 @@ class AgentManager:
             loop._utility_provider = utility_provider
             loop._fallback_providers = fallback_providers
             loop._auth_fallback_provider = self._build_auth_fallback_provider(fresh_cfg)
+            # 2026-12-02: the prompt follows the switch too. The context
+            # manager was built with the old model's name and window, so the
+            # first turn on the new model still said ``Model: <old>`` in its
+            # Runtime line and compacted against the old window.
+            rebind = getattr(getattr(loop, "_context_manager", None), "rebind_model", None)
+            if callable(rebind):
+                window = getattr(model_info, "context_window", None)
+                rebind(
+                    fresh_cfg.model,
+                    model_context_limit=window if isinstance(window, int) else None,
+                )
             # Fresh clients start unbound — point them at the live session.
             if hasattr(loop, "bind_session_headers"):
                 loop.bind_session_headers()

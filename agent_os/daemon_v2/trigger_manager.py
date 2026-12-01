@@ -145,6 +145,10 @@ class TriggerManager:
         self._file_observers: dict[str, Observer] = {}
         self._debounce_timers: dict[str, asyncio.TimerHandle] = {}
         self._debounce_buffers: dict[str, list[str]] = {}
+        # 1202: what each file looked like when its change was last flushed
+        # (trigger_id -> path -> ``_file_stamp``). A later report for a file
+        # that still looks exactly like that is an echo of the same write.
+        self._flushed_marks: dict[str, dict[str, tuple | None]] = {}
         self._trigger_project: dict[str, str] = {}  # trigger_id → project_id
         self._running = False
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -328,11 +332,20 @@ class TriggerManager:
         if handle is not None:
             handle.cancel()
         self._debounce_buffers.pop(trigger_id, None)
+        self._flushed_marks.pop(trigger_id, None)
 
     def _on_file_event(self, trigger_id: str, project_id: str, file_path: str,
                        debounce_seconds: int) -> None:
         """Called from watchdog handler thread. Buffers events and schedules debounce."""
         if not self._running or self._loop is None:
+            return
+        # 1202: creating a file reports "created" and then, up to a second or
+        # so later on Windows, "modified" for the same write. With a short
+        # debounce that second report arrives after the flush and fired the
+        # automation again. A file that still looks exactly as it did when it
+        # was flushed has not changed since: drop the report.
+        marks = self._flushed_marks.get(trigger_id)
+        if marks is not None and file_path in marks                 and marks[file_path] == _file_stamp(file_path):
             return
         # Buffer the changed file
         buf = self._debounce_buffers.setdefault(trigger_id, [])
@@ -360,6 +373,11 @@ class TriggerManager:
         if changed_files:
             # Deduplicate
             changed_files = list(dict.fromkeys(changed_files))
+            marks = self._flushed_marks.setdefault(trigger_id, {})
+            if len(marks) + len(changed_files) > _FLUSHED_MARKS_MAX:
+                marks.clear()
+            for path in changed_files[:_FLUSHED_MARKS_MAX]:
+                marks[path] = _file_stamp(path)
             asyncio.ensure_future(
                 self._fire_trigger(project_id, trigger_id, changed_files=changed_files)
             )
@@ -892,6 +910,20 @@ def _retract_user_row(session, row: dict) -> None:
     except Exception:
         logger.warning("Trigger: could not retract the user row from %s", path,
                        exc_info=True)
+
+
+# Files remembered per trigger for the echo check above; past this the oldest
+# batch is forgotten (an echo of one of those fires once more, as before).
+_FLUSHED_MARKS_MAX = 512
+
+
+def _file_stamp(path: str) -> tuple | None:
+    """A file's modification time and size, None when it is not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
 
 
 class _DebouncedHandler(FileSystemEventHandler):
