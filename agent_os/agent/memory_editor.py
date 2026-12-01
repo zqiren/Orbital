@@ -483,6 +483,12 @@ _RULES = (
     "- Close an ask in orbital/ASKS.md only with the user's own words quoted, as\n"
     "  that file's header says.\n"
     "- INDEX.md lists folders and topics, not dated files. Keep every *_ARCHIVE.md line.\n"
+    # 1202: the write guard's limit, said up front so a run does not spend its
+    # first calls on a whole-file rewrite that is refused
+    # (memory_entries.CLEANUP_WRITE_MAX_REMOVED_FRACTION / _MIN_ENTRIES).
+    "- One edit or write may remove at most half of a file's entries (in a file of\n"
+    "  8 or more); a larger removal is refused and the file left as it was. Work in\n"
+    "  several smaller edits rather than rewriting a whole file.\n"
 )
 
 _TASK_TAIL = "At most {cap} tool calls. Finish with one line saying what moved and where."

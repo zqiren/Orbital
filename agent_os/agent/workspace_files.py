@@ -763,9 +763,10 @@ def _append_archive_section(
     shrinks the live file, so a failure here must stop the move.
     """
     archive_filename = FILE_NAMES[archive_key]
-    new_archive = _mem.append_archive_section(
-        workspace_files.read(archive_key), archive_filename, heading, text,
-    )
+    # 1202: ``read`` returns None for an archive that exists but cannot be
+    # read, and appending to None would replace it with a fresh one.
+    existing = _mem._read_archive(workspace_files._file_path(archive_key))
+    new_archive = _mem.append_archive_section(existing, archive_filename, heading, text)
     workspace_files.write(archive_key, new_archive)
 
 
@@ -874,6 +875,15 @@ def postpass_conservation(
             leaving = [b for b in state_blocks.parse(before)[1]
                        if b.id and b.id not in live and b.id not in in_archive
                        and b.fields.get("tag") != "pinned"]
+            over = _mem.cleanup_removal_over_cap(before, [b.id for b in leaving]) if leaving else None
+            if over is not None:
+                # 1202: the same cap as the write path (these removals did not
+                # go through it); past it nothing is archived and
+                # restore_missing below puts every entry back.
+                logger.warning(
+                    "memory pass: %s: the run removed %d of %d entries outside the write path "
+                    "(limit %d); putting them back", FILE_NAMES[key], *over)
+                leaving = []
             if leaving:
                 _append_archive_section(
                     workspace_files, archive_key,
