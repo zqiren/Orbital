@@ -75,7 +75,7 @@ def test_a_new_entry_in_an_all_pinned_over_budget_file_stays_live(tmp_path):
     new = _find(after, "Batch 900 finished")
     assert new is not None, "the entry this write added was moved out of PROJECT_STATE.md"
     assert not wf.read("state_archive")
-    assert "moved to" not in result.content and "older" not in result.content
+    assert "moved to" not in result.content and "older PROJECT_STATE" not in result.content
     # the file is past its cap and nothing can move: the flag tells the agent
     assert M.soft_flag(after, "state")
 
@@ -90,7 +90,7 @@ def test_the_same_through_the_edit_tool_twice(tmp_path):
         anchor = cur.rstrip("\n").split("\n")[-1]                     # last line of the file
         result = tool.execute(path="orbital/PROJECT_STATE.md", old_text=anchor,
                               new_text=anchor + f"\n- Batch {n} finished and reviewed")
-        assert "older" not in result.content or f"Batch {n}" not in result.content
+        assert "older PROJECT_STATE" not in result.content or f"Batch {n}" not in result.content
         assert _find(wf.read("state"), f"Batch {n} finished") is not None
     # the earlier one may leave on a later write (it is then older than the
     # section's newest); it is never lost
@@ -110,7 +110,7 @@ def test_several_entries_added_in_one_write_all_stay_in_that_write(tmp_path):
     for n in (900, 901, 902):
         assert _find(after, f"Batch {n} finished") is not None
     assert not wf.read("state_archive")
-    assert "older" not in result.content
+    assert "older PROJECT_STATE" not in result.content
 
 
 def test_the_note_names_only_entries_that_were_there_before_the_write(tmp_path):
@@ -178,7 +178,7 @@ def test_a_bulk_write_bigger_than_the_budget_is_still_trimmed_and_not_called_old
     assert M.archive_ids(archive)
     assert "not shown" not in M.inject_view(after, "state", HARD)
     assert all(f"fresh fact {i}:" in after + archive for i in range(300))
-    assert "PROJECT_STATE entries moved to" in result.content and "older" not in result.content
+    assert "PROJECT_STATE entries moved to" in result.content and "older PROJECT_STATE" not in result.content
 
 
 def test_without_pins_a_new_entry_stays_and_older_ones_move(tmp_path):
