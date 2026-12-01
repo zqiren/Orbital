@@ -986,7 +986,8 @@ class Session:
         return list(self._messages)
 
     def get_recent(self, max_tokens: int, *,
-                   exclude_kind=None, keep_tail_kind=None) -> list[dict]:
+                   exclude_kind=None, keep_tail_kind=None,
+                   since_event: str | None = None) -> list[dict]:
         """Return recent messages fitting within token budget (newest first priority).
 
         Iterates backward, estimates tokens as len(str(msg))/4. Rows whose
@@ -994,7 +995,9 @@ class Session:
         out and do not count against the budget (spec 112: finished memory
         record turns; the tidy pass's row). Rows of ``keep_tail_kind`` at the
         very end of the session stay even if excluded: the record turn in
-        progress, whose rows are always the tail.
+        progress, whose rows are always the tail. ``since_event`` (1130, the
+        Memory session): the window starts at the latest row whose
+        ``_meta.event`` is that event, so earlier runs are not replayed.
         """
         if exclude_kind is None:
             excluded: frozenset[str] = frozenset()
@@ -1014,6 +1017,10 @@ class Session:
                 break
             result.append(msg)
             used_tokens += est
+            if since_event is not None:
+                meta = msg.get("_meta")
+                if isinstance(meta, dict) and meta.get("event") == since_event:
+                    break
         result.reverse()
         return result
 

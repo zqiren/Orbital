@@ -32,8 +32,12 @@ BUDGET = {"soft": 100, "hard": 200}
 
 @pytest.fixture(autouse=True)
 def _small_state_budget(monkeypatch):
-    """Small budgets so tests use short strings (est_tokens = len/4)."""
-    monkeypatch.setitem(M.FILE_BUDGETS, "state", dict(BUDGET))
+    """Small budgets so tests use short strings (est_tokens = len/4).
+
+    1130: the flag is about the files a memory pass tidies (DECISIONS,
+    LESSONS, INDEX); PROJECT_STATE is kept at its budget by rule and has no
+    flag (``test_state_has_no_flag_any_more``)."""
+    monkeypatch.setitem(M.FILE_BUDGETS, "lessons", dict(BUDGET))
 
 
 def _over_soft() -> str:
@@ -52,15 +56,15 @@ def _near_hard() -> str:
 
 def test_under_soft_returns_none_in_every_state():
     small = "x" * 100  # 25 tokens
-    assert M.soft_flag(small, "state") is None
-    assert M.soft_flag(small, "state", refresh=RefreshView(in_flight=True)) is None
+    assert M.soft_flag(small, "lessons") is None
+    assert M.soft_flag(small, "lessons", refresh=RefreshView(in_flight=True)) is None
     assert M.soft_flag(
-        small, "state", refresh=RefreshView(last_outcome="backstop_only")
+        small, "lessons", refresh=RefreshView(last_outcome="backstop_only")
     ) is None
 
 
 def test_idle_flag_says_the_tidy_is_automatic():
-    flag = M.soft_flag(_over_soft(), "state")
+    flag = M.soft_flag(_over_soft(), "lessons")
     assert flag is not None
     assert "automatically" in flag
     assert "no action needed" in flag.lower()
@@ -74,7 +78,7 @@ def test_idle_flag_says_the_tidy_is_automatic():
 
 def test_in_flight_flag_says_no_action_needed():
     flag = M.soft_flag(
-        _over_soft(), "state",
+        _over_soft(), "lessons",
         refresh=RefreshView(in_flight=True, in_flight_since_turn=14),
     )
     assert flag is not None
@@ -87,7 +91,7 @@ def test_in_flight_flag_says_no_action_needed():
 
 def test_in_flight_without_turn_number_still_renders():
     flag = M.soft_flag(
-        _over_soft(), "state", refresh=RefreshView(in_flight=True),
+        _over_soft(), "lessons", refresh=RefreshView(in_flight=True),
     )
     assert flag is not None
     assert "in the background" in flag
@@ -100,7 +104,7 @@ def test_in_flight_without_turn_number_still_renders():
 @pytest.mark.parametrize("outcome", ["backstop_only", "failed"])
 def test_failed_pass_says_it_retries_by_itself(outcome):
     flag = M.soft_flag(
-        _over_soft(), "state",
+        _over_soft(), "lessons",
         refresh=RefreshView(last_outcome=outcome, last_turn=14),
     )
     assert flag is not None
@@ -112,7 +116,7 @@ def test_failed_pass_says_it_retries_by_itself(outcome):
 @pytest.mark.parametrize("outcome", ["edited", "no_change", "llm_merged"])
 def test_successful_pass_but_still_over_says_content_is_current(outcome):
     flag = M.soft_flag(
-        _over_soft(), "state",
+        _over_soft(), "lessons",
         refresh=RefreshView(last_outcome=outcome, last_turn=9),
     )
     assert flag is not None
@@ -123,7 +127,7 @@ def test_successful_pass_but_still_over_says_content_is_current(outcome):
 
 def test_no_delta_outcome_falls_back_to_idle_text():
     flag = M.soft_flag(
-        _over_soft(), "state",
+        _over_soft(), "lessons",
         refresh=RefreshView(last_outcome="no_delta", last_turn=3),
     )
     assert flag is not None
@@ -135,7 +139,7 @@ def test_no_delta_outcome_falls_back_to_idle_text():
 # ---------------------------------------------------------------------------
 
 def test_near_hard_cap_escalates_idle():
-    flag = M.soft_flag(_near_hard(), "state")
+    flag = M.soft_flag(_near_hard(), "lessons")
     assert flag is not None
     assert "hard cap" in flag
     assert "pointer" not in flag
@@ -144,13 +148,21 @@ def test_near_hard_cap_escalates_idle():
 
 def test_near_hard_cap_escalates_even_in_flight():
     flag = M.soft_flag(
-        _near_hard(), "state", refresh=RefreshView(in_flight=True),
+        _near_hard(), "lessons", refresh=RefreshView(in_flight=True),
     )
     assert flag is not None
     assert "hard cap" in flag
 
 
 def test_over_soft_but_below_band_has_no_escalation():
-    flag = M.soft_flag(_over_soft(), "state")
+    flag = M.soft_flag(_over_soft(), "lessons")
     assert flag is not None
     assert "hard cap" not in flag
+
+
+def test_state_has_no_flag_any_more(monkeypatch):
+    """1130 item 2: the daemon keeps PROJECT_STATE at what the prompt shows;
+    no state of the flag applies to it."""
+    monkeypatch.setitem(M.FILE_BUDGETS, "state", dict(BUDGET))
+    for refresh in (None, RefreshView(in_flight=True), RefreshView(last_outcome="no_change")):
+        assert M.soft_flag(_near_hard(), "state", refresh=refresh) is None

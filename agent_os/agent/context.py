@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.agent.prompt_builder import PromptContext
-from agent_os.agent.token_utils import estimate_message_tokens
+from agent_os.agent.token_utils import estimate_message_tokens, estimate_text_tokens
 from agent_os.agent.workspace_files import WorkspaceFileManager
 from agent_os.utils.text_io import read_text_lenient, read_text_lenient_raising
 
@@ -124,7 +124,8 @@ _COMPACT_FRACTION = 0.80
 _KEEP_FRACTION = 0.30
 
 # Bounds on the estimate/real token ratio that calibrates the sliding window.
-# Measured: Chinese ~2.1 (escaped \uXXXX), plain English ~0.9, hex dumps ~0.3.
+# Measured before 1130: Chinese ~2.1 (then escaped \uXXXX; since 1130 counted
+# one token per character, ~1.4), plain English ~0.9, hex dumps ~0.3.
 _RATIO_MIN = 0.25
 _RATIO_MAX = 4.0
 
@@ -189,6 +190,10 @@ def ask_card_row(ask) -> dict:
 # turn's rows: never in the window, the recap, the reply badge or the live
 # activity feed; the chat renders it as a collapsed capsule.
 MEMORY_TIDY_KIND = "memory_tidy"
+
+# The ``_meta.event`` of the daemon's task row that starts a Memory session
+# run (agent_manager.run_memory_turn); the Memory session's window starts there.
+MEMORY_TASK_EVENT = "memory_task"
 
 # Spec 161: the daemon's turn that hands a dispatched worker's result back to
 # the worker that dispatched it (a pinned or automation-assigned worker). Only
@@ -689,7 +694,7 @@ class ContextManager:
             for key, filename in _LAYER1_FILES:
                 content = self._workspace_files.read(key)
                 if content:
-                    if _mem.over_soft_budget(content, key):
+                    if key in _mem.MODEL_TIDY_KEYS and _mem.over_soft_budget(content, key):
                         over_budget.append(key)
                     flag = _mem.soft_flag(content, key, refresh=_refresh_view)
                     if flag:
@@ -749,10 +754,16 @@ class ContextManager:
         # tool-call rows and their results leave together and
         # _validate_tool_results sees a consistent window). Only the turn in
         # progress is in, so the model is asked once (spec 142).
+        # 1130 item 3a: a Memory session run is a fresh context: the shared
+        # prefix above (byte-identical to the triggering run's) plus only the
+        # rows from this run's task row on. Earlier runs stay in the
+        # transcript on disk; replaying them cost ~440K input tokens a call.
         sliding_window = self._session.get_recent(
             remaining,
             exclude_kind=set(WINDOW_EXCLUDED_KINDS),
             keep_tail_kind=MEMORY_RECORD_KIND if self.include_memory_record_rows else None,
+            since_event=(MEMORY_TASK_EVENT
+                         if getattr(self._session, "origin", None) == "memory" else None),
         )
 
         # Remap non-standard roles for LLM compatibility
@@ -1199,8 +1210,9 @@ class ContextManager:
 
     @staticmethod
     def _estimate_tokens(text: str) -> float:
-        """Approximate token count: len(text) / 4."""
-        return len(text) / 4
+        """Approximate token count (``token_utils.estimate_text_tokens``:
+        ASCII ``len / 4``, any other character one token)."""
+        return estimate_text_tokens(text)
 
     @staticmethod
     def _read_instructions(instructions_dir: str) -> str | None:

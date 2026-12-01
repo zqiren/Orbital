@@ -178,26 +178,26 @@ class TestLiveSubAgentDeploymentInstructions:
 
 class TestSessionEndConsolidation:
     """Spec 124 §3.7: the session-end pass is the Memory session's turn — it
-    moves whole entries into archives and never regenerates a file, so
-    existing memory cannot be silently dropped by the pass (the intent these
-    tests always guarded)."""
+    edits entries and never regenerates a file, so existing memory cannot be
+    silently dropped by the pass (the intent these tests always guarded).
+    1130: the daemon moves what the run removes to the archive, intact."""
 
     def _prompt(self):
         from agent_os.agent import memory_editor
-        return memory_editor.build_task_message(
-            sizes={k: (1, 10, 5) for k in memory_editor.LIVE_KEYS}, folded=[], over=["state"],
+        return " ".join(memory_editor.build_task_message(
+            sizes={k: (1, 10, 5) for k in memory_editor.LIVE_KEYS}, folded=[], over=["decisions"],
             forced=False, pointer_paths=[], last_pass=None, sessions=[], today="2026-09-19", tool_cap=12,
-        )
+        ).split())
 
     def test_task_asks_for_moves_not_whole_files(self):
         prompt = self._prompt()
-        assert "Move entries intact" in prompt
+        assert "the daemon moves it, intact, to the file's archive" in prompt
         assert '"project_state"' not in prompt
         assert "COMPLETE updated" not in prompt
 
     def test_task_never_deletes_or_invents(self):
         prompt = self._prompt()
-        assert "Archive only what is no longer true or no longer live" in prompt
+        assert "Retire only what is no longer true or no longer live" in prompt
         assert "Never add facts." in prompt
 
 

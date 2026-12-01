@@ -147,7 +147,9 @@ async def test_the_turn_leaves_nothing_in_the_live_file_and_the_daemon_names_the
 
 
 @pytest.mark.asyncio
-async def test_a_deletion_that_never_reached_the_archive_comes_back(tmp_path):
+async def test_a_deletion_that_never_reached_the_archive_is_archived(tmp_path):
+    """1130 item 3b: the Memory run's removal moves to the archive (no entry
+    is lost either way)."""
     ws = _over_budget_ws(tmp_path)
     before_entries = ws.read("decisions").count("- 2026-07-")
 
@@ -159,9 +161,11 @@ async def test_a_deletion_that_never_reached_the_archive_comes_back(tmp_path):
         return _turn()
 
     out = await run_session_end_routine(_session("s_bad"), None, ws, session_uuid="s_bad", run_turn=deleter)
-    assert out == "restored"
+    assert out == "edited"
     live = (ws.read("decisions") or "").count("- 2026-07-")
-    assert live == before_entries, "a bare deletion must not lose entries"
+    archived = (ws.read("decisions_archive") or "").count("- 2026-07-")
+    assert live == before_entries - 1 and archived == 1, "a bare deletion must not lose entries"
+    assert "id:e05" in ws.read("decisions_archive")
 
 
 # ---------------------------------------------------------------------------
@@ -183,8 +187,9 @@ async def test_turn_failure_leaves_the_file_whole(tmp_path):
 
 @pytest.mark.asyncio
 async def test_only_the_turns_moves_land_and_index_is_trimmed(tmp_path):
-    """The turn's archive moves land; the floor moves nothing else (the
-    old state bullets stay, however old); INDEX alone is tail-trimmed."""
+    """The turn's archive moves land; the floor moves nothing else; INDEX
+    alone is tail-trimmed. 1130 item 2: PROJECT_STATE is kept at what the
+    view shows by the prepass's rule (no model), every id conserved."""
     ws = _over_budget_ws(tmp_path)
     ws.write("state", "# S\n\n## Old\n" + "".join(
         f"- old item {i} " + "o" * 600
@@ -201,8 +206,13 @@ async def test_only_the_turns_moves_land_and_index_is_trimmed(tmp_path):
     for i in range(4, 12):
         assert f"id:e{i:02d}" not in live
     assert ws.read("decisions_archive").count("- 2026-07-") == 8
-    assert ws.read("state") == state_before
-    assert not ws.exists("state_archive")
+    state_ids = {f"s{i:05d}" for i in range(20)}
+    live_state = ws.read("state")
+    kept = {i for i in state_ids if f"id:{i}" in live_state}
+    assert 0 < len(kept) < 20
+    assert state_ids - kept == _mem.archive_ids(ws.read("state_archive"))
+    assert "not shown" not in _mem.inject_view(live_state, "state", _mem.FILE_BUDGETS["state"]["hard"])
+    assert state_before != live_state
     index = ws.read("index")
     assert _mem.est_tokens(index) <= _mem.consolidation_target("index") + 60
     assert "DECISIONS_ARCHIVE.md" in index
