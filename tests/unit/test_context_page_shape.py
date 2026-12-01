@@ -104,21 +104,6 @@ def test_the_answer_has_the_shared_shape(rich):
     assert _checker().problems(json.loads(json.dumps(rich)), EXTRAS) == []
 
 
-def test_the_app_answers_the_fresh_figures(rich):
-    """Optional in the shared shape (the plugin does not split its figures);
-    the app always answers them: the headline without cached re-reads, and
-    each day's share of it."""
-    assert isinstance(rich["tokens_fresh"], int) and rich["tokens_fresh"] < rich["tokens"]
-    # o1's ledger rows: 100 + 5 + 10 + 1 fresh (50 cached re-read left out); the Codex rollout has no cached field
-    assert rich["tokens_fresh"] == 116 + 700 and rich["tokens"] == 166 + 700
-    assert all(isinstance(d.get("fresh"), int) and 0 <= d["fresh"] <= d["tokens"] for d in rich["tokens_by_day"])
-    assert sum(d["fresh"] for d in rich["tokens_by_day"]) == rich["tokens_fresh"]
-    check = _checker()
-    out = json.loads(json.dumps(rich))
-    out["tokens_fresh"] = "816"
-    assert any(p.startswith("tokens_fresh:") for p in check.problems(out, EXTRAS))
-
-
 def test_a_stored_answer_served_stale_has_the_shared_shape(rich, tmp_path, monkeypatch):
     from agent_os.api.routes import context_page as route
     monkeypatch.setattr(route, "_data_dir", str(tmp_path / "data"))

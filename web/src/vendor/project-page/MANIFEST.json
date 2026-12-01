@@ -2,7 +2,7 @@
   "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the Orbit plugin repo, then run the script again.",
   "plugin_repo": "~/orbital-wt/plugin-shared-page",
   "source": "web/src/project-page",
-  "commit": "c8a14f7102c8bf49552096849d03d6d6651c0e15",
+  "commit": "f615c6ebc6c07cef57868eb3455498c01a5c7ae9",
   "uncommitted": false,
   "files": [
     {
@@ -12,13 +12,13 @@
     },
     {
       "path": "ProjectPage.tsx",
-      "sha256": "a0555d0a1bb6a6478a0b5c46379c28ce4707976c881e3ce00c7bc68fa9969466",
-      "bytes": 21698
+      "sha256": "54147a15c73a3ce32133c57c888ea9019413e4f73c80cd8fe95b2cfdd1570970",
+      "bytes": 21643
     },
     {
       "path": "README.md",
-      "sha256": "a026a6b5300241380fc57508f24d909b49e17d167328a0f595f4a1d21134290c",
-      "bytes": 7346
+      "sha256": "5de3871995661968ef11f9f30c93ec7ff8ff7b46bc1f7912ec42a18f0350d11a",
+      "bytes": 7074
     },
     {
       "path": "Tree.tsx",
@@ -72,8 +72,8 @@
     },
     {
       "path": "data.ts",
-      "sha256": "1f881f530f08c3265273f8173869789f2388a9483131f6bc62d75e592810a0d9",
-      "bytes": 3871
+      "sha256": "64537d407c7815fb9624368609a517cd09463f9dbbbf0ae21df488d271ca6a73",
+      "bytes": 3477
     },
     {
       "path": "host.ts",
@@ -87,8 +87,8 @@
     },
     {
       "path": "model.ts",
-      "sha256": "e3e92dbf80f3f572b392165b001f921f2f7ba9343891ee12f8ea23ea1178c801",
-      "bytes": 12136
+      "sha256": "bc8da07fdddcd5e61407685520667754cd2fd0e21e97fd895c4388b785164132",
+      "bytes": 11097
     },
     {
       "path": "orbit/choice.ts",
@@ -167,8 +167,8 @@
     },
     {
       "path": "sample.json",
-      "sha256": "5f04e09c867d650833a211f8e3f3ddf9dc551905da9e9435bf215222f13f1f09",
-      "bytes": 3041
+      "sha256": "5231ad2b80f42673b715db9b95ca359e384755809e43805332a79435751477d9",
+      "bytes": 2925
     },
     {
       "path": "strings.ts",
@@ -192,8 +192,8 @@
     },
     {
       "path": "tests/model.test.ts",
-      "sha256": "217e9ff1d6ed960d712d7e9a57fe5c26475abaa5fb3e1a22cc93e5242b31f19d",
-      "bytes": 14063
+      "sha256": "93d88e12df468fdbc460a213a1915b6e9bee291657fb6ea87cd24298103fdafd",
+      "bytes": 12758
     },
     {
       "path": "tests/roots.test.ts",

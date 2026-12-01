@@ -141,37 +141,19 @@ export function edgeFade(scrollTop: number, clientHeight: number, scrollHeight: 
   return [top ? 'top' : '', bottom ? 'bottom' : ''].filter(Boolean).join(' ');
 }
 
-/** Whether the answer splits its figures (the app): then the page counts the fresh tokens (input, cache writes,
- *  output), leaving out the cached re-reads of context; a backend that does not (the plugin) is counted as it is. */
-const split = (d: ProjectPageData): boolean => d.tokens_fresh !== undefined;
-
-/** The headline total: the fresh tokens where the answer has them, else the recorded total; null when none. */
-export function headlineTokens(d: ProjectPageData): number | null {
-  return split(d) ? d.tokens_fresh ?? null : d.tokens;
-}
-
-/** One day of the series as the headline counts it. */
-const dayTokens = (d: ProjectPageData, x: { tokens: number; fresh?: number }): number => (split(d) ? x.fresh ?? 0 : x.tokens);
-
-/** The tokens recorded today (the series' last day, which is today by the server's local calendar), as the headline
- *  counts them, exact; null when none, or no series. */
+/** The tokens recorded today (the series' last day, which is today by the server's local calendar), exact; null when
+ *  none, or no series. */
 export function todayTokens(d: ProjectPageData): number | null {
   const s = d.tokens_by_day;
-  if (headlineTokens(d) === null || !s?.length) return null;
-  const n = dayTokens(d, s[s.length - 1]);
+  if (d.tokens === null || !s?.length) return null;
+  const n = s[s.length - 1].tokens;
   return n > 0 ? n : null;
 }
 
-/** The running total as the headline counts it, day by day (its last value is the headline). */
+/** The running total, day by day (its last value is the total). */
 export function cumulative(d: ProjectPageData): number[] {
   let t = 0;
-  return headlineTokens(d) === null ? [] : (d.tokens_by_day ?? []).map((x) => (t += dayTokens(d, x)));
-}
-
-/** One day of the series as the headline counts it (the growth line's tip). */
-export function dayFigure(d: ProjectPageData, i: number): number {
-  const x = d.tokens_by_day?.[i];
-  return x ? dayTokens(d, x) : 0;
+  return d.tokens === null ? [] : (d.tokens_by_day ?? []).map((x) => (t += x.tokens));
 }
 
 /** A sparkline's path in a w×h box: the first value at the left foot, the highest at the top; a flat line runs
