@@ -396,19 +396,23 @@ class TestPastDayRebuild:
         """Spool rotation (5 MB + one predecessor) can drop a day's events
         while its pending file survives. That file is the best record left:
         send it verbatim, then ack it. No error, no rebuild to zeros."""
+        from datetime import datetime, timedelta, timezone
+        # A past day inside the 90-day ack retention: a fixed date falls out
+        # of it as the calendar moves on and the ack is pruned.
+        day = (datetime.now(timezone.utc) - timedelta(days=30)).date().isoformat()
         post = FakePost()
         sender = make_sender(tmp_path, post)  # empty spool
-        old = {"schema": 1, "date": "2026-09-01", "install_id": "inst_x",
+        old = {"schema": 1, "date": day, "install_id": "inst_x",
                "counters": {"turns": 7}}
-        (_pending_dir(tmp_path) / "2026-09-01.json").write_text(json.dumps(old))
+        (_pending_dir(tmp_path) / f"{day}.json").write_text(json.dumps(old))
 
         await sender.run_cycle()
 
-        sent = _sent_for(post, "2026-09-01")
+        sent = _sent_for(post, day)
         assert sent == [old]
         acks = json.loads((tmp_path / "telemetry" / "acks.json").read_text())
-        assert "2026-09-01" in acks
-        assert not (tmp_path / "telemetry" / "pending" / "2026-09-01.json").exists()
+        assert day in acks
+        assert not (tmp_path / "telemetry" / "pending" / f"{day}.json").exists()
 
     async def test_today_is_never_acked(self, tmp_path):
         """Today keeps being rewritten and resent until the day is over."""
