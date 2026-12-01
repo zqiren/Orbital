@@ -7676,5 +7676,5 @@ describe('composer weekly usage ring', () => {
     expect(fill()?.getAttribute('data-pct')).toBe('25');
     await pick('Orbital');
     expect(container.querySelector('[data-testid="usage-ring"]')).toBeNull();
-  });
+  }, 20000);  // opens the pin menu twice over the full ChatView: past the 5 s default on a slow CI runner
 });
