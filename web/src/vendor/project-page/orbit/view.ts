@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Where every point is for a view, and how bright (pure: no DOM). The disc
+// lies flat; the view looks at it from `e` above its plane (0 edge on, PI/2
+// face on), turned `yaw` about its axis and rolled `roll` in the screen plane
+// (right end up). At rest the disc turns as one, once in 20 minutes (DRIFT,
+// on the motion clock `t`, which stops under the pointer).
+//
+// Each swarm rides its orbit; its stars sit round its heart by their own
+// offsets (a sub-clump of their folder mixed, for the outer ranks, with the
+// swarm's long tail) and the outer ones are drawn along the orbit as a true
+// arc (a tidal stream, the trailing arm longer) that widens the further it
+// runs. Edit grains huddle by their file, sessions by the files they wrote
+// (round the core if none), memory entries in the core's lobes. A point by
+// the picture's edges or under the figures fades out there.
+//
+// Ported from the prototype's placePoints3 (Spread fixed at 100), numbers unchanged.
+
+import type { GCluster, GModel } from './galaxyData.ts';
+import type { Layout } from './layout.ts';
+import { K, type Points } from './points.ts';
+import { SC } from './scale.ts';
+import { TAU, clamp, lerp, rectDist, sstep } from './util.ts';
+
+export interface ViewAngles { e: number; yaw: number; roll: number }
+
+/** What lights or dims the points. */
+export interface Focus {
+  /** the chosen swarm: the rest steps back */
+  chosen: GCluster | null;
+  /** the agent whose mark is kept on (its index), -1 none */
+  keep: number;
+  /** a swarm whose name is pointed at, and how far it has faded in (0..1) */
+  lit: GCluster | null;
+  litF: number;
+  /** the memory file pointed at */
+  hoverMem: string | null;
+}
+
+export const NO_FOCUS: Focus = { chosen: null, keep: -1, lit: null, litF: 0, hoverMem: null };
+
+/** the slow turn at rest: once in 20 minutes (radians a second of the motion clock) */
+export const DRIFT = TAU / 1200;
+/** the belt of small folders sits further in towards the default view, each by its own amount, up to this share */
+const BELT_IN = 0.26;
+
+/* the along-orbit stretch as an angle: linear for most stars, easing off towards +-TH; the stars near that limit spread over
+   a range of angles (each by its own hash) instead of piling onto one angle (a ruler-straight line) */
+const TH = 2.5;
+export function softAngle(raw: number, hj: number) {
+  const x = raw / TH, ax = Math.abs(x), h = x / Math.cbrt(1 + ax * ax * ax), sat = sstep(0.5, 0.97, Math.abs(h));
+  return TH * h + TH * 0.36 * (hj - 0.5) * sat;
+}
+
+/** how much the default view's centre move applies at a tilt (none at the layout's own angle e0) */
+export const offW = (L: Layout, e: number) => (L.eD - L.e0 > 1e-3 ? sstep(L.e0, L.eD, e) : 0);
+
+// Spread 100: the prototype's spread-dependent factors at Sp = 1
+const SP = 1, KGROW = 0.45 + 1.1 * SP, ST = 2.2 * Math.pow(SP, 1.25), CS = 1 - 0.35 * SP, KN = 0.78 + 0.35 * SP, AC = 0.42 + 0.75 * SP;
+const MIXK = 0.35 + 0.65 * sstep(0, 0.6, SP), HZ = 0.9, WID = 0.075 * SP, TRAIL = 1 + 0.35 * SP, BULGE = 0.7 + 1.3 * SP;
+const D9 = 0.09;
+
+/** Place every point for `v` at motion time `t`. `measuring`: the raw layout (no centre move, no drift), for the fit. */
+export function placePoints(L: Layout, M: GModel, Pt: Points, v: ViewAngles, t: number, focus: Focus, opts: { still: boolean; measuring?: boolean }) {
+  const W = L.W, Hs = L.Hs, rs = L.rs, still = opts.still || !!opts.measuring;
+  const E = v.e, RL = v.roll, Y = v.yaw + (L.rigid && !still ? t * DRIFT : 0), sE = Math.sin(E), cE = Math.cos(E), cE0 = Math.cos(L.e0);
+  const s = opts.measuring ? L.zoom : L.scaleAt(E, RL);
+  const ow = opts.measuring ? 0 : offW(L, E), cx = L.cx + L.off[0] * ow, cy = L.cy + L.off[1] * ow, cR = Math.cos(RL), sR = Math.sin(RL);
+  L.vs = s; L.sE = sE; L.cE = cE; L.Y = Y; L.vcx = cx; L.vcy = cy; L.cR = cR; L.sR = sR;
+  const bw = offW(L, E);
+  let MX = 0, MY = 0;
+  const proj = RL === 0
+    ? (rho: number, th: number, z: number) => { MX = cx + s * rho * Math.cos(th); MY = cy + s * (rho * Math.sin(th) * sE - z * cE); }
+    : (rho: number, th: number, z: number) => { const dx = s * rho * Math.cos(th), dy = s * (rho * Math.sin(th) * sE - z * cE); MX = cx + dx * cR + dy * sR; MY = cy - dx * sR + dy * cR; };
+  const fx = L.fx, fy = L.fy, fa = L.fa;
+  for (const b of L.bodies3) {
+    b.a = b.a0;
+    const R = b.belt && bw > 0 ? b.rf * (1 - bw * BELT_IN * b.bj) : b.rf, dep = clamp(Math.sin(b.a + Y) * cE / cE0, -1, 1), k = b.k * (1 + 0.05 * dep);
+    b.dep = dep; b.A = dep < 0 ? 0.8 + 0.2 * (1 + dep) : 1;
+    proj(R, b.a + Y, b.hz); b.x = MX; b.y = MY;
+    const c = b.c, Rc = Math.max(c.R, 1), rMin = R * 0.3; let sd = 0;
+    for (const f of c.files) {
+      const ak = 0.42 * Math.max(f.kr ?? 1, 0.8) * KGROW, m = f.mix * MIXK;
+      const ax = (f.kx * KN + f.ex * ak) * (1 - m) + f.cx_ * AC * Rc * 0.5 * m, ay = (f.ky * KN + f.ey * ak) * (1 - m) + f.cy_ * AC * Rc * 0.5 * m;
+      const az = (f.kz * KN + f.ez * ak) * (1 - m) + f.cz_ * AC * Rc * 0.5 * m, r = Math.min(3, Math.hypot(ax, ay) / Rc);
+      // the tidal stream, in the disc: along the orbit as a true arc, widening (in radius and height) the further it runs
+      const along = ax * (1 + ST * r * r) * (ax < 0 ? TRAIL : 1) * k, dth = softAngle(along / R, f.hj), ad = Math.abs(dth);
+      let rho = R + ay * CS * k + (f.hr2 - 0.5) * ad * WID * R;
+      if (rho < rMin) rho = rMin * Math.exp((rho - rMin) / rMin);
+      const z = b.hz + az * CS * k * HZ + (f.hz2 - 0.5) * ad * WID * R * 0.35;
+      proj(rho, b.a + Y + dth, z); fx[f.i] = MX; fy[f.i] = MY; fa[f.i] = b.A; sd += Math.hypot(MX - b.x, MY - b.y);
+    }
+    const ix = c.ix; L.csx[ix] = b.x; L.csy[ix] = b.y; L.chr[ix] = Math.max(6, 0.62 * sd / Math.max(1, c.files.length)); L.bodyOf[ix] = b;
+  }
+  for (const q of L.field3) {
+    q.a = q.a0; const w = 2 * (4 + 22 * SP) * L.f;
+    proj(q.rf + q.h * w, q.a + Y, q.h2 * w * 0.6); fx[q.f.i] = MX; fy[q.f.i] = MY; fa[q.f.i] = 1;
+  }
+  if (M.field) { L.csx[M.field.ix] = cx; L.csy[M.field.ix] = cy; L.chr[M.field.ix] = 0; }
+  // the core: the memory files as lobes of one bulge (a flattened ball: in the disc and above it), turning with the disc
+  const C = L.core, cr = Math.cos(Y), sr = Math.sin(Y), e6 = L.sc.e, lob = 0.62 * lerp(SC.lob0, 1, e6);
+  C.x = cx; C.y = cy;
+  const dim = focus.chosen ? 0.25 : 1, hovMem = focus.hoverMem, zk = L.Zk;
+  const keep = (x: number, y: number) => {
+    let a = sstep(-2, 26, Math.min(x, W - x, y, Hs - y));
+    if (rs) a *= sstep(2, 30, rectDist([0, 0, rs.w, rs.h], x, y));
+    return a;
+  };
+  const hk = C.ky * 0.86 * lerp(SC.round0, 1, e6), pk = 0.42;
+  const bulgeAt = (ux: number, vy: number, vz: number) => {
+    const px = ux, pz = vy * pk + vz * 0.85, h = -vy * hk;
+    const X = px * cr - pz * sr, Zp = px * sr + pz * cr, dx = s * X, dy = s * (Zp * sE - h * cE); MX = C.x + dx * cR + dy * sR; MY = C.y - dx * sR + dy * cR;
+  };
+  const ch = focus.chosen, ka = focus.keep, lc = focus.lit, lf = lc ? focus.litF : 0;
+  const parts = L.G.parts, memK = M.mem.map((m) => parts.find((q) => q.key === m.key) ?? parts[0]);
+  const ct = SC.coreTail * (1 - e6), gs = (0.7 + 0.9 * SP) * zk * Math.sqrt(s), js = (5 + 9 * SP) * zk * Math.sqrt(s);
+  const ring = C.ext * (0.55 + 0.9 * SP) * lerp(SC.ring0, 1, e6);
+  for (let i = 0; i < Pt.n; i++) {
+    const kd = Pt.kind[i]; let x: number, y: number, a = 1, h = 1;
+    if (kd === K.file || kd === K.grain) {
+      const f = M.files[Pt.own[i]]; x = fx[f.i]; y = fy[f.i]; a = fa[f.i]; h = a;
+      if (kd === K.grain) { const g = (0.9 + 0.3 * Math.sqrt(Math.min(f.tot, 60))) * gs; x += Pt.ox[i] * g; y += Pt.oy[i] * g; }
+      if (ch && f.c !== ch) a *= D9;
+      else if (ka >= 0 && !(kd === K.file ? f.ed[ka] > 0 : Pt.sub[i] === ka)) a *= D9;
+      else if (lf && f.c !== lc) a *= 1 - 0.6 * lf;
+    } else if (kd === K.mem || kd === K.memf) {
+      const p = memK[Pt.own[i]], ox = Pt.ox[i], oy = Pt.oy[i], ar = p.r * 0.62 * BULGE * (ct > 0 ? 1 / (1 + ct * Math.hypot(ox, oy)) : 1);
+      bulgeAt(p.dx * lob + ox * ar, p.dy * lob + oy * ar, Pt.oz[i] * ar); x = MX; y = MY;
+      a = dim * (hovMem ? (hovMem === p.key ? 1.5 : 0.45) : 1); h = 1;
+      if (ka >= 0 && Pt.col[i] !== ka) a *= D9; else if (lf) a *= 1 - 0.6 * lf;
+    } else {
+      const ss = M.sessions[Pt.own[i]];
+      if (ss.anchors.length) {
+        let sx = 0, sy = 0; for (const [fi, w] of ss.anchors) { sx += fx[fi] * w; sy += fy[fi] * w; }
+        x = sx + Pt.ox[i] * js * 0.6; y = sy + Pt.oy[i] * js * 0.6;
+      } else {
+        const ox = Pt.ox[i], oy = Pt.oy[i], ar = ring * (ct > 0 ? 1 / (1 + ct * Math.hypot(ox, oy)) : 1);
+        bulgeAt(ox * ar, oy * ar, Pt.oz[i] * ar); x = MX; y = MY;
+      }
+      a = dim; h = 1; if (ka >= 0 && Pt.col[i] !== ka) a *= D9; else if (lf) a *= 1 - 0.6 * lf;
+    }
+    const kp = keep(x, y); Pt.X[i] = x; Pt.Y[i] = y; Pt.A[i] = a * kp; Pt.H[i] = h * kp;
+  }
+}

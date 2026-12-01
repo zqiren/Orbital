@@ -40,6 +40,8 @@ export interface ProjectPageProps {
   theme: 'light' | 'dark';
   /** Open a file of the project, by its path relative to the project folder (an artifact, or a memory file). */
   openFile: (rel: string) => void;
+  /** Open one of the project's sessions (`PageSession.id`); absent: the orbit's session points are only pointed at. */
+  openSession?: (id: string) => void;
   agentName: (slug: string) => string;
   agentMark: (slug: string) => AgentMark;
   /** An agent's mark in the page's rows and figures: the host's own, so it looks as it does elsewhere in the host. */

@@ -105,11 +105,16 @@ export interface ProjectPageData {
   sessions: PageSession[];
   artifacts: PageArtifact[];
   by_agent: Record<string, PageAgentTally>;
-  /** the recorded total, or null when no session recorded one */
+  /** the recorded total, or null when no session recorded one (cached re-reads of context included) */
   tokens: number | null;
+  /** the same rows without the cached re-reads: fresh input, cache writes and output; null exactly when `tokens`
+   *  is. The headline, its growth line and today's figure count this one. Absent where a backend does not split
+   *  its figures (the plugin): the page counts `tokens` there. */
+  tokens_fresh?: number | null;
   /** the same tokens by the server's local day, first day with tokens to today, every day listed; sums to
-   *  `tokens`. Absent where the backend cannot date them (the plugin): no today figure and no growth line. */
-  tokens_by_day?: Array<{ day: string; tokens: number }>;
+   *  `tokens` (and `fresh`, where given, to `tokens_fresh`). Absent where the backend cannot date them (the
+   *  plugin): no today figure and no growth line. */
+  tokens_by_day?: Array<{ day: string; tokens: number; fresh?: number }>;
   memory: { exists: boolean; loads: number; files: PageMemoryFile[] };
   /** decisions + lessons entries */
   learnings: number;

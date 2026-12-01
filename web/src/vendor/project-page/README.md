@@ -6,7 +6,7 @@
 
 One body of code for a project's page: the Orbit plugin's dashboard (`#project=<id>`) and the Orbital app's project
 landing (above the composer) both render `ProjectPage` from this folder. It holds both pictures (the 30° turning tree
-and the orbit) and their switch, the figures, the line of navigation, the artifact sheet, the styles, the data type,
+and the orbit, a galaxy of the project's files: `orbit/`) and their switch, the figures, the line of navigation, the artifact sheet, the styles, the data type,
 the pure model, its words, and its tests. It imports nothing from either host.
 
 ## The host interface (`host.ts`, `ProjectPageProps`)
@@ -18,6 +18,7 @@ the pure model, its words, and its tests. It imports nothing from either host.
 | `locale` | `'zh'` or `'en'`; the page has its own catalog (`strings.ts`, zh the source of truth) |
 | `theme` | `'light'` or `'dark'` |
 | `openFile(rel)` | open a file of the project by its path relative to the folder (an artifact, or a memory file such as `orbital/DECISIONS.md`) |
+| `openSession?(id)` | open one of the project's sessions (`PageSession.id`): the orbit's session points; absent (the plugin), they are only pointed at |
 | `agentName(slug)`, `agentMark(slug)` | an agent's name; its mark for the canvas and tooltips (`{src?, color, letter, tile?}`) |
 | `Logo` | an agent's mark as the host's own component, in the figures and rows |
 | `picture?` | `{view, onView}` when the host keeps the Tree / Orbit choice (the plugin, in its address); default: the page's, remembered on the device |
@@ -34,8 +35,23 @@ The page needs a height: its root (`.cx`) is a flex column that fills what the h
 `--pp-ink` (text), `--pp-ink-2` (secondary text), `--pp-muted`, `--pp-paper` (the page's background), `--pp-hover`,
 `--pp-accent` (focus, switches), `--pp-warn` (a memory file over its budget), `--pp-mono` (the folder and paths font),
 `--pp-tile` (the small tile some marks sit on), and optionally `--pp-sheet` (the sheet's background; default
-`--pp-paper`) and `--pp-border`. The Orbit's palette (`--pp-o-*`) is the page's own, light and dark, set in
-`project-page.css`; a host drawing spheres elsewhere with `orbit/sphere.ts` defines `--pp-o-*` on its own root.
+`--pp-paper`) and `--pp-border`. The galaxy's own colours (`--pp-g-*`: the night, the neutral files, memory, the names'
+halo) are the page's, light and dark, set in `project-page.css`; the agents' are the Tree's (`canopy/agents.ts`). A host
+drawing spheres elsewhere with `orbit/sphere.ts` defines `--pp-o-*` on its own root.
+
+**The night.** In dark, with the Orbit up, the page sets `data-night` on `.cx` and stands on `--pp-g-night` (#0A0C12),
+deeper than a card: the accepted look depends on it. A host may give its own card the same while that attribute is
+there (the app does, `:has(.cx[data-night])` in its `projectPageTheme.css`).
+
+## The Orbit (`orbit/`)
+
+Every file in the folder is a star, the files of one main folder (the Tree's `treeUnits`) a swarm, memory the core,
+each recorded edit a grain and each session a point; nothing decorative, no painted fog. Ported from the accepted
+prototype (`~/orbital-wt/run/1201-cosmos-band4/`), numbers unchanged: `galaxyData.ts` (data → facts), `points.ts`
+(the points), `scale.ts` (the size rule), `layout.ts` (orbits, the size rule applied, the fit; built in slices),
+`view.ts` (where each point is for a view), `paint.ts` (halos and cores), `names.ts`, `strip.ts` (the bottom row and
+the strands), `hit.ts` (a 12 px grid), `choice.ts` (what a click and Esc do), `tip.ts`, `galaxy.ts` (canvases, pointer,
+the frame loop and its power rules). `Orbit.tsx` is its React side.
 
 ## The data: one shape, two backends
 
@@ -49,6 +65,9 @@ fails the other side's test until it follows (change `data.ts`, `sample.json` an
   `tests/test_project_page_shape.py`.
 - `tokens_by_day` is optional: the plugin cannot date its token figures, so it leaves it out and the page shows no
   today figure and no growth line there.
+- `tokens_fresh` and `tokens_by_day[].fresh` are optional: the same rows without the cached re-reads of context. Where
+  a backend sends them (the app) the headline, its growth line and today's figure count them; where it does not (the
+  plugin) the page counts `tokens`.
 
 ## How the app gets it
 
@@ -70,4 +89,6 @@ own folder (live reload), and the copy is left alone. Off by default. Run the sy
 
 `?pp-growth=text` shows the growth row as plain text (first day · today's change) instead of the curve, for comparing
 the two. On the tree's canvas, `__canopy.yaw(v)` sets the turn and `__canopy.extent()` reports where the drawn tree
-reaches (the framing check over a turn); `__canopy.leafNames()` lists a small project's named leaves.
+reaches (the framing check over a turn); `__canopy.leafNames()` lists a small project's named leaves. On the orbit's
+canvas, `__galaxy()` reports the drawn picture (build time, scale, view, names, marks, swarms, where a file or a point of
+a kind is) and has `setView(tilt, turn)` and `bench(n)` for screenshots and frame times.

@@ -90,15 +90,18 @@ export interface ProjectContextPageProps {
   workspace: string;
   refreshKey: number;
   onOpenFile: (rel: string) => void;
+  /** Open one of the project's sessions (the orbit's session points). */
+  onOpenSession?: (sessionId: string) => void;
 }
 
-export default function ProjectContextPage({ projectId, projectName, workspace, refreshKey, onOpenFile }: ProjectContextPageProps) {
+export default function ProjectContextPage({ projectId, projectName, workspace, refreshKey, onOpenFile, onOpenSession }: ProjectContextPageProps) {
   const data = useProjectContext(projectId, refreshKey);
   const { locale } = useLocale();
   const theme = useTheme();
   // The server names the folder home-relative (~/…) when it is under the user's home; the full path is the tip.
   return (
     <ProjectPage data={data} name={projectName} folder={data?.project.path ?? workspace} folderTitle={workspace}
-      locale={locale} theme={theme} openFile={onOpenFile} agentName={agentName} agentMark={agentMark} Logo={Logo} covered={covered} />
+      locale={locale} theme={theme} openFile={onOpenFile} openSession={onOpenSession} agentName={agentName} agentMark={agentMark} Logo={Logo}
+      covered={covered} />
   );
 }

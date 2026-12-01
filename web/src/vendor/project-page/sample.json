@@ -4,12 +4,12 @@
     "nullable": [
       "sessions[].title", "sessions[].at", "sessions[].tokens",
       "artifacts[].rel", "artifacts[].dir", "artifacts[].first_at", "artifacts[].at", "artifacts[].lineage[].at",
-      "by_agent{}.tokens", "tokens",
+      "by_agent{}.tokens", "tokens", "tokens_fresh",
       "memory.files[].budget", "memory.files[].budget_tokens", "memory.files[].count",
       "memory.files[].entries[].id", "memory.files[].entries[].section", "memory.files[].entries[].created",
       "memory.files[].entries[].touched", "memory.files[].entries[].by", "memory.files[].entries[].edited"
     ],
-    "optional": ["tokens_by_day"],
+    "optional": ["tokens_by_day", "tokens_fresh", "tokens_by_day[].fresh"],
     "maps": ["by_agent", "artifacts[].agents", "artifacts[].lineage[].agents"]
   },
   "project": {
@@ -51,9 +51,10 @@
     "claude-code": { "sessions": 1, "tokens": 1200000, "artifacts": 1, "edits": 3, "entries": 0 }
   },
   "tokens": 1200000,
+  "tokens_fresh": 260000,
   "tokens_by_day": [
-    { "day": "2026-11-28", "tokens": 900000 },
-    { "day": "2026-11-29", "tokens": 300000 }
+    { "day": "2026-11-28", "tokens": 900000, "fresh": 190000 },
+    { "day": "2026-11-29", "tokens": 300000, "fresh": 70000 }
   ],
   "memory": {
     "exists": true,

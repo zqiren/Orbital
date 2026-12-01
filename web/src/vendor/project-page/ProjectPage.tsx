@@ -21,7 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { MemoryKey, PageArtifact, ProjectPageData } from './data.ts';
 import type { PageTab, ProjectPageProps } from './host.ts';
 import {
-  artifactsIn, cumulative, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, agentMade, hasRoots, inside, isBlank, pictureAgents, pictures, readPicture, serverNow,
+  artifactsIn, cumulative, dayFigure, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, agentMade, hasRoots, headlineTokens, inside, isBlank, pictureAgents, pictures, readPicture, serverNow,
   sessionAgents, sinceDay, sortedArtifacts, sparkPath, todayTokens, when, writePicture, type Picture,
 } from './model.ts';
 import { inSlotOrder } from './agents.ts';
@@ -44,24 +44,26 @@ type Logo = ProjectPageProps['Logo'];
 export default function ProjectPage(props: ProjectPageProps) {
   const { data, name, folder, folderTitle, locale, theme } = props;
   const t = useMemo(() => translator(locale), [locale]);
+  const [night, setNight] = useState(false);
   return (
-    <div className="cx" data-testid="project-context" data-dark={theme === 'dark' ? 'true' : undefined}>
+    <div className="cx" data-testid="project-context" data-dark={theme === 'dark' ? 'true' : undefined} data-night={night ? 'true' : undefined}>
       <header className="cx-head">
         <h1 className="cx-name" title={name} data-testid="context-name">{name}</h1>
         <div className="cx-path" title={folderTitle ?? folder} data-testid="context-path">{folder}</div>
       </header>
-      {data && <Landing {...props} data={data} t={t} />}
+      {data && <Landing {...props} data={data} t={t} onNight={setNight} />}
     </div>
   );
 }
 
 /* ------------------------------------------------------------------ the landing */
 
-type LandingProps = ProjectPageProps & { data: ProjectPageData; t: T };
-/** What the sheet shows: nothing, the artifacts (all, or a folder chosen in the orbit), or one of the host's tabs. */
-type Sheet = null | { kind: 'artifacts'; folder: string | null } | { kind: 'tab'; key: string };
+type LandingProps = ProjectPageProps & { data: ProjectPageData; t: T; onNight: (on: boolean) => void };
+/** What the sheet shows: nothing, the artifacts (all, or a folder chosen in the orbit; `own`: only the files directly in it),
+ *  or one of the host's tabs. */
+type Sheet = null | { kind: 'artifacts'; folder: string | null; own?: boolean } | { kind: 'tab'; key: string };
 
-function Landing({ data: all, t, locale, theme, openFile, agentName, agentMark, Logo, picture, figuresExtra, tabs, initialSheet, saveImage, covered }: LandingProps) {
+function Landing({ data: all, t, locale, theme, openFile, openSession, agentName, agentMark, Logo, picture, figuresExtra, tabs, initialSheet, saveImage, covered, onNight }: LandingProps) {
   // what agents made: everything but the tree, which draws the folder's own files too (quiet leaves)
   const data = useMemo(() => agentMade(all), [all]);
   const blank = isBlank(data);
@@ -107,6 +109,10 @@ function Landing({ data: all, t, locale, theme, openFile, agentName, agentMark, 
   const hasPicture = can.length > 0;
   // the tree draws the memory files as its roots, so their words leave the line under it
   const rooted = hasPicture && view === 'tree' && hasRoots(data);
+  // the orbit draws them in its own bottom row; and in dark it stands on its own night, which the page's card takes
+  const orbit = hasPicture && view === 'orbit';
+  useEffect(() => { onNight(orbit && dark); }, [orbit, dark, onNight]);
+  useEffect(() => () => onNight(false), [onNight]);
   const tab = sheet?.kind === 'tab' ? tabs?.find((x) => x.key === sheet.key) ?? null : null;
   return (
     <>
@@ -116,9 +122,9 @@ function Landing({ data: all, t, locale, theme, openFile, agentName, agentMark, 
             {view === 'tree'
               ? <Tree data={all} agents={agents} t={t} locale={locale} dark={dark} agentName={agentName} agentMark={agentMark} openFile={openFile}
                   intro={intro} onGrown={onGrown} reserve={reserve} layoutKey={layoutKey} saveImage={saveImage} />
-              : <Orbit data={data} agents={agents} t={t} dark={dark} agentMark={agentMark} chosen={chosen}
-                  onChoose={(f) => setSheet(f === null ? null : { kind: 'artifacts', folder: f })}
-                  openFile={openFile} reserve={reserve} layoutKey={layoutKey} />}
+              : <Orbit data={all} agents={agents} t={t} dark={dark} agentMark={agentMark} agentName={agentName} chosen={chosen}
+                  onChoose={(f, own) => setSheet(f === null ? null : { kind: 'artifacts', folder: f, own })}
+                  openFile={openFile} openSession={openSession} reserve={reserve} layoutKey={layoutKey} covered={covered} />}
             {can.length > 1 && <PictureSwitch view={view} onView={setView} t={t} />}
           </div>
         )}
@@ -126,7 +132,7 @@ function Landing({ data: all, t, locale, theme, openFile, agentName, agentMark, 
         <ArtifactSheet data={data} sheet={sheet} tab={tab} onClearFolder={() => setSheet({ kind: 'artifacts', folder: null })} onClose={closeSheet}
           openFile={openFile} t={t} Logo={Logo} covered={covered} />
       </section>
-      <Nav data={data} sheet={sheet} tabs={tabs ?? []} onSheet={(s) => setSheet((cur) => (same(cur, s) ? null : s))} openFile={openFile} t={t} memory={!rooted} />
+      <Nav data={data} sheet={sheet} tabs={tabs ?? []} onSheet={(s) => setSheet((cur) => (same(cur, s) ? null : s))} openFile={openFile} t={t} memory={!rooted && !orbit} />
     </>
   );
 }
@@ -139,11 +145,12 @@ function Figures({ data, innerRef, t, locale, Logo, agentName, extra }: {
   data: ProjectPageData; innerRef: RefObject<HTMLDivElement | null>; t: T; locale: Locale; Logo: Logo; agentName: (s: string) => string; extra?: ReactNode;
 }) {
   const agents = useMemo(() => sessionAgents(data), [data]);
+  const total = headlineTokens(data);
   return (
     <div className="cx-figs" ref={innerRef} data-testid="context-figures">
-      {data.tokens !== null && (
+      {total !== null && (
         <div className="cx-sum">
-          <b className="cx-big" data-testid="context-tokens" title={fmtN(data.tokens)}>{fmtTok(data.tokens)}</b>
+          <b className="cx-big" data-testid="context-tokens" title={fmtN(total)}>{fmtTok(total)}</b>
           <span className="cx-unit">{t('tokens')}</span>
         </div>
       )}
@@ -215,7 +222,7 @@ function Growth({ data, t, locale }: { data: ProjectPageData; t: T; locale: Loca
         {point && <i className="cx-g-pin" style={{ left: `${point.x}%`, top: `${(point.y + 3) / (H + 6) * 100}%` }} aria-hidden="true" />}
         {point && at !== null && days[at] && (
           <span className="cx-g-tip" style={{ left: `${point.x}%` }} data-testid="context-growth-tip">
-            {sinceDay(dayStart(days[at].day), now, locale)}<b>{fmtTok(values[at])}</b>{days[at].tokens > 0 && <em>+{fmtTok(days[at].tokens)}</em>}
+            {sinceDay(dayStart(days[at].day), now, locale)}<b>{fmtTok(values[at])}</b>{dayFigure(data, at) > 0 && <em>+{fmtTok(dayFigure(data, at))}</em>}
           </span>
         )}
       </span>
@@ -283,8 +290,8 @@ function ArtifactSheet({ data, sheet, tab, onClearFolder, onClose, openFile, t, 
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const open = !!sheet && (sheet.kind === 'artifacts' || !!tab);
-  const folder = sheet?.kind === 'artifacts' ? sheet.folder : null;
-  const arts = useMemo(() => sortedArtifacts(artifactsIn(data.artifacts, folder)), [data.artifacts, folder]);
+  const folder = sheet?.kind === 'artifacts' ? sheet.folder : null, own = sheet?.kind === 'artifacts' && !!sheet.own;
+  const arts = useMemo(() => sortedArtifacts(artifactsIn(data.artifacts, folder, own)), [data.artifacts, folder, own]);
 
   useEffect(() => {
     if (!open) return;

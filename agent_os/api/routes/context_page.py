@@ -46,7 +46,8 @@ router = APIRouter(prefix="/api/v2/projects")
 
 # Bump whenever the answer's meaning or shape changes: an answer stored by
 # another version is not served (a downgrade or upgrade builds fresh).
-STORE_VERSION = 1
+# 2: ``tokens_fresh`` and each day's ``fresh`` (a v1 answer has neither).
+STORE_VERSION = 2
 STORE_DIRNAME = "context-pages"
 
 _project_store = None

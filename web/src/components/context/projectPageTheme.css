@@ -20,3 +20,11 @@
 :root[data-theme="dark"] {
   --pp-sheet: #22262C;
 }
+
+/* Dark, the Orbit view up: the galaxy stands on its own night (the page's --pp-g-night, #0A0C12), deeper than the card,
+   and the card round the page takes it too, the composer a step above it (the accepted prototype's look); eased when
+   the view or the theme switches. The Tree keeps the card's own colour. */
+[data-testid="chat-tab-conversation"] { transition: background-color .45s ease; }
+[data-testid="chat-tab-conversation"] [data-testid="composer-box"] { transition: background-color .45s ease, box-shadow .15s; }
+:root[data-theme="dark"] [data-testid="chat-tab-conversation"]:has(.cx[data-night]) { background-color: #0A0C12; }
+:root[data-theme="dark"] [data-testid="chat-tab-conversation"]:has(.cx[data-night]) [data-testid="composer-box"] { background-color: #171A21; }
