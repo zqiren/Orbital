@@ -70,10 +70,10 @@ const blank = (): ProjectPageData => ({ ...full(), sessions: [], artifacts: [], 
 let n = 0;
 async function show(data: ProjectPageData | null, projectId = `p-${++n}`) {
   answer = data;
-  const onOpenFile = vi.fn();
+  const onOpenFile = vi.fn(), onOpenSession = vi.fn();
   const r = await act(async () => render(<LocaleProvider><ProjectContextPage projectId={projectId} projectName="Site" workspace="/Users/x/site" refreshKey={0}
-    onOpenFile={onOpenFile} /></LocaleProvider>));
-  return { onOpenFile, ...r };
+    onOpenFile={onOpenFile} onOpenSession={onOpenSession} /></LocaleProvider>));
+  return { onOpenFile, onOpenSession, ...r };
 }
 
 const sheet = () => screen.getByTestId('context-sheet');
@@ -175,23 +175,33 @@ describe('ProjectContextPage', () => {
     expect(screen.getByTestId('project-context').lastElementChild).toBe(nav);
   });
 
-  it('with the orbit up, the four memory files come back to the line, each opening its file', async () => {
-    const { onOpenFile } = await show(full());
+  it('with the orbit up, the memory words leave the line (the galaxy draws them in its own bottom row)', async () => {
+    const { onOpenFile, onOpenSession } = await show(full());
     fireEvent.click(screen.getByTestId('context-view-orbit'));
-    const words = within(screen.getByTestId('context-nav')).getAllByTestId('context-memory-row');
-    expect(words.map((w) => w.getAttribute('data-k'))).toEqual(['goals', 'state', 'decisions', 'lessons']);
-    expect(words[0]).toHaveTextContent(/^Goals$/); // goals is one text: no count
-    expect(words[2]).toHaveTextContent('Decisions12');
-    fireEvent.click(words[2]);
+    expect(within(screen.getByTestId('context-nav')).queryAllByTestId('context-memory-row')).toHaveLength(0);
+    expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('Artifacts3');
+    // the app's side of the galaxy: a session point opens its session, a file or memory point its file
+    const p = orbitProps as { openSession: (id: string) => void; openFile: (rel: string) => void; onChoose: (f: string | null, own?: boolean) => void };
+    p.openSession('s1');
+    expect(onOpenSession).toHaveBeenCalledWith('s1');
+    p.openFile('orbital/DECISIONS.md');
     expect(onOpenFile).toHaveBeenCalledWith('orbital/DECISIONS.md');
+    // choosing a swarm filters the artifact list to its folder
+    await act(async () => p.onChoose('docs', false));
+    expect(screen.getByTestId('context-sheet-folder')).toHaveTextContent('docs/');
+    expect(within(sheet()).getAllByTestId('context-artifact-row').map((r) => r.getAttribute('title'))).toEqual(['docs/a.md', 'docs/guide/b.md']);
+    // a swarm of a folder's own files (one the Tree opens into its parts) lists only those
+    await act(async () => p.onChoose('docs', true));
+    expect(within(sheet()).getAllByTestId('context-artifact-row').map((r) => r.getAttribute('title'))).toEqual(['docs/a.md']);
   });
 
-  it('no artifact yet: the tree still stands (a stem on its roots), with no orbit to switch to', async () => {
-    localStorage.setItem('orbital:context.picture', 'orbit');
+  it('no artifact yet: both pictures (the galaxy draws its memory core and sessions); the tree still stands on its roots', async () => {
+    localStorage.setItem('orbital:context.picture', 'tree');
     await show({ ...full(), artifacts: [] });
     expect(screen.getByTestId('context-tree')).toBeInTheDocument();
-    expect(screen.queryByTestId('context-orbit')).toBeNull();
-    expect(screen.queryByTestId('context-view-orbit')).toBeNull();
+    expect(screen.getByTestId('context-view-orbit')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('context-view-orbit'));
+    expect(screen.getByTestId('context-orbit')).toBeInTheDocument();
     expect(within(screen.getByTestId('context-nav')).queryAllByTestId('context-memory-row')).toHaveLength(0);
   });
 
@@ -202,7 +212,7 @@ describe('ProjectContextPage', () => {
       expect(screen.getByTestId('context-delta')).toHaveTextContent('+1.2M 今天');
       expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('产出3');
       fireEvent.click(screen.getByTestId('context-view-orbit'));
-      expect(within(screen.getByTestId('context-nav')).getAllByTestId('context-memory-row')[2]).toHaveTextContent('决策12');
+      expect(screen.getByTestId('context-view-orbit')).toHaveAttribute('aria-label', '轨道');
     } finally { localStorage.removeItem('orbital.locale'); }
   });
 
@@ -327,8 +337,9 @@ describe('ProjectContextPage', () => {
     const sample = { ...SAMPLE };
     delete sample._shape;
     await show(sample);
-    expect(screen.getByTestId('context-tokens')).toHaveTextContent('1.2M');
-    expect(screen.getByTestId('context-delta')).toHaveTextContent('+300k today');
+    // the sample splits its figures: the headline counts fresh input, cache writes and output, not cached re-reads
+    expect(screen.getByTestId('context-tokens')).toHaveTextContent('260k');
+    expect(screen.getByTestId('context-delta')).toHaveTextContent('+70k today');
     expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('Artifacts1');
   });
 });

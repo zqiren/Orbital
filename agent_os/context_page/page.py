@@ -20,7 +20,10 @@ already has instead of the plugin's own scan:
   A session with no record has ``None``; an agent with none at all has no
   figure. ``tokens_by_day``: the same figures by local day, from the first
   day with tokens to today (every day listed, zero where none), summing to
-  ``tokens``;
+  ``tokens``. ``tokens_fresh``: the same rows without the cached re-reads of
+  context (fresh input, cache writes, output; ``tokens.py``), the page's
+  headline; ``None`` exactly when ``tokens`` is. Each day of
+  ``tokens_by_day`` carries its ``fresh`` share, summing to ``tokens_fresh``;
 * **artifacts** — ``artifacts.py``: the file history's attributed writes (of
   any session of the project's: automation runs and deleted sessions too, see
   ``build``) and the imported sessions' own edits, by the plugin's artifact
@@ -83,7 +86,9 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
           versions: list[dict], mem: dict, unfinished: dict[str, dict],
           ledger_days: dict | None = None, native_days: dict | None = None,
           threads: dict[str, list[str]] | None = None,
-          today: str | None = None, found: dict[str, str] | None = None) -> dict:
+          today: str | None = None, found: dict[str, str] | None = None,
+          ledger_fresh: dict | None = None, ledger_fresh_days: dict | None = None,
+          native_fresh: dict | None = None, native_fresh_days: dict | None = None) -> dict:
     """Pure assembly (no I/O but ``os.path.isfile`` for an artifact's
     ``exists``).
 
@@ -99,7 +104,10 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     id: [Orbital session stem, …]}`` (``session_import.orbital_thread_owners``);
     ``today``: the local date (default: now). ``found``: ``{rel: mtime
     ISO}`` of the files in the folder the artifact rule takes
-    (``artifacts.found_files``).
+    (``artifacts.found_files``). ``ledger_fresh`` / ``ledger_fresh_days`` /
+    ``native_fresh`` / ``native_fresh_days``: the same four, fresh tokens (no
+    cached re-reads; ``tokens.read_ledger_fresh``, ``read_ledger_fresh_days``,
+    ``native_usage_all``); a row with no fresh figure given counts 0.
 
     **The folder's own files**: a found file no session is recorded writing
     is an artifact too, listed after the agents' (``agents`` empty,
@@ -129,12 +137,24 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     row with no time, or no day data given) goes on its session's
     last-activity day (a row of no session: that id's last dated day, else
     today), so the series always sums to the total. A day after today (a
-    clock set back) counts as today."""
+    clock set back) counts as today.
+
+    **The fresh figures are the same rows.** Every choice above (which
+    session a row belongs to; for an imported session, its transcript's or
+    the ledger's figure) is made once on the totals and applied as made to
+    the fresh figures, which go on the same days by the same fallbacks: the
+    fresh series sums to ``tokens_fresh`` and no day's fresh share is above
+    its total."""
     ledger_days = ledger_days or {}
     native_days = native_days or {}
+    ledger_fresh = ledger_fresh or {}
+    ledger_fresh_days = ledger_fresh_days or {}
+    native_fresh = native_fresh or {}
+    native_fresh_days = native_fresh_days or {}
     threads = threads or {}
     today = today or tok.today()
     series: dict[str, int] = {}
+    series_fresh: dict[str, int] = {}
     listed = [e for e in entries if is_listed(e) and isinstance(e.get("session_id"), str)]
     ids = {e["session_id"] for e in listed}
     # A session is known by its id and its uuid (the same since seam 3).
@@ -216,20 +236,30 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
                 return other_alias[s], False
         return (stems[0] if stems else None), False
 
-    own: dict[str, dict[str, list]] = {}    # listed id -> agent -> [tokens, {day: tokens}]
+    # listed id -> agent -> [tokens, {day: tokens}, fresh, {day: fresh}]
+    own: dict[str, dict[str, list]] = {}
     rest: dict[str, int] = {}                # agent -> tokens of no listed session
+    rest_fresh: dict[str, int] = {}          # the same rows, fresh
     for key, per_agent in ledger.items():
         key_days = ledger_days.get(key) or {}
+        key_fresh = ledger_fresh.get(key) or {}
+        key_fresh_days = ledger_fresh_days.get(key) or {}
         for g, n in per_agent.items():
             sid, is_own = owner(key, g)
             dm = key_days.get(g) or {}
+            nf = key_fresh.get(g) or 0
+            dmf = key_fresh_days.get(g) or {}
             if is_own:
-                slot = own.setdefault(sid, {}).setdefault(g, [0, {}])
+                slot = own.setdefault(sid, {}).setdefault(g, [0, {}, 0, {}])
                 slot[0] += n
                 for d, k in dm.items():
                     slot[1][d] = slot[1].get(d, 0) + k
+                slot[2] += nf
+                for d, k in dmf.items():
+                    slot[3][d] = slot[3].get(d, 0) + k
                 continue
             rest[g] = rest.get(g, 0) + n
+            rest_fresh[g] = rest_fresh.get(g, 0) + nf
             # A row of no listed session: on its own day; with no day, on
             # its session's last activity, else that id's last dated day.
             fallback = tok.local_day((entry_of.get(sid) or {}).get("last_activity_at")) if sid else None
@@ -237,15 +267,19 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
                 dated_days = [d for m in key_days.values() for d in m if d]
                 fallback = max(dated_days) if dated_days else today
             _put_days(series, [dm], n, fallback, today)
+            _put_days(series_fresh, [dmf], nf, fallback, today)
 
     # -- sessions
     sessions = []
+    fresh_of: dict[str, int] = {}            # listed id -> fresh tokens (not in the answer)
     for e in listed:
         sid = e["session_id"]
         agent = session_agent(e)
         rows = own.get(sid) or {}
         per = {g: v[0] for g, v in rows.items()}
         day_src = {g: v[1] for g, v in rows.items()}
+        per_fresh = {g: v[2] for g, v in rows.items()}
+        day_src_fresh = {g: v[3] for g, v in rows.items()}
         path = native_paths.get(sid)
         if path is not None:
             # An imported session: its transcript holds its own agent's
@@ -257,10 +291,16 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
             if n is not None and n >= per.get(agent, 0):
                 per[agent] = n
                 day_src[agent] = native_days.get(path) or {}
+                # the same choice for the fresh figure: the transcript's
+                per_fresh[agent] = native_fresh.get(path) or 0
+                day_src_fresh[agent] = native_fresh_days.get(path) or {}
         total = sum(per.values()) if per else None
+        if total is not None:
+            fresh_of[sid] = sum(per_fresh.get(g, 0) for g in per)
         if total:
             fallback = min(tok.local_day(e.get("last_activity_at")) or today, today)
             _put_days(series, list(day_src.values()), total, fallback, today)
+            _put_days(series_fresh, [day_src_fresh.get(g) or {} for g in day_src], fresh_of[sid], fallback, today)
         agents_here = {agent} | set(per) | worked.get(sid, set())
         n_art = sum(1 for a in arts.values() if sid in a["lineage"])
         stop = unfinished.get(sid)
@@ -349,12 +389,14 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     learnings = sum(len(f["entries"]) for f in mem["files"] if f["key"] in ("decisions", "lessons"))
 
     known = [s["tokens"] for s in sessions if s["tokens"] is not None] + list(rest.values())
+    known_fresh = list(fresh_of.values()) + list(rest_fresh.values())
     return {
         "sessions": sessions,
         "artifacts": out_arts + ground,
         "by_agent": by_agent,
         "tokens": sum(known) if known else None,
-        "tokens_by_day": _series(series, today) if known else [],
+        "tokens_fresh": sum(known_fresh) if known else None,
+        "tokens_by_day": _series(series, today, series_fresh) if known else [],
         "memory": {"exists": mem["exists"], "loads": mem["loads"], "files": files},
         "learnings": learnings,
     }
@@ -378,19 +420,23 @@ def _put_days(series: dict[str, int], day_maps: list[dict], total: int, fallback
         series[day] = series.get(day, 0) + rest
 
 
-def _series(series: dict[str, int], today: str) -> list[dict]:
-    """Every day from the first with tokens to today, in order."""
+def _series(series: dict[str, int], today: str, fresh: dict[str, int] | None = None) -> list[dict]:
+    """Every day from the first with tokens to today, in order, each with
+    its ``fresh`` share (``fresh``: the same rows' fresh tokens by day, put
+    by the same rule, so its days are among ``series``' and none is above
+    it)."""
+    fresh = fresh or {}
     lit = [d for d, n in series.items() if n > 0]
     if not lit:
         return []
     try:
         day, end = date.fromisoformat(min(lit)), date.fromisoformat(today)
     except ValueError:
-        return [{"day": d, "tokens": series[d]} for d in sorted(series)]
+        return [{"day": d, "tokens": series[d], "fresh": fresh.get(d, 0)} for d in sorted(series)]
     out = []
     while day <= end:
         k = day.isoformat()
-        out.append({"day": k, "tokens": series.get(k, 0)})
+        out.append({"day": k, "tokens": series.get(k, 0), "fresh": fresh.get(k, 0)})
         day += timedelta(days=1)
     return out
 
@@ -427,6 +473,8 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
     ledger_path = ProjectPaths(workspace).ledger_file
     ledger = tok.read_ledger(ledger_path)
     ledger_days = tok.read_ledger_days(ledger_path)
+    ledger_fresh = tok.read_ledger_fresh(ledger_path)
+    ledger_fresh_days = tok.read_ledger_fresh_days(ledger_path)
     versions = art.read_versions(workspace)
     mem = memory.read_memory(workspace)
 
@@ -456,7 +504,7 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                 native_paths[sid] = n.path
         if scanner is not None:
             native_written = _native_written(project, workspace, scanner, imported)
-    native, native_days = tok.native_usage(
+    native, native_days, native_fresh, native_fresh_days = tok.native_usage_all(
         [(imported[sid].get("agent"), path) for sid, path in native_paths.items()])
 
     unfinished = {}
@@ -477,7 +525,9 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                  native_paths=native_paths, native_written=native_written,
                  versions=versions, mem=mem, unfinished=unfinished,
                  ledger_days=ledger_days, native_days=native_days, threads=threads,
-                 today=tok.today(), found=_found(project, workspace))
+                 today=tok.today(), found=_found(project, workspace),
+                 ledger_fresh=ledger_fresh, ledger_fresh_days=ledger_fresh_days,
+                 native_fresh=native_fresh, native_fresh_days=native_fresh_days)
     return {"project": header, **data, "now": _now()}
 
 

@@ -65,12 +65,11 @@ export function isBlank(d: ProjectPageData): boolean {
     && d.memory.files.every((f) => !f.exists || (f.entries.length === 0 && f.tokens === 0));
 }
 
-/** The pictures a project can draw, the first the one it falls back to: none while it is blank; the tree alone before
- *  an agent's first artifact inside the folder (the folder's own files as quiet leaves, or a bare stem on its roots, its
- *  agents' marks round it: the orbit, which places agents' work, would have nothing); then both. */
+/** The pictures a project can draw, the first the one it falls back to: none while it is blank; else both. The orbit
+ *  draws every real thing the project has (its files, the folder's own ones too, its memory and its sessions), so a
+ *  project with no agent's artifact yet is still a small constellation there: its memory core and its sessions. */
 export function pictures(d: ProjectPageData): Picture[] {
-  if (isBlank(d)) return [];
-  return d.artifacts.some((a) => inside(a) && made(a)) ? ['tree', 'orbit'] : ['tree'];
+  return isBlank(d) ? [] : ['tree', 'orbit'];
 }
 
 /** The tree has roots: the project has memory with at least one of its files. */
@@ -85,9 +84,11 @@ export function sortedArtifacts(list: PageArtifact[]): PageArtifact[] {
   return [...list].sort((x, y) => y.edits - x.edits || t(y.at) - t(x.at) || (x.rel ?? x.name).localeCompare(y.rel ?? y.name));
 }
 
-/** The artifacts under a folder (null or '': all of them). */
-export function artifactsIn(list: PageArtifact[], folder: string | null): PageArtifact[] {
+/** The artifacts under a folder (null or '': all of them); `own`: only those directly in it (the orbit's swarm of a folder
+ *  the Tree opens into its parts holds only its own files). */
+export function artifactsIn(list: PageArtifact[], folder: string | null, own = false): PageArtifact[] {
   if (!folder) return list;
+  if (own) return list.filter((a) => a.rel != null && a.dir === folder);
   return list.filter((a) => a.rel != null && (a.rel === folder || a.rel.startsWith(folder + '/')));
 }
 
@@ -140,19 +141,37 @@ export function edgeFade(scrollTop: number, clientHeight: number, scrollHeight: 
   return [top ? 'top' : '', bottom ? 'bottom' : ''].filter(Boolean).join(' ');
 }
 
-/** The tokens recorded today (the series' last day, which is today by the server's local calendar), exact; null when
- *  none, or no series. */
+/** Whether the answer splits its figures (the app): then the page counts the fresh tokens (input, cache writes,
+ *  output), leaving out the cached re-reads of context; a backend that does not (the plugin) is counted as it is. */
+const split = (d: ProjectPageData): boolean => d.tokens_fresh !== undefined;
+
+/** The headline total: the fresh tokens where the answer has them, else the recorded total; null when none. */
+export function headlineTokens(d: ProjectPageData): number | null {
+  return split(d) ? d.tokens_fresh ?? null : d.tokens;
+}
+
+/** One day of the series as the headline counts it. */
+const dayTokens = (d: ProjectPageData, x: { tokens: number; fresh?: number }): number => (split(d) ? x.fresh ?? 0 : x.tokens);
+
+/** The tokens recorded today (the series' last day, which is today by the server's local calendar), as the headline
+ *  counts them, exact; null when none, or no series. */
 export function todayTokens(d: ProjectPageData): number | null {
   const s = d.tokens_by_day;
-  if (d.tokens === null || !s?.length) return null;
-  const n = s[s.length - 1].tokens;
+  if (headlineTokens(d) === null || !s?.length) return null;
+  const n = dayTokens(d, s[s.length - 1]);
   return n > 0 ? n : null;
 }
 
-/** The running total, day by day (its last value is the total). */
+/** The running total as the headline counts it, day by day (its last value is the headline). */
 export function cumulative(d: ProjectPageData): number[] {
   let t = 0;
-  return d.tokens === null ? [] : (d.tokens_by_day ?? []).map((x) => (t += x.tokens));
+  return headlineTokens(d) === null ? [] : (d.tokens_by_day ?? []).map((x) => (t += dayTokens(d, x)));
+}
+
+/** One day of the series as the headline counts it (the growth line's tip). */
+export function dayFigure(d: ProjectPageData, i: number): number {
+  const x = d.tokens_by_day?.[i];
+  return x ? dayTokens(d, x) : 0;
 }
 
 /** A sparkline's path in a w×h box: the first value at the left foot, the highest at the top; a flat line runs

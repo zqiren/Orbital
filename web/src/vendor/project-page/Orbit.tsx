@@ -1,106 +1,92 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The project's Orbit: the project at the centre, its main folders as spheres
-// around it, sized by the agents' writes to their files and split by agent,
-// the pale outer layer the writes of the last 7 days; nearer the centre,
-// written more recently. A sphere clicked chooses its folder (the page shows
-// its artifacts), a loose file opens; the centre or empty space chooses
-// nothing. What is chosen stays lit.
+// The project's Orbit: the project as a galaxy (orbit/). Every file in the
+// project folder is a star; the files of one main folder are a swarm with a
+// dense heart and a long thin tail, its subfolders soft clumps; distance from
+// the core = how recently the folder was written; the memory entries are the
+// core; each recorded agent edit is a faint grain by its file and each session
+// a faint point by the files it wrote. Nothing else is drawn: dense places
+// glow because the points' own halos add up.
+//
+// A click chooses a folder (the page's artifact list filters to it), opens a
+// file of the chosen folder or a loose one, opens a memory file or a session,
+// or keeps an agent's work lit; empty sky or Esc lets the choice go. A drag
+// tilts and turns the disc; a double-click glides it back.
 
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { ProjectPageData } from './data.ts';
 import type { AgentMark } from './host.ts';
-import { esc, escapeIsFree, markHtml } from './bits.ts';
-import { fmtN, recentSince, serverNow, treeInput, when } from './model.ts';
 import type { T } from './strings.ts';
-import { orbitItems, type OrbitItem } from './orbit/items.ts';
-import { ProjectOrbit } from './orbit/projectOrbit.ts';
-
-const inFolder = (path: string, c: string) => !c || path === c || path.startsWith(c + '/');
+import { Galaxy } from './orbit/galaxy.ts';
+import type { Open } from './orbit/choice.ts';
 
 export interface OrbitProps {
+  /** the page's whole answer: the folder's own files are stars too */
   data: ProjectPageData;
   agents: string[];
   t: T;
   dark: boolean;
   agentMark: (slug: string) => AgentMark;
+  agentName?: (slug: string) => string;
   /** The folder chosen now (null: nothing). */
   chosen: string | null;
-  onChoose: (folder: string | null) => void;
+  /** `own`: only the folder's own files are the swarm (a folder the Tree opens into its parts) */
+  onChoose: (folder: string | null, own?: boolean) => void;
   openFile: (rel: string) => void;
+  /** open one of the project's sessions; absent: a session point is only pointed at */
+  openSession?: (id: string) => void;
   reserve?: () => { left: number; top: number };
   layoutKey?: string;
+  /** true while the host shows something over the page */
+  covered?: () => boolean;
 }
 
-export default function Orbit({ data, agents, t, dark, agentMark, chosen, onChoose, openFile, reserve, layoutKey }: OrbitProps) {
+export default function Orbit(props: OrbitProps) {
+  const { data, agents, t, dark, chosen, layoutKey } = props;
+  const haloRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const tipRef = useRef<HTMLDivElement>(null);
-  const orbitRef = useRef<ProjectOrbit | null>(null);
-  const now = serverNow(data);
-  const model = useMemo(() => orbitItems(treeInput(data, agents), agents, data.artifacts, recentSince(data)), [data, agents]);
+  const gRef = useRef<Galaxy | null>(null);
   // What the picture's callbacks read, always the latest (written after each render, read only by them).
-  const live = useRef({ model, t, onChoose, openFile, chosen, data, reserve, agentMark });
-  useLayoutEffect(() => { live.current = { model, t, onChoose, openFile, chosen, data, reserve, agentMark }; });
-
-  const lit = (c: string | null): Set<OrbitItem> | null => {
-    if (c === null) return null;
-    const m = live.current.model;
-    const out = m.items.filter((b) => (c && inFolder(b.cpath, c)) || (!b.file && inFolder(c, b.cpath)));
-    return out.length ? new Set(out) : null;
-  };
+  const live = useRef(props);
+  useLayoutEffect(() => { live.current = props; });
 
   useEffect(() => {
-    const canvas = canvasRef.current!, stage = canvas.parentElement as HTMLElement;
-    const L = () => live.current;
+    const canvas = canvasRef.current!, stage = canvas.parentElement as HTMLElement, L = () => live.current;
     const motion = typeof matchMedia === 'undefined' || !matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const o = new ProjectOrbit({
-      root: stage.closest('.cx') ?? document.documentElement, stage, canvas, tip: tipRef.current!, motion, key: data.project.id,
-      reserve: () => L().reserve?.() ?? { left: 0, top: 0 },
-      onChoose: (p) => {
-        if (p && p.file) { L().openFile(p.cpath); return; }
-        L().onChoose(p ? p.cpath : null);
-      },
-      tipHtml: (p) => {
-        const { t: tt, data: d, model: m } = L();
-        const it = p ?? { cpath: d.project.name, tok: Object.fromEntries(agents.map((s) => [s, m.items.reduce((x, b) => x + (b.tok[s] ?? 0), 0)])),
-          tokT: m.items.reduce((x, b) => x + b.tokT, 0), tokNewT: m.items.reduce((x, b) => x + b.tokNewT, 0),
-          t: Math.max(...m.items.map((b) => b.t).filter(Number.isFinite)) };
-        const who = agents.filter((s) => it.tok[s]);
-        let h = `<div class="d">${esc(p ? p.cpath : d.project.name)}</div>`;
-        h += `<div class="r"><span>${esc(tt(it.tokT === 1 ? 'orbit.edits.one' : 'orbit.edits.other', { n: fmtN(it.tokT) }))}</span>`
-          + `${it.tokNewT ? `<span>${esc(tt('orbit.recent', { n: fmtN(it.tokNewT) }))}</span>` : ''}</div>`;
-        if (who.length) h += `<div class="r">${who.map((s) => `<span>${markHtml(L().agentMark(s))}${fmtN(it.tok[s])}</span>`).join('')}</div>`;
-        if (Number.isFinite(it.t)) h += `<div class="r mut"><span>${esc(when(new Date(it.t).toISOString(), tt))}</span></div>`;
-        return h;
-      },
-    });
-    orbitRef.current = o;
-    o.setData(live.current.model.items, agents, now);
-    o.chosen = lit(live.current.chosen);
-    o.draw(); o.run();
-    let gone = false;
-    void (document.fonts?.ready ?? Promise.resolve()).then(() => { if (gone) return; o.build(); o.draw(); });
-    return () => { gone = true; o.dispose(); orbitRef.current = null; };
-  }, [agents.join(','), data.project.id]);   // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => { const o = orbitRef.current; if (!o) return; o.setData(model.items, agents, now); o.setChosen(lit(live.current.chosen)); }, [model]);   // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { orbitRef.current?.setChosen(lit(chosen)); }, [chosen]);
-  useEffect(() => { const o = orbitRef.current; if (o) { o.build(); o.draw(); } }, [layoutKey]);
-  // Theme: the colours are read again (after the page's variables changed).
-  useEffect(() => { const id = requestAnimationFrame(() => orbitRef.current?.recolour()); return () => cancelAnimationFrame(id); }, [dark]);
-  // Esc: what is chosen lets go.
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (!escapeIsFree(e) || live.current.chosen === null) return;
-      e.preventDefault(); live.current.onChoose(null);
+    const open = (o: Open) => {
+      if (o.kind === 'session') L().openSession?.(o.id);
+      else L().openFile(o.path);
     };
-    document.addEventListener('keydown', key);
-    return () => document.removeEventListener('keydown', key);
-  }, []);
+    const g = new Galaxy({
+      root: stage.closest('.cx') ?? document.documentElement, stage, halo: haloRef.current!, canvas, tip: tipRef.current!, motion,
+      reserve: () => L().reserve?.() ?? { left: 0, top: 0 },
+      covered: () => !!L().covered?.(),
+      mark: (s) => L().agentMark(s),
+      name: (s) => L().agentName?.(s) ?? s,
+      canOpenSession: () => !!L().openSession,
+      onChoose: (c) => L().onChoose(c ? c.path : null, c ? c.own : undefined),
+      onOpen: open,
+    }, L().t, L().dark);
+    gRef.current = g;
+    g.setChosen(L().chosen);
+    g.setData(L().data, L().agents);
+    let gone = false;
+    void (document.fonts?.ready ?? Promise.resolve()).then(() => { if (!gone) g.refont(); });
+    return () => { gone = true; g.dispose(); gRef.current = null; };
+  }, [data.project.id]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { gRef.current?.setData(data, agents); }, [data, agents]);
+  useEffect(() => { gRef.current?.setChosen(chosen); }, [chosen]);
+  useEffect(() => { gRef.current?.relayout(); }, [layoutKey]);
+  useEffect(() => { gRef.current?.setWords(t); }, [t]);
+  // Theme: the colours are read again once the page's variables have changed.
+  useEffect(() => { const id = requestAnimationFrame(() => gRef.current?.setDark(dark)); return () => cancelAnimationFrame(id); }, [dark]);
 
   return (
     <div className="cx-orbit" data-testid="context-orbit">
-      <canvas className="cx-disc" ref={canvasRef} role="img" aria-label={t('orbit.label')} data-testid="context-orbit-canvas" />
+      <canvas className="cx-halo" ref={haloRef} aria-hidden="true" />
+      <canvas className="cx-disc" ref={canvasRef} role="img" data-testid="context-orbit-canvas" />
       <div className="cx-otip" ref={tipRef} />
     </div>
   );

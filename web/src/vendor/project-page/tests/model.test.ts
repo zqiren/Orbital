@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The page's pure rules (model.ts, strings.ts, orbit/items.ts). Runs in the
+// The page's pure rules (model.ts, strings.ts). Runs in the
 // app's Vitest and the plugin's `node --test` (harness.ts).
 
 import { eq, near, ok, test } from './harness.ts';
 import {
   artifactsIn, cumulative, edgeFade, firstDay, fmtTok, agentMade, growthOrder, hasRoots, isBlank, made, pictureAgents, pictures, rootsInput, sessionAgents, sinceDay,
-  sortedArtifacts, sparkPath, todayTokens, treeInput, when,
+  sortedArtifacts, sparkPath, todayTokens, treeInput, when, headlineTokens, dayFigure,
 } from '../model.ts';
 import { STRINGS, translate, translator } from '../strings.ts';
 import { inSlotOrder } from '../agents.ts';
-import { orbitItems } from '../orbit/items.ts';
 import type { PageArtifact, PageMemoryFile, PageSession, ProjectPageData } from '../data.ts';
 
 function file(over: Partial<PageMemoryFile> = {}): PageMemoryFile {
@@ -68,24 +67,24 @@ test('a project with nothing accumulated is blank', () => {
   ok(!isBlank(page({ sessions: [sess('s', null, null)] })), 'a session');
 });
 
-test('a project with no artifact yet still draws its tree (a stem on its roots, its agents round it), never the orbit', () => {
+test('a project with no artifact yet draws its tree (a stem on its roots) and its galaxy (its memory core and sessions)', () => {
   const entry = { id: 'a', text: 'x', section: null, created: null, touched: null, by: 'codex', edited: null, pinned: false, tokens: 2 };
   const mem = { exists: true, loads: 3, files: [file({ key: 'lessons', path: 'orbital/LESSONS.md', entries: [entry], count: 1 })] };
   eq(pictures(page()), [], 'blank: no picture');
   // memory and sessions, no artifact (openclaw-research, Harness-test)
   const young = page({ memory: mem, sessions: [sess('s', '2026-11-20T00:00:00Z', 5)],
     by_agent: { orbital: { sessions: 1, tokens: 5, artifacts: 0, edits: 0, entries: 0 } } });
-  eq(pictures(young), ['tree'], 'the tree alone');
+  eq(pictures(young), ['tree', 'orbit'], 'both: the galaxy draws its memory and sessions');
   ok(hasRoots(young), 'with roots');
   eq(treeInput(young, pictureAgents(young)).files, [], 'and no leaf');
   eq(pictureAgents(young), ['orbital'], "the session's agent keeps its mark");
   eq(rootsInput(young, ['codex']).map((r) => [r.key, r.count, r.entries[0].a]), [['lessons', 1, 0]], 'the roots carry the entries');
   // sessions only: just the stem and its agents' marks
   const stem = page({ sessions: [sess('s', null, null)] });
-  eq(pictures(stem), ['tree'], 'a stem');
+  eq(pictures(stem), ['tree', 'orbit'], 'a stem');
   ok(!hasRoots(stem) && rootsInput(stem, []).length === 0, 'no roots without memory');
   // an artifact outside the folder is not drawn, so it does not bring the orbit either
-  eq(pictures(page({ sessions: [sess('s', null, null)], artifacts: [art('../x.md', null)] })), ['tree'], 'outside only');
+  eq(pictures(page({ sessions: [sess('s', null, null)], artifacts: [art('../x.md', null)] })), ['tree', 'orbit'], 'outside only: a session');
   eq(pictures(page({ artifacts: [art('a.md', null)] })), ['tree', 'orbit'], 'an artifact: both');
 });
 
@@ -102,9 +101,9 @@ test("the folder's own files (no agent): quiet leaves in the tree only; the rest
     'the tree draws all three; a recent file of the folder is not fresh');
   eq(tree.born, Date.parse('2026-11-20T00:00:00Z'), 'born at the first agent write, not the oldest file');
   eq(growthOrder(d)('old.pdf'), 0, 'the ground is there from the start');
-  // the folder's files alone: still the tree (its leaves), no orbit, and a project with nothing else stays blank
+  // the folder's files alone with a session: both pictures; a project with nothing else stays blank
   const only = page({ sessions: [sess('s', null, null)], artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] });
-  eq(pictures(only), ['tree'], 'the tree alone');
+  eq(pictures(only), ['tree', 'orbit'], 'both');
   ok(isBlank(page({ artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] })), 'a new project with files only is blank');
 });
 
@@ -145,6 +144,25 @@ test('the running total ends at the total; the line: first day at the left foot,
   eq(sparkPath([0, 5, 10], 100, 20), 'M0,20L50,10L100,0');
   eq(sparkPath([3, 3], 10, 4), 'M0,2L10,2', 'flat: a level line through the middle');
   eq(sparkPath([7], 10, 4), '', 'one day: nothing to draw');
+});
+
+test('the headline, its line and today count fresh tokens where the answer splits them (cached re-reads left out)', () => {
+  const split = page({ tokens: 100, tokens_fresh: 16, tokens_by_day: [
+    { day: '2026-11-27', tokens: 60, fresh: 10 }, { day: '2026-11-28', tokens: 0, fresh: 0 }, { day: '2026-11-29', tokens: 40, fresh: 6 }] });
+  eq(headlineTokens(split), 16);
+  eq(cumulative(split), [10, 10, 16], 'the line ends at the headline');
+  eq(todayTokens(split), 6);
+  eq(dayFigure(split, 0), 10, "a day's tip");
+  // a backend that does not split (the plugin): the recorded total, as before
+  const plain = page({ tokens: 100, tokens_by_day: [{ day: '2026-11-28', tokens: 60 }, { day: '2026-11-29', tokens: 40 }] });
+  eq(headlineTokens(plain), 100);
+  eq(cumulative(plain), [60, 100]);
+  eq(todayTokens(plain), 40);
+  // split, nothing recorded: no figure at all
+  eq(headlineTokens(page({ tokens: null, tokens_fresh: null, tokens_by_day: [] })), null);
+  eq(cumulative(page({ tokens: null, tokens_fresh: null, tokens_by_day: [] })), []);
+  // split, only cached re-reads today: no today figure
+  eq(todayTokens(page({ tokens: 50, tokens_fresh: 5, tokens_by_day: [{ day: '2026-11-28', tokens: 10, fresh: 5 }, { day: '2026-11-29', tokens: 40, fresh: 0 }] })), null);
 });
 
 test('the first day: the earliest session, first write or day with tokens recorded', () => {
@@ -196,20 +214,6 @@ test('the catalog: every entry has English, zh where given, the same placeholder
   }
   eq(translate('zh', 'today', { n: '302k' }), '+302k 今天');
   eq(translate('en', 'today', { n: '302k' }), '+302k today');
-});
-
-test('the orbit: a folder\'s size is its writes, its pale layer the last 7 days', () => {
-  const d = page({ artifacts: [
-    { ...art('docs/a.md', '2026-11-01T00:00:00Z', '2026-11-28T00:00:00Z', { codex: 3 }),
-      lineage: [{ session: 's1', agents: { codex: 2 }, at: '2026-11-28T00:00:00Z', edits: 2, created: false },
-        { session: 's0', agents: { codex: 1 }, at: '2026-11-01T00:00:00Z', edits: 1, created: true }] },
-    art('top.md', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', { codex: 1 }),
-  ] });
-  const m = orbitItems(treeInput(d, ['codex']), ['codex'], d.artifacts, Date.parse('2026-11-22T10:00:00Z'));
-  const folder = m.items.find((x) => x.cpath === 'docs'), loose = m.items.find((x) => x.cpath === 'top.md');
-  ok(folder && loose, 'a sphere for the folder and the loose file');
-  eq([folder!.tokT, folder!.tokNewT, folder!.file], [3, 2, false]);
-  eq([loose!.tokT, loose!.tokNewT, loose!.file], [1, 0, true]);
 });
 
 test('a small project stands on a shorter trunk, full by about fifty files; its leaves are named up to a dozen files', async () => {

@@ -18,11 +18,20 @@
   --pp-o-paper: var(--pp-paper); --pp-o-ink: var(--pp-ink); --pp-o-ink-2: var(--pp-ink-2); --pp-o-muted: var(--pp-muted);
   --pp-o-cc: #D97757; --pp-o-cx: #1a1a2e; --pp-o-cx-a: 1; --pp-o-cu: #5E86B5; --pp-o-ki: #6FA287; --pp-o-mm: #C96F8A; --pp-o-pi: #C9A227; --pp-o-or: #2F6FF0; --pp-o-other: #9AA0A8;
   --pp-o-orbit: rgb(24 24 27 / .085); --pp-o-orbit-hi: rgb(24 24 27 / .26); --pp-o-dust: rgb(24 24 27 / .30); --pp-o-shell: rgb(24 24 27 / .13);
-  --pp-o-body: #E6E9EE; --pp-o-gloss: .38; --pp-o-shade: .20; --pp-o-dimmed: .14; --pp-o-pale: .34; --pp-o-you-ring: rgb(24 24 27 / .24); }
+  --pp-o-body: #E6E9EE; --pp-o-gloss: .38; --pp-o-shade: .20; --pp-o-dimmed: .14; --pp-o-pale: .34; --pp-o-you-ring: rgb(24 24 27 / .24);
+  /* the galaxy (orbit/paint.ts): the stars of the files no agent is recorded writing and their halos, memory's; the
+     agents' own colours are the Tree's (canopy/agents.ts) */
+  --pp-g-file: #7E92B6; --pp-g-file-halo: #6884C0; --pp-g-mem: #C4882E; --pp-g-mem-halo: #E29622;
+  transition: background-color .45s ease; }
 .cx[data-dark] {
   --pp-o-cx: #E4E0D6; --pp-o-cx-a: .7; --pp-o-cu: #7EA2CF; --pp-o-ki: #86B89C; --pp-o-mm: #D98CA3; --pp-o-pi: #D6B443; --pp-o-or: #6E98F6; --pp-o-other: #646971;
   --pp-o-orbit: rgb(255 255 255 / .08); --pp-o-orbit-hi: rgb(255 255 255 / .26); --pp-o-dust: rgb(255 255 255 / .32); --pp-o-shell: rgb(255 255 255 / .17);
-  --pp-o-body: #3A3F47; --pp-o-gloss: .22; --pp-o-shade: .34; --pp-o-dimmed: .16; --pp-o-pale: .4; --pp-o-you-ring: rgb(255 255 255 / .3); }
+  --pp-o-body: #3A3F47; --pp-o-gloss: .22; --pp-o-shade: .34; --pp-o-dimmed: .16; --pp-o-pale: .4; --pp-o-you-ring: rgb(255 255 255 / .3);
+  /* the galaxy's night (deeper than the card: the picture's look depends on it), the names' soft halo on it */
+  --pp-g-night: #0A0C12; --pp-g-name-halo: #05070C;
+  --pp-g-file: #B0BAD0; --pp-g-file-halo: #B0BAD0; --pp-g-mem: #F0E4CC; --pp-g-mem-halo: #F0E4CC; }
+/* dark, the Orbit up: the page stands on the galaxy's night (a host may give its card the same, see README) */
+.cx[data-dark][data-night] { background-color: var(--pp-g-night); }
 .cx *, .cx *::before, .cx *::after { box-sizing: border-box; }
 .cx button { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; }
 .cx code { font-family: var(--pp-mono); }
@@ -82,9 +91,14 @@
 .cx .cx-crumb span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cx .cx-crumb:hover { background: var(--pp-hover); color: var(--pp-ink); }
 
-/* the Orbit */
-.cx-orbit canvas.cx-disc { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: manipulation; }
+/* the Orbit: the halos' canvas under, the cores' over (each sized by the picture in px, so a new size never stretches them) */
+.cx-orbit { overflow: hidden; }
+.cx-orbit canvas.cx-halo, .cx-orbit canvas.cx-disc { position: absolute; left: 0; top: 0; display: block; }
+.cx-orbit canvas.cx-halo { pointer-events: none; }
+.cx-orbit canvas.cx-disc { touch-action: pan-y; }
+.cx-orbit canvas.cx-disc[data-drag="true"] { cursor: grab; }
 .cx-orbit canvas.cx-disc[data-hit="true"] { cursor: pointer; }
+.cx-orbit canvas.cx-disc[data-dragging="true"] { cursor: grabbing; }
 .cx-otip { position: absolute; left: 0; top: 0; z-index: 5; pointer-events: none; padding: 9px 12px; border-radius: 10px;
   background: var(--pp-ink); color: var(--pp-paper); font-size: 12px; line-height: 1.45; white-space: nowrap;
   opacity: 0; transition: opacity .1s; font-variant-numeric: tabular-nums; }
