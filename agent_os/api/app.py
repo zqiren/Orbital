@@ -15,10 +15,10 @@ import os
 import sys
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 
 from agent_os.api.ws import WebSocketManager
+from agent_os.api import local_callers
 from agent_os.api.middleware import RelayRedactionMiddleware
 from agent_os.api.routes import agents_v2
 from agent_os.api.routes import files_v2
@@ -269,17 +269,21 @@ def create_app(data_dir: str | None = None) -> FastAPI:
 
 def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
     """The body of ``create_app`` after the PID claim."""
-    # 0. CORS middleware (required for React dev server on different port)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-        expose_headers=["X-Total-Count"],
-    )
+    # 0. CORS middleware (required for React dev server on different port).
+    # 2026-12-02: no longer ``*``. Only this machine's own pages are named
+    # back (loopback origins, AGENT_OS_ALLOWED_HOSTS, the configured relay):
+    # see agent_os/api/local_callers.py.
+    caller_rules = local_callers.rules_from_env()
+    local_callers.add_cors(app, caller_rules)
 
     # 0a. Relay redaction middleware (strips api_key from relay-proxied responses)
     app.add_middleware(RelayRedactionMiddleware)
+
+    # 0b. The local-callers guard, added last so it is outermost: every HTTP
+    # request and every WebSocket handshake (/ws, the live browser view,
+    # /mcp) is checked for a foreign Host (DNS rebinding) or Origin (a web
+    # page the user merely visits) before any route or middleware runs.
+    local_callers.add_guard(app, caller_rules)
 
     # 1. Project store + credential store
     store_dir = data_dir or "orbital-data"
