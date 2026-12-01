@@ -20,7 +20,8 @@
 // every window with reset times; phones get both windows stacked in the row
 // instead. The collapsed control stays colorless — it only gains a corner
 // dot when the pinned worker needs attention (low, limited, not ready,
-// running).
+// running). Hovering the collapsed control shows no usage card (2026-12-01):
+// the composer's weekly usage ring beside it (WeeklyUsageRing) carries it.
 //
 // Keyless onboarding (2026-10-21): with no API key Orbital's own agent cannot
 // run. Its row stays first but says "API key required", and choosing it opens
@@ -483,11 +484,10 @@ function PinTargetSelect({
     if (shift > 0) wrap.style.transform = `translateX(-${shift}px)`;
   });
   // Whose hover card shows while the menu is open (defaults to the pinned
-  // worker's), and whether the collapsed control is hovered.
+  // worker's).
   const [cardFor, setCardFor] = useState<string | null>(null);
-  const [controlHover, setControlHover] = useState(false);
   const availability = useAgentAvailability();
-  const now = useNow(open || controlHover);
+  const now = useNow(open);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -534,7 +534,6 @@ function PinTargetSelect({
     // (updaters must stay pure; CLAUDE.md React anti-patterns).
     if (!open) {
       setCardFor(value);
-      setControlHover(false);
       // One backend-cached REST hit; also kicks the codex read-through.
       refreshAgentAvailability();
     }
@@ -564,10 +563,8 @@ function PinTargetSelect({
   ) : null);
   const hoverRow = (slug: string | null) => setCardFor(slug);
 
-  const pinnedHasCard = hasCard(value, value ? availability[value] : undefined);
   const controlDot = value ? dotFor(value) : null;
   const menuCard = open ? card(cardFor) : null;
-  const hoverCard = !open && controlHover ? card(value) : null;
 
   const orbitalTrailing = (
     <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap">
@@ -595,15 +592,11 @@ function PinTargetSelect({
       <button
         type="button"
         onClick={toggle}
-        onMouseEnter={() => setControlHover(true)}
-        onMouseLeave={() => setControlHover(false)}
         disabled={disabled}
         aria-label={managerLabel ?? t('pinAgent.aria')}
         aria-haspopup="listbox"
         aria-expanded={open}
-        // The usage card replaces the native tooltip when there is one; two
-        // tooltips on one hover would stack.
-        title={pinnedHasCard ? undefined : pinnedName
+        title={pinnedName
           ? t('pinAgent.tooltipPinned', { name: pinnedName })
           : managerText}
         className={
@@ -635,15 +628,6 @@ function PinTargetSelect({
         )}
         <ChevronDown size={standalone ? 10 : 12} className="text-muted shrink-0" />
       </button>
-
-      {hoverCard && (
-        <div
-          className={`absolute ${standalone ? 'top-full mt-1' : 'bottom-full mb-2'}
-                     left-0 z-50 max-md:hidden pointer-events-none`}
-        >
-          {hoverCard}
-        </div>
-      )}
 
       {open && (
         // Menu and hover card share one positioned wrapper so the card sits

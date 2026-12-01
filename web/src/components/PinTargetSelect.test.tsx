@@ -550,12 +550,12 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
   });
 
-  it('hovering the collapsed control shows the pinned worker\'s card', () => {
+  it('hovering the collapsed control shows no usage card (the weekly ring beside it does); its tooltip names the agent', () => {
     act(() => setAgentAvailability(FOUR));
     render(<PinTargetSelect agents={ROWS} value="codex" onChange={() => {}} />);
-    expect(screen.queryByTestId('pin-quota-card')).toBeNull();
     fireEvent.mouseEnter(trigger());
-    expect(screen.getByTestId('pin-quota-card').textContent).toContain('Codex usage');
+    expect(screen.queryByTestId('pin-quota-card')).toBeNull();
+    expect(trigger().title).toBe('Codex — direct chat, Orbital stays out');
     fireEvent.mouseLeave(trigger());
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
   });
