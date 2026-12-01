@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
 import type { SessionListEntry, WebSocketEvent } from '../types';
 import { SUB_AGENTS_RUNNING_EVENTS } from '../utils/projectStatus';
@@ -11,6 +11,57 @@ import { useWebSocket } from './useWebSocket';
 // Per-project cache: avoids refetch when the user switches between projects
 // and returns to one they've already loaded. Keyed by projectId.
 const sessionsCache = new Map<string, SessionListEntry[]>();
+
+// Optimistic rows (2026-12-02). A session the user just started from the
+// project page is open before the daemon lists it: a send to a worker is not
+// listed until the worker has started (seconds), so the open chat had no row
+// and no selection in the column meanwhile. The opener registers a row here;
+// every hook instance of that project shows it after the listed rows' own
+// order, until a listing carries the same session_id (the listed row then
+// replaces it: never both) or it has waited too long (the send failed and
+// the session never came to exist).
+interface OptimisticRow { entry: SessionListEntry; addedAt: number }
+const optimisticRows = new Map<string, OptimisticRow[]>();
+const optimisticListeners = new Set<() => void>();
+/** How long a row no listing has confirmed may stay. */
+export const OPTIMISTIC_SESSION_TTL_MS = 60_000;
+
+function notifyOptimistic(): void {
+  optimisticListeners.forEach((l) => l());
+}
+
+/** Show `entry` in `projectId`'s session list until the daemon lists it. */
+export function addOptimisticSession(projectId: string, entry: SessionListEntry): void {
+  const rows = (optimisticRows.get(projectId) ?? []).filter((r) => r.entry.session_id !== entry.session_id);
+  optimisticRows.set(projectId, [...rows, { entry, addedAt: Date.now() }]);
+  notifyOptimistic();
+}
+
+function dropOptimisticSession(projectId: string, sessionId: string): void {
+  const rows = optimisticRows.get(projectId);
+  if (!rows || !rows.some((r) => r.entry.session_id === sessionId)) return;
+  optimisticRows.set(projectId, rows.filter((r) => r.entry.session_id !== sessionId));
+  notifyOptimistic();
+}
+
+/** A listing landed: drop the rows it now carries, and the ones that waited
+ *  past the limit without ever being listed. */
+function settleOptimisticSessions(projectId: string, listed: SessionListEntry[]): void {
+  const rows = optimisticRows.get(projectId);
+  if (!rows || rows.length === 0) return;
+  const ids = new Set(listed.map((x) => x.session_id));
+  const now = Date.now();
+  const kept = rows.filter((r) => !ids.has(r.entry.session_id) && now - r.addedAt < OPTIMISTIC_SESSION_TTL_MS);
+  if (kept.length === rows.length) return;
+  optimisticRows.set(projectId, kept);
+  notifyOptimistic();
+}
+
+/** Test seam. */
+export function __resetOptimisticSessions(): void {
+  optimisticRows.clear();
+  notifyOptimistic();
+}
 
 // WS events that can change the session list's shape or a row's status.
 // `agent.status` covers every runtime transition of a session that has a
@@ -56,6 +107,13 @@ export function useSessions(projectId: string | null) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ws = useWebSocket();
+  // Re-render when an optimistic row is added or settled.
+  const [optimisticVersion, setOptimisticVersion] = useState(0);
+  useEffect(() => {
+    const onChange = () => setOptimisticVersion((n) => n + 1);
+    optimisticListeners.add(onChange);
+    return () => { optimisticListeners.delete(onChange); };
+  }, []);
 
   // Keep a stable ref to the latest projectId for use in WS handler.
   const projectIdRef = useRef(projectId);
@@ -86,6 +144,7 @@ export function useSessions(projectId: string | null) {
       const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
       sessionsCache.set(projectId, data);
       setSessions(data);
+      settleOptimisticSessions(projectId, data);
       return data;
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Failed to list sessions';
@@ -273,6 +332,7 @@ export function useSessions(projectId: string | null) {
         `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`,
         { method: 'DELETE' },
       );
+      dropOptimisticSession(projectId, sessionId);
       setSessions((prev) => {
         const next = prev.filter((s) => s.session_id !== sessionId);
         sessionsCache.set(projectId, next);
@@ -295,6 +355,7 @@ export function useSessions(projectId: string | null) {
         ),
         new Promise((r) => setTimeout(r, minMs)),
       ]);
+      dropOptimisticSession(projectId, sessionId);
       setSessions((prev) => {
         const next = prev.filter((s) => s.session_id !== sessionId);
         sessionsCache.set(projectId, next);
@@ -305,7 +366,17 @@ export function useSessions(projectId: string | null) {
     [projectId],
   );
 
-  return { sessions, loading, error, refresh, renameSession, pinSession, pinAgent, deleteSession, moveSession };
+  // The listed rows plus the optimistic ones no listing carries yet.
+  const shown = useMemo(() => {
+    const extra = projectId ? optimisticRows.get(projectId) : undefined;
+    if (!extra || extra.length === 0) return sessions;
+    const ids = new Set(sessions.map((x) => x.session_id));
+    const missing = extra.filter((r) => !ids.has(r.entry.session_id)).map((r) => r.entry);
+    return missing.length === 0 ? sessions : [...sessions, ...missing];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, sessions, optimisticVersion]);
+
+  return { sessions: shown, loading, error, refresh, renameSession, pinSession, pinAgent, deleteSession, moveSession };
 }
 
 // Alias for consumers that prefer the more explicit name.

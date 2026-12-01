@@ -93,3 +93,85 @@ describe('useConversationModels', () => {
     expect(result.current.workers['claude-code'].model).toBe('sonnet');
   });
 });
+
+describe('useConversationModels — a session opened from the project pick (2026-12-02)', () => {
+  /** Session routes answer when released; everything else as in the suite. */
+  function holdSessionParams(answers: Record<string, Record<string, { model?: string; effort?: string }>>) {
+    const release: Record<string, () => void> = {};
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      const m = /^\/api\/v2\/agents\/p1\/sessions\/([^/]+)\/sub-agent-params$/.exec(path);
+      if (m && !init?.method) {
+        await new Promise<void>((resolve) => { release[m[1]] = resolve; });
+        return { params: answers[m[1]] ?? {} };
+      }
+      return base(path, init);
+    });
+    return release;
+  }
+
+  it('the first send keeps the project pick on screen until the new session answers: no frame without it', async () => {
+    projectParams = { 'claude-code': { effort: 'high' } };
+    const release = holdSessionParams({ s9: { 'claude-code': { effort: 'high' } } });
+    const seen: Array<string | null | undefined> = [];
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => {
+        const models = useConversationModels('p1', sid);
+        seen.push(models.workers['claude-code']?.effort);
+        return models;
+      },
+      { initialProps: { sid: undefined as string | undefined } },
+    );
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    seen.length = 0;
+    rerender({ sid: 's9' });
+    await waitFor(() => expect(release.s9).toBeTruthy());
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((e) => e === 'high')).toBe(true);
+    await act(async () => { release.s9(); });
+    expect(result.current.workers['claude-code'].effort).toBe('high');
+    expect(seen.every((e) => e === 'high')).toBe(true);
+  });
+
+  it('the session’s own answer then replaces the seed', async () => {
+    projectParams = { 'claude-code': { effort: 'high' } };
+    const release = holdSessionParams({ s9: { 'claude-code': { effort: 'low' } } });
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => useConversationModels('p1', sid),
+      { initialProps: { sid: undefined as string | undefined } },
+    );
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    rerender({ sid: 's9' });
+    await waitFor(() => expect(release.s9).toBeTruthy());
+    await act(async () => { release.s9(); });
+    await waitFor(() => expect(result.current.workers['claude-code'].effort).toBe('low'));
+  });
+
+  it('another session never shows the previous session’s pick while its own loads', async () => {
+    const release = holdSessionParams({
+      sA: { 'claude-code': { effort: 'high', model: 'sonnet' } },
+      sB: {},
+    });
+    const seen: Array<string | null | undefined> = [];
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => {
+        const models = useConversationModels('p1', sid);
+        seen.push(models.workers['claude-code']?.effort);
+        return models;
+      },
+      { initialProps: { sid: 'sA' as string | undefined } },
+    );
+    act(() => result.current.refresh());
+    await waitFor(() => expect(release.sA).toBeTruthy());
+    await act(async () => { release.sA(); });
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    seen.length = 0;
+    rerender({ sid: 'sB' });
+    await waitFor(() => expect(release.sB).toBeTruthy());
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((e) => e === null)).toBe(true);
+    expect(result.current.workers['claude-code'].model).toBeNull();
+    await act(async () => { release.sB(); });
+    expect(result.current.workers['claude-code'].effort).toBeNull();
+  });
+});

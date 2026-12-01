@@ -4,9 +4,10 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  chipsFromWire, fromPendingWire, mergeIntoDraft, queueRows,
+  chipsFromWire, fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome,
   type OwnQueued, type WorkerQueued,
 } from './composerQueue';
+import { STRINGS } from '../i18n/strings';
 
 const own = (sessionId: string, text: string, queuedAt: string): OwnQueued => ({
   sessionId, text, chips: [], editable: true, queuedAt,
@@ -94,5 +95,44 @@ describe('mergeIntoDraft', () => {
   });
   it('keeps a draft and puts the message on a new line after it', () => {
     expect(mergeIntoDraft('half typed ', 'queued')).toBe('half typed\nqueued');
+  });
+});
+
+describe('sendNowOutcome', () => {
+  it('sent or steered: the row waits for its dispatch event, nothing to say', () => {
+    expect(sendNowOutcome({ status: 'sent', sent: true })).toEqual({ dropRow: false, notice: null });
+    expect(sendNowOutcome({ status: 'sent', sent: true, steered: true })).toEqual({ dropRow: false, notice: null });
+  });
+  it('gone: the row just leaves', () => {
+    expect(sendNowOutcome({ status: 'gone', sent: false })).toEqual({ dropRow: true, notice: null });
+  });
+  it('an old daemon without `queued`: sent false still drops the row', () => {
+    expect(sendNowOutcome({ sent: false })).toEqual({ dropRow: true, notice: null });
+  });
+  it('refused but still queued: the row stays and the user is told why', () => {
+    expect(sendNowOutcome({ status: 'refused', sent: false, queued: true, reason: 'turn_ended' }))
+      .toEqual({ dropRow: false, notice: 'chat.queued.refused.turnEnded' });
+    expect(sendNowOutcome({ status: 'refused', sent: false, queued: true, reason: 'timeout' }))
+      .toEqual({ dropRow: false, notice: 'chat.queued.refused.timeout' });
+    expect(sendNowOutcome({ status: 'refused', sent: false, queued: true, reason: 'not_steerable' }))
+      .toEqual({ dropRow: false, notice: 'chat.queued.refused.command' });
+    // A reason this build does not know reads as the common one.
+    expect(sendNowOutcome({ status: 'refused', sent: false, queued: true, reason: 'new_reason' }))
+      .toEqual({ dropRow: false, notice: 'chat.queued.refused.turnEnded' });
+  });
+  it('fell back to stop-and-send: sent, and the user is told the task was stopped', () => {
+    expect(sendNowOutcome({ status: 'sent', sent: true, fallback: 'stop_and_send' }))
+      .toEqual({ dropRow: false, notice: 'chat.queued.fellBack' });
+  });
+  it('no answer at all changes nothing', () => {
+    expect(sendNowOutcome(null)).toEqual({ dropRow: false, notice: null });
+    expect(sendNowOutcome(undefined)).toEqual({ dropRow: false, notice: null });
+  });
+  it('every notice has English and Chinese text', () => {
+    for (const key of ['chat.queued.refused.turnEnded', 'chat.queued.refused.timeout',
+      'chat.queued.refused.command', 'chat.queued.fellBack'] as const) {
+      expect(STRINGS[key].en).toBeTruthy();
+      expect(STRINGS[key].zh).toBeTruthy();
+    }
   });
 });

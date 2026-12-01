@@ -92,6 +92,12 @@ export function modelLineText(
   return effort ? `${head} · ${effortText(effort)}` : head;
 }
 
+/** The project's picks (held while no session is open) seed the session
+ *  opened next; a session's picks never seed another session. */
+function seedsSession(from: string | undefined, to: string | undefined): boolean {
+  return from === undefined && to !== undefined;
+}
+
 // Choices and Settings values change rarely: one copy for every chat view, so
 // a second open shows the lines at once while a refresh runs behind it.
 let entriesCache: SubAgentModelEntry[] | null = null;
@@ -145,9 +151,17 @@ export function useConversationModels(
       .catch(() => {});
   }, [paramsPath, sessionId]);
 
-  // A different conversation has its own overrides.
+  // A different conversation has its own overrides. One case keeps what is
+  // on screen (2026-12-02): a session opened from the project's pick (no
+  // session before: the project page's first send, a row opened from there)
+  // starts on that pick (item 158), so it stays as the seed until the
+  // session's own answer lands, instead of reading "Default" for a moment.
+  // Between two sessions nothing carries over.
   useEffect(() => {
-    setOverrides({ sid: sessionId, params: {} });
+    setOverrides((cur) => {
+      if (cur.sid === sessionId) return cur;
+      return { sid: sessionId, params: seedsSession(cur.sid, sessionId) ? cur.params : {} };
+    });
     if (entriesCache !== null) loadOverrides();
   }, [sessionId, loadOverrides]);
 
@@ -200,7 +214,9 @@ export function useConversationModels(
     }
   }, [paramsPath, sessionId, overrides.params]);
 
-  const params = overrides.sid === sessionId ? overrides.params : NO_OVERRIDES;
+  // The render before the effect above runs already shows the seed.
+  const params = overrides.sid === sessionId || seedsSession(overrides.sid, sessionId)
+    ? overrides.params : NO_OVERRIDES;
   const workers = useMemo(() => {
     const out: Record<string, WorkerModelInfo> = {};
     for (const entry of entries ?? []) {

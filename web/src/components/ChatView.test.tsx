@@ -1788,6 +1788,45 @@ describe('Spec 096: live indicators stay on the session doing the work', () => {
     await flushEffects();
     expect(workerDotsVisible()).toBe(false);
   });
+
+  // 2026-12-02: the dots are the worker's row, so they carry its mark and its
+  // display name (they showed Orbital's mark over the slug).
+  it('the pinned-send dots carry the worker\u2019s mark and display name', async () => {
+    let releaseInject!: () => void;
+    injectMessageMock = () =>
+      new Promise((resolve) => {
+        releaseInject = () => resolve({ status: 'Message sent to claude-code.' });
+      });
+    await renderChat({
+      agentStatus: 'idle',
+      sessionId: 'A',
+      agents: [{ slug: 'claude-code', name: 'Claude Code' }],
+    });
+    await flushEffects();
+    const pinToggle = container.querySelector(
+      '[data-testid="pin-target-select"] > button',
+    ) as HTMLButtonElement;
+    await act(async () => { pinToggle.click(); });
+    const option = Array.from(
+      container.querySelectorAll('[role="option"]'),
+    ).find((el) => el.textContent?.includes('Claude Code')) as HTMLButtonElement;
+    await act(async () => { option.click(); });
+    await act(async () => { typeInComposer('hi worker'); });
+    const send = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    await act(async () => {
+      send.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushEffects();
+    const row = container.querySelector('[data-testid="worker-typing"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    const avatar = row.querySelector('[data-testid="message-avatar"]') as HTMLElement;
+    expect(avatar.getAttribute('data-agent-handle')).toBe('claude-code');
+    expect(row.querySelector('[data-testid="worker-typing-name"]')?.textContent).toBe('Claude Code');
+    await act(async () => { releaseInject(); });
+    await flushEffects();
+  });
 });
 
 describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
@@ -7396,6 +7435,51 @@ describe('ChatView: [STATUS: …] fold, live (variant B)', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 1700)); });
     expect(time()).toMatch(/· [12]s$/);
   });
+
+  it('the run ends with no closing event: the step and fold times freeze, never back to the last event', async () => {
+    runStatusHolder = 's1';
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    await act(async () => { delta('[STATUS: step one]'); });
+    await nextAnimationFrame();
+    await act(async () => { delta('', true); });
+    await nextAnimationFrame();
+    await act(async () => { tool('c1'); });
+    await act(async () => { delta('[STATUS: step two]'); });
+    await nextAnimationFrame();
+    await act(async () => { delta('', true); });
+    await nextAnimationFrame();
+    await act(async () => { tool('c2', 'write'); });
+    const fold = () => container.querySelector('[data-status-fold]')!;
+    await act(async () => { (fold().querySelector('button') as HTMLButtonElement).click(); });
+    const secs = (text: string) => {
+      const m = /· (?:(\d+)s|<1s)$/.exec(text.trim());
+      return m ? Number(m[1] ?? 0) : -1;
+    };
+    const header = () => secs(fold().querySelector('[data-testid="status-fold-meta"]')!.textContent ?? '');
+    const lastStep = () => {
+      const steps = container.querySelectorAll('[data-testid="status-step"]');
+      return secs(steps[steps.length - 1].textContent ?? '');
+    };
+    await act(async () => { await new Promise((r) => setTimeout(r, 2700)); });
+    const headerBefore = header();
+    const stepBefore = lastStep();
+    expect(headerBefore).toBeGreaterThanOrEqual(2);
+    expect(stepBefore).toBeGreaterThanOrEqual(2);
+    // Stop / crash / the status flips to idle: no tool result, no final reply.
+    runStatusHolder = null;
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    expect(fold().querySelector('.animate-spin')).toBeNull();
+    expect(header()).toBeGreaterThanOrEqual(headerBefore);
+    expect(lastStep()).toBeGreaterThanOrEqual(stepBefore);
+    // And it stays there: nothing counts on after the end.
+    const headerAfter = header();
+    const stepAfter = lastStep();
+    await act(async () => { await new Promise((r) => setTimeout(r, 1300)); });
+    expect(header()).toBe(headerAfter);
+    expect(lastStep()).toBe(stepAfter);
+  }, 15000);
 });
 
 describe('appendLiveStatus', () => {

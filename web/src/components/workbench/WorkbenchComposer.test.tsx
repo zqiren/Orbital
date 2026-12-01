@@ -17,7 +17,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../config', () => ({ api: vi.fn(() => Promise.resolve([])), isRelayMode: false, BASE_URL: '' }));
 
-import WorkbenchComposer from './WorkbenchComposer';
+import WorkbenchComposer, { fitAgentMenu } from './WorkbenchComposer';
+import { LocaleProvider } from '../../i18n/LocaleContext';
 import type { Project } from '../../types';
 import type { SendChoice } from './sendTask';
 import { api } from '../../config';
@@ -276,5 +277,70 @@ describe('WorkbenchComposer — weekly usage ring (2026-11-30)', () => {
     fireEvent.click(screen.getByTestId('wb-chip-agent'));
     fireEvent.click(screen.getAllByRole('option').find((o) => o.textContent?.includes('Orbital'))!);
     expect(screen.queryByTestId('usage-ring')).toBeNull();
+  });
+});
+
+describe('WorkbenchComposer — agent menu fits the window (2026-12-02)', () => {
+  it('opens below at its CSS cap when there is room', () => {
+    expect(fitAgentMenu({ top: 396, bottom: 512 }, 379, { top: 90, bottom: 900 })).toEqual({ above: false, maxHeight: 360 });
+  });
+
+  it('stays below, capped to the room, when neither side fits and below has more', () => {
+    // 1100x700: the composer box ends at 440, the scroller spans 95..697.
+    expect(fitAgentMenu({ top: 322, bottom: 440 }, 379, { top: 95, bottom: 697 })).toEqual({ above: false, maxHeight: 243 });
+  });
+
+  it('flips above when it does not fit below and there is more room above', () => {
+    expect(fitAgentMenu({ top: 420, bottom: 540 }, 379, { top: 90, bottom: 640 })).toEqual({ above: true, maxHeight: 316 });
+  });
+
+  it('a short menu that fits below is not flipped', () => {
+    expect(fitAgentMenu({ top: 322, bottom: 440 }, 180, { top: 95, bottom: 697 })).toEqual({ above: false, maxHeight: 243 });
+  });
+
+  it('never caps below a usable height', () => {
+    expect(fitAgentMenu({ top: 100, bottom: 220 }, 379, { top: 90, bottom: 260 }).maxHeight).toBe(120);
+  });
+
+  it('the open menu carries the cap, and the wheel at its end does not reach the page', () => {
+    const { pop } = openAgentPicker();
+    expect(pop.style.maxHeight).not.toBe('');
+    expect(pop.dataset.side).toBe('below');
+    const down = new WheelEvent('wheel', { deltaY: 40, bubbles: true, cancelable: true });
+    pop.dispatchEvent(down); // jsdom: nothing to scroll, so already at the end
+    expect(down.defaultPrevented).toBe(true);
+  });
+});
+
+describe('WorkbenchComposer — thinking level in the UI language (2026-12-02)', () => {
+  const ENTRY = [{
+    slug: 'claude-code', config: { effort: 'medium' },
+    param_schema: { effort: { allowed: ['low', 'medium', 'high'] } },
+  }];
+  async function modelLineOf(locale: 'en' | 'zh') {
+    localStorage.setItem('orbital.locale', locale);
+    vi.mocked(api).mockImplementation(((path: string) =>
+      Promise.resolve(path.includes('/settings/sub-agents') ? ENTRY : [])) as never);
+    render(
+      <LocaleProvider>
+        <WorkbenchComposer projects={PROJECTS} agents={WORKERS} onSend={vi.fn()} />
+      </LocaleProvider>,
+    );
+    fireEvent.click(screen.getByTestId('wb-chip-agent'));
+    await act(async () => { await Promise.resolve(); });
+    const row = screen.getAllByRole('option').find((o) => o.textContent?.includes('Claude Code'))!;
+    return row.querySelector('.wb-n2')?.textContent;
+  }
+  afterEach(() => {
+    localStorage.removeItem('orbital.locale');
+    vi.mocked(api).mockImplementation((() => Promise.resolve([])) as never);
+  });
+
+  it('zh: the level is translated', async () => {
+    expect(await modelLineOf('zh')).toBe('默认 · 中');
+  });
+
+  it('en keeps the agent word', async () => {
+    expect(await modelLineOf('en')).toBe('Default · medium');
   });
 });

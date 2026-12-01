@@ -63,6 +63,21 @@ function useProjectContext(projectId: string, refreshKey: number): ProjectPageDa
   return cache.get(projectId) ?? null;
 }
 
+/** True when the project's kept answer lists `path` as one of its memory files and says it is not written yet (a new
+ *  project's Goals, Now, Decisions, Lessons). False when there is no answer yet, or for any other file: only what the
+ *  page already knows is told, nothing is asked. Follows the answer: a later one that has the file turns it false. */
+export function useUnwrittenMemoryFile(projectId: string, path: string): boolean {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const l = () => bump((n) => n + 1);
+    listeners.add(l);
+    return () => { listeners.delete(l); };
+  }, []);
+  const rel = path.split('\\').join('/').replace(/^\.\//, '');
+  const file = cache.get(projectId)?.memory?.files?.find((f) => f.path === rel);
+  return !!file && file.exists === false;
+}
+
 const readTheme = (): 'light' | 'dark' => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
 
 /** The app's theme, as the document element names it. */

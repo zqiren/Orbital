@@ -112,6 +112,48 @@ export function queueRows(
     .map(({ r }) => r);
 }
 
+/** The daemon's answer to POST /pending/send-now (2026-12-02). `sent` false
+ *  with `queued` true: the worker did not take the message into its running
+ *  turn and it is still waiting (`reason`: `turn_ended`, `timeout`,
+ *  `not_steerable`). `fallback: 'stop_and_send'`: the worker could not take
+ *  one at all, so its task was stopped and the message sent. */
+export interface SendNowAnswer {
+  sent?: boolean;
+  status?: string;
+  queued?: boolean;
+  reason?: string;
+  fallback?: string;
+  steered?: boolean;
+}
+
+/** What the queue block does with that answer: whether the row leaves now
+ *  (the message is no longer waiting; a row that was sent leaves on its
+ *  dispatch event instead) and the line to show the user, if any. */
+export interface SendNowOutcome {
+  dropRow: boolean;
+  notice: SendNowNoticeKey | null;
+}
+
+export type SendNowNoticeKey =
+  | 'chat.queued.refused.turnEnded'
+  | 'chat.queued.refused.timeout'
+  | 'chat.queued.refused.command'
+  | 'chat.queued.fellBack';
+
+export function sendNowOutcome(res: SendNowAnswer | null | undefined): SendNowOutcome {
+  if (!res) return { dropRow: false, notice: null };
+  if (res.sent === false) {
+    if (res.queued !== true) return { dropRow: true, notice: null };
+    const notice: SendNowNoticeKey = res.reason === 'timeout'
+      ? 'chat.queued.refused.timeout'
+      : res.reason === 'not_steerable'
+        ? 'chat.queued.refused.command'
+        : 'chat.queued.refused.turnEnded';
+    return { dropRow: false, notice };
+  }
+  return { dropRow: false, notice: res.fallback === 'stop_and_send' ? 'chat.queued.fellBack' : null };
+}
+
 /** Composer uploads are stored timestamp-prefixed (attachment-upload.ts);
  *  the chip shows the name the user picked. */
 const UPLOAD_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{6}-/;

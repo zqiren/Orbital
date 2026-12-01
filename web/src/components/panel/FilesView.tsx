@@ -488,6 +488,37 @@ export default function FilesView({
     [onAddAnnotation],
   );
 
+  // A reveal or an "Open in browser" that the daemon refused or could not
+  // launch: the same line the explorer shows, under the preview, gone after
+  // 4 s, on the next try, or with the file.
+  const [actionFailure, setActionFailure] = useState<{ shown: string; key: StringKey } | null>(null);
+  const runFileAction = useCallback(
+    async (action: (projectId: string, path: string) => Promise<boolean>, path: string, failed: StringKey) => {
+      const shown = `${projectId}
+${file}`;
+      setActionFailure(null);
+      if (!(await action(projectId, path))) setActionFailure({ shown, key: failed });
+    },
+    [projectId, file],
+  );
+  const handleReveal = useCallback(
+    (path: string) => runFileAction(revealPath, path, 'fileExplorer.revealFailed'),
+    [runFileAction, revealPath],
+  );
+  const handleOpenInBrowser = useCallback(
+    (path: string) => runFileAction(openInBrowser, path, 'fileExplorer.openInBrowserFailed'),
+    [runFileAction, openInBrowser],
+  );
+  useEffect(() => {
+    if (actionFailure === null) return;
+    const timer = setTimeout(() => setActionFailure(null), 4000);
+    return () => clearTimeout(timer);
+  }, [actionFailure]);
+  const actionFailed = actionFailure !== null && actionFailure.shown === `${projectId}
+${file}`
+    ? actionFailure.key
+    : null;
+
   // ── preview state render (never alongside the tree — D10) ───────────────
   // Spec 088: no bar of its own. Back and "Open in Files" ride in the
   // preview's single header row, next to the filename and the file actions.
@@ -511,16 +542,25 @@ export default function FilesView({
             }}
             onReveal={
               canRevealInFileManager()
-                ? (path) => void revealPath(projectId, path)
+                ? (path) => void handleReveal(path)
                 : undefined
             }
             onOpenInBrowser={
               canRevealInFileManager()
-                ? (path) => void openInBrowser(projectId, path)
+                ? (path) => void handleOpenInBrowser(path)
                 : undefined
             }
           />
         </div>
+        {actionFailed && (
+          <div
+            role="status"
+            data-testid="files-view-action-failed"
+            className="mx-3 mb-3 px-3 py-2 bg-error/10 border border-error/30 rounded-md"
+          >
+            <p className="text-caption text-error">{t(actionFailed)}</p>
+          </div>
+        )}
       </div>
     );
   }

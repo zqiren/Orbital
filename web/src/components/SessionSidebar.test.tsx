@@ -850,6 +850,14 @@ describe('SessionSidebar — filter and automation groups', () => {
       // Inside the group's indented block, after its runs.
       const group = screen.getByTestId('session-automation-group');
       expect(group.contains(older)).toBe(true);
+      // 2026-12-02: its label starts where the run rows' names do: the same
+      // padding and gap, and the rows' 14px glyph slot before the text.
+      const indent = within(older).getByTestId('session-group-show-older-indent');
+      expect(indent.className).toContain('w-[14px]');
+      expect(older.firstElementChild).toBe(indent);
+      for (const cls of ['flex', 'gap-1.5', 'px-2.5']) expect(older.className.split(' ')).toContain(cls);
+      const run = within(group).getAllByTestId(/^session-list-item-/)[0];
+      for (const cls of ['gap-1.5', 'px-2.5']) expect(run.className.split(' ')).toContain(cls);
 
       await user.click(older);
       expect(groupRunIds()).toEqual(['run-0', 'run-1', 'run-2', 'run-3', 'run-4', 'run-5', 'run-6', 'run-7']);

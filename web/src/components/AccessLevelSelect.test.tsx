@@ -91,3 +91,45 @@ describe('AccessLevelSelect', () => {
     expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(['安全模式', '完全访问']);
   });
 });
+
+describe('AccessLevelSelect — keyboard (2026-12-02)', () => {
+  const items = () => screen.getAllByRole('menuitemradio');
+  const key = (k: string) => fireEvent.keyDown(document.activeElement!, { key: k });
+
+  it('ArrowDown on the trigger opens on the checked item; Up/Down wrap, Home/End jump', () => {
+    render(<AccessLevelSelect safeMode={false} onChange={vi.fn()} />);
+    trigger().focus();
+    key('ArrowDown');
+    expect(document.activeElement).toBe(items()[1]); // Full access is checked
+    key('ArrowDown');
+    expect(document.activeElement).toBe(items()[0]);
+    key('ArrowUp');
+    expect(document.activeElement).toBe(items()[1]);
+    key('Home');
+    expect(document.activeElement).toBe(items()[0]);
+    key('End');
+    expect(document.activeElement).toBe(items()[1]);
+  });
+
+  it('a pick returns the focus to the trigger and saves', () => {
+    const onChange = vi.fn();
+    render(<AccessLevelSelect safeMode={false} onChange={onChange} />);
+    trigger().focus();
+    key('ArrowDown');
+    key('Home');
+    fireEvent.click(document.activeElement!);
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('Esc closes and returns the focus to the trigger', () => {
+    render(<AccessLevelSelect safeMode onChange={vi.fn()} />);
+    trigger().focus();
+    key('ArrowUp');
+    expect(document.activeElement).toBe(items()[1]);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+});

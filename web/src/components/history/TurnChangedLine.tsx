@@ -9,12 +9,23 @@
  * from the turn route, so it counts shell and worker writes the tool counts
  * never saw. Renders nothing when the turn changed nothing on record.
  */
-import type { TurnFiles } from '../../types';
+import { useState } from 'react';
+import type { TurnFile, TurnFiles } from '../../types';
 import { useT } from '../../i18n/useT';
 import { splitTurnFiles, undoneCount } from './historyModel';
 
-/** Chips shown before the rest fold into "+N more" (a turn can touch thousands). */
+/**
+ * Chips shown before the rest fold into "+N more" (a turn can touch
+ * thousands). "+N more" shows the rest in place, in a box that scrolls, and
+ * "Show less" folds them again. It never opens the undo sheet: that sheet's
+ * primary action restores every file, and its one way in is the undo glyph.
+ */
 export const MAX_FILE_CHIPS = 5;
+
+const CHIP_CLS =
+  'whitespace-nowrap rounded-md bg-accent/10 px-[7px] py-px font-mono text-micro text-secondary transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
+const TOGGLE_CLS =
+  'whitespace-nowrap rounded-md px-[5px] py-px text-micro text-secondary transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
 
 function FileGlyph() {
   return (
@@ -50,8 +61,21 @@ export default function TurnChangedLine({
   const files = splitTurnFiles(turn.files).work;
   const n = files.length;
   const undone = undoneCount(files);
+  const [expanded, setExpanded] = useState(false);
   const shown = files.slice(0, MAX_FILE_CHIPS);
-  const hidden = n - shown.length;
+  const rest = files.slice(MAX_FILE_CHIPS);
+  const hidden = rest.length;
+  const chip = (f: TurnFile) => (
+    <button
+      key={f.path}
+      type="button"
+      title={f.path}
+      onClick={() => onOpenFile?.(f.path, f.last_v)}
+      className={CHIP_CLS}
+    >
+      {f.path.split('/').pop()}
+    </button>
+  );
   return (
     <div
       data-testid="turn-changed-line"
@@ -61,32 +85,37 @@ export default function TurnChangedLine({
         <FileGlyph />
       </span>
       <span>{n === 1 ? t('turn.changed.one', { n }) : t('turn.changed.other', { n })}</span>
-      {shown.map((f) => (
+      {shown.map(chip)}
+      {hidden > 0 && !expanded && (
         <button
-          key={f.path}
           type="button"
-          title={f.path}
-          onClick={() => onOpenFile?.(f.path, f.last_v)}
-          className="whitespace-nowrap rounded-md bg-accent/10 px-[7px] py-px font-mono text-micro text-secondary transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+          onClick={() => setExpanded(true)}
+          aria-expanded={false}
+          data-testid="turn-changed-more"
+          className={TOGGLE_CLS}
         >
-          {f.path.split('/').pop()}
+          {t('turn.changed.more', { n: hidden })}
         </button>
-      ))}
-      {hidden > 0 &&
-        (onUndo ? (
+      )}
+      {hidden > 0 && expanded && (
+        <>
+          <div
+            data-testid="turn-changed-rest"
+            className="flex max-h-40 basis-full flex-wrap items-center gap-1.5 overflow-y-auto"
+          >
+            {rest.map(chip)}
+          </div>
           <button
             type="button"
-            onClick={onUndo}
-            data-testid="turn-changed-more"
-            className="whitespace-nowrap rounded-md px-[5px] py-px text-micro text-secondary transition-colors hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            onClick={() => setExpanded(false)}
+            aria-expanded
+            data-testid="turn-changed-less"
+            className={TOGGLE_CLS}
           >
-            {t('turn.changed.more', { n: hidden })}
+            {t('turn.changed.less')}
           </button>
-        ) : (
-          <span data-testid="turn-changed-more" className="whitespace-nowrap text-micro">
-            {t('turn.changed.more', { n: hidden })}
-          </span>
-        ))}
+        </>
+      )}
       {undone > 0 && <span className="text-secondary">· {t('turn.undone', { n: undone })}</span>}
       {onUndo && (
         <button

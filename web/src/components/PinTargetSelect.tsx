@@ -36,7 +36,10 @@
 // on the right of the row (ComposerModelPicker), so rows are name + usage
 // again.
 
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  memo, useEffect, useLayoutEffect, useRef, useState,
+  type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
+} from 'react';
 import { ChevronDown } from 'lucide-react';
 import MessageAvatar from './MessageAvatar';
 import { getAgentIcon } from '../utils/agentIcons';
@@ -60,6 +63,29 @@ import {
   type ShownWindow,
 } from '../utils/quotaDisplay';
 import type { AgentAvailability, QuotaWindowKind } from '../types';
+
+/** The rows of an open composer menu a key can land on, in order: its
+ *  options / menu items, minus disabled ones. */
+export function menuRows(menu: HTMLElement | null): HTMLElement[] {
+  if (!menu) return [];
+  return [...menu.querySelectorAll<HTMLElement>('[role="option"], [role="menuitemradio"], [role="menuitem"]')]
+    .filter((el) => !(el as HTMLButtonElement).disabled);
+}
+
+/** Where Up / Down / Home / End take the focus among `rows` (Up and Down
+ *  wrap; with the focus outside the rows, Down starts at the first and Up at
+ *  the last). Null for any other key, or no rows. */
+export function nextMenuRow(rows: HTMLElement[], key: string): HTMLElement | null {
+  if (rows.length === 0) return null;
+  const at = rows.indexOf(document.activeElement as HTMLElement);
+  switch (key) {
+    case 'ArrowDown': return rows[at < 0 ? 0 : (at + 1) % rows.length];
+    case 'ArrowUp': return rows[at < 0 ? rows.length - 1 : (at - 1 + rows.length) % rows.length];
+    case 'Home': return rows[0];
+    case 'End': return rows[rows.length - 1];
+    default: return null;
+  }
+}
 import { issueLabelKey, notReadyOf } from '../utils/agentIssue';
 
 /** Result of resolving one composer send against the session pin. */
@@ -489,6 +515,20 @@ function PinTargetSelect({
   const availability = useAgentAvailability();
   const now = useNow(open);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  // Arrow keys on the closed trigger open the menu and land on a row
+  // ('selected', or 'last' for ArrowUp) once it has rendered.
+  const [focusOnOpen, setFocusOnOpen] = useState<'selected' | 'last' | null>(null);
+  useEffect(() => {
+    if (!open || !focusOnOpen) return;
+    const rows = menuRows(listRef.current);
+    const target = focusOnOpen === 'last'
+      ? rows[rows.length - 1]
+      : rows.find((r) => r.getAttribute('aria-selected') === 'true') ?? rows[0];
+    target?.focus();
+    setFocusOnOpen(null);
+  }, [open, focusOnOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -496,7 +536,11 @@ function PinTargetSelect({
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key !== 'Escape') return;
+      // Esc from inside the control hands the focus back to the trigger (the
+      // focused row is about to unmount, which would drop it on <body>).
+      if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+      setOpen(false);
     };
     document.addEventListener('mousedown', onDocMouseDown);
     document.addEventListener('keydown', onKeyDown);
@@ -538,6 +582,27 @@ function PinTargetSelect({
       refreshAgentAvailability();
     }
     setOpen(!open);
+  };
+
+  // Up/Down on the trigger: open if closed, then move into the rows.
+  const onTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    if (!open) toggle();
+    setFocusOnOpen(e.key === 'ArrowUp' ? 'last' : 'selected');
+  };
+  // Inside the list: Up/Down wrap, Home/End jump. Enter and Space pick (the
+  // rows are buttons), and Tab still walks them as before.
+  const onListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = nextMenuRow(menuRows(listRef.current), e.key);
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+  };
+  // A pick or Esc from the keyboard leaves the focus on the trigger.
+  const pickRow = (slug: string | null) => {
+    if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+    pick(slug);
   };
 
   const standalone = variant === 'standalone';
@@ -594,6 +659,8 @@ function PinTargetSelect({
         onClick={toggle}
         disabled={disabled}
         aria-label={managerLabel ?? t('pinAgent.aria')}
+        ref={triggerRef}
+        onKeyDown={onTriggerKeyDown}
         aria-haspopup="listbox"
         aria-expanded={open}
         title={pinnedName
@@ -641,6 +708,8 @@ function PinTargetSelect({
           <div
             role="listbox"
             aria-label={managerLabel ?? t('pinAgent.aria')}
+            ref={listRef}
+            onKeyDown={onListKeyDown}
             // Standalone opens downward: it is an ordinary field in the middle of
             // a form, where an upward menu would clip against the surface above.
             className={`${ELEVATED} min-w-[300px] max-w-[calc(100vw-2rem)] overflow-hidden ${
@@ -650,7 +719,7 @@ function PinTargetSelect({
               type="button"
               role="option"
               aria-selected={value === null}
-              onClick={() => pick(null)}
+              onClick={() => pickRow(null)}
               onMouseEnter={() => hoverRow(null)}
               onFocus={() => hoverRow(null)}
               className={MENU_ROW}
@@ -672,7 +741,7 @@ function PinTargetSelect({
                   // Name and first usage line, as the released rows read; the
                   // phone stack would otherwise repeat that line.
                   aria-label={[a.name, lines[0]?.text].filter(Boolean).join(', ')}
-                  onClick={() => pick(a.slug)}
+                  onClick={() => pickRow(a.slug)}
                   onMouseEnter={() => hoverRow(a.slug)}
                   onFocus={() => hoverRow(a.slug)}
                   className={`${MENU_ROW} ${highlight ? 'md:bg-card-hover/50' : ''}`}
@@ -715,7 +784,7 @@ function PinTargetSelect({
                 type="button"
                 role="option"
                 aria-selected
-                onClick={() => pick(value)}
+                onClick={() => pickRow(value)}
                 onMouseEnter={() => hoverRow(null)}
                 className={MENU_ROW}
               >

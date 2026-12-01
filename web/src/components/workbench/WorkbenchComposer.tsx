@@ -50,10 +50,13 @@
  * chip, as in the chat.
  */
 
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
+import {
+  useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent,
+} from 'react';
 import { Check, ChevronDown, Folder, Plus, Settings2, Sparkles } from 'lucide-react';
 import type { Project } from '../../types';
-import { useT } from '../../i18n/useT';
+import { translate, useT } from '../../i18n/useT';
+import { useLocale } from '../../i18n/LocaleContext';
 import { api } from '../../config';
 import { getAgentIcon, MAIN_AGENT_HANDLE } from '../../utils/agentIcons';
 import { projectDisplayName } from '../../utils/projectDisplayName';
@@ -71,6 +74,7 @@ import type { SkillCatalogEntry } from '../../lib/skill-catalog';
 import type { SendChoice, SendDeps } from './sendTask';
 import ProjectPicker from './ProjectPicker';
 import WeeklyUsageRing from '../WeeklyUsageRing';
+import { thinkingLabel } from '../ComposerModelPicker';
 
 const LAST_PROJECT_KEY = 'orbital.wbLastProject';
 
@@ -112,6 +116,51 @@ export interface WorkbenchComposerProps {
 
 type Pop = 'none' | 'project' | 'agent';
 
+/** The agent menu's CSS cap (`.wb-pop` max-height) and its gap to the box. */
+const AGENT_MENU_CAP = 360;
+const AGENT_MENU_GAP = 6;
+/** Kept clear of the edge of the visible area. */
+const AGENT_MENU_EDGE = 8;
+const AGENT_MENU_MIN = 120;
+
+/**
+ * Where the agent menu opens and how tall it may be (2026-12-02): below the
+ * composer, as always, when it fits there; above it when it does not and
+ * there is more room above; and never taller than the room on the side it
+ * opens, so it stays inside the window and scrolls inside itself. `anchor`
+ * is the composer's box, `bounds` the visible area it sits in, `wanted` the
+ * menu's full content height.
+ */
+export function fitAgentMenu(
+  anchor: { top: number; bottom: number },
+  wanted: number,
+  bounds: { top: number; bottom: number },
+): { above: boolean; maxHeight: number } {
+  const need = Math.min(wanted, AGENT_MENU_CAP);
+  const below = bounds.bottom - anchor.bottom - AGENT_MENU_GAP - AGENT_MENU_EDGE;
+  const above = anchor.top - bounds.top - AGENT_MENU_GAP - AGENT_MENU_EDGE;
+  const flip = below < need && above > below;
+  const room = Math.floor(flip ? above : below);
+  return { above: flip, maxHeight: Math.max(AGENT_MENU_MIN, Math.min(AGENT_MENU_CAP, room)) };
+}
+
+/** The visible area around `el`: the window, cut down to the nearest
+ *  ancestor that clips or scrolls (the Workbench page's scroller). */
+function visibleBounds(el: HTMLElement): { top: number; bottom: number } {
+  let top = 0;
+  let bottom = window.innerHeight;
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const overflow = getComputedStyle(p).overflowY;
+    if (overflow === 'auto' || overflow === 'scroll' || overflow === 'hidden' || overflow === 'clip') {
+      const r = p.getBoundingClientRect();
+      top = Math.max(top, r.top);
+      bottom = Math.min(bottom, r.bottom);
+      break;
+    }
+  }
+  return { top, bottom };
+}
+
 function AgentMark({ slug, size = 16 }: { slug: string; size?: number }) {
   const icon = getAgentIcon(slug);
   const orb = slug === MAIN_AGENT_HANDLE;
@@ -126,6 +175,13 @@ export default function WorkbenchComposer({
   projects, keyless = false, autoRoutes = !keyless, agents, managerModel, onSend, prefill = null,
 }: WorkbenchComposerProps) {
   const t = useT();
+  // Thinking levels read in the UI language in the agent menu's model lines,
+  // as in the chat composer. Bound to the locale (`t` is not stable).
+  const { locale } = useLocale();
+  const effortText = useMemo(
+    () => (level: string) => thinkingLabel(level, (k, v) => translate(locale, k, v)),
+    [locale],
+  );
   const feed = useWorkbenchFeed();
   const [text, setText] = useState('');
   const [projectId, setProjectId] = useState<string | null>(null);
@@ -138,6 +194,8 @@ export default function WorkbenchComposer({
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const agentChipRef = useRef<HTMLButtonElement>(null);
+  const agentPopRef = useRef<HTMLDivElement>(null);
+  const [agentPopFit, setAgentPopFit] = useState<{ above: boolean; maxHeight: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [attError, setAttError] = useState<string | null>(null);
   const [routeError, setRouteError] = useState(false);
@@ -209,6 +267,42 @@ export default function WorkbenchComposer({
     return () => { cancelled = true; };
   }, [pop]);
 
+  // The agent menu stays inside the window: placed and capped before paint,
+  // again when its rows change (the model lines land) or the window resizes.
+  // (The offered agents cannot change while this menu is the open one.)
+  useLayoutEffect(() => {
+    if (pop !== 'agent') {
+      setAgentPopFit(null);
+      return;
+    }
+    const place = () => {
+      const wrap = wrapRef.current;
+      const menu = agentPopRef.current;
+      if (!wrap || !menu) return;
+      const next = fitAgentMenu(wrap.getBoundingClientRect(), menu.scrollHeight, visibleBounds(wrap));
+      setAgentPopFit((cur) => (cur && cur.above === next.above && cur.maxHeight === next.maxHeight ? cur : next));
+    };
+    place();
+    window.addEventListener('resize', place);
+    return () => window.removeEventListener('resize', place);
+  }, [pop, entries, agents.length]);
+
+  // The wheel over the menu scrolls the menu only: at either end (or with
+  // nothing to scroll) it must not move the page under it. A native listener,
+  // since React's wheel handlers are passive and cannot cancel.
+  useEffect(() => {
+    if (pop !== 'agent') return;
+    const menu = agentPopRef.current;
+    if (!menu) return;
+    const onWheel = (e: WheelEvent) => {
+      const atTop = menu.scrollTop <= 0;
+      const atBottom = menu.scrollTop + menu.clientHeight >= menu.scrollHeight - 1;
+      if ((e.deltaY < 0 && atTop) || (e.deltaY > 0 && atBottom)) e.preventDefault();
+    };
+    menu.addEventListener('wheel', onWheel, { passive: false });
+    return () => menu.removeEventListener('wheel', onWheel);
+  }, [pop]);
+
   // Grow with the text, up to the CSS cap.
   useEffect(() => {
     const el = inputRef.current;
@@ -275,7 +369,7 @@ export default function WorkbenchComposer({
     if (!entry) return null;
     // Item 158: a picked project's own worker pick shows here too.
     const info = workerModelInfo(entry, picked?.sub_agent_params?.[slug]);
-    return info ? modelLineText(info, t('pinAgent.model.default')) : null;
+    return info ? modelLineText(info, t('pinAgent.model.default'), effortText) : null;
   }
 
   async function send() {
@@ -499,7 +593,20 @@ export default function WorkbenchComposer({
       )}
 
       {pop === 'agent' && (
-        <div className="wb-pop" role="listbox" aria-label={t('workbench.composer.agent')} style={{ left: Math.max(8, agentLeft + 18) }} data-testid="wb-pop-agent">
+        <div
+          ref={agentPopRef}
+          className="wb-pop"
+          role="listbox"
+          aria-label={t('workbench.composer.agent')}
+          data-testid="wb-pop-agent"
+          data-side={agentPopFit?.above ? 'above' : 'below'}
+          style={{
+            left: Math.max(8, agentLeft + 18),
+            overscrollBehavior: 'contain',
+            ...(agentPopFit ? { maxHeight: agentPopFit.maxHeight } : {}),
+            ...(agentPopFit?.above ? { top: 'auto', bottom: `calc(100% + ${AGENT_MENU_GAP}px)` } : {}),
+          }}
+        >
           <button type="button" role="option" aria-selected={!agent} className="wb-opt" onClick={() => { setAgent(null); setPop('none'); }}>
             <span className="wb-gl"><Sparkles size={13} strokeWidth={1.9} aria-hidden="true" /></span>
             <span className="wb-tx"><span className="wb-n1">{t('workbench.composer.auto')}</span></span>

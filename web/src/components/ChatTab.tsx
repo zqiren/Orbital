@@ -41,7 +41,7 @@ import type {
   WebSocketEvent,
 } from '../types';
 import type { Route } from '../route';
-import { useSessions } from '../hooks/useSessions';
+import { addOptimisticSession, useSessions } from '../hooks/useSessions';
 import { useSession } from '../hooks/useSession';
 import { useSessionNav } from '../hooks/useSessionNav';
 import { useFiles } from '../hooks/useFiles';
@@ -612,10 +612,24 @@ export default function ChatTab({
   const [landingName, setLandingName] = useState<{ sessionId: string; name: string | null } | null>(null);
   const landingSent = useCallback(
     (sessionId: string, text: string) => {
-      setLandingName({ sessionId, name: provisionalSessionName(text) });
+      const name = provisionalSessionName(text);
+      setLandingName({ sessionId, name });
+      // The session column shows (and selects) the row at once: a send to a
+      // worker is not listed until the worker has started.
+      const now = new Date().toISOString();
+      addOptimisticSession(projectId, {
+        session_id: sessionId,
+        session_uuid: sessionId,
+        status: 'idle',
+        origin: 'chat',
+        name,
+        last_terminal_event: null,
+        last_activity_at: now,
+        last_user_at: now,
+      });
       selectSession(sessionId);
     },
-    [selectSession],
+    [selectSession, projectId],
   );
 
   // The panel's chrome and body, shared by the docked column and the

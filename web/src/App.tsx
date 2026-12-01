@@ -55,6 +55,7 @@ import {
 import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks } from './hooks/useSeenReplies';
 import { useHomeShortcut } from './hooks/useHomeShortcut';
+import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
 import { projectDisplayName } from './utils/projectDisplayName';
@@ -367,6 +368,10 @@ export default function App() {
   const feedGroups = useMemo(() => buildFeedGroups(feed, checkedMarks), [feed, checkedMarks]);
   const projectUnreadCounts = useMemo(() => unreadCounts(feedGroups), [feedGroups]);
   const anythingWaiting = feedGroups.waiting.length > 0;
+
+  // 1202: back at the window after being away, ask the daemon to look at the
+  // agents again (a sign-in changed in a terminal); rate-limited there.
+  useAgentRecheckOnFocus();
 
   // Spec 154 §5.9: ⌘0 / Ctrl+0 goes home from anywhere (not while focus is
   // in the live browser view, which forwards keys to the agent's page).

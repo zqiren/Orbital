@@ -627,6 +627,84 @@ describe('FilesView — reveal in the file manager (spec 093)', () => {
     act(() => onOpen('site/index.html'));
     expect(openInBrowser).toHaveBeenCalledWith('proj-1', 'site/index.html');
   });
+
+  it('says so when the file manager could not be opened, as the explorer does', async () => {
+    getFileContent.mockImplementation(async (_projectId, path) =>
+      path === 'src/app.ts'
+        ? { path, content: 'x', size: 1, truncated: false, type: 'text' }
+        : null,
+    );
+    resolvePath.mockResolvedValue(['src/app.ts']);
+    renderView({ file: 'app.ts' });
+    await settle();
+    const failure = () => document.querySelector('[data-testid="files-view-action-failed"]');
+    const onReveal = lastFilePreviewProps.onReveal as (path: string) => void;
+    // It opened: nothing to say.
+    await act(async () => { onReveal('src/app.ts'); });
+    await settle();
+    expect(failure()).toBeNull();
+    // The daemon refused or could not launch it.
+    revealPath.mockResolvedValue(false);
+    await act(async () => { onReveal('src/app.ts'); });
+    await settle();
+    expect(failure()?.textContent).toBe("Couldn't open the file manager");
+    expect(failure()?.getAttribute('role')).toBe('status');
+    // A retry that works clears it.
+    revealPath.mockResolvedValue(true);
+    await act(async () => { onReveal('src/app.ts'); });
+    await settle();
+    expect(failure()).toBeNull();
+  });
+
+  it('shows the message of the action that failed last', async () => {
+    getFileContent.mockImplementation(async (_projectId, path) =>
+      path === 'site/index.html'
+        ? { path, content: '<p/>', size: 4, truncated: false, type: 'html' }
+        : null,
+    );
+    resolvePath.mockResolvedValue(['site/index.html']);
+    renderView({ file: 'index.html' });
+    await settle();
+    const failure = () => document.querySelector('[data-testid="files-view-action-failed"]');
+    revealPath.mockResolvedValue(false);
+    openInBrowser.mockResolvedValue(false);
+    await act(async () => { (lastFilePreviewProps.onReveal as (p: string) => void)('site/index.html'); });
+    await settle();
+    expect(failure()?.textContent).toBe("Couldn't open the file manager");
+    await act(async () => { (lastFilePreviewProps.onOpenInBrowser as (p: string) => void)('site/index.html'); });
+    await settle();
+    expect(failure()?.textContent).toBe("Couldn't open the browser");
+    expect(document.querySelectorAll('[data-testid="files-view-action-failed"]')).toHaveLength(1);
+  });
+
+  it('says so when the browser could not be opened, as the explorer does', async () => {
+    getFileContent.mockImplementation(async (_projectId, path) =>
+      path === 'site/index.html'
+        ? { path, content: '<p/>', size: 4, truncated: false, type: 'html' }
+        : null,
+    );
+    resolvePath.mockResolvedValue(['site/index.html']);
+    renderView({ file: 'index.html' });
+    await settle();
+    const failure = () => document.querySelector('[data-testid="files-view-action-failed"]');
+    expect(failure()).toBeNull();
+    const onOpen = lastFilePreviewProps.onOpenInBrowser as (path: string) => void;
+    // It opened: nothing to say.
+    await act(async () => { onOpen('site/index.html'); });
+    await settle();
+    expect(failure()).toBeNull();
+    // The daemon refused or could not launch it.
+    openInBrowser.mockResolvedValue(false);
+    await act(async () => { onOpen('site/index.html'); });
+    await settle();
+    expect(failure()?.textContent).toBe("Couldn't open the browser");
+    expect(failure()?.getAttribute('role')).toBe('status');
+    // A retry that works clears it.
+    openInBrowser.mockResolvedValue(true);
+    await act(async () => { onOpen('site/index.html'); });
+    await settle();
+    expect(failure()).toBeNull();
+  });
 });
 
 // ---------------------------------------------------------------------------

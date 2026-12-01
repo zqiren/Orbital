@@ -483,9 +483,13 @@ export function SessionSidebar({
                 type="button"
                 data-testid="session-group-show-older"
                 onClick={() => revealGroup(group.key)}
-                className="w-full px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-secondary hover:text-primary hover:bg-session-selected/50 transition-colors"
+                className="w-full flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-secondary hover:text-primary hover:bg-session-selected/50 transition-colors"
               >
-                {t('session.showOlder', { n: hiddenCount })}
+                {/* The run rows' status-glyph slot (SessionListItem: 14px,
+                    then the same gap), so the label starts where their
+                    names do (2026-12-02; it sat 20px to their left). */}
+                <span className="w-[14px] shrink-0" aria-hidden="true" data-testid="session-group-show-older-indent" />
+                <span className="min-w-0 truncate">{t('session.showOlder', { n: hiddenCount })}</span>
               </button>
             )}
           </div>

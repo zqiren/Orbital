@@ -33,7 +33,9 @@ vi.mock('../config', () => ({
   WS_URL: 'ws://localhost:8000/ws',
 }));
 
-import { useSessions } from './useSessions';
+import {
+  OPTIMISTIC_SESSION_TTL_MS, __resetOptimisticSessions, addOptimisticSession, useSessions,
+} from './useSessions';
 import type { SessionListEntry } from '../types';
 
 // ---------------------------------------------------------------------------
@@ -631,5 +633,72 @@ describe('useSessions — pinAgent (spec 074)', () => {
     await waitFor(() => {
       expect(result.current.sessions[0].pinned_target).toBeUndefined();
     });
+  });
+});
+
+describe('useSessions — optimistic rows (2026-12-02)', () => {
+  beforeEach(() => {
+    onMock.mockClear();
+    offMock.mockClear();
+    apiFn = vi.fn();
+    __resetOptimisticSessions();
+  });
+  afterEach(() => {
+    __resetOptimisticSessions();
+    vi.restoreAllMocks();
+  });
+
+  const ids = (list: SessionListEntry[]) => list.map((x) => x.session_id);
+
+  it('a row added before the daemon lists the session shows at once, in every instance of the project', async () => {
+    apiFn.mockResolvedValue({ sessions: [makeSession({ session_id: 'old' })] });
+    const a = renderHook(() => useSessions('proj-opt-1'));
+    const b = renderHook(() => useSessions('proj-opt-1'));
+    const other = renderHook(() => useSessions('proj-opt-other'));
+    await waitFor(() => expect(ids(a.result.current.sessions)).toEqual(['old']));
+    act(() => addOptimisticSession('proj-opt-1', makeSession({ session_id: 'new', name: 'Fix the hero copy' })));
+    expect(ids(a.result.current.sessions)).toEqual(['old', 'new']);
+    expect(ids(b.result.current.sessions)).toEqual(['old', 'new']);
+    expect(ids(other.result.current.sessions)).not.toContain('new');
+  });
+
+  it('the listed row replaces it: never a duplicate', async () => {
+    apiFn.mockResolvedValue({ sessions: [] });
+    const { result } = renderHook(() => useSessions('proj-opt-2'));
+    await waitFor(() => expect(apiFn).toHaveBeenCalled());
+    act(() => addOptimisticSession('proj-opt-2', makeSession({ session_id: 'new', name: 'provisional' })));
+    expect(ids(result.current.sessions)).toEqual(['new']);
+    apiFn.mockResolvedValue({ sessions: [makeSession({ session_id: 'new', name: 'from the daemon', status: 'running' })] });
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.sessions).toHaveLength(1);
+    expect(result.current.sessions[0]).toMatchObject({ session_id: 'new', name: 'from the daemon', status: 'running' });
+    // ...and it does not come back when a later listing lacks it (deleted elsewhere).
+    apiFn.mockResolvedValue({ sessions: [] });
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.sessions).toEqual([]);
+  });
+
+  it('stays through listings that do not carry it yet, and goes once it has waited too long', async () => {
+    apiFn.mockResolvedValue({ sessions: [] });
+    const { result } = renderHook(() => useSessions('proj-opt-3'));
+    await waitFor(() => expect(apiFn).toHaveBeenCalled());
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    act(() => addOptimisticSession('proj-opt-3', makeSession({ session_id: 'new' })));
+    await act(async () => { await result.current.refresh(); });
+    expect(ids(result.current.sessions)).toEqual(['new']);
+    clock.mockReturnValue(t0 + OPTIMISTIC_SESSION_TTL_MS + 1);
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.sessions).toEqual([]);
+  });
+
+  it('deleting the row removes it', async () => {
+    apiFn.mockResolvedValue({ sessions: [] });
+    const { result } = renderHook(() => useSessions('proj-opt-4'));
+    await waitFor(() => expect(apiFn).toHaveBeenCalled());
+    act(() => addOptimisticSession('proj-opt-4', makeSession({ session_id: 'new' })));
+    apiFn.mockResolvedValue({});
+    await act(async () => { await result.current.deleteSession('new'); });
+    expect(result.current.sessions).toEqual([]);
   });
 });

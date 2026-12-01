@@ -600,3 +600,66 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     }
   });
 });
+
+describe('PinTargetSelect — keyboard (2026-12-02)', () => {
+  const TWO = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+  const trigger = () => screen.getByRole('button', { name: 'Choose who this chat talks to' });
+  const rows = () => within(screen.getByRole('listbox')).getAllByRole('option');
+  const key = (k: string) => fireEvent.keyDown(document.activeElement!, { key: k });
+
+  it('ArrowDown on the trigger opens the menu on the selected row; Up/Down wrap, Home/End jump', () => {
+    render(<PinTargetSelect agents={TWO} value="claude-code" onChange={() => {}} />);
+    trigger().focus();
+    key('ArrowDown');
+    expect(rows()).toHaveLength(3);
+    expect(document.activeElement).toBe(rows()[1]); // the pinned agent's row
+    key('ArrowDown');
+    expect(document.activeElement).toBe(rows()[2]);
+    key('ArrowDown');
+    expect(document.activeElement).toBe(rows()[0]); // wraps
+    key('ArrowUp');
+    expect(document.activeElement).toBe(rows()[2]);
+    key('Home');
+    expect(document.activeElement).toBe(rows()[0]);
+    key('End');
+    expect(document.activeElement).toBe(rows()[2]);
+  });
+
+  it('ArrowUp on the trigger opens on the last row', () => {
+    render(<PinTargetSelect agents={TWO} value={null} onChange={() => {}} />);
+    trigger().focus();
+    key('ArrowUp');
+    expect(document.activeElement).toBe(rows()[2]);
+  });
+
+  it('a click-opened menu leaves the focus alone, and ArrowDown from the trigger then enters it', () => {
+    render(<PinTargetSelect agents={TWO} value={null} onChange={() => {}} />);
+    trigger().focus();
+    fireEvent.click(trigger());
+    expect(document.activeElement).toBe(trigger());
+    key('ArrowDown');
+    expect(document.activeElement).toBe(rows()[0]); // Orbital is selected
+  });
+
+  it('a pick from the keyboard closes the menu and returns the focus to the trigger', () => {
+    const onChange = vi.fn();
+    render(<PinTargetSelect agents={TWO} value={null} onChange={onChange} />);
+    trigger().focus();
+    key('ArrowDown');
+    key('End');
+    fireEvent.click(document.activeElement!); // Enter / Space on a button
+    expect(onChange).toHaveBeenCalledWith('codex');
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+
+  it('Esc closes and returns the focus to the trigger', () => {
+    render(<PinTargetSelect agents={TWO} value={null} onChange={() => {}} />);
+    trigger().focus();
+    key('ArrowDown');
+    key('ArrowDown');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+    expect(document.activeElement).toBe(trigger());
+  });
+});

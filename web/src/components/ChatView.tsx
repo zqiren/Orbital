@@ -84,7 +84,7 @@ import { COMPOSER_ICON_BTN } from './composerControls';
 import { useContextUsage } from '../hooks/useContextUsage';
 import { useT, translate } from '../i18n/useT';
 import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdown';
-import { liveEnd, useLiveNow } from '../hooks/useLiveNow';
+import { liveEnd, useHeldEnd, useLiveNow } from '../hooks/useLiveNow';
 import { useLocale } from '../i18n/LocaleContext';
 import type { StringKey } from '../i18n/strings';
 import type { BuiltinSkillKey } from '../route';
@@ -587,11 +587,14 @@ function StatusText({ text, open, live }: { text: string; open: boolean; live: b
 function StatusStepLine({
   step,
   live,
+  last = false,
   endMs,
   tr,
 }: {
   step: StatusStep;
   live: boolean;
+  /** The run's last step: once the run stops, its end is the run's end. */
+  last?: boolean;
   endMs: number | null;
   tr: CapsuleTr;
 }): React.ReactNode {
@@ -600,8 +603,16 @@ function StatusStepLine({
   const breakdown = formatToolBreakdown(step.tool_call_count_by_name, tr);
   // The step in progress counts on the clock: the capsule's own end only
   // moves when an event arrives, which froze the timer between events.
-  const now = useLiveNow(live && step.ended_at === null, step.started_at);
-  const end = step.ended_at ?? (live ? liveEnd(now, endMs) : endMs);
+  const counting = live && step.ended_at === null;
+  const now = useLiveNow(counting, step.started_at);
+  // A run that ends with no closing event (Stop, a crash) closes its last
+  // step at the capsule's last event, which is earlier than the time the
+  // step was showing: it keeps the later of the two. A step that another
+  // step followed has an end of its own and is drawn from that alone.
+  const held = useHeldEnd(`step:${step.started_at}`, counting, liveEnd(now, endMs), endMs);
+  const end = step.ended_at === null
+    ? held
+    : last ? Math.max(step.ended_at, held ?? 0) : step.ended_at;
   const dur = formatCapsuleDuration(step.started_at, end, tr);
   const label = step.status ?? (breakdown || tr('chat.capsule.agentStep'));
   const tools = step.status && breakdown ? breakdown : '';
@@ -650,13 +661,19 @@ function StatusFold({
   const running = status === 'running';
   const stopped = status === 'error' || status === 'stopped' ? ` ${tr('chat.capsule.stoppedAtError')}` : '';
   const now = useLiveNow(running && steps.length > 1, item.started_at);
+  // The run's end once it stops: never earlier than the header last showed
+  // (see StatusStepLine). The last step shares it, so a step opened after
+  // the stop agrees with the header.
+  const heldEnd = useHeldEnd(
+    `fold:${item.started_at}`, running && steps.length > 1, liveEnd(now, item.ended_at), item.ended_at,
+  );
   if (steps.length === 1) {
-    return <StatusStepLine step={steps[0]} live={running} endMs={item.ended_at} tr={tr} />;
+    return <StatusStepLine step={steps[0]} live={running} last endMs={item.ended_at} tr={tr} />;
   }
   const Chevron = isExpanded ? ChevronDown : ChevronRight;
   const label = latestStatus(steps) ?? tr('chat.capsule.agentStep');
   const count = tr(steps.length === 1 ? 'chat.capsule.steps.one' : 'chat.capsule.steps.other', { n: steps.length });
-  const dur = formatCapsuleDuration(item.started_at, running ? liveEnd(now, item.ended_at) : item.ended_at, tr);
+  const dur = formatCapsuleDuration(item.started_at, heldEnd, tr);
   return (
     <div data-testid="status-fold" data-open={isExpanded || undefined}>
       <button
@@ -678,7 +695,8 @@ function StatusFold({
               key={`step-${k}`}
               step={step}
               live={running && k === steps.length - 1}
-              endMs={item.ended_at}
+              last={k === steps.length - 1}
+              endMs={k === steps.length - 1 ? heldEnd : item.ended_at}
               tr={tr}
             />
           ))}
@@ -712,8 +730,11 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
   // own, see StatusFold / StatusStepLine).
   const ticking = isLocked && !steps;
   const now = useLiveNow(ticking, item.started_at);
+  // Once it stops, the end on record, but never earlier than the time last
+  // shown (a run ended with no closing event). A fold holds its own.
+  const heldEnd = useHeldEnd(`run:${item.started_at}`, ticking, liveEnd(now, item.ended_at), item.ended_at);
   const summary = capsuleSummaryText(
-    { ...item, status: derivedStatus, ...(ticking ? { ended_at: liveEnd(now, item.ended_at) } : {}) },
+    { ...item, status: derivedStatus, ...(steps ? {} : { ended_at: heldEnd }) },
     t,
     { stripFileEdits: turn !== null },
   );
@@ -1063,7 +1084,8 @@ import QueueBlock from './QueueBlock';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import SendButton from './SendButton';
 import {
-  fromPendingWire, mergeIntoDraft, queueRows, type QueueRow, type QueuedChip,
+  fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome, type QueueRow, type QueuedChip,
+  type SendNowAnswer,
 } from '../utils/composerQueue';
 import SubAgentStatusBar from './SubAgentStatusBar';
 import { useSubAgentStatus } from '../hooks/useSubAgentStatus';
@@ -2405,10 +2427,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         const res = row.kind === 'own'
           ? await sendPendingNow(projectId, pendingInputsRef.current.get(id)?.sessionId ?? sessionId, { nonce: id })
           : await sendPendingNow(projectId, queuedSendsRef.current.find((x) => x.dispatchId === id)?.sessionId ?? sessionId, { dispatchId: id });
-        if (res?.sent === false) {
+        // A refused steer leaves the message queued (the row stays, with a
+        // line saying why); only an answer that it is no longer waiting
+        // drops the row.
+        const outcome = sendNowOutcome(res as SendNowAnswer | null | undefined);
+        if (outcome.dropRow) {
           if (row.kind === 'own') dropOwnQueued(id);
           else clearQueuedClock(id);
         }
+        if (outcome.notice) setInjectError(t(outcome.notice));
       } catch {
         setInjectError(t('pending.cancelError'));
       } finally {
@@ -5561,11 +5588,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             )}
 
         {subAgentLoadingTarget && (
-          <div className="flex gap-[10px]">
-            <MessageAvatar variant="agent" />
+          // The worker's own row while it starts: its mark and display name
+          // (2026-12-02; it showed Orbital's mark over the slug).
+          <div className="flex gap-[10px]" data-testid="worker-typing">
+            <MessageAvatar variant="agent" agentHandle={subAgentLoadingTarget} />
             <div className="flex-1 min-w-0">
               <div className="font-mono text-micro mb-1">
-                <span className="text-secondary">{subAgentLoadingTarget}</span>
+                <span className="text-secondary" data-testid="worker-typing-name">{agentNameOf(subAgentLoadingTarget)}</span>
               </div>
               <div className="text-body">
                 <span className="inline-flex gap-1 text-secondary">

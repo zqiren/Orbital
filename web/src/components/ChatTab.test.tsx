@@ -59,7 +59,9 @@ vi.mock('../config', async (importOriginal) => {
   };
 });
 
+const addOptimisticSessionMock = vi.fn();
 vi.mock('../hooks/useSessions', () => ({
+  addOptimisticSession: (...args: unknown[]) => addOptimisticSessionMock(...args),
   useSessions: (_projectId: string | null) => ({
     sessions: mockSessions,
     loading: false,
@@ -1676,6 +1678,11 @@ describe('ChatTab — the project context page (desktop, no session)', () => {
   it('the send opens the new session', async () => {
     const { setRoute, route } = await renderLanding();
     act(() => (lastChatViewProps.onLandingSent as (sid: string, text: string) => void)('sess_minted_new', 'Fix the hero copy'));
+    // 2026-12-02: the session column gets its row in the same step, named as
+    // the daemon will name it, before any listing carries the session.
+    expect(addOptimisticSessionMock).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      session_id: 'sess_minted_new', name: 'Fix the hero copy', origin: 'chat', status: 'idle',
+    }));
     const updated = (setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route)(route);
     expect(updated).toMatchObject({ name: 'project', sessionId: 'sess_minted_new' });
     expect(mockSetActiveSessionId).toHaveBeenCalledWith('sess_minted_new');
