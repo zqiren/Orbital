@@ -28,6 +28,8 @@ SHARED = os.path.join(ROOT, "web", "src", "vendor", "project-page")
 EXTRAS = {
     "sessions[].agents", "sessions[].token_agents", "sessions[].imported", "sessions[].cause", "sessions[].resets_at",
     "memory.files[].writers", "memory.files[].you", "memory.files[].last",
+    # how many of the folder's own files the cap of 5,000 left out (only when it did)
+    "artifacts_left_out",
     # the route's mark: a stored answer served at once while a fresh one is built
     "stale",
 }

@@ -52,6 +52,13 @@ logger = logging.getLogger(__name__)
 
 ORBITAL = "orbital"
 
+# The most files one answer lists (2026-12-02). A docs or site folder holds
+# tens of thousands of pages; each costs ~240 bytes of answer, sent and kept
+# on every open. Every file an agent wrote is listed whatever their number;
+# the folder's own files fill what is left, newest first, and the answer's
+# ``artifacts_left_out`` (an app extra, absent when zero) counts the rest.
+MAX_ARTIFACTS = 5000
+
 
 def session_agent(entry: dict) -> str:
     """Whose session this is: the native agent of an imported one, else the
@@ -104,7 +111,10 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     **The folder's own files**: a found file no session is recorded writing
     is an artifact too, listed after the agents' (``agents`` empty,
     ``edits`` and ``sessions`` 0, no lineage, ``first_at`` and ``at`` its
-    modification time). It counts in no agent's or session's figures.
+    modification time). It counts in no agent's or session's figures. At
+    most ``MAX_ARTIFACTS`` files are listed in all: the agents' always, then
+    the newest of these; ``artifacts_left_out`` counts the ones not listed
+    (the key is absent when there are none).
 
     **The total is the project's spend**: every ledger row counts, whoever
     its session was. A row goes to a listed session when its id is that
@@ -170,8 +180,12 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     # session's, an automation run's (not a conversation, still the
     # project's work), a deleted session's. The lineage row keeps the id it
     # was written under; only a listed one is in ``sessions``.
+    # Only a path inside the folder (``artifacts.confined``): a recorded
+    # path that leaves it is not listed, and ``exists`` below never asks the
+    # disk about it.
     for v in versions:
-        if not art.is_artifact(v["path"]):
+        rel = art.confined(v["path"])
+        if rel is None or not art.is_artifact(rel):
             continue
         for s in v["sessions"]:
             key = s["session_id"]
@@ -180,15 +194,16 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
                 worked[sid].update(s["agents"])
             else:
                 sid = other_alias.get(key, key)
-            add(v["path"], sid, s["agents"], v["ts"], 1, v["kind"] == "create")
+            add(rel, sid, s["agents"], v["ts"], 1, v["kind"] == "create")
     by_session_entry = {e["session_id"]: e for e in listed}
     for sid, written in native_written.items():
         if sid not in ids:
             continue
         agent = session_agent(by_session_entry[sid])
         at = by_session_entry[sid].get("last_activity_at")
-        for rel, (edits, created) in written.items():
-            if art.is_artifact(rel):
+        for raw, (edits, created) in written.items():
+            rel = art.confined(raw)
+            if rel is not None and art.is_artifact(rel):
                 add(rel, sid, [agent], at, max(1, edits), created)
 
     # -- tokens: every ledger row to the listed session it belongs to, or to
@@ -306,6 +321,11 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
                        "exists": True, "agents": {}, "edits": 0, "sessions": 0,
                        "first_at": at, "at": at, "lineage": []})
     ground.sort(key=lambda x: (x["at"] or "", x["rel"]), reverse=True)
+    # The cap: every file an agent wrote stays; the folder's own fill what
+    # is left of MAX_ARTIFACTS, newest first; the rest are only counted.
+    room = max(0, MAX_ARTIFACTS - len(out_arts))
+    left_out = max(0, len(ground) - room)
+    ground = ground[:room]
 
     # -- per agent: the column's sessions (automation runs too) once each,
     # under its own agent; every token of the ledger
@@ -357,6 +377,9 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         "tokens_by_day": _series(series, today) if known else [],
         "memory": {"exists": mem["exists"], "loads": mem["loads"], "files": files},
         "learnings": learnings,
+        # Only when the cap left files out: a folder under it answers
+        # exactly what it did.
+        **({"artifacts_left_out": left_out} if left_out else {}),
     }
 
 

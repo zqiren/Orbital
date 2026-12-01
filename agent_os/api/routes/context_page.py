@@ -26,12 +26,15 @@ page gets something to draw at once:
 The client: draw what the first request answers; when it says ``stale``,
 ask again with ``fresh=1`` and draw that. A stored answer that is missing,
 unreadable, of another project or written by another version of this file
-(``STORE_VERSION``) is ignored.
+(``STORE_VERSION``) is ignored. The file is written only when the answer
+changed, and the files of deleted projects are removed (when one is asked
+for, and with any project's next build).
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -58,6 +61,9 @@ _data_dir: str | None = None
 _inflight: dict[str, asyncio.Future] = {}
 # Projects whose page this process has built (a plain request then builds).
 _built: set[str] = set()
+# stored file path -> (the digest of the answer in it, or None when it holds
+# no usable one; the file's (mtime_ns, size) when that was learned).
+_kept: dict[str, tuple] = {}
 
 
 def configure(project_store, agent_manager=None, data_dir: str | None = None) -> None:
@@ -83,6 +89,7 @@ def _build(project: dict) -> dict:
     out = project_context(dict(project), entries, scanner=scanner, left_off=None)
     if pid:
         _store(pid, out)
+        _sweep()
     return out
 
 
@@ -97,11 +104,45 @@ def _store_path(project_id: str) -> str | None:
     return os.path.join(_data_dir, STORE_DIRNAME, project_id + ".json")
 
 
+def _sig(path: str) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def _digest(answer: dict) -> str | None:
+    """What an answer says, apart from when it was built (``now`` moves on
+    every build)."""
+    try:
+        body = json.dumps({k: v for k, v in answer.items() if k != "now"}, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+    return hashlib.sha256(body.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def _store(project_id: str, answer: dict) -> None:
-    """Keep the answer, atomically (a temp file renamed over). Best-effort."""
+    """Keep the answer, atomically (a temp file renamed over). Best-effort.
+    Not written again while it says the same (2026-12-02: it used to be
+    rewritten on every request, megabytes on a large folder): compared with
+    what this process last kept, or once with the file a previous process
+    left."""
     path = _store_path(project_id)
     if path is None:
         return
+    digest = _digest(answer)
+    if digest is not None:
+        sig = _sig(path)
+        known = _kept.get(path)
+        if sig is not None and (known is None or known[1] != sig):
+            # Not a file this process wrote (a restart, or it was replaced):
+            # read what it says, once.
+            before = _stored(project_id)
+            known = (_digest(before) if before is not None else None, sig)
+            _kept[path] = known
+        if sig is not None and known is not None and known[0] == digest:
+            return
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -110,12 +151,45 @@ def _store(project_id: str, answer: dict) -> None:
                        "saved_at": datetime.now(timezone.utc).isoformat(),
                        "answer": answer}, fh, ensure_ascii=False)
         os.replace(tmp, path)
+        _kept[path] = (digest, _sig(path))
     except (OSError, TypeError, ValueError):
         logger.warning("context page: could not keep the answer for %s", project_id, exc_info=True)
+        _kept.pop(path, None)
         try:
             os.unlink(tmp)
         except OSError:
             pass
+
+
+def _forget(project_id: str) -> None:
+    """Remove the stored answer of a project that is no longer there."""
+    _built.discard(project_id)
+    path = _store_path(project_id)
+    if path is None:
+        return
+    _kept.pop(path, None)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _sweep() -> None:
+    """Remove the stored answers of deleted projects (their file names and
+    session titles would otherwise stay in the data dir for good). Only this
+    module's own ``<project id>.json`` files; best-effort."""
+    if not _data_dir or _project_store is None:
+        return
+    folder = os.path.join(_data_dir, STORE_DIRNAME)
+    try:
+        names = os.listdir(folder)
+        alive = {p.get("project_id") for p in _project_store.list_projects() if isinstance(p, dict)}
+    except Exception:
+        return
+    for name in names:
+        pid = name[:-len(".json")] if name.endswith(".json") else None
+        if pid and pid not in alive and _store_path(pid) is not None and _project_store.get_project(pid) is None:
+            _forget(pid)
 
 
 def _stored(project_id: str) -> dict | None:
@@ -166,6 +240,7 @@ async def project_context_page(project_id: str, fresh: bool = False):
         raise HTTPException(status_code=503, detail="project store unavailable")
     project = _project_store.get_project(project_id)
     if project is None:
+        await asyncio.to_thread(_forget, project_id)
         raise HTTPException(status_code=404, detail="Project not found")
     if not fresh and project_id not in _built:
         stored = await asyncio.to_thread(_stored, project_id)

@@ -66,6 +66,29 @@ def is_artifact(rel: str) -> bool:
     return not any(p.lower() in OWN_FOLDERS for p in parts)
 
 
+def confined(rel) -> str | None:
+    """A recorded path as one inside the project folder (``/`` between its
+    parts, no ``.`` or empty part), or None when it is not one: not a
+    string, empty, absolute (a leading ``/`` or ``\\``, a UNC or device
+    path), carrying a drive (``C:/x``, ``C:x``, in any part: joining one to
+    the folder would leave it), a ``..`` part, or a NUL. Lexical only: what
+    is recorded is never trusted to stay inside, so it is checked before
+    anything lists it or asks the disk whether it exists."""
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return None
+    norm = rel.replace("\\", "/")
+    if norm.startswith("/"):
+        return None
+    parts = []
+    for p in norm.split("/"):
+        if p in ("", "."):
+            continue
+        if p == ".." or (len(p) >= 2 and p[1] == ":"):
+            return None
+        parts.append(p)
+    return "/".join(parts) or None
+
+
 # --------------------------------------------------------------------------
 # The file history's versions, parsed incrementally (append-only file)
 # --------------------------------------------------------------------------
@@ -129,8 +152,10 @@ def _lean(raw: bytes) -> dict | None:
     if not isinstance(rec, dict):
         return None
     kind = rec.get("kind")
-    rel = rec.get("path")
-    if not isinstance(rel, str) or not rel:
+    # A path that leaves the folder is not the project's: dropped here,
+    # before anything lists it or asks the disk about it.
+    rel = confined(rec.get("path"))
+    if rel is None:
         return None
     # A created file without history (spec 196 D3) is a creation too.
     if kind == "seen":
@@ -148,7 +173,7 @@ def _lean(raw: bytes) -> dict | None:
         if isinstance(sid, str) and sid:
             sessions.append({"session_id": sid, "agents": agents or ["orbital"]})
     ts = rec.get("ts")
-    return {"path": rel.replace("\\", "/"), "ts": ts if isinstance(ts, str) else None,
+    return {"path": rel, "ts": ts if isinstance(ts, str) else None,
             "kind": kind, "sessions": sessions,
             "user": akind == "user", "orbital": akind == "orbital"}
 
@@ -186,6 +211,12 @@ SKIP_FOLDERS = frozenset({"node_modules", "bower_components", "venv", "env", "__
                           "build", "dist", "out", "target", "coverage", "vendor"})
 
 
+# Windows: FILE_ATTRIBUTE_REPARSE_POINT, and the bit of a reparse tag that
+# says the entry names another path (IsReparseTagNameSurrogate).
+_REPARSE_POINT = 0x400
+_NAME_SURROGATE = 0x20000000
+
+
 class _Dir:
     __slots__ = ("mtime", "files", "dirs")
 
@@ -206,8 +237,11 @@ def _iso(ts: float) -> str:
 def found_files(workspace: str) -> dict[str, str]:
     """``{rel: mtime ISO}``: every file in the folder the artifact rule takes,
     whoever made it. Hidden folders, the agents' own (``OWN_FOLDERS``),
-    ``SKIP_FOLDERS`` and virtualenvs are not walked; symlinks are not
-    followed. Cached per folder by its modification time: a later call only
+    ``SKIP_FOLDERS`` and virtualenvs are not walked. Links are not followed:
+    a symlink, and on Windows a junction or any other directory that stands
+    for another one (``_is_link``), is neither walked nor listed, so the walk
+    cannot leave the folder or go round a link back into it. Cached per
+    folder by its modification time: a later call only
     stats each folder and lists again the ones whose entries changed (a file
     edited in place keeps the time it was first seen with)."""
     root = os.path.normpath(workspace)
@@ -236,6 +270,28 @@ def found_files(workspace: str) -> dict[str, str]:
         return out
 
 
+def _is_link(e: os.DirEntry) -> bool:
+    """Whether a folder entry stands for another place: a symlink, or on
+    Windows a junction / mount point. ``is_dir(follow_symlinks=False)`` calls
+    a junction a plain directory, and making one needs no privilege.
+
+    Told by the reparse tag's name-surrogate bit (symlinks, junctions and the
+    other tags that name another path), not by the reparse-point attribute
+    alone: a OneDrive folder is a reparse point too and is an ordinary folder
+    of the project. Raises ``OSError`` when the entry cannot be read."""
+    if e.is_symlink():
+        return True
+    if os.name != "nt":
+        return False                    # no junctions; skip the extra lstat
+    is_junction = getattr(e, "is_junction", None)       # Python 3.12+
+    if is_junction is not None and is_junction():
+        return True
+    st = e.stat(follow_symlinks=False)
+    if not getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+        return False
+    return bool(getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE)
+
+
 def _list(path: str, rel: str, mtime: int, old: "_Dir | None") -> _Dir:
     files: dict[str, str] = {}
     dirs: list[str] = []
@@ -251,6 +307,8 @@ def _list(path: str, rel: str, mtime: int, old: "_Dir | None") -> _Dir:
         if name.startswith("."):
             continue
         try:
+            if _is_link(e):
+                continue
             if e.is_dir(follow_symlinks=False):
                 if name.lower() not in OWN_FOLDERS and name not in SKIP_FOLDERS:
                     dirs.append(name)
