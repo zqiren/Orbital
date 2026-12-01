@@ -6,7 +6,7 @@
 import { eq, near, ok, test } from './harness.ts';
 import {
   artifactsIn, cumulative, edgeFade, firstDay, fmtTok, agentMade, growthOrder, hasRoots, isBlank, made, pictureAgents, pictures, rootsInput, sessionAgents, sinceDay,
-  sortedArtifacts, sparkPath, todayTokens, treeInput, when, headlineTokens, dayFigure,
+  sortedArtifacts, sparkPath, todayTokens, treeInput, when,
 } from '../model.ts';
 import { STRINGS, translate, translator } from '../strings.ts';
 import { inSlotOrder } from '../agents.ts';
@@ -144,25 +144,6 @@ test('the running total ends at the total; the line: first day at the left foot,
   eq(sparkPath([0, 5, 10], 100, 20), 'M0,20L50,10L100,0');
   eq(sparkPath([3, 3], 10, 4), 'M0,2L10,2', 'flat: a level line through the middle');
   eq(sparkPath([7], 10, 4), '', 'one day: nothing to draw');
-});
-
-test('the headline, its line and today count fresh tokens where the answer splits them (cached re-reads left out)', () => {
-  const split = page({ tokens: 100, tokens_fresh: 16, tokens_by_day: [
-    { day: '2026-11-27', tokens: 60, fresh: 10 }, { day: '2026-11-28', tokens: 0, fresh: 0 }, { day: '2026-11-29', tokens: 40, fresh: 6 }] });
-  eq(headlineTokens(split), 16);
-  eq(cumulative(split), [10, 10, 16], 'the line ends at the headline');
-  eq(todayTokens(split), 6);
-  eq(dayFigure(split, 0), 10, "a day's tip");
-  // a backend that does not split (the plugin): the recorded total, as before
-  const plain = page({ tokens: 100, tokens_by_day: [{ day: '2026-11-28', tokens: 60 }, { day: '2026-11-29', tokens: 40 }] });
-  eq(headlineTokens(plain), 100);
-  eq(cumulative(plain), [60, 100]);
-  eq(todayTokens(plain), 40);
-  // split, nothing recorded: no figure at all
-  eq(headlineTokens(page({ tokens: null, tokens_fresh: null, tokens_by_day: [] })), null);
-  eq(cumulative(page({ tokens: null, tokens_fresh: null, tokens_by_day: [] })), []);
-  // split, only cached re-reads today: no today figure
-  eq(todayTokens(page({ tokens: 50, tokens_fresh: 5, tokens_by_day: [{ day: '2026-11-28', tokens: 10, fresh: 5 }, { day: '2026-11-29', tokens: 40, fresh: 0 }] })), null);
 });
 
 test('the first day: the earliest session, first write or day with tokens recorded', () => {

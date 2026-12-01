@@ -65,9 +65,6 @@ fails the other side's test until it follows (change `data.ts`, `sample.json` an
   `tests/test_project_page_shape.py`.
 - `tokens_by_day` is optional: the plugin cannot date its token figures, so it leaves it out and the page shows no
   today figure and no growth line there.
-- `tokens_fresh` and `tokens_by_day[].fresh` are optional: the same rows without the cached re-reads of context. Where
-  a backend sends them (the app) the headline, its growth line and today's figure count them; where it does not (the
-  plugin) the page counts `tokens`.
 
 ## How the app gets it
 

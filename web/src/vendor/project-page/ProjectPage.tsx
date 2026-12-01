@@ -21,7 +21,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { MemoryKey, PageArtifact, ProjectPageData } from './data.ts';
 import type { PageTab, ProjectPageProps } from './host.ts';
 import {
-  artifactsIn, cumulative, dayFigure, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, agentMade, hasRoots, headlineTokens, inside, isBlank, pictureAgents, pictures, readPicture, serverNow,
+  artifactsIn, cumulative, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, agentMade, hasRoots, inside, isBlank, pictureAgents, pictures, readPicture, serverNow,
   sessionAgents, sinceDay, sortedArtifacts, sparkPath, todayTokens, when, writePicture, type Picture,
 } from './model.ts';
 import { inSlotOrder } from './agents.ts';
@@ -145,12 +145,11 @@ function Figures({ data, innerRef, t, locale, Logo, agentName, extra }: {
   data: ProjectPageData; innerRef: RefObject<HTMLDivElement | null>; t: T; locale: Locale; Logo: Logo; agentName: (s: string) => string; extra?: ReactNode;
 }) {
   const agents = useMemo(() => sessionAgents(data), [data]);
-  const total = headlineTokens(data);
   return (
     <div className="cx-figs" ref={innerRef} data-testid="context-figures">
-      {total !== null && (
+      {data.tokens !== null && (
         <div className="cx-sum">
-          <b className="cx-big" data-testid="context-tokens" title={fmtN(total)}>{fmtTok(total)}</b>
+          <b className="cx-big" data-testid="context-tokens" title={fmtN(data.tokens)}>{fmtTok(data.tokens)}</b>
           <span className="cx-unit">{t('tokens')}</span>
         </div>
       )}
@@ -222,7 +221,7 @@ function Growth({ data, t, locale }: { data: ProjectPageData; t: T; locale: Loca
         {point && <i className="cx-g-pin" style={{ left: `${point.x}%`, top: `${(point.y + 3) / (H + 6) * 100}%` }} aria-hidden="true" />}
         {point && at !== null && days[at] && (
           <span className="cx-g-tip" style={{ left: `${point.x}%` }} data-testid="context-growth-tip">
-            {sinceDay(dayStart(days[at].day), now, locale)}<b>{fmtTok(values[at])}</b>{dayFigure(data, at) > 0 && <em>+{fmtTok(dayFigure(data, at))}</em>}
+            {sinceDay(dayStart(days[at].day), now, locale)}<b>{fmtTok(values[at])}</b>{days[at].tokens > 0 && <em>+{fmtTok(days[at].tokens)}</em>}
           </span>
         )}
       </span>

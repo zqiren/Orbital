@@ -337,9 +337,9 @@ describe('ProjectContextPage', () => {
     const sample = { ...SAMPLE };
     delete sample._shape;
     await show(sample);
-    // the sample splits its figures: the headline counts fresh input, cache writes and output, not cached re-reads
-    expect(screen.getByTestId('context-tokens')).toHaveTextContent('260k');
-    expect(screen.getByTestId('context-delta')).toHaveTextContent('+70k today');
+    // the headline counts every recorded token, cached re-reads included
+    expect(screen.getByTestId('context-tokens')).toHaveTextContent('1.2M');
+    expect(screen.getByTestId('context-delta')).toHaveTextContent('+300k today');
     expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('Artifacts1');
   });
 });

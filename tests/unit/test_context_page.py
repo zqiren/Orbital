@@ -254,7 +254,6 @@ def test_build_of_an_empty_project_has_no_figures(tmp_path):
                      native_written={}, versions=[], mem=_mem(ws), unfinished={})
     assert out["sessions"] == [] and out["artifacts"] == [] and out["by_agent"] == {}
     assert out["tokens"] is None and out["learnings"] == 0
-    assert out["tokens_fresh"] is None and out["tokens_by_day"] == []
 
 
 def test_files_an_automation_run_wrote_are_artifacts_of_the_project(tmp_path):
@@ -503,28 +502,24 @@ def test_build_series_without_day_data_lands_on_last_activity(tmp_path):
     out = page.build(workspace=ws, entries=[_entry("o1", at="2026-11-27T10:00:00+00:00")], ledger={"o1": {"orbital": 50}},
                      native={}, native_paths={}, native_written={}, versions=[], mem=_mem(ws), unfinished={},
                      today="2026-11-29")
-    assert out["tokens_by_day"] == [{"day": "2026-11-27", "tokens": 50, "fresh": 0},
-                                    {"day": "2026-11-28", "tokens": 0, "fresh": 0},
-                                    {"day": "2026-11-29", "tokens": 0, "fresh": 0}]
+    assert out["tokens_by_day"] == [{"day": "2026-11-27", "tokens": 50}, {"day": "2026-11-28", "tokens": 0},
+                                    {"day": "2026-11-29", "tokens": 0}]
 
 
 def test_build_series_a_future_row_counts_today(tmp_path):
     ws = str(tmp_path)
     out = page.build(workspace=ws, entries=[_entry("o1")], ledger={"o1": {"orbital": 9}},
                      ledger_days={"o1": {"orbital": {"2026-11-28": 4, "2026-12-02": 5}}},
-                     ledger_fresh={"o1": {"orbital": 3}}, ledger_fresh_days={"o1": {"orbital": {"2026-11-28": 1, "2026-12-02": 2}}},
                      native={}, native_paths={}, native_written={}, versions=[], mem=_mem(ws), unfinished={},
                      today="2026-11-29")
-    assert out["tokens_by_day"] == [{"day": "2026-11-28", "tokens": 4, "fresh": 1},
-                                    {"day": "2026-11-29", "tokens": 5, "fresh": 2}]
-    assert out["tokens_fresh"] == 3
+    assert out["tokens_by_day"] == [{"day": "2026-11-28", "tokens": 4}, {"day": "2026-11-29", "tokens": 5}]
 
 
 def test_build_series_is_empty_with_no_figure(tmp_path):
     ws = str(tmp_path)
     out = page.build(workspace=ws, entries=[_entry("k1", pinned="kimi-code")], ledger={}, native={}, native_paths={},
                      native_written={}, versions=[], mem=_mem(ws), unfinished={}, today="2026-11-29")
-    assert out["tokens"] is None and out["tokens_by_day"] == [] and out["tokens_fresh"] is None
+    assert out["tokens"] is None and out["tokens_by_day"] == []
 
 
 # -------------------------------------------------------------- the project's whole ledger
@@ -686,7 +681,6 @@ def test_project_context_of_a_missing_folder(tmp_path):
                                [_entry("s1")])
     assert out["project"]["exists"] is False
     assert out["sessions"] == [] and out["tokens"] is None and out["tokens_by_day"] == []
-    assert out["tokens_fresh"] is None
 
 
 # -------------------------------------------------------------- the route
@@ -771,7 +765,7 @@ def test_route_serves_the_stored_answer_at_once_then_the_fresh_one(tmp_path, mon
 
 
 @pytest.mark.parametrize("content", ["{not json", json.dumps({"v": 0, "answer": {"sessions": []}}),
-                                     json.dumps({"v": 2, "project_id": "other", "answer": {"sessions": []}}),
+                                     json.dumps({"v": 3, "project_id": "other", "answer": {"sessions": []}}),
                                      json.dumps([1, 2]), ""])
 def test_route_ignores_a_stored_answer_it_cannot_trust(tmp_path, monkeypatch, request, content):
     """Corrupt, from another version, of another project: built fresh instead."""
@@ -779,6 +773,22 @@ def test_route_ignores_a_stored_answer_it_cannot_trust(tmp_path, monkeypatch, re
     _write(os.path.join(data, "context-pages", "p1.json"), content)
     body = client.get("/api/v2/projects/p1/context").json()
     assert body["stale"] is False and [s["id"] for s in body["sessions"]] == ["s1"]
+
+
+def test_route_ignores_a_stored_answer_with_the_fresh_figures(tmp_path, monkeypatch, request):
+    """A v2 answer carried ``tokens_fresh`` (the headline once left cached
+    re-reads out): it is not served, even for the same project, and the
+    answer built instead has no fresh figures."""
+    client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
+    assert route.STORE_VERSION == 3
+    old = {"project": {"id": "p1"}, "sessions": [{"id": "old"}], "by_agent": {}, "tokens": 5, "tokens_fresh": 1,
+           "tokens_by_day": [{"day": "2026-11-29", "tokens": 5, "fresh": 1}]}
+    _write(os.path.join(data, "context-pages", "p1.json"), json.dumps({"v": 2, "project_id": "p1", "answer": old}))
+    assert route._stored("p1") is None
+    body = client.get("/api/v2/projects/p1/context").json()
+    assert body["stale"] is False and [s["id"] for s in body["sessions"]] == ["s1"]
+    assert "tokens_fresh" not in body
+    assert all(set(d) == {"day", "tokens"} for d in body["tokens_by_day"])
 
 
 def test_route_with_no_data_dir_still_answers(tmp_path, monkeypatch, request):
@@ -799,230 +809,6 @@ def test_route_does_not_compute_the_left_off_rows(tmp_path, monkeypatch, request
     client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
     s = client.get("/api/v2/projects/p1/context").json()["sessions"][0]
     assert s["unfinished"] is False and s["cause"] is None and s["resets_at"] is None
-
-
-def test_route_ignores_a_stored_answer_of_the_old_version(tmp_path, monkeypatch, request):
-    """A v1 answer (stored before the fresh figures existed) has no
-    ``tokens_fresh``: it is not served, even for the same project."""
-    client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
-    assert route.STORE_VERSION == 2
-    old = {"project": {"id": "p1"}, "sessions": [{"id": "old"}], "by_agent": {}, "tokens": 5,
-           "tokens_by_day": [{"day": "2026-11-29", "tokens": 5}]}
-    _write(os.path.join(data, "context-pages", "p1.json"), json.dumps({"v": 1, "project_id": "p1", "answer": old}))
-    assert route._stored("p1") is None
-    body = client.get("/api/v2/projects/p1/context").json()
-    assert body["stale"] is False and [s["id"] for s in body["sessions"]] == ["s1"]
-    assert "tokens_fresh" in body
-
-
-# -------------------------------------------------------------- fresh tokens (cached re-reads left out)
-
-def test_ledger_fresh_leaves_cache_reads_out_per_session_agent_and_day(tmp_path, east8):
-    p = str(tmp_path / "usage.jsonl")
-    _jsonl(p, [
-        {"ts": "2026-11-20T10:00:00+00:00", "session_id": "s1", "source": "management", "uncached_input": 10, "cache_read": 100, "cache_write": 5, "output": 7},
-        {"ts": "2026-11-20T17:00:00+00:00", "session_id": "s1", "source": "management", "uncached_input": 1, "cache_read": 50, "cache_write": 0, "output": 1},
-        {"ts": "2026-11-21T01:00:00+00:00", "session_id": "s1", "source": "subagent:claude-code", "uncached_input": 1, "cache_read": 9, "cache_write": 3, "output": 2},
-        {"session_id": "s2", "source": "subagent:codex", "uncached_input": 4, "cache_read": 40, "cache_write": 0, "output": 4},
-        {"session_id": "s3", "source": "weird", "uncached_input": 4},
-    ])
-    assert tok.read_ledger(p) == {"s1": {"orbital": 174, "claude-code": 15}, "s2": {"codex": 48}}
-    assert tok.read_ledger_fresh(p) == {"s1": {"orbital": 24, "claude-code": 6}, "s2": {"codex": 8}}
-    assert tok.read_ledger_fresh_days(p) == {"s1": {"orbital": {"2026-11-20": 22, "2026-11-21": 2},
-                                                    "claude-code": {"2026-11-21": 6}},
-                                             "s2": {"codex": {None: 8}}}
-    # the totals are unchanged by the fresh channel, and read incrementally alike
-    with open(p, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"session_id": "s2", "source": "subagent:codex", "uncached_input": 1,
-                             "cache_read": 1000, "cache_write": 0, "output": 0}) + "\n")
-    assert tok.read_ledger(p)["s2"] == {"codex": 1049}
-    assert tok.read_ledger_fresh(p)["s2"] == {"codex": 9}
-
-
-def _claude_usage(mid, *, inp, write, read, out, ts="2026-11-20T10:00:00Z"):
-    return {"type": "assistant", "timestamp": ts,
-            "message": {"id": mid, "usage": {"input_tokens": inp, "cache_creation_input_tokens": write,
-                                             "cache_read_input_tokens": read, "output_tokens": out}}}
-
-
-def test_claude_fresh_leaves_cache_reads_out_and_counts_a_reply_once(tmp_path, east8):
-    folder = tmp_path / "proj"
-    a, b = str(folder / "a.jsonl"), str(folder / "b.jsonl")
-    _jsonl(a, [
-        # the same reply written twice (streamed): the larger total is kept, and its fresh figure
-        _claude_usage("m1", inp=3, write=10, read=1000, out=1, ts="2026-11-20T10:00:00Z"),
-        _claude_usage("m1", inp=3, write=10, read=1000, out=40, ts="2026-11-20T10:00:05Z"),
-        _claude_usage("m2", inp=2, write=0, read=2000, out=5, ts="2026-11-22T10:00:00Z"),
-    ])
-    # b resumed a: it copies m1 (counted in a) and adds m3
-    _jsonl(b, [_claude_usage("m1", inp=3, write=10, read=1000, out=40, ts="2026-11-25T10:00:00Z"),
-               _claude_usage("m3", inp=7, write=20, read=500, out=3, ts="2026-11-25T10:01:00Z")])
-    _jsonl(str(folder / "a" / "subagents" / "x.jsonl"), [_claude_usage("m9", inp=1, write=2, read=300, out=1, ts="2026-11-22T20:00:00Z")])
-    tokens, days, fresh, fresh_days = tok.native_usage_all([("claude-code", a), ("claude-code", b), ("pi", "/x.jsonl")])
-    assert tokens[a] == 1053 + 2007 + 304 and tokens[b] == 530
-    assert fresh[a] == 53 + 7 + 4 and fresh[b] == 30
-    assert fresh_days[a] == {"2026-11-20": 53, "2026-11-22": 7, "2026-11-23": 4}
-    assert fresh_days[b] == {"2026-11-25": 30}
-    assert fresh["/x.jsonl"] is None and fresh_days["/x.jsonl"] == {}
-    for p in (a, b):
-        assert sum(fresh_days[p].values()) == fresh[p] <= tokens[p]
-        assert all(fresh_days[p][d] <= days[p][d] for d in fresh_days[p])
-    # the old entry points still answer the totals alone
-    assert tok.native_usage([("claude-code", a), ("claude-code", b)]) == (
-        {a: tokens[a], b: tokens[b]}, {a: days[a], b: days[b]})
-
-
-def test_codex_fresh_is_total_minus_cached_for_records_and_token_counts(tmp_path, east8):
-    records = str(tmp_path / "r1.jsonl")
-    _jsonl(records, [
-        {"type": "session_meta", "payload": {"id": "t1"}},
-        {"timestamp": "2026-11-20T10:00:00Z", "type": "token_usage_record",
-         "payload": {"response_id": "r1", "usage": {"input_tokens": 45, "cached_input_tokens": 30, "output_tokens": 5, "total_tokens": 50}}},
-        # r1 again, larger: kept, its own fresh figure
-        {"timestamp": "2026-11-20T10:00:01Z", "type": "token_usage_record",
-         "payload": {"response_id": "r1", "usage": {"input_tokens": 50, "cached_input_tokens": 30, "output_tokens": 10, "total_tokens": 60}}},
-        # no cached field: counts 0
-        {"timestamp": "2026-11-21T10:00:00Z", "type": "token_usage_record",
-         "payload": {"response_id": "r2", "usage": {"total_tokens": 70}}},
-        # a token_count after a record is ignored, as for the totals
-        {"timestamp": "2026-11-21T10:00:02Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 999, "cached_input_tokens": 1}, "last_token_usage": {"total_tokens": 999, "cached_input_tokens": 1}}}},
-    ])
-    counts = str(tmp_path / "r2.jsonl")
-    _jsonl(counts, [
-        {"type": "session_meta", "payload": {"id": "t2"}},
-        {"timestamp": "2026-11-23T10:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 700, "cached_input_tokens": 500},
-            "last_token_usage": {"total_tokens": 700, "cached_input_tokens": 500}}}},
-        # the same total again: not counted twice
-        {"timestamp": "2026-11-23T10:05:01Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 700, "cached_input_tokens": 500},
-            "last_token_usage": {"total_tokens": 700, "cached_input_tokens": 500}}}},
-        {"timestamp": "2026-11-24T18:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 1000, "cached_input_tokens": 750},
-            "last_token_usage": {"total_tokens": 300, "cached_input_tokens": 250}}}},
-        # a cached figure above the total never makes a negative
-        {"timestamp": "2026-11-24T19:00:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 1010}, "last_token_usage": {"total_tokens": 10, "cached_input_tokens": 50}}}},
-    ])
-    r1, r2 = tok.read_codex(records), tok.read_codex(counts)
-    assert r1["tokens"] == 130 and r1["fresh"] == 30 + 70
-    assert r1["fresh_days"] == {"2026-11-20": 30, "2026-11-21": 70}
-    assert r2["tokens"] == 1010 and r2["fresh"] == 200 + 50 + 0
-    assert r2["fresh_days"] == {"2026-11-23": 200, "2026-11-25": 50}
-    tokens, days, fresh, fresh_days = tok.native_usage_all([("codex", records), ("codex", counts)])
-    assert fresh == {records: 100, counts: 250} and fresh_days[counts] == r2["fresh_days"]
-    none = str(tmp_path / "r3.jsonl")
-    _jsonl(none, [{"type": "session_meta", "payload": {"id": "t3"}}])
-    assert tok.native_usage_all([("codex", none)])[2] == {none: None}
-
-
-def _fresh_case(ws):
-    """Ledger rows of a listed session, a worker thread, an imported session
-    whose transcript stands, one whose ledger stands, and rows of no listed
-    session."""
-    entries = [
-        _entry("o1", at="2026-11-26T10:00:00+00:00"),
-        _entry("imp_codex_x", at="2026-11-28T10:00:00+00:00", imported={"agent": "codex", "native_id": "x-native"}),
-        _entry("imp_claude-code_y", at="2026-11-27T10:00:00+00:00", imported={"agent": "claude-code", "native_id": "y-native"}),
-        _entry("run1", trigger="schedule"),
-    ]
-    ledger = {"o1": {"orbital": 1000}, "t-claude": {"claude-code": 400}, "x-native": {"codex": 120},
-              "imp_codex_x": {"orbital": 50}, "y-native": {"claude-code": 900}, "run1": {"orbital": 70},
-              "gone": {"orbital": 30}}
-    ledger_fresh = {"o1": {"orbital": 100}, "t-claude": {"claude-code": 40}, "x-native": {"codex": 20},
-                    "imp_codex_x": {"orbital": 5}, "y-native": {"claude-code": 90}, "run1": {"orbital": 7},
-                    "gone": {"orbital": 3}}
-    ledger_days = {"o1": {"orbital": {"2026-11-20": 600, None: 400}}, "t-claude": {"claude-code": {"2026-11-25": 400}},
-                   "x-native": {"codex": {"2026-11-28": 120}}, "imp_codex_x": {"orbital": {"2026-11-28": 50}},
-                   "y-native": {"claude-code": {"2026-11-27": 900}}, "run1": {"orbital": {"2026-11-29": 70}},
-                   "gone": {"orbital": {None: 30}}}
-    ledger_fresh_days = {"o1": {"orbital": {"2026-11-20": 60, None: 40}}, "t-claude": {"claude-code": {"2026-11-25": 40}},
-                         "x-native": {"codex": {"2026-11-28": 20}}, "imp_codex_x": {"orbital": {"2026-11-28": 5}},
-                         "y-native": {"claude-code": {"2026-11-27": 90}}, "run1": {"orbital": {"2026-11-29": 7}},
-                         "gone": {"orbital": {None: 3}}}
-    # x's transcript (3000) holds more than its ledger rows: it stands. y's (500) holds less: the ledger stands.
-    native = {"/n/x.jsonl": 3000, "/n/y.jsonl": 500}
-    native_fresh = {"/n/x.jsonl": 200, "/n/y.jsonl": 9}
-    native_days = {"/n/x.jsonl": {"2026-11-22": 2000, "2026-11-23": 1000}, "/n/y.jsonl": {"2026-11-27": 500}}
-    native_fresh_days = {"/n/x.jsonl": {"2026-11-22": 150, "2026-11-23": 50}, "/n/y.jsonl": {"2026-11-27": 9}}
-    return dict(workspace=ws, entries=entries, ledger=ledger, ledger_days=ledger_days,
-                ledger_fresh=ledger_fresh, ledger_fresh_days=ledger_fresh_days,
-                native=native, native_days=native_days, native_fresh=native_fresh, native_fresh_days=native_fresh_days,
-                native_paths={"imp_codex_x": "/n/x.jsonl", "imp_claude-code_y": "/n/y.jsonl"},
-                native_written={}, versions=[], unfinished={}, today="2026-11-29",
-                threads={"t-claude": ["o1"]})
-
-
-def test_build_fresh_follows_the_same_rows_as_the_total(tmp_path):
-    ws = str(tmp_path)
-    out = page.build(**_fresh_case(ws), mem=_mem(ws))
-    by = {s["id"]: s for s in out["sessions"]}
-    # the totals keep their meaning (cache reads included)
-    assert by["o1"]["tokens"] == 1400 and by["imp_codex_x"]["tokens"] == 3050 and by["imp_claude-code_y"]["tokens"] == 900
-    assert out["tokens"] == 1400 + 3050 + 900 + 70 + 30
-    # fresh: the same choices: x's transcript (not its ledger rows), y's ledger (not its transcript)
-    assert out["tokens_fresh"] == (100 + 40) + (200 + 5) + 90 + 7 + 3
-    series = out["tokens_by_day"]
-    assert all("fresh" in d for d in series)
-    assert sum(d["tokens"] for d in series) == out["tokens"]
-    assert sum(d["fresh"] for d in series) == out["tokens_fresh"]
-    assert all(0 <= d["fresh"] <= d["tokens"] for d in series)
-    f = {d["day"]: d["fresh"] for d in series}
-    assert f["2026-11-20"] == 60 and f["2026-11-26"] == 40          # o1's undated fresh: its last activity day, like its total
-    assert f["2026-11-22"] == 150 and f["2026-11-23"] == 50          # x on its transcript's days
-    assert f["2026-11-25"] == 40 and f["2026-11-27"] == 90 and f["2026-11-28"] == 5
-    assert f["2026-11-29"] == 7 + 3                                  # the run's row; "gone" undated: today
-    assert f["2026-11-21"] == 0
-    # what the page did not change: per-session and per-agent totals
-    assert out["by_agent"]["codex"]["tokens"] == 3000 and out["by_agent"]["claude-code"]["tokens"] == 1300
-    assert "tokens_fresh" not in by["o1"]
-
-
-def test_build_with_no_fresh_data_still_answers_fresh_figures(tmp_path):
-    """A caller that passes no fresh rows: every row's fresh figure is 0, the
-    totals unchanged, and both fields are there (null only with no total)."""
-    ws = str(tmp_path)
-    out = page.build(workspace=ws, entries=[_entry("o1", at="2026-11-27T10:00:00+00:00")], ledger={"o1": {"orbital": 50}},
-                     native={}, native_paths={}, native_written={}, versions=[], mem=_mem(ws), unfinished={},
-                     today="2026-11-28")
-    assert out["tokens"] == 50 and out["tokens_fresh"] == 0
-    assert out["tokens_by_day"] == [{"day": "2026-11-27", "tokens": 50, "fresh": 0},
-                                    {"day": "2026-11-28", "tokens": 0, "fresh": 0}]
-
-
-def test_project_context_fresh_from_disk(tmp_path, monkeypatch, east8):
-    """Ledger rows and an imported Codex rollout: the fresh figure leaves the
-    cached re-reads out of both, and its days sum to it."""
-    ws = str(tmp_path / "ws")
-    os.makedirs(ws)
-    home = tmp_path / "home"
-    monkeypatch.setenv("ORBITAL_HISTORY_HOME", str(home))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
-    monkeypatch.setenv("ORBITAL_CODEX_HOME", str(home / ".codex"))
-    monkeypatch.setattr(tok, "today", lambda: "2026-11-29")
-    _jsonl(os.path.join(ws, "orbital", "ledger", "usage.jsonl"), [
-        {"ts": "2026-11-28T17:00:00+00:00", "session_id": "s1", "source": "management", "uncached_input": 5, "cache_read": 500, "cache_write": 2, "output": 5},
-    ])
-    tid = "019a0000-0000-7000-8000-000000000003"
-    rollout = str(home / ".codex" / "sessions" / "2026" / "11" / "20" / f"rollout-2026-11-20T10-00-00-{tid}.jsonl")
-    _jsonl(rollout, [
-        {"timestamp": "2026-11-20T10:00:00Z", "type": "session_meta", "payload": {"id": tid, "cwd": ws, "originator": "codex_cli_rs"}},
-        {"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the page"}]}},
-        {"timestamp": "2026-11-20T10:05:00Z", "type": "event_msg", "payload": {"type": "token_count", "info": {
-            "total_token_usage": {"total_tokens": 700, "cached_input_tokens": 600},
-            "last_token_usage": {"total_tokens": 700, "cached_input_tokens": 600}}}},
-    ])
-    entries = [_entry("s1", at="2026-11-28T17:00:00+00:00"),
-               _entry("imp_codex_019a00000000", at="2026-11-20T10:05:00+00:00",
-                      imported={"agent": "codex", "native_id": tid, "materialized": False})]
-    before = _snapshot(ws)
-    out = page.project_context({"project_id": "p1", "name": "P", "workspace": ws}, entries, scanner=None, left_off=None)
-    assert _snapshot(ws) == before
-    assert out["tokens"] == 512 + 700 and out["tokens_fresh"] == 12 + 100
-    f = {d["day"]: d["fresh"] for d in out["tokens_by_day"]}
-    assert f["2026-11-20"] == 100 and f["2026-11-29"] == 12
-    assert sum(f.values()) == out["tokens_fresh"]
 
 
 def test_short_path_names_home_as_tilde():
