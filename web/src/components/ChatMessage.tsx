@@ -15,7 +15,6 @@ import AttachmentChip from './AttachmentChip';
 import SkillChip from './SkillChip';
 import MarkdownContent, { renderAnchor } from './MarkdownContent';
 import MessageAvatar from './MessageAvatar';
-import { useIsReportLead } from './reportLeadContext';
 import CopyButton from './CopyButton';
 import SourceMark from './sources/SourceMark';
 import { UndoGlyph } from './history/TurnChangedLine';
@@ -388,8 +387,6 @@ export default function ChatMessage({
   // Spec 078 §5.4 step 3: the sent message shows the annotation count as a
   // chip and keeps the quotes block folded behind it.
   const [quotesOpen, setQuotesOpen] = useState(false);
-  // Inside an open report item the rail and its header name the lead.
-  const reportLead = useIsReportLead(message.type === 'user_message' ? 'user' : message.source);
 
   if (message.type === 'user_message') {
     // Spec 188: a routed task's framing renders as the item it quotes.
@@ -573,35 +570,6 @@ export default function ChatMessage({
   const hasBody = !isHeaderOnly && bodyText.length > 0;
   const showRetry = !isHeaderOnly && canRetry && onRetry !== undefined;
 
-  const actions = (hasBody || showRetry) && (
-    <ActionRow side="left">
-      {hasBody && (
-        <CopyButton
-          text={bodyText}
-          ariaLabel={t('chat.message.copyAria')}
-          data-testid="agent-message-copy"
-          className={COPY_BTN}
-        />
-      )}
-      {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
-    </ActionRow>
-  );
-
-  // The lead's own words in an open report item: no avatar, no label line
-  // (the item draws the lead's mark beside them and the time in its header); an anchor row for
-  // a capsule has nothing left to show.
-  if (reportLead) {
-    if (isHeaderOnly) return null;
-    return (
-      <div className="group relative min-w-0" title={message.timestamp} data-testid="agent-message">
-        <div className="-mx-4 px-4 -my-1.5 py-1.5 text-body text-primary break-words overflow-x-auto">
-          <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
-        </div>
-        {actions}
-      </div>
-    );
-  }
-
   return (
     <div
       className="group flex gap-[10px]"
@@ -631,7 +599,19 @@ export default function ChatMessage({
         )}
         {/* Header-only rows are an anchor for the capsule that follows and
             carry no body: no row (a copy there would copy nothing). */}
-        {actions}
+        {(hasBody || showRetry) && (
+          <ActionRow side="left">
+            {hasBody && (
+              <CopyButton
+                text={bodyText}
+                ariaLabel={t('chat.message.copyAria')}
+                data-testid="agent-message-copy"
+                className={COPY_BTN}
+              />
+            )}
+            {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
+          </ActionRow>
+        )}
       </div>
     </div>
   );
