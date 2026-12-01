@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
   Clock, CornerDownLeft, FolderSearch, ListChecks, MessageSquareQuote, type LucideIcon,
@@ -44,8 +44,6 @@ import {
 } from '../utils/dispatchCards';
 import { publishDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import DispatchCard from './DispatchCard';
-import ReportBox, { ReportLeadAnchor } from './ReportBox';
-import { liveReportStart, reportBoxState, reportLayout, type ReportBox as ReportBoxModel } from '../utils/reportBoxes';
 import { createFrameTextBuffer, type FrameTextBuffer } from '../utils/frameTextBuffer';
 import type { ChatMessage as ChatMessageRow, AgentStatusEvent } from '../types';
 import AgentErrorNotice from './AgentErrorNotice';
@@ -1381,8 +1379,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     () => (stream ? stripStatusTags(stream.text, { streaming: true }) : ''),
     [stream],
   );
-  const streamingRef = useRef(false);
-  useEffect(() => { streamingRef.current = !!stream && !stream.isComplete; }, [stream]);
   const [approvals, setApprovals] = useState<Map<string, PendingApproval>>(new Map());
   const [expandedCapsules, setExpandedCapsules] = useState<Set<string>>(new Set());
   const toggleCapsule = useCallback((capsuleId: string) => {
@@ -1418,22 +1414,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // not materialized yet (the PATCH 404s until the first message lands —
   // handleSend re-persists the pin after a successful pinned send).
   const { sessions: pinSessions, pinAgent } = useSessions(projectId);
-  // 2026-11-29 report boxes: the session's checked reply time as the daemon
-  // had it when the user opened the session, before this view checks the
-  // latest reply. A report box at or before it was on screen then and folds;
-  // a newer one stays open, with its unread mark, for this whole visit. Taken
-  // from the list row (not this device's optimistic mark, which the opening
-  // itself sets first) the first time the row is seen for this session.
-  const [checkedAtOpen, setCheckedAtOpen] = useState<{ sid: string; at: string | null } | null>(null);
-  const viewedSessionRow = sessionId ? pinSessions.find((s) => s.session_id === sessionId) : undefined;
-  if (sessionId && viewedSessionRow && checkedAtOpen?.sid !== sessionId) {
-    setCheckedAtOpen({ sid: sessionId, at: viewedSessionRow.checked_reply_at ?? null });
-  }
-  const reportCheckedAt = checkedAtOpen && checkedAtOpen.sid === sessionId
-    ? checkedAtOpen.at
-    : (viewedSessionRow?.checked_reply_at ?? null);
-  // The user's own open / fold clicks, per session and box.
-  const [reportOverrides, setReportOverrides] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   // Spec 154 §5.1: viewing a session checks its reply, on every device. The
   // project column's session list does the same on desktop; this covers the
   // phone, which has no session list (markChecked dedupes the two).
@@ -1520,9 +1500,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
     persistPin(sessionId, slug);
   }, [sessionId, pinnedTarget, projectId, onRefreshProject, persistPin]);
-  // 2026-11-29: the live report box reads these from inside the WS handlers.
-  const pinnedTargetRef = useRef<string | null>(pinnedTarget ?? null);
-  useEffect(() => { pinnedTargetRef.current = pinnedTarget ?? null; }, [pinnedTarget]);
   const pinnedAgentName = pinnedTarget
     ? (agents.find((a) => a.slug === pinnedTarget)?.name ?? pinnedTarget)
     : null;
@@ -1913,13 +1890,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const historyItems = useMemo(
     () => transformChatHistory(rawMessages, project.workspace, (k, v) => translate(locale, k, v)),
     [rawMessages, project.workspace, locale],
-  );
-  // 2026-11-29: the live list grouped into plain items and report boxes.
-  // While the lead answers, a report box at the foot holds its live reply.
-  const leadAnswering = !!stream || thinkingVisible;
-  const reportSegments = useMemo(
-    () => reportLayout(items, { keepEmptyTail: leadAnswering }),
-    [items, leadAnswering],
   );
 
   // Seed the render/live `items` from the transform-once history whenever that
@@ -3622,19 +3592,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         setItems((prev) => {
           const idx = findCardIndex(prev, { handle });
           if (idx < 0) return prev;
-          const now = new Date().toISOString();
-          const ended = endCard(prev, idx, end, now,
+          return endCard(prev, idx, end, new Date().toISOString(),
             (steps, status) => finalizeLiveCapsule(steps, status === 'completed' ? 'completed' : status, handle),
             summary);
-          // 2026-11-29: the report wakes the lead — its reaction streams into
-          // a report box (the catch-up refetch then draws the persisted one).
-          // The user's own stop is not a report.
-          if (e.type === 'sub_agent.stopped') return ended;
-          return liveReportStart(ended, handle, end, {
-            pinnedTarget: pinnedTargetRef.current,
-            leadStreaming: streamingRef.current,
-            timestamp: now,
-          });
         });
       }
       refreshRawMessages();
@@ -4093,9 +4053,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // A card's steps grow in the panel, not in the conversation: only its
       // own opening and its end move the conversation.
       return `dispatch_card:${item.card_id}:${item.status}`;
-    }
-    if (item.type === 'report_start') {
-      return `report_start:${item.box_id}`;
     }
     // user_message, agent_message, sub_agent_message — use timestamp +
     // first 32 chars of content as a stable-enough fingerprint.
@@ -4885,90 +4842,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     </div>
   );
 
-  // 2026-11-29 report boxes: the transcript as plain items and report boxes
-  // (utils/reportBoxes). The list is never reordered: a box is a range of it,
-  // drawn by the same per-item renderer, so every message action works inside.
-  const openAskIds = new Set(sessionAsks.map((a) => a.id));
-  const pendingApprovalIds = new Set(
-    Array.from(approvals.values()).filter((a) => !a.resolved).map((a) => a.tool_call_id),
-  );
-  const lastSegment = reportSegments[reportSegments.length - 1];
-  const tailBox = lastSegment?.kind === 'box' && lastSegment.box.end === items.length ? lastSegment.box : null;
-  const boxStateOf = (box: ReportBoxModel) => reportBoxState(box, {
-    checkedAt: reportCheckedAt,
-    openAskIds,
-    pendingApprovalIds,
-    override: reportOverrides.get(`${sessionId ?? ''}:${box.id}`),
-  });
-  const toggleReportBox = (id: string, open: boolean) => {
-    setReportOverrides((prev) => {
-      const next = new Map(prev);
-      next.set(`${sessionId ?? ''}:${id}`, !open);
-      return next;
-    });
-  };
-  // Orbital's live reply (its thinking line, its streaming text) belongs to
-  // the report box at the tail while the lead's report turn runs.
-  const liveTail = (
-    <>
-      {thinkingVisible && !stream && !subAgentLoadingTarget && (
-        <div className="flex items-center gap-2 px-2 py-1 text-secondary text-body">
-          <Loader2 size={14} className="animate-spin" />
-          <span>{t('chat.thinking')}</span>
-        </div>
-      )}
-
-      {stream && streamShown && (
-        <StreamingMessage
-          text={streamShown}
-          source={stream.source}
-          isComplete={stream.isComplete}
-        />
-      )}
-    </>
-  );
-  const liveTailInBox = !!tailBox && tailBox.lead === 'management' && boxStateOf(tailBox).open;
-  const renderTranscript = (renderOne: (item: DisplayItem, index: number) => React.ReactNode) =>
-    reportSegments.map((seg) => {
-      if (seg.kind === 'item') return renderOne(items[seg.index], seg.index);
-      const { box } = seg;
-      const state = boxStateOf(box);
-      const children: React.ReactNode[] = [];
-      if (state.open) {
-        // The lead's mark goes beside its first words in the box: its first
-        // message with a body, else its live reply, else whatever comes first.
-        const leadSays = (it: DisplayItem) =>
-          it.type === 'agent_message' && !it.isHeaderOnly && !!it.content?.trim() &&
-          (box.lead === 'management' ? it.source === 'management' : it.source === box.lead);
-        let anchor = -1;
-        for (let k = box.start; k < box.end && anchor < 0; k++) if (leadSays(items[k])) anchor = k;
-        const liveHere = box === tailBox && liveTailInBox;
-        if (anchor < 0 && !liveHere) anchor = box.start;
-        for (let k = box.start; k < box.end; k++) {
-          const node = renderOne(items[k], k);
-          children.push(k === anchor ? <ReportLeadAnchor key={`lead-${k}`}>{node}</ReportLeadAnchor> : node);
-        }
-        if (liveHere) {
-          children.push(anchor < 0
-            ? <ReportLeadAnchor key="live-tail">{liveTail}</ReportLeadAnchor>
-            : <Fragment key="live-tail">{liveTail}</Fragment>);
-        }
-      }
-      return (
-        <ReportBox
-          key={`report-${box.id}`}
-          box={box}
-          open={state.open}
-          unread={state.unread}
-          nameOf={agentNameOf}
-          leadName={box.lead === 'management' ? (project.agent_name?.trim() || t('chat.message.agent')) : agentNameOf(box.lead)}
-          onToggle={(id) => toggleReportBox(id, state.open)}
-        >
-          {children}
-        </ReportBox>
-      );
-    });
-
   return (
     <div
       className="flex flex-col h-full relative"
@@ -5112,7 +4985,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         )}
 
         {!loading &&
-          renderTranscript((item, index) => {
+          items.map((item, index) => {
             const historical = 'isHistorical' in item && item.isHistorical;
             let rendered: React.ReactNode = null;
 
@@ -5647,7 +5520,20 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           </div>
         )}
 
-        {!liveTailInBox && liveTail}
+        {thinkingVisible && !stream && !subAgentLoadingTarget && (
+          <div className="flex items-center gap-2 px-2 py-1 text-secondary text-body">
+            <Loader2 size={14} className="animate-spin" />
+            <span>{t('chat.thinking')}</span>
+          </div>
+        )}
+
+        {stream && streamShown && (
+          <StreamingMessage
+            text={streamShown}
+            source={stream.source}
+            isComplete={stream.isComplete}
+          />
+        )}
       </div>
 
       {/* backlog #44: jump-to-latest pill. Shown ONLY when the user has

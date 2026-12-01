@@ -38,9 +38,6 @@ export interface ToolCallDispatch {
   message: string;
 }
 
-/** How the reported task ended (the report box's mark dot). */
-export type ReportOutcome = 'completed' | 'error' | 'stopped' | 'question';
-
 export interface Activity {
   id: string;
   category: ActivityCategory;
@@ -151,29 +148,6 @@ export type DisplayItem =
        *  chat keeps this line. */
       type: 'ask_line';
       text: string;
-      timestamp: string;
-      /** The ask's id (`_meta.ask_id`), so a report box knows it is still open. */
-      ask_id?: string;
-    }
-  | {
-      /**
-       * 2026-11-29: the lead's next turn was triggered by a worker's report,
-       * not by the user. Renders nothing itself; `reportLayout` draws every
-       * item from here to the next user message (or the next report) as ONE
-       * report box. Built from rows the daemon already writes: Orbital as the
-       * lead — a wake-eligible terminal/question row that lands after the
-       * lead's run ended; a pinned worker as the lead — the daemon's
-       * `worker_result` turn (spec 161).
-       */
-      type: 'report_start';
-      box_id: string;
-      /** The worker that reported. */
-      handle: string;
-      /** Its task: the dispatch card's title; '' when unknown (the name shows). */
-      label: string;
-      /** `management` for Orbital, else the pinned worker's handle. */
-      lead: string;
-      outcome: ReportOutcome;
       timestamp: string;
     }
   | {
@@ -1044,60 +1018,6 @@ function terminalReplyBubble(msg: ChatMessage, items: DisplayItem[]): DisplayIte
 }
 
 /**
- * 2026-11-29 report boxes: the worker and outcome of a row that wakes the
- * lead (agent_manager `_WAKE_EVENTS`, worker part): a sub-agent terminal or a
- * worker's question for Orbital, without `suppress_wake`. A pinned or
- * worker-dispatched turn's rows carry `suppress_wake` and wake nobody; a
- * question the user answers on its card is not Orbital's. Null otherwise.
- */
-function wakeTriggerOf(msg: ChatMessage): { handle: string; outcome: ReportOutcome } | null {
-  const meta = msg._meta;
-  if (!meta || meta.suppress_wake === true) return null;
-  const text = typeof meta.display_content === 'string' ? meta.display_content : (msg.content ?? '');
-  const handleOf = () => {
-    if (typeof meta.handle === 'string' && meta.handle) return meta.handle;
-    return parseSubAgentSystemMessage(text, msg.timestamp)?.handle ?? '';
-  };
-  if (meta.event === 'sub_agent_terminal') {
-    const kind = String(meta.kind);
-    if (!REPORT_TERMINAL_KINDS.has(kind)) return null;
-    const handle = handleOf();
-    if (!handle) return null;
-    const outcome: ReportOutcome = kind === 'completed' ? 'completed' : kind === 'interrupted' ? 'stopped' : 'error';
-    return { handle, outcome };
-  }
-  if (meta.event === 'interaction_required' && meta.answerer !== 'user') {
-    const handle = handleOf();
-    return handle ? { handle, outcome: 'question' } : null;
-  }
-  return null;
-}
-
-/** Terminal kinds that are a worker's report: it finished, failed or was
- *  cut off. Not the user's own stop (`stopped`, and the queued message it
- *  dropped, `queue_dropped`): the lead's turn after it answers the user's
- *  action. Not the worker's own turn (`continued`), nor a native fanout's
- *  join (not one worker's report). */
-const REPORT_TERMINAL_KINDS = new Set(['completed', 'error', 'failed', 'interrupted']);
-
-/** Spec 161's daemon turn text: which worker reported, and whether it finished. */
-const WORKER_RESULT_RE = /^Your dispatched worker ([\w.:-]+) (finished|did not finish)/;
-function workerResultReport(content: string): { handle: string; outcome: ReportOutcome } | null {
-  const m = content.match(WORKER_RESULT_RE);
-  if (!m) return null;
-  return { handle: m[1], outcome: m[2] === 'finished' ? 'completed' : 'error' };
-}
-
-/** The latest card of `handle` that `initiator` started. */
-function lastCardOf(items: DisplayItem[], handle: string, initiator: string): DispatchCardItem | undefined {
-  for (let k = items.length - 1; k >= 0; k--) {
-    const it = items[k];
-    if (it.type === 'dispatch_card' && it.handle === handle && it.initiator === initiator) return it;
-  }
-  return undefined;
-}
-
-/**
  * True when a bubble from `handle` (its reply, or its run capsule) has been
  * drawn at or after `from` and since the user's last message: the worker's
  * finish is already on screen, so its "completed" line would only repeat it.
@@ -1279,29 +1199,6 @@ export function transformChatHistory(
   // An Orbital card's reply from its run summary, placed when the terminal
   // row says the turn completed (or at the end, if no terminal row came yet).
   const cardReplies = new Map<DispatchCardItem, { text: string; timestamp: string }>();
-  // 2026-11-29 report boxes: is the lead's (Orbital's) last run over? The
-  // loop's own exits are on the rows: a reply with no tool calls, a tool
-  // batch that ends the turn (a dispatch, a background job: the result row's
-  // `_meta.yield_turn` / `yield_after_batch`), the end-of-run memory record,
-  // a stop, a task signal, a failed run. A wake-eligible worker row landing
-  // while the run is over is what started the next run (the daemon's wake);
-  // one drained mid-run (after an ordinary tool batch) is read by the run
-  // the user started. Rows older than these fields leave the run open, so
-  // they render as before.
-  let leadRunOver = true;
-  let batchYields = false;
-  function pushReportStart(handle: string, label: string, lead: string, outcome: ReportOutcome, timestamp: string): void {
-    finalizeCapsule();
-    items.push({
-      type: 'report_start',
-      box_id: `report:${timestamp}:${handle}`,
-      handle,
-      label,
-      lead,
-      outcome,
-      timestamp,
-    });
-  }
 
   // Spec 134 Part B: the card of background job group `groupId`, wherever it
   // is (still deferred behind its capsule, or already emitted).
@@ -1667,14 +1564,6 @@ export function transformChatHistory(
     // is an ordinary row and renders as its bubble. Deliberately NOT the
     // memory_record branch below: that one also swallows sub_agent rows.
     if (msg._kind === 'worker_result') {
-      // 2026-11-29: this turn is the pinned lead's reaction to its worker's
-      // report, so what follows (to the next user message) is a report box.
-      const lead = msg.target ?? '';
-      const reported = workerResultReport(msg.content ?? '');
-      if (lead && reported) {
-        const card = lastCardOf(items, reported.handle, `worker:${lead}`);
-        pushReportStart(reported.handle, card?.label ?? '', lead, reported.outcome, msg.timestamp);
-      }
       i++;
       if (isWorkerResultMarker(messages[i], msg)) i++;
       continue;
@@ -1688,7 +1577,6 @@ export function transformChatHistory(
     // header — and its text ("nothing to record", "Done.") is dropped, so a
     // record turn that edited nothing leaves no trace in the chat.
     if (msg._kind === 'memory_record') {
-      leadRunOver = true;
       if (msg.role === 'system' || msg.role === 'user') {
         i++;
         continue;
@@ -1799,13 +1687,6 @@ export function transformChatHistory(
         i++;
         continue;
       }
-      // 2026-11-29 report boxes: a task signal or a stop ends the lead's run;
-      // a worker's report that lands after the run ended started the next one.
-      if (msg.source === 'queue_signal' || msg.content === CANCELLED_BY_USER) leadRunOver = true;
-      const woke = leadRunOver ? wakeTriggerOf(msg) : null;
-      if (woke) {
-        pushReportStart(woke.handle, openCards.get(woke.handle)?.label ?? '', 'management', woke.outcome, msg.timestamp);
-      }
       // Budget trip row (P3-G): {source:'budget', event:'budget_blocked',
       // payload:{action,window,spend,limit,currency}}. The session endpoint
       // passes the raw JSONL through, so `event`/`payload` ride as extra fields
@@ -1912,13 +1793,7 @@ export function transformChatHistory(
       }
       if (msg._kind === 'ask_card') {
         finalizeCapsule();
-        const askId = typeof msg._meta?.ask_id === 'string' ? msg._meta.ask_id : '';
-        items.push({
-          type: 'ask_line',
-          text: typeof msg.content === 'string' ? msg.content : '',
-          timestamp: msg.timestamp,
-          ...(askId ? { ask_id: askId } : {}),
-        });
+        items.push({ type: 'ask_line', text: typeof msg.content === 'string' ? msg.content : '', timestamp: msg.timestamp });
         i++;
         continue;
       }
@@ -2072,7 +1947,6 @@ export function transformChatHistory(
       }
       const managerFailure = managerFailureRow(msg);
       if (managerFailure) {
-        leadRunOver = true;
         finalizeCapsule();
         items.push(managerFailure);
         i++;
@@ -2143,7 +2017,6 @@ export function transformChatHistory(
     }
 
     if (msg.role === 'user') {
-      leadRunOver = false;
       flushCompletionReplies();
       finalizeCapsule();
       items.push({
@@ -2188,9 +2061,6 @@ export function transformChatHistory(
       const reasoning = (msg.reasoning_content ?? '').trim();
       const hasTools = !!(msg.tool_calls && msg.tool_calls.length > 0);
       const msTime = tsToMs(msg.timestamp);
-      // A reply without tool calls ends the run; a tool batch opens one.
-      leadRunOver = !hasTools;
-      batchYields = false;
       // The manager's [STATUS: …] tag. A reply whose only text is its status
       // is a step of the run, not a bubble: it goes silent and its status
       // labels its batch in the capsule (the marker below), so a run of
@@ -2344,12 +2214,6 @@ export function transformChatHistory(
     }
 
     if (msg.role === 'tool') {
-      // A batch with a dispatch or a background job in it ends the turn.
-      // (The memory record's own calls run after the run ended.)
-      if (msg._kind !== 'memory_record') {
-        if (msg._meta?.yield_turn === true || msg._meta?.yield_after_batch === true) batchYields = true;
-        leadRunOver = batchYields;
-      }
       // Spec 134 Part B: a background job's start joins its group's card,
       // which waits (deferred) until the capsule holding the shell call
       // finalizes. The row itself still pairs normally below.

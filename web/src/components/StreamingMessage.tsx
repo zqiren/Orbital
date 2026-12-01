@@ -6,7 +6,6 @@ import { memo } from 'react';
 import MarkdownContent from './MarkdownContent';
 import MessageAvatar from './MessageAvatar';
 import { useT } from '../i18n/useT';
-import { useIsReportLead } from './reportLeadContext';
 
 interface StreamingMessageProps {
   text: string;
@@ -30,19 +29,15 @@ function StreamingMessage({
   const t = useT();
   const isSubAgent = source !== 'management' && source !== 'user';
   const senderLabel = isSubAgent ? source : t('chat.message.agent');
-  // Streaming into an open report item: the rail and header name the lead.
-  const bare = useIsReportLead(source);
 
   return (
     <div className="flex gap-[10px]">
-      {!bare && <MessageAvatar variant="agent" />}
+      <MessageAvatar variant="agent" />
       <div className="flex-1 min-w-0">
-        {!bare && (
-          <div className="font-mono text-micro mb-1">
-            <span className="text-secondary">{senderLabel}</span>
-            <span className="text-secondary"> · {nowTime()}</span>
-          </div>
-        )}
+        <div className="font-mono text-micro mb-1">
+          <span className="text-secondary">{senderLabel}</span>
+          <span className="text-secondary"> · {nowTime()}</span>
+        </div>
         <div className="-mx-4 px-4 -my-1.5 py-1.5 text-body text-primary break-words overflow-x-auto">
           <MarkdownContent content={text} />
           {!isComplete && <span className="streaming-cursor">|</span>}
