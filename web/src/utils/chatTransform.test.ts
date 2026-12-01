@@ -2354,6 +2354,19 @@ describe('transformChatHistory — spec 104 sub-agent stream (intermediate bubbl
     expect(last.status).toBe('completed');
   });
 
+  it('a turn the /chat join cut at a steered message renders its second piece below it, under the worker header', () => {
+    const items = transformChatHistory([
+      sub({ content: '', sub_agent_tool_rows: [bash], sub_agent_stream: [bash] }),
+      { role: 'user', source: 'user', content: 'also do B', target: 'claude-code', timestamp: TS2 },
+      sub({ timestamp: TS2, sub_agent_tool_rows: [write], sub_agent_stream: [write, msgB] }),
+    ], '/w');
+    expect(items.map((i) => (isHeader(i) ? 'header' : i.type))).toEqual([
+      'header', 'agent_run', 'user_message', 'header', 'agent_run', 'agent_message',
+    ]);
+    expect(items.filter(isBubble).map((b) => b.content)).toEqual([msgB.content]);
+    expect(items[2]).toMatchObject({ type: 'user_message', content: 'also do B' });
+  });
+
   it('a stream that starts with a message renders the bubble first, with no header anchor before it', () => {
     const items = transformChatHistory([sub({ sub_agent_stream: [msgA, bash, msgB] })], '/w');
     expect(items.map((i) => (isHeader(i) ? 'header' : i.type))).toEqual([

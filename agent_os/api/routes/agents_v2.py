@@ -17,7 +17,7 @@ import re
 import shutil
 import socket
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query, UploadFile, File
 from fastapi.responses import JSONResponse
@@ -2081,12 +2081,6 @@ async def inject_message(project_id: str, req: InjectRequest):
         # neither parsed nor changed. The clock clears on the
         # ``sub_agent.dispatched`` / ``sub_agent.queue_dropped`` broadcast
         # carrying this dispatch_id.
-        # Steering (2026-11-26): the message went into the worker's running
-        # turn; its row is written and it is in the chat, no queue row. It
-        # started no dispatch, so no dispatch id is returned.
-        steered_of = getattr(_sub_agent_manager, "was_steered", None)
-        if callable(steered_of) and steered_of(dispatch_id) is True:
-            return {"status": "steered", "handle": req.target}
         position_of = getattr(_sub_agent_manager, "queued_position", None)
         position = (position_of(project_id, mention_session_id, req.target, dispatch_id)
                     if callable(position_of) else None)
@@ -2097,9 +2091,10 @@ async def inject_message(project_id: str, req: InjectRequest):
             # it in the queue block, not as a bubble, until it is sent).
             if held_row is not None and not held_row.persisted:
                 body["held"] = True
-            # ``steers``: this worker takes messages mid-turn, so the queue
-            # block offers no "stop and send now" for it.
-            steers_of = getattr(_sub_agent_manager, "worker_steers", None)
+            # ``steers``: the row's "send now" puts it into the worker's
+            # running turn (the user's own turn, on Claude Code, Codex or
+            # Pi) instead of stopping that turn; the label says which.
+            steers_of = getattr(_sub_agent_manager, "steers_now", None)
             if callable(steers_of) and steers_of(
                     project_id, mention_session_id, req.target) is True:
                 body["steers"] = True
@@ -2341,7 +2336,10 @@ async def send_pending_now(project_id: str, req: PendingCancelRequest) -> dict:
     stopped the way the Stop button stops it, and the stop's drain sends this
     one first. ``dispatch_id``: a message waiting behind an outside agent;
     that agent's current task is stopped (the card's Stop) and this one goes
-    out first. ``{"status": "sent"|"gone", "sent": bool}``; ``sent`` is False
+    out first; a worker that takes messages mid-turn (Claude Code, Codex,
+    Pi, running the user's own turn) is not stopped: the message goes into
+    its running turn (or, refused, stays queued for the next one).
+    ``{"status": "sent"|"gone", "sent": bool}``; ``sent`` is False
     when the message had already gone out or been removed, so nothing is
     sent twice.
     """
@@ -3635,6 +3633,14 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
       old frontend ignores the field and keeps the capsule + final-bubble
       shape; a new frontend on an old daemon (no field) does the same.
 
+    - Steering (2026-12-01): a user message the worker took into its running
+      turn (``_meta.steered_into`` = that dispatch's id; or, for rows written
+      before the stamp, a ``target`` row with no marker of its own inside an
+      open dispatch, ``_steered_rows``) cuts that dispatch's turn at the
+      message's time: the first piece stays after the marker, each later
+      piece follows its steered row (stamped with that row's time), so the
+      worker's reply sits below the question it answers. In flight too.
+
     Read-only and best-effort: a missing/unreadable transcript is a no-op.
     Operates on the already-paginated page, so it never changes the total-count
     math — and it NEVER persists. The full text lives ONLY on this display
@@ -3644,8 +3650,14 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
     out: list[dict] = []
     slices_by_path: dict[str, "list | None"] = {}
     seen_dispatch_keys: set[tuple[str, str]] = set()
-    for msg in messages:
+    steered = _steered_rows(messages)
+    # Steered row index -> the piece of its dispatch's turn drawn after it.
+    pieces_after: dict[int, dict] = {}
+    for idx, msg in enumerate(messages):
         out.append(msg)
+        if idx in pieces_after:
+            out.append(pieces_after.pop(idx))
+            continue
         if msg.get("role") != "system":
             continue
         meta = msg.get("_meta") or {}
@@ -3705,8 +3717,191 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
             # Spec 112 A6: a pinned worker's memory record turn — the marker
             # is tagged, so its run summary is too (the chat collapses it).
             row["_kind"] = msg["_kind"]
-        out.append(row)
+        cuts = [(i, messages[i]) for i in steered.get(dispatch_id, ()) if i > idx]
+        if not cuts:
+            out.append(row)
+            continue
+        first, *later = _cut_turn_row(row, [m.get("timestamp") for _, m in cuts],
+                                      in_flight=in_flight)
+        if first is not None:
+            out.append(first)
+        for (i, steered_msg), piece in zip(cuts, later):
+            if piece is not None:
+                piece["timestamp"] = steered_msg.get("timestamp", "")
+                pieces_after[i] = piece
     return out
+
+
+#: A terminal row's handle when its ``_meta`` has none: ``[Sub-agent] h …``.
+_TERMINAL_HANDLE_RE = re.compile(r"^\[Sub-agent\]\s+([\w.-]+)\s")
+#: A dispatch marker's handle and quoted preview (the first 100 chars).
+_MARKER_PREVIEW_RE = re.compile(
+    r'^\[Sub-agent\]\s+(?:Message sent to |User sent @)([\w.-]+):\s*"(.*)', re.DOTALL)
+
+
+def _marker_handle_preview(msg: dict) -> "tuple[str, str] | None":
+    meta = msg.get("_meta") or {}
+    content = meta.get("display_content") or msg.get("content") or ""
+    m = _MARKER_PREVIEW_RE.match(content) if isinstance(content, str) else None
+    if m is None:
+        return None
+    preview = m.group(2).rsplit('". Transcript:', 1)[0]
+    return (meta.get("handle") or m.group(1)), preview
+
+
+def _same_start(a: str, b: str) -> bool:
+    k = min(40, len(a), len(b))
+    return k > 0 and a[:k] == b[:k]
+
+
+def _steered_rows(messages: list[dict]) -> dict[str, list[int]]:
+    """Dispatch id -> indexes of the user rows steered into its turn.
+
+    A row stamped ``_meta.steered_into`` says so. A row written before the
+    stamp (the 2026-11-26 build steered every busy send) is read from the
+    shape it left: a user row to ``target`` written while that worker had a
+    dispatch open, followed by that worker's terminal row with no dispatch
+    marker of its own in between, and no later marker sending its text (a
+    message queued before rows were held was written at send time and got
+    its marker after the turn; a dropped one gets a queue_dropped row)."""
+    out: dict[str, list[int]] = {}
+    open_by_handle: dict[str, list[str]] = {}
+    pending: dict[str, list[int]] = {}
+    inferred: list[tuple[int, str, str]] = []
+    markers: list[tuple[int, str, str]] = []
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        meta = msg.get("_meta") if isinstance(msg.get("_meta"), dict) else {}
+        if role == "user":
+            into = meta.get("steered_into")
+            if isinstance(into, str) and into:
+                out.setdefault(into, []).append(idx)
+                continue
+            handle = msg.get("target")
+            if (isinstance(handle, str) and handle and msg.get("source") != "daemon"
+                    and open_by_handle.get(handle)):
+                pending.setdefault(handle, []).append(idx)
+            continue
+        if role != "system":
+            continue
+        if meta.get("dispatch_id") and meta.get("transcript_path"):
+            hp = _marker_handle_preview(msg)
+            handle = meta.get("handle") or (hp[0] if hp else "")
+            if not handle:
+                continue
+            # The rows just before a marker are its own message.
+            pending.pop(handle, None)
+            open_by_handle.setdefault(handle, []).append(meta["dispatch_id"])
+            if hp is not None:
+                markers.append((idx, handle, hp[1]))
+            continue
+        if meta.get("event") != "sub_agent_terminal":
+            continue
+        handle = meta.get("handle")
+        if not handle:
+            content = meta.get("display_content") or msg.get("content") or ""
+            m = _TERMINAL_HANDLE_RE.match(content) if isinstance(content, str) else None
+            handle = m.group(1) if m else ""
+        if not handle:
+            continue
+        kind = meta.get("kind")
+        rows = pending.pop(handle, [])
+        if kind == "queue_dropped":
+            continue
+        if kind == "continued":
+            # A turn the worker started itself: no dispatch of ours closes.
+            pending[handle] = rows
+            continue
+        opened = open_by_handle.get(handle)
+        if not opened:
+            continue
+        dispatch_id = opened.pop(0)
+        for i in rows:
+            inferred.append((i, handle, dispatch_id))
+    for i, handle, dispatch_id in inferred:
+        content = messages[i].get("content") or ""
+        if not isinstance(content, str):
+            continue
+        if any(m_idx > i and m_handle == handle and _same_start(preview, content)
+               for m_idx, m_handle, preview in markers):
+            continue  # it was queued and went out as its own dispatch
+        out.setdefault(dispatch_id, []).append(i)
+    for rows in out.values():
+        rows.sort()
+    return out
+
+
+def _cut_turn_row(row: dict, cut_times: list, *, in_flight: bool) -> list:
+    """Split one dispatch's ``sub_agent`` row at the given times (its steered
+    messages, in order): ``len(cut_times) + 1`` rows, None for a piece with
+    nothing in it. Each piece keeps the rows of the turn's stream from its
+    start to the next cut; its content is its last message. Only the last
+    piece of a turn in flight is in flight."""
+    from agent_os.daemon_v2.sub_agent_transcript import _parse_ts
+
+    def _utc(value):
+        ts = _parse_ts(value)
+        if ts is not None and ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts
+
+    cuts = [_utc(t) for t in cut_times]
+    stream = row.get("sub_agent_stream") or []
+    buckets: list[list] = [[] for _ in range(len(cuts) + 1)]
+    bucket = 0
+    for srow in stream:
+        ts = _utc(srow.get("timestamp")) if isinstance(srow, dict) else None
+        if ts is not None:
+            # A row belongs to the last cut at or before it; order only
+            # moves forward (a cut with no time never claims anything).
+            placed = sum(1 for c in cuts if c is not None and c <= ts)
+            bucket = max(bucket, placed)
+        buckets[bucket].append(srow)
+
+    stream_times = [_utc(r.get("timestamp")) for r in stream if isinstance(r, dict)]
+    stream_times = [t for t in stream_times if t is not None]
+    turn_start = stream_times[0] if stream_times else None
+    total = float(row.get("sub_agent_duration") or 0.0)
+    turn_end = (turn_start + timedelta(seconds=total)) if turn_start is not None else None
+    if turn_end is not None and stream_times and stream_times[-1] > turn_end:
+        turn_end = stream_times[-1]
+
+    pieces: list = []
+    last = len(buckets) - 1
+    for n, rows in enumerate(buckets):
+        piece_flight = in_flight and n == last
+        if not rows:
+            pieces.append(None)
+            continue
+        tool_rows = [r for r in rows if r.get("kind") == "tool"]
+        thinking: list = []
+        tools_before = 0
+        for r in rows:
+            if r.get("kind") == "tool":
+                tools_before += 1
+            elif r.get("kind") == "thinking" and (r.get("content") or "").strip():
+                thinking.append({"content": r["content"], "after_tool": tools_before})
+        said = [r.get("content") or "" for r in rows if r.get("kind") == "message"]
+        begin = turn_start if n == 0 else cuts[n - 1]
+        end = turn_end if n == last else cuts[n]
+        duration = 0.0
+        if begin is not None and end is not None:
+            duration = round(max(0.0, (end - begin).total_seconds()), 1)
+        piece = dict(row)
+        piece["content"] = "" if piece_flight else (said[-1] if said else "")
+        piece["sub_agent_tool_rows"] = tool_rows
+        piece["sub_agent_stream"] = rows
+        piece["sub_agent_duration"] = duration
+        piece.pop("sub_agent_thinking", None)
+        if thinking:
+            piece["sub_agent_thinking"] = thinking
+        piece.pop("sub_agent_in_flight", None)
+        if piece_flight:
+            piece["sub_agent_in_flight"] = True
+        pieces.append(piece)
+    return pieces
 
 
 def _find_session_uuid_on_disk(sessions_dir: str, session_id: str) -> str | None:

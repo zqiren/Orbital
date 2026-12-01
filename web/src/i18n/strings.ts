@@ -340,6 +340,7 @@ export const STRINGS = {
   "chat.queued.delete": { en: "Delete", zh: "删除" },
   "chat.queued.edit": { en: "Edit", zh: "编辑" },
   "chat.queued.sendNow": { en: "Stop and send now", zh: "停止并立即发送" },
+  "chat.queued.steerNow": { en: "Send now", zh: "立即发送" },
   "chat.queuedBehind": { en: "Waiting for {agent} to finish its current task", zh: "等 {agent} 做完手上的任务" },
   "chat.result.firstChars": { en: "first {n} chars · result is {total} chars total", zh: "前 {n} 个字符 · 结果共 {total} 个字符" },
   "chat.result.firstLines": { en: "first {n} lines · result is {total} lines total", zh: "前 {n} 行 · 结果共 {total} 行" },

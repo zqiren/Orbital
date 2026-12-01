@@ -1187,8 +1187,8 @@ interface QueuedSend {
   editable: boolean;
   queuedAt: string;
   skill?: SkillCatalogEntry | null;
-  /** The worker takes messages mid-turn (steering, 2026-11-26): its row
-   *  offers no "stop and send now". */
+  /** Its "send now" steers into the worker's running turn instead of
+   *  stopping it (queue first, 2026-12-01). */
   steers?: boolean;
 }
 
@@ -2391,9 +2391,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     [projectId, sessionId, cancelPendingInput, restoreIntoComposer, dropOwnQueued, clearQueuedClock],
   );
 
-  // Send now: the daemon stops what is running and sends this one next. The
-  // row stays until the dispatch event says it went out; `sent: false` means
-  // it had already gone (or was removed elsewhere), so its row just leaves.
+  // Send now: the daemon stops what is running and sends this one next, or,
+  // for a worker that takes messages mid-turn, puts it into the running turn.
+  // The row stays until the dispatch event says it went out (a refused steer
+  // leaves it queued); `sent: false` means it had already gone (or was
+  // removed elsewhere), so its row just leaves.
   const sendQueuedNow = useCallback(
     async (row: QueueRow) => {
       if (sessionId === undefined) return;
@@ -3649,6 +3651,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           scrollToBottom();
         }
         clearQueuedClock(e.dispatch_id);
+        // The worker's running turn changed: rows still waiting for it learn
+        // whether their send now steers into the new one.
+        if (queuedSendsRef.current.some((q) => q.held && q.handle === e.handle && q.dispatchId !== e.dispatch_id)) {
+          reconcilePending();
+        }
       }
       if (!e.session_id || e.session_id !== sessionIdRef.current) return;
       if (!e.handle || !e.initiator || isWorkerHandle(e.handle)) return;
@@ -4003,7 +4010,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       off('fanout.task_update', handleFanoutTaskUpdate);
       off('fanout.completed', handleFanoutCompleted);
     };
-  }, [projectId, project.name, on, off, scrollToBottom, removeOptimisticBubble, refreshRawMessages, clearQueuedClock, paintUserBubble]);
+  }, [projectId, project.name, on, off, scrollToBottom, removeOptimisticBubble, refreshRawMessages, clearQueuedClock, paintUserBubble, reconcilePending]);
 
   // Credential-error surfacing: agent.status error events for the viewed
   // session feed the AgentErrorNotice. Events without a meaningful session
@@ -4663,8 +4670,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         scrollToBottom();
         return true;
       }
-      // Delivered or started: it is in the chat now. `steered` (2026-11-26)
-      // is one of these: it went into the worker's running turn.
+      // Delivered or started: it is in the chat now.
       paint();
       // If the backend auto-denied a pending approval because we sent this
       // message while paused, immediately mark the approval card as denied

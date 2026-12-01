@@ -2093,32 +2093,49 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     expect(rows()).toHaveLength(0);
   });
 
-  // ─── steering (2026-11-26) ───────────────────────────────────────────────
+  // ─── steering: queue first, send now steers (2026-12-01) ────────────────
 
-  it('a message steered into the running worker is a bubble at once, no row', async () => {
-    injectMessageMock = async () => ({ status: 'steered', handle: 'codex' });
+  async function sendHeldSteering(text: string, dispatchId: string) {
+    injectMessageMock = async () => ({ status: 'queued_behind', handle: 'codex', dispatch_id: dispatchId, position: 1, held: true, steers: true });
     await renderChat({ sessionId: 's1', project: { ...project, effective_pinned_target: 'codex' } as Project, agents: [{ slug: 'codex', name: 'Codex' }] });
     await flushEffects();
-    await act(async () => { typeInComposer('also say BANANA'); });
+    await act(async () => { typeInComposer(text); });
     await click(container.querySelector('button[aria-label="Send"]'));
     await flushEffects();
-    expect(rows()).toHaveLength(0);
-    expect(chatText()).toContain('also say BANANA');
-  });
+  }
 
-  it('a queued row of a worker that steers offers no stop-and-send-now', async () => {
-    injectMessageMock = async () => ({ status: 'queued_behind', handle: 'codex', dispatch_id: 'h-s', position: 1, held: true, steers: true });
-    await renderChat({ sessionId: 's1', project: { ...project, effective_pinned_target: 'codex' } as Project, agents: [{ slug: 'codex', name: 'Codex' }] });
-    await flushEffects();
-    await act(async () => { typeInComposer('/compact'); });
-    await click(container.querySelector('button[aria-label="Send"]'));
-    await flushEffects();
-    expect(rowTexts()).toEqual(['/compact']);
-    expect(container.querySelector('[data-testid="queue-row-send-now"]')).toBeNull();
+  it('a send to a busy worker that steers is a queue row, not a bubble', async () => {
+    await sendHeldSteering('also say BANANA', 'h-s');
+    expect(rowTexts()).toEqual(['also say BANANA']);
+    expect(chatText()).not.toContain('also say BANANA');
+    const sendNow = container.querySelector('[data-testid="queue-row-send-now"]');
+    expect(sendNow?.getAttribute('aria-label')).toBe('Send now');
+    expect(container.querySelector('[data-testid="queue-row-edit"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="queue-row-delete"]')).not.toBeNull();
   });
 
-  it('after a reload a steering worker row still offers no stop-and-send-now', async () => {
+  it('send now steers it: the bubble enters the chat and its row goes', async () => {
+    await sendHeldSteering('also say KIWI', 'h-k');
+    await click(container.querySelector('[data-testid="queue-row-send-now"]'));
+    expect(sendPendingNowCalls[0]).toEqual(['p1', 's1', { dispatchId: 'h-k' }]);
+    expect(rowTexts()).toEqual(['also say KIWI']);          // until the daemon says so
+    await act(async () => {
+      emitWs('sub_agent.dispatched', {
+        type: 'sub_agent.dispatched', project_id: 'p1', session_id: 's1', handle: 'codex',
+        dispatch_id: 'h-k', steered: true,
+      });
+    });
+    expect(rows()).toHaveLength(0);
+    expect(chatText()).toContain('also say KIWI');
+  });
+
+  it('a worker row that cannot steer says stop and send now', async () => {
+    await sendHeld('to a busy codex', 'h-ns');
+    expect(container.querySelector('[data-testid="queue-row-send-now"]')?.getAttribute('aria-label'))
+      .toBe('Stop and send now');
+  });
+
+  it('after a reload a steering worker row still says send now', async () => {
     getPendingMock = async () => ({
       holder: null,
       pending: [{
@@ -2129,7 +2146,7 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     await renderChat({ sessionId: 's1', agents: [{ slug: 'codex', name: 'Codex' }] });
     await flushEffects();
     expect(rowTexts()).toEqual(['held for codex']);
-    expect(container.querySelector('[data-testid="queue-row-send-now"]')).toBeNull();
+    expect(container.querySelector('[data-testid="queue-row-send-now"]')?.getAttribute('aria-label')).toBe('Send now');
   });
 
   it('a held worker row comes back after a reload', async () => {

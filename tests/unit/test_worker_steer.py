@@ -2,10 +2,13 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Steering (2026-11-26): a user's message to a worker that is running goes
-into its live turn instead of waiting behind it, for the three transports
-whose protocol takes one (Claude Code, Codex, Pi). Every wire shape here was
-observed live on 2026-11-26 (``~/orbital-wt/run/1126-steer/PROBES.txt``):
+"""Steering: a user's message to a worker that is running waits in the queue
+first, shown as a row above the composer (owner, 2026-12-01: "queue first
+and then ... user can choose to send directly to steer it"). The row's "send
+now" puts it into the live turn, without stopping it, for the three
+transports whose protocol takes one (Claude Code, Codex, Pi), and only when
+that turn is the user's own. Every wire shape here was observed live on
+2026-11-26 (``~/orbital-wt/run/1126-steer/PROBES.txt``):
 
 - Claude Code (``--replay-user-messages``): a second ``query()`` mid-turn is
   echoed back (same uuid) when the model takes it. Absorbed: echo before the
@@ -17,17 +20,18 @@ observed live on 2026-11-26 (``~/orbital-wt/run/1126-steer/PROBES.txt``):
   ``message_start``; a steer after ``agent_settled`` is accepted and left in
   pi's queue with no turn to take it.
 
-Invariants: a steered message starts no dispatch (no new dispatch id, one
-turn end per dispatch), carries no recap, writes its chat row once at the
-moment it went in; a refusal falls back to the queue (sent as the next turn),
-never dropped, never sent twice.
+Invariants: a plain send to a busy worker queues; a steered message starts no
+dispatch (no new dispatch id, one turn end per dispatch), carries no recap,
+writes its chat row once at the moment it went in, stamped with the dispatch
+it went into (``_meta.steered_into``); a refusal leaves it queued (sent as the
+next turn), never dropped, never sent twice.
 """
 
 from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -344,14 +348,17 @@ async def test_pi_steer_with_no_open_turn_is_false():
 
 
 # ---------------------------------------------------------------------------
-# SubAgentManager: the busy-branch seam
+# SubAgentManager: queue first, "send now" steers
 # ---------------------------------------------------------------------------
 
 
 class _PM:
+    """ProcessManager's dispatch FIFO, enough for the manager's seams."""
+
     def __init__(self):
         self.turn_closed = None
         self.dispatch_ids: list[str] = []
+        self.active: dict[tuple, list[str]] = {}
 
     def set_turn_closed_callback(self, cb):
         self.turn_closed = cb
@@ -359,14 +366,26 @@ class _PM:
     def set_permission_request_callback(self, cb):
         pass
 
-    def set_active_dispatch(self, project_id, handle, dispatch_id, **kw):
+    def set_active_dispatch(self, project_id, handle, dispatch_id, *, session_id=None):
         self.dispatch_ids.append(dispatch_id)
+        self.active.setdefault((project_id, session_id, handle), []).append(dispatch_id)
+
+    def current_dispatch(self, project_id, handle, *, session_id=None):
+        ids = self.active.get((project_id, session_id, handle))
+        return ids[0] if ids else None
 
     def clear_dispatch(self, *a, **kw):
         pass
 
     async def stop(self, *a, **kw):
         return None
+
+    async def close_turn(self, project_id="p1", handle="codex", session_id="s1"):
+        """A boundary: pop the turn's id, then tell the manager."""
+        ids = self.active.get((project_id, session_id, handle))
+        if ids:
+            ids.pop(0)
+        await self.turn_closed(project_id, handle, session_id=session_id, cause="success")
 
 
 class _SteerTransport:
@@ -412,57 +431,118 @@ def _manager(transport):
     mgr = SubAgentManager(pm)
     mgr._adapters[make_session_key("p1", "s1")] = {
         "codex": SimpleNamespace(_transport=transport, _broken=False)}
+    mgr._ws_manager = MagicMock()
+    mgr.stop_for_user = AsyncMock(return_value={})
     return mgr, pm
 
 
-async def _busy(mgr, transport):
-    first = await mgr.send("p1", "codex", "first", session_id="s1",
-                           dispatch_id="d1", initiator="user_pinned")
+async def _busy(mgr, transport, *, initiator="user_pinned", daemon_turn=False,
+                message="first"):
+    first = await mgr.send("p1", "codex", message, session_id="s1",
+                           dispatch_id="d1", initiator=initiator,
+                           daemon_turn=daemon_turn)
     assert first.startswith("Message sent")
-    assert transport.dispatched == ["first"]
+    assert transport.dispatched == [message]
 
 
-async def test_user_send_to_a_running_worker_steers_without_a_dispatch():
+async def _queue(mgr, text, dispatch_id, rows):
+    result = await mgr.send("p1", "codex", text, session_id="s1",
+                            dispatch_id=dispatch_id, initiator="user_pinned",
+                            held_row=_held(text, rows))
+    assert "queued" in result
+    return result
+
+
+def _queued_ids(mgr):
+    return [p.dispatch_id for p in mgr._prompt_queues.get(("p1", "s1", "codex"), ())]
+
+
+def _dispatched_events(mgr):
+    return [c.args[1] for c in mgr._ws_manager.broadcast.call_args_list
+            if c.args[1].get("type") == "sub_agent.dispatched"]
+
+
+async def test_plain_send_to_a_busy_steering_worker_queues_first():
     transport = _SteerTransport()
     mgr, pm = _manager(transport)
     await _busy(mgr, transport)
     rows: list = []
-    held = _held("also BANANA", rows)
-    result = await mgr.send("p1", "codex", "also BANANA", session_id="s1",
-                            dispatch_id="d2", initiator="user_pinned", held_row=held)
-    assert result.startswith("Message steered")
+    await _queue(mgr, "also BANANA", "d2", rows)
+    assert transport.steered == []                       # not into the turn
+    assert rows == []                                    # no bubble yet
+    assert mgr.queued_position("p1", "s1", "codex", "d2") == 1
+    [entry] = mgr.list_held_prompts("p1")
+    assert entry["dispatch_id"] == "d2"
+    assert entry["steers"] is True                       # its send-now steers
+    assert mgr.steers_now("p1", "s1", "codex") is True
+    # Left alone, it goes out when the turn ends, through the existing flow.
+    await pm.close_turn()
+    assert transport.dispatched[0] == "first" and transport.dispatched[1].endswith("also BANANA")
+    assert pm.dispatch_ids == ["d1", "d2"]
+    assert [r["content"] for r in rows] == ["also BANANA"]
+    assert "steered_into" not in (rows[0].get("_meta") or {})
+
+
+async def test_send_now_steers_into_the_users_turn_without_stopping_it():
+    transport = _SteerTransport()
+    mgr, pm = _manager(transport)
+    await _busy(mgr, transport)
+    rows: list = []
+    await _queue(mgr, "also BANANA", "d2", rows)
+    assert await mgr.send_queued_now("p1", "s1", "d2") is True
+    mgr.stop_for_user.assert_not_awaited()               # the turn keeps running
     assert transport.steered == ["also BANANA"]          # no recap/preamble
     assert transport.dispatched == ["first"]
     assert pm.dispatch_ids == ["d1"]                     # no new dispatch id
     assert [r["content"] for r in rows] == ["also BANANA"]  # row written once, now
+    assert rows[0]["_meta"]["steered_into"] == "d1"      # the turn it went into
     assert mgr.queued_position("p1", "s1", "codex", "d2") is None
-    assert mgr.was_steered("d2") is True
-    assert mgr.was_steered("d2") is False
     assert mgr.list_held_prompts("p1") == []
+    # Every open chat draws its bubble and drops its row (the dispatched event).
+    [event] = _dispatched_events(mgr)
+    assert event["dispatch_id"] == "d2" and event["steered"] is True
+    assert "initiator" not in event                      # opens no card
     # The turn's one end closes the one dispatch; nothing is drained after it.
-    await pm.turn_closed("p1", "codex", session_id="s1", cause="success")
+    await pm.close_turn()
     assert transport.dispatched == ["first"]
     assert pm.dispatch_ids == ["d1"]
+    assert await mgr.send_queued_now("p1", "s1", "d2") is False   # gone
 
 
-async def test_refused_steer_falls_back_to_the_queue_and_goes_next():
+async def test_refused_steer_stays_queued_and_goes_next_with_no_stop():
     transport = _SteerTransport(accept=False)
     mgr, pm = _manager(transport)
     await _busy(mgr, transport)
     rows: list = []
-    held = _held("late", rows)
-    result = await mgr.send("p1", "codex", "late", session_id="s1",
-                            dispatch_id="d2", initiator="user_pinned", held_row=held)
-    assert "queued" in result
-    assert mgr.was_steered("d2") is False
-    assert mgr.queued_position("p1", "s1", "codex", "d2") == 1
+    await _queue(mgr, "late", "d2", rows)
+    assert await mgr.send_queued_now("p1", "s1", "d2") is True
+    mgr.stop_for_user.assert_not_awaited()
     assert rows == []                                   # held until it goes out
-    [entry] = mgr.list_held_prompts("p1")
-    assert entry["steers"] is True
-    await pm.turn_closed("p1", "codex", session_id="s1", cause="success")
-    assert transport.dispatched == ["first", "late"]
+    assert _queued_ids(mgr) == ["d2"]
+    assert _dispatched_events(mgr) == []
+    await pm.close_turn()
+    assert transport.dispatched[1].endswith("late")
     assert pm.dispatch_ids == ["d1", "d2"]
     assert [r["content"] for r in rows] == ["late"]       # once
+
+
+async def test_send_now_on_one_of_several_rows_steers_that_one_only():
+    transport = _SteerTransport()
+    mgr, pm = _manager(transport)
+    await _busy(mgr, transport)
+    rows: list = []
+    await _queue(mgr, "one", "d2", rows)
+    await _queue(mgr, "two", "d3", rows)
+    await _queue(mgr, "three", "d4", rows)
+    assert await mgr.send_queued_now("p1", "s1", "d3") is True
+    assert transport.steered == ["two"]
+    assert _queued_ids(mgr) == ["d2", "d4"]              # the others keep order
+    assert [r["content"] for r in rows] == ["two"]
+    await pm.close_turn()
+    assert transport.dispatched[1].endswith("one")
+    await pm.close_turn()
+    assert transport.dispatched[2].endswith("three")
+    assert [r["content"] for r in rows] == ["two", "one", "three"]
 
 
 async def test_undelivered_steer_is_sent_once_as_the_next_turn():
@@ -470,99 +550,129 @@ async def test_undelivered_steer_is_sent_once_as_the_next_turn():
     mgr, pm = _manager(transport)
     await _busy(mgr, transport)
     rows: list = []
-    await mgr.send("p1", "codex", "say KIWI", session_id="s1", dispatch_id="d2",
-                   initiator="user_pinned", held_row=_held("say KIWI", rows))
+    await _queue(mgr, "say KIWI", "d2", rows)
+    assert await mgr.send_queued_now("p1", "s1", "d2") is True
     transport.undelivered = ["say KIWI"]      # the worker kept it past its turn
-    await pm.turn_closed("p1", "codex", session_id="s1", cause="success")
+    await pm.close_turn()
     assert len(transport.dispatched) == 2
     assert transport.dispatched[1].endswith("say KIWI")
     assert len(pm.dispatch_ids) == 2 and pm.dispatch_ids[1] != "d2"
     assert [r["content"] for r in rows] == ["say KIWI"]   # no second row
-    await pm.turn_closed("p1", "codex", session_id="s1", cause="success")
+    await pm.close_turn()
     assert len(transport.dispatched) == 2
 
 
-async def test_worker_without_steer_keeps_the_queue_and_stop_and_send_now():
+@pytest.mark.parametrize("busy", [
+    {"initiator": "management_agent"},                      # Orbital's task
+    {"initiator": "worker:claude-code"},                    # another worker's
+    {"initiator": "user_pinned", "daemon_turn": True},      # memory record turn
+    {"initiator": "user_pinned", "message": "/compact"},    # a worker command
+])
+async def test_a_turn_the_user_did_not_start_takes_no_steer(busy):
+    transport = _SteerTransport()
+    mgr, pm = _manager(transport)
+    await _busy(mgr, transport, **busy)
+    rows: list = []
+    await _queue(mgr, "mine", "d2", rows)
+    [entry] = mgr.list_held_prompts("p1")
+    assert entry["steers"] is False                     # row says stop-and-send
+    assert mgr.steers_now("p1", "s1", "codex") is False
+    # Its send-now is the one every other worker has: stop, then send.
+    assert await mgr.send_queued_now("p1", "s1", "d2") is True
+    assert transport.steered == []
+    mgr.stop_for_user.assert_awaited_once()
+
+
+async def test_worker_without_steer_keeps_stop_and_send_now():
     transport = _PlainTransport()
     mgr, pm = _manager(transport)
     await _busy(mgr, transport)
     rows: list = []
-    result = await mgr.send("p1", "codex", "second", session_id="s1", dispatch_id="d2",
-                            initiator="user_pinned", held_row=_held("second", rows))
-    assert "queued" in result
+    await _queue(mgr, "second", "d2", rows)
     [entry] = mgr.list_held_prompts("p1")
     assert entry["steers"] is False
     assert mgr.worker_steers("p1", "s1", "codex") is False
+    assert await mgr.send_queued_now("p1", "s1", "d2") is True
+    mgr.stop_for_user.assert_awaited_once()
 
 
 async def test_manager_dispatch_and_worker_commands_never_steer():
     transport = _SteerTransport()
     mgr, pm = _manager(transport)
     await _busy(mgr, transport)
-    # The manager's own dispatch needs its own turn end.
+    # The manager's own dispatch needs its own turn end (and is no row).
     r1 = await mgr.send("p1", "codex", "manager task", session_id="s1",
                         dispatch_id="d2", initiator="management_agent")
     assert "queued" in r1
-    # A command must start a prompt.
+    # A command must start a prompt: its send-now leaves it queued.
     rows: list = []
-    r2 = await mgr.send("p1", "codex", "/compact", session_id="s1", dispatch_id="d3",
-                        initiator="user_pinned", held_row=_held("/compact", rows))
-    assert "queued" in r2
-    # With others waiting, a message keeps its place behind them.
-    r3 = await mgr.send("p1", "codex", "after them", session_id="s1", dispatch_id="d4",
-                        initiator="user_pinned", held_row=_held("after them", rows))
-    assert "queued" in r3
+    await _queue(mgr, "/compact", "d3", rows)
+    assert await mgr.send_queued_now("p1", "s1", "d3") is True
     assert transport.steered == []
+    mgr.stop_for_user.assert_not_awaited()
+    assert _queued_ids(mgr) == ["d2", "d3"]
 
 
 # ---------------------------------------------------------------------------
-# Route: the inject response for a steered send
+# Route: inject queues, send-now steers
 # ---------------------------------------------------------------------------
-
-from unittest.mock import MagicMock  # noqa: E402
 
 from tests.unit.test_spec074_routes import (  # noqa: E402
     _make_project, _make_session, _routes_mod, _session_rows, client,  # noqa: F401
 )
 
 
-def _routes_with_busy_worker(monkeypatch, pid, sid, transport):
+def _routes_with_busy_worker(monkeypatch, pid, sid, transport, *,
+                             initiator="management_agent"):
     routes = _routes_mod()
     sam = SubAgentManager(_PM())
     sam._adapters[make_session_key(pid, sid)] = {
         "codex": SimpleNamespace(_transport=transport, _broken=False)}
-    asyncio.run(sam.send(pid, "codex", "Orbital's task", session_id=sid,
-                         dispatch_id="d-orbital"))
+    asyncio.run(sam.send(pid, "codex", "the running task", session_id=sid,
+                         dispatch_id="d-running", initiator=initiator))
     monkeypatch.setattr(routes, "_sub_agent_manager", sam)
     monkeypatch.setattr(routes._agent_manager, "_sub_agent_manager", sam)
     monkeypatch.setattr(routes, "_pinned_consolidation", MagicMock())
     return sam
 
 
-def test_route_steered_send_is_in_the_chat_with_no_queue_row(client, tmp_path, monkeypatch):
+def _worker_pending(client, pid):
+    return [p for p in client.get(f"/api/v2/agents/{pid}/pending").json()["pending"]
+            if p["kind"] == "worker"]
+
+
+def test_route_send_to_a_busy_steering_worker_is_a_queue_row(client, tmp_path, monkeypatch):
     pid, ws = _make_project(client, tmp_path, "steer")
     sid = _make_session(ws)
     transport = _SteerTransport()
-    _routes_with_busy_worker(monkeypatch, pid, sid, transport)
+    _routes_with_busy_worker(monkeypatch, pid, sid, transport, initiator="user_pinned")
     body = client.post(f"/api/v2/agents/{pid}/inject", json={
         "content": "also BANANA", "target": "codex", "session_id": sid,
         "nonce": "n-steer"}).json()
-    assert body == {"status": "steered", "handle": "codex"}
+    assert body["status"] == "queued_behind" and body["held"] is True
+    assert body["steers"] is True
+    assert transport.steered == []
+    assert [r for r in _session_rows(ws, sid) if r.get("content") == "also BANANA"] == []
+    (row,) = _worker_pending(client, pid)
+    assert row["steers"] is True
+    # The row's send-now: into the running turn, the row written once.
+    res = client.post(f"/api/v2/agents/{pid}/pending/send-now", json={
+        "session_id": sid, "dispatch_id": body["dispatch_id"]}).json()
+    assert res["sent"] is True
+    assert transport.steered == ["also BANANA"]
     rows = [r for r in _session_rows(ws, sid) if r.get("content") == "also BANANA"]
     assert len(rows) == 1 and rows[0]["role"] == "user" and rows[0]["nonce"] == "n-steer"
-    assert transport.steered == ["also BANANA"]
-    assert [p for p in client.get(f"/api/v2/agents/{pid}/pending").json()["pending"]
-            if p["kind"] == "worker"] == []
+    assert rows[0]["_meta"]["steered_into"] == "d-running"
+    assert _worker_pending(client, pid) == []
 
 
-def test_route_queued_row_of_a_steering_worker_says_so(client, tmp_path, monkeypatch):
+def test_route_queued_row_behind_orbitals_task_does_not_steer(client, tmp_path, monkeypatch):
     pid, ws = _make_project(client, tmp_path, "steer-q")
     sid = _make_session(ws)
-    _routes_with_busy_worker(monkeypatch, pid, sid, _SteerTransport(accept=False))
+    _routes_with_busy_worker(monkeypatch, pid, sid, _SteerTransport())
     body = client.post(f"/api/v2/agents/{pid}/inject", json={
         "content": "late", "target": "codex", "session_id": sid}).json()
     assert body["status"] == "queued_behind" and body["held"] is True
-    assert body["steers"] is True
-    (row,) = [p for p in client.get(f"/api/v2/agents/{pid}/pending").json()["pending"]
-              if p["kind"] == "worker"]
-    assert row["steers"] is True
+    assert "steers" not in body
+    (row,) = _worker_pending(client, pid)
+    assert row["steers"] is False

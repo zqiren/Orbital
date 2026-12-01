@@ -191,6 +191,13 @@ class ProcessManager:
         dq = self._active_dispatch_id.get(key)
         return dq[0] if dq else None
 
+    def current_dispatch(self, project_id: str, handle: str,
+                         *, session_id: "str | None" = None) -> "str | None":
+        """The dispatch_id of the turn in flight on this handle, or None. A
+        message steered into that turn is stamped with it (``steered_into``)
+        so the chat can draw the worker's reply below the message."""
+        return self._current_dispatch(self._key(project_id, session_id, handle))
+
     def _close_worker_display(self, project_id: str, handle: str,
                               session_id: "str | None") -> None:
         """Spec 100: flush a closing turn's pending live thinking."""

@@ -8,10 +8,12 @@
  * composer's own surface, above the input, and enter the chat only when they
  * are really sent. A row is a lead mark (a clock for this chat's own agent,
  * the outside agent's logo for a message waiting behind it), one line of
- * text, its attachment, and icon actions: edit, delete, and "stop and send
- * now" only on a row whose agent cannot take a message mid-turn
- * (`row.canSendNow`; steering, 2026-11-26). The actions show on hover or
- * focus on a desktop and always on a phone; their names are tooltips only.
+ * text, its attachment, and icon actions: edit, delete, and send now on a
+ * worker row (`row.canSendNow`). Send now steers the message into the
+ * worker's running turn where it can take one (`row.sendNowSteers`: "Send
+ * now"); elsewhere it stops that turn first ("Stop and send now"). The
+ * actions show on hover or focus on a desktop and always on a phone; their
+ * names are tooltips only.
  * Styles: `.qblock` in index.css.
  */
 
@@ -94,6 +96,7 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
             ? t('chat.queuedBehind', { agent: agentName(row.handle) })
             : null;
           const chip = row.chips[0];
+          const sendNow = t(row.sendNowSteers ? 'chat.queued.steerNow' : 'chat.queued.sendNow');
           return (
             <div key={row.key} className="qrow" data-testid="queue-row" data-kind={row.kind}>
               {behind && row.handle ? (
@@ -148,11 +151,11 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
                   <button
                     type="button"
                     className="qa"
-                    aria-label={t('chat.queued.sendNow')}
+                    aria-label={sendNow}
                     data-testid="queue-row-send-now"
                     disabled={busy}
                     onClick={() => { setTip(null); onSendNow(row); }}
-                    {...tipHandlers(t('chat.queued.sendNow'))}
+                    {...tipHandlers(sendNow)}
                   >
                     <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
                   </button>
