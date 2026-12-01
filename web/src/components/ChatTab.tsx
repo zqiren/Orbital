@@ -80,6 +80,7 @@ import { useAgent } from '../hooks/useAgent';
 import ProjectContextPage from './context/ProjectContextPage';
 import ContextFileView from './context/ContextFileView';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
+import { provisionalSessionName } from '../lib/sessionLabel';
 
 /**
  * Statuses that mean "a turn is in flight". `pending_approval` counts: the
@@ -605,6 +606,17 @@ export default function ChatTab({
       return undefined;
     }
   }, [mintSession, projectId]);
+  // The send opens the session in the same render as its bubble, before the
+  // session list knows it: the heading shows the name the daemon will give it
+  // until the list does (else "New session" flickers to the title).
+  const [landingName, setLandingName] = useState<{ sessionId: string; name: string | null } | null>(null);
+  const landingSent = useCallback(
+    (sessionId: string, text: string) => {
+      setLandingName({ sessionId, name: provisionalSessionName(text) });
+      selectSession(sessionId);
+    },
+    [selectSession],
+  );
 
   // The panel's chrome and body, shared by the docked column and the
   // narrow overlay / phone sheet.
@@ -701,7 +713,12 @@ export default function ChatTab({
           // The context page carries its own heading (name and folder).
           <div className="sheet-pad-top shrink-0" />
         ) : (
-          !mobile && <SessionHeading session={sessions.find((s) => s.session_id === routeSessionId)} />
+          !mobile && (
+            <SessionHeading
+              session={sessions.find((s) => s.session_id === routeSessionId)}
+              pendingName={landingName && landingName.sessionId === routeSessionId ? landingName.name : undefined}
+            />
+          )
         )}
         {/* Quick Tasks scope chip (Spec 012 §2c) — chat-header area, scratch
             project only. ScopeChip also self-gates on is_scratch. */}
@@ -745,7 +762,7 @@ export default function ChatTab({
                 />
               ),
               onStartSession: startLandingSession,
-              onLandingSent: selectSession,
+              onLandingSent: landingSent,
             } : {})}
           />
         </div>
