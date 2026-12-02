@@ -514,6 +514,24 @@ function paintRoots(S: Paint, pr: Proj3, g: number, only: number) {
 }
 /* each root's name and count at its end, on its outer side; the taproot's under it. Never over another name: a label that would
    be is moved a line up or down. */
+/** The foot of the picture on the page: the canvas fades out over its last 18 px (project-page.css, `.cnp-c`'s mask), so
+ *  a root's name keeps its whole box above that. */
+export const ROOT_FOOT = 20;
+
+/** Where a root's name goes (the y of its middle): the first of its spots, nearest first, whose box is clear of the names
+ *  already placed AND above `floor` (the picture's foot). With none clear, the lowest spot above the foot, lifted a line
+ *  at a time until it is clear (at most six lines: then it stays there). Never under the foot: a name pushed up after
+ *  it was tested used to land on its neighbour, and one left at the foot faded with the picture. */
+export function rootLabelY(ay: number, fs: number, boxAt: (y: number) => Box, placed: Box[], floor: number): number {
+  const fits = (y: number) => boxAt(y)[3] <= floor;
+  const tries = [0, 1.25, -1.25, 2.5, -2.5, 3.75, -3.75].map((q) => ay + q * fs);
+  const clear = tries.find((y) => fits(y) && !hits(boxAt(y), placed));
+  if (clear !== undefined) return clear;
+  let y = fits(ay) ? ay : ay - (boxAt(ay)[3] - floor);
+  for (let k = 0; k < 6 && hits(boxAt(y), placed); k++) y -= 1.25 * fs;
+  return y;
+}
+
 function drawRootLabels(ctx: CanvasRenderingContext2D, sc: Scene, P: Pal, uu: number, o: LabelOpts, hover: number, g: number, pr: Proj3) {
   const u = Math.max(uu, 0.9), R = sc.R!, out: Array<{ root: number; key: string; box: Box }> = [], placed = o.avoid.slice();
   if (g < 0.6) return out;
@@ -538,9 +556,8 @@ function drawRootLabels(ctx: CanvasRenderingContext2D, sc: Scene, P: Pal, uu: nu
       const x0 = side === 0 ? ax - tw / 2 : side > 0 ? ax : ax - tw;
       return [x0 - 3 * u, yy - fs * 0.72, x0 + tw + 3 * u, yy + fs * 0.72];
     };
-    const tries = [0, 1.25, -1.25, 2.5, -2.5, 3.75].map((q) => ay + q * fs);
-    let yy = tries.find((t) => !hits(box0(t), placed)) ?? ay;
-    if (box0(yy)[3] > o.H - 2) yy -= box0(yy)[3] - (o.H - 2);
+    // on the page the picture's foot fades out (ROOT_FOOT); a saved image has no fade and keeps its own edge
+    const yy = rootLabelY(ay, fs, box0, placed, o.H - (o.big ? 2 : ROOT_FOOT));
     const box = box0(yy); placed.push(box);
     const x0 = box[0] + 3 * u;
     ctx.textBaseline = 'middle'; ctx.font = FONT(hov ? 500 : 400, fs);

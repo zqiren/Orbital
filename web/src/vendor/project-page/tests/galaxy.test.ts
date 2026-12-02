@@ -150,3 +150,37 @@ test('galaxy clicks: choose a folder, then open its files; loose files, memory a
   eq(escape(none, true), null, 'at home with nothing chosen, Esc is not the picture\'s');
   ok(K.file === 0, 'kinds');
 });
+
+// ---- the rise that keeps a chosen swarm above the sheet (orbit/view.ts liftFor)
+
+import { liftFor } from '../orbit/view.ts';
+
+test('lift: nothing covering, or the swarm already clear: no rise', () => {
+  eq(liftFor(426, 12, 565, 0), 0, 'no sheet');
+  eq(liftFor(150, 12, 565, 243), 0, 'the swarm is above the sheet');
+});
+
+test('lift: a swarm under the sheet rises just clear of it, and never out by the top', () => {
+  const H = 565, cover = 243, heart = 426, spread = 12;   // the report swarm of the verification project
+  const up = liftFor(heart, spread, H, cover);
+  ok(up > 0, 'it rises');
+  ok(heart - up + spread <= H - cover, `the swarm is above the sheet (${heart - up + spread} <= ${H - cover})`);
+  ok(heart - up - spread >= 0, 'and still in the picture');
+  // a short stage where the sheet takes half: the swarm stops under the top instead of leaving
+  const low = liftFor(300, 40, 345, 170);
+  ok(300 - low - 40 >= 0, 'not out by the top');
+  // a swarm so high and wide that it cannot rise: stays
+  eq(liftFor(30, 48, 345, 330), 0, 'no room: no rise');
+});
+
+test('lift: the whole picture moves by it (stars, hearts, the core), nothing else changes', () => {
+  const d = project(), M = galaxyData(d, pictureAgents(d)), Pt = buildPoints(M), L = layoutNow(M, 1116, 661, { w: 480, h: 180 }, Pt);
+  const v = { e: L.eD, yaw: L.yawD, roll: L.rollD };
+  placePoints(L, M, Pt, v, 0, NO_FOCUS, { still: true });
+  const y0 = Array.from(L.fy), c0 = Array.from(L.csy), x0 = Array.from(L.fx), core0 = L.core.y;
+  placePoints(L, M, Pt, v, 0, NO_FOCUS, { still: true, lift: 80 });
+  ok(y0.every((y, i) => Math.abs(L.fy[i] - (y - 80)) < 1e-3), 'every star 80 higher');
+  ok(x0.every((x, i) => Math.abs(L.fx[i] - x) < 1e-3), 'no star moved sideways');
+  ok(c0.every((y, i) => Math.abs(L.csy[i] - (y - 80)) < 1e-3), 'every heart 80 higher');
+  near(L.core.y, core0 - 80, 2, 'the core too');
+});

@@ -248,7 +248,8 @@ function PictureSwitch({ view, onView, t }: { view: Picture; onView: (v: Picture
   );
 }
 
-/** One quiet line: the four memory files, then the host's items and 产出 at the end. */
+/** One quiet line: the four memory files, then the host's items and 产出 at the end. A memory file not written yet (a
+ *  new project's) is named but is not a link: there is nothing to open. */
 function Nav({ data, sheet, tabs, onSheet, openFile, t, memory = true }: {
   data: ProjectPageData; sheet: Sheet; tabs: PageTab[]; onSheet: (s: Sheet) => void; openFile: (rel: string) => void; t: T;
   /** the four memory words (off while the tree draws them as its roots) */
@@ -260,8 +261,9 @@ function Nav({ data, sheet, tabs, onSheet, openFile, t, memory = true }: {
       <span className="cx-mem" data-testid="context-memory">
         {memory && data.memory.files.map((f) => (
           <button key={f.key} type="button" data-testid="context-memory-row" data-k={f.key} data-over={f.over_soft ? 'true' : undefined}
-            title={f.count ? t(f.count === 1 ? 'mem.entries.one' : 'mem.entries.other', { n: fmtN(f.count) }) : undefined}
-            onClick={() => openFile(f.path)}>
+            disabled={!f.exists} data-unwritten={f.exists ? undefined : 'true'}
+            title={!f.exists ? t('mem.unwritten') : f.count ? t(f.count === 1 ? 'mem.entries.one' : 'mem.entries.other', { n: fmtN(f.count) }) : undefined}
+            onClick={() => f.exists && openFile(f.path)}>
             {t(MEM_NAME[f.key])}{f.count ? <span className="cx-n">{fmtN(f.count)}</span> : null}
           </button>
         ))}

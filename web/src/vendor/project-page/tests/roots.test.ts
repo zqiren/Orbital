@@ -54,3 +54,41 @@ test('roots: deterministic, whatever order the files come in', () => {
   eq(geo(ROOTS.slice().reverse()), geo(ROOTS), 'the files\' order in the answer does not matter');
   ok(JSON.stringify(layoutRoots(ROOTS, { key: 'q', hash, scale: 0.8 })) !== a, 'another project turns them differently');
 });
+
+// ---- where a root's name goes (canopy/render.ts rootLabelY)
+
+import { ROOT_FOOT, rootLabelY, type Box } from '../canopy/render.ts';
+
+const FS = 12, HALF = FS * 0.72;
+/** a name 40 wide centred on x */
+const at = (x: number) => (y: number): Box => [x - 20, y - HALF, x + 20, y + HALF];
+const overlap = (a: Box, b: Box) => !(a[2] < b[0] || a[0] > b[2] || a[3] < b[1] || a[1] > b[3]);
+
+test('root names: a name with room keeps its own spot', () => {
+  eq(rootLabelY(300, FS, at(100), [], 565 - ROOT_FOOT), 300);
+});
+
+test('root names: the name of the taproot at the foot stays above the fade, clear of its neighbour', () => {
+  // the picture is 565 tall; Now sits at 537..552 just right of the taproot, whose own spot (555) is in the fade
+  const H = 565, floor = H - ROOT_FOOT, now: Box = [547, 537, 583, 552];
+  const box = at(539);   // 519..559: overlaps Now in x
+  const y = rootLabelY(555, FS, box, [now], floor);
+  ok(box(y)[3] <= floor, `above the foot's fade (bottom ${box(y)[3]} <= ${floor})`);
+  ok(!overlap(box(y), now), 'clear of Now');
+  // the old rule: the first clear spot (555, under Now), then pushed up by what stuck out under H - 2: onto Now
+  const old = 555 - (box(555)[3] - (H - 2));
+  ok(overlap(box(old), now) || box(old)[3] > floor, 'the old place was on Now or in the fade');
+});
+
+test('root names: nowhere clear: still above the foot, lifted off what is in the way', () => {
+  const floor = 200, wall: Box[] = [-3.75, -2.5, -1.25, 0, 1.25, 2.5, 3.75].map((q) => [0, 190 + q * FS - 1, 200, 190 + q * FS + 1] as Box);
+  const y = rootLabelY(190, FS, at(100), wall, floor);
+  ok(at(100)(y)[3] <= floor, 'above the foot');
+  ok(!wall.some((b) => overlap(at(100)(y), b)), 'clear of every name in the way');
+});
+
+test('root names: a saved image has no fade: only its own edge (H - 2) holds the name', () => {
+  const y = rootLabelY(560, FS, at(100), [], 565 - 2);
+  ok(at(100)(y)[3] <= 563, 'inside the image');
+  ok(at(100)(y)[3] > 565 - ROOT_FOOT, 'and lower than the page would let it (no fade to keep clear of)');
+});

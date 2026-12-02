@@ -2,18 +2,18 @@
   "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the Orbit plugin repo, then run the script again.",
   "plugin_repo": "~/orbital-wt/plugin-shared-page",
   "source": "web/src/project-page",
-  "commit": "f615c6ebc6c07cef57868eb3455498c01a5c7ae9",
+  "commit": "dfc9b5d9df6d1aba2527770a1eebdaa174024ecd",
   "uncommitted": false,
   "files": [
     {
       "path": "Orbit.tsx",
-      "sha256": "d01bcbabb713361eb130f96f7a71f65c79c27efe4f6df70aeaebbc4037d4ad87",
-      "bytes": 4466
+      "sha256": "4af13d95f05917ea81e0bdaa9ea58215cfb300321601240fdb4a8fcdfad0b1a2",
+      "bytes": 4933
     },
     {
       "path": "ProjectPage.tsx",
-      "sha256": "54147a15c73a3ce32133c57c888ea9019413e4f73c80cd8fe95b2cfdd1570970",
-      "bytes": 21643
+      "sha256": "855b5904db5dc6d9135aec8a5555d2bcb0fa46c6e0d7b34b18b3149534cfc0aa",
+      "bytes": 21874
     },
     {
       "path": "README.md",
@@ -32,8 +32,8 @@
     },
     {
       "path": "bits.ts",
-      "sha256": "e6b8c36e94557cf0b94c08f5909c48134815eff3c488fd7fbc5cd701c512aa6a",
-      "bytes": 1079
+      "sha256": "0b039cc0b4bb978cbe35f360c26111c5876191e209a0f6b6050a3184c5566895",
+      "bytes": 1775
     },
     {
       "path": "canopy/agents.ts",
@@ -47,8 +47,8 @@
     },
     {
       "path": "canopy/render.ts",
-      "sha256": "41202736dee462136b3e019a79ed92d6b60db7bc6c4a46354e0fe7830a751762",
-      "bytes": 76861
+      "sha256": "c0dd513886584a3b80ae5b0038ed0cec2a0f84a57b60ce9a821f8853b1966aa8",
+      "bytes": 78026
     },
     {
       "path": "canopy/roots.ts",
@@ -62,8 +62,8 @@
     },
     {
       "path": "canopy/view.ts",
-      "sha256": "1ee218f013aeab98ef6e33ff1ad9fde24cf5c2246f2225dd183135b9e0b2d6e7",
-      "bytes": 56959
+      "sha256": "e1b7d482f1cd5ba1c155a249e9e19ccdb11ebea9857672d9a63fe8a7f02d959d",
+      "bytes": 58386
     },
     {
       "path": "check_shape.py",
@@ -97,8 +97,8 @@
     },
     {
       "path": "orbit/galaxy.ts",
-      "sha256": "912f09da2d618e01682ff86165fa3bbcfddc6f78cb8088df625d8bb483de32d6",
-      "bytes": 24537
+      "sha256": "c239f96f1a2dde82b4af689dd8542811d669f68acd0da4d290e699b713db2238",
+      "bytes": 25750
     },
     {
       "path": "orbit/galaxyData.ts",
@@ -157,13 +157,13 @@
     },
     {
       "path": "orbit/view.ts",
-      "sha256": "18679a1e8c75c2a6884a504bcf176b51d46dca58960e51018442c76698e119e5",
-      "bytes": 8884
+      "sha256": "d5adc8387bd51c5f7883407263ec104a284eb723a1c814054576551f81276185",
+      "bytes": 9694
     },
     {
       "path": "project-page.css",
-      "sha256": "66d8818fbaeb630a70739c10d132dc17ce71b4f6734db4d2158c8a405989420f",
-      "bytes": 21351
+      "sha256": "6400fa86b1f53ac2dcf6514dcbf424960d9cfb0f645770f05c3c2a3ab76e57cf",
+      "bytes": 21475
     },
     {
       "path": "sample.json",
@@ -172,13 +172,13 @@
     },
     {
       "path": "strings.ts",
-      "sha256": "fc0fc551ef26abb1fcc66b829cf1bf960937ba0e3951fd2987bfe9116f97cd7e",
-      "bytes": 4604
+      "sha256": "7c429b3c10a71ff2ec9453e27d092888d2a68cc2e34a1db7dc3529f1fb4690f8",
+      "bytes": 4673
     },
     {
       "path": "tests/galaxy.test.ts",
-      "sha256": "f4465be7d1fdbd98a8a1d84fdc79b98ba0658ba15085f25c4ec82f03f844f855",
-      "bytes": 11157
+      "sha256": "a5ec5e31fca846d6c215183259e38bb2742056ae5a1f9f7bf571afbade712823",
+      "bytes": 13056
     },
     {
       "path": "tests/harness.ts",
@@ -192,13 +192,13 @@
     },
     {
       "path": "tests/model.test.ts",
-      "sha256": "93d88e12df468fdbc460a213a1915b6e9bee291657fb6ea87cd24298103fdafd",
-      "bytes": 12758
+      "sha256": "0852a98c1efad15deabfd750111d2084bae0fdadd275bc4acdd4e10c01f14ad8",
+      "bytes": 13589
     },
     {
       "path": "tests/roots.test.ts",
-      "sha256": "d0c3de02de48997555dd706fdf2d86593026ba08b48a998f66b4b9bcbb897b6c",
-      "bytes": 3656
+      "sha256": "b5c7afde0ab2e885888eeaa2945c35a130fa97b4f4855b9100143b6c911af5b9",
+      "bytes": 5703
     }
   ]
 }

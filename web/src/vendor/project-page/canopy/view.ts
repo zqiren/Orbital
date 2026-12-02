@@ -25,6 +25,7 @@
 
 import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, type CNode, type Scene, type TreeIn } from './scene.ts';
 import { SLOT_ANG, type TreeAgent } from './agents.ts';
+import { turnWait } from '../bits.ts';
 import { FONT, PAL, drawGlyph, fmtN, homeBox, label, render, roundRect, type Box, type Buf, type Cam, type CamSpec, type Fit, type Frame, type ViewState, type Words } from './render.ts';
 
 /** how long a new folder or file takes to grow in, ms */
@@ -139,6 +140,10 @@ export class Canopy {
   private zoomAnim: { t0: number; dur?: number; from: ViewState; to: Partial<ViewState> } | null = null;
   private pointers = new Map<number, { x: number; y: number }>();
   private visible = true;
+  /** the pointer is over the picture; a screen with no hovering pointer (touch) counts as over it */
+  private inside = false; private canHover = true;
+  /** the last frame was one of the slow turn at rest, drawn at REST_FPS: its turn takes the whole time since */
+  private rested = false;
   private disposed = false;
   /** the first read is under way (the front page's forest grows with it) */
   live = false;
@@ -219,6 +224,13 @@ export class Canopy {
       if (row.dataset.unit != null && this.LV.kind !== 'all') this.nav({ kind: 'folder', path: row.dataset.unit }, true);
       else if (row.dataset.file) this.setSel(row.dataset.file === this.selPath ? null : row.dataset.file, true);
     });
+    // the slow turn at rest is drawn at the full rate only while someone is at it (bits.ts turnWait): the pointer coming
+    // over the picture, or the window getting the focus back, draws the next frame at once
+    this.canHover = typeof matchMedia === 'undefined' || matchMedia('(hover: hover)').matches;
+    const enter = () => { if (!this.inside) { this.inside = true; this.kick(); } };
+    on(root, 'pointerenter', enter); on(root, 'pointermove', enter);
+    on(root, 'pointerleave', () => { this.inside = false; });
+    on(window, 'focus', () => this.kick());
     const vis = () => { if (document.hidden) this.stop(); else this.kick(); };
     document.addEventListener('visibilitychange', vis); this.cleanup.push(() => document.removeEventListener('visibilitychange', vis));
     const io = new IntersectionObserver((es) => { this.visible = es[es.length - 1].isIntersecting; if (this.visible) this.kick(); else this.stop(); });
@@ -432,7 +444,7 @@ export class Canopy {
   private tick = (now: number) => {
     this.raf = 0;
     if (this.disposed) return;
-    const dt = Math.min(0.12, (now - this.lastT) / 1000); this.lastT = now; this.camDt = dt;
+    const prevT = this.lastT, dt = Math.min(0.12, (now - prevT) / 1000); this.lastT = now; this.camDt = dt;
     this.frames.push(now); if (this.frames.length > 600) this.frames.shift();
     this.ease = 1 - Math.exp(-dt * 11);
     const idle = now - this.lastInteract, view = this.view;
@@ -440,7 +452,9 @@ export class Canopy {
     const still = this.LV.kind === 'folder' || !!this.CAM.dur;
     if (this.o.motion && !this.drag && !this.pinch) {
       const target = idle > 2600 && !still ? SPIN_SPEED : 0;
-      this.spinV += (target / SPIN_SPEED - this.spinV) * Math.min(1, dt * (still ? 6 : 1.2)); view.yaw += this.spinV * SPIN_SPEED * dt;
+      // a frame of the turn at rest (REST_FPS) turns by all the time since the last one, so the speed is the same
+      const turnDt = this.rested ? Math.min(0.5, (now - prevT) / 1000) : dt;
+      this.spinV += (target / SPIN_SPEED - this.spinV) * Math.min(1, turnDt * (still ? 6 : 1.2)); view.yaw += this.spinV * SPIN_SPEED * turnDt;
     }
     const inr = this.inertia;
     if (inr && !this.drag) {
@@ -458,8 +472,14 @@ export class Canopy {
     if (document.hidden || !this.visible) return;
     const busy = this.drag || this.pinch || this.inertia || this.zoomAnim || this.CAM.dur || this.BUF?.moving || this.growing || this.camMoving || this.live;
     const drifting = this.o.motion && !(this.LV.kind === 'folder' && this.spinV < 0.002);
+    this.rested = false;
     if (busy) this.raf = requestAnimationFrame(this.tick);
-    else if (drifting) this.timer = setTimeout(() => { this.timer = 0; this.raf = requestAnimationFrame(this.tick); }, 1000 / 24 - 4);
+    else if (drifting) {
+      // at rest only the slow turn moves: the full rate while someone is at it, a few frames a second otherwise
+      const watched = (typeof document.hasFocus !== 'function' || document.hasFocus()) && (this.inside || !this.canHover);
+      this.rested = !watched;
+      this.timer = setTimeout(() => { this.timer = 0; this.raf = requestAnimationFrame(this.tick); }, turnWait(watched) - 4);
+    }
   };
 
   /* ---------------------------------------------------------------- moving between levels (one project) */

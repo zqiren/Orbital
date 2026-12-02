@@ -62,6 +62,9 @@ export default function Orbit(props: OrbitProps) {
       root: stage.closest('.cx') ?? document.documentElement, stage, halo: haloRef.current!, canvas, tip: tipRef.current!, motion,
       reserve: () => L().reserve?.() ?? { left: 0, top: 0 },
       covered: () => !!L().covered?.(),
+      // what the page's sheet covers of the picture's foot while it is up (a folder chosen here raises it): its own
+      // height, as laid out (it rises from the stage's foot; its opening slide does not count)
+      cover: () => stage.closest('.cx-hero')?.querySelector<HTMLElement>('.cx-sheet[data-open="true"]')?.offsetHeight ?? 0,
       mark: (s) => L().agentMark(s),
       name: (s) => L().agentName?.(s) ?? s,
       canOpenSession: () => !!L().openSession,
@@ -77,7 +80,8 @@ export default function Orbit(props: OrbitProps) {
   }, [data.project.id]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { gRef.current?.setData(data, agents); }, [data, agents]);
-  useEffect(() => { gRef.current?.setChosen(chosen); }, [chosen]);
+  // The choice the page holds; and a frame after it, once the sheet it raised (or lowered) is in the page.
+  useEffect(() => { gRef.current?.setChosen(chosen); gRef.current?.wake(); }, [chosen]);
   useEffect(() => { gRef.current?.relayout(); }, [layoutKey]);
   useEffect(() => { gRef.current?.setWords(t); }, [t]);
   // Theme: the colours are read again once the page's variables have changed.

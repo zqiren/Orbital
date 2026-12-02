@@ -60,12 +60,23 @@ const SP = 1, KGROW = 0.45 + 1.1 * SP, ST = 2.2 * Math.pow(SP, 1.25), CS = 1 - 0
 const MIXK = 0.35 + 0.65 * sstep(0, 0.6, SP), HZ = 0.9, WID = 0.075 * SP, TRAIL = 1 + 0.35 * SP, BULGE = 0.7 + 1.3 * SP;
 const D9 = 0.09;
 
-/** Place every point for `v` at motion time `t`. `measuring`: the raw layout (no centre move, no drift), for the fit. */
-export function placePoints(L: Layout, M: GModel, Pt: Points, v: ViewAngles, t: number, focus: Focus, opts: { still: boolean; measuring?: boolean }) {
+/** How far the whole picture rises (px, 0 or more) so the chosen swarm stays in reach while something covers the foot of
+ *  the stage (the artifact sheet the choice raises, `cover` px tall): enough to bring the swarm (its heart at `heartY`
+ *  with nothing risen, `spread` its stars' mean distance) clear of the cover, and never so far that it leaves by the top.
+ *  0 with nothing covering, or when the swarm is already clear. */
+export function liftFor(heartY: number, spread: number, H: number, cover: number): number {
+  if (!(cover > 0) || !(H > 0)) return 0;
+  const r = Math.min(Math.max(spread, 6), 48) + 16;
+  return Math.max(0, Math.min(heartY + r - (H - cover), heartY - r - 28));
+}
+
+/** Place every point for `v` at motion time `t`. `measuring`: the raw layout (no centre move, no drift), for the fit.
+ *  `lift`: the whole picture that much higher (liftFor). */
+export function placePoints(L: Layout, M: GModel, Pt: Points, v: ViewAngles, t: number, focus: Focus, opts: { still: boolean; measuring?: boolean; lift?: number }) {
   const W = L.W, Hs = L.Hs, rs = L.rs, still = opts.still || !!opts.measuring;
   const E = v.e, RL = v.roll, Y = v.yaw + (L.rigid && !still ? t * DRIFT : 0), sE = Math.sin(E), cE = Math.cos(E), cE0 = Math.cos(L.e0);
   const s = opts.measuring ? L.zoom : L.scaleAt(E, RL);
-  const ow = opts.measuring ? 0 : offW(L, E), cx = L.cx + L.off[0] * ow, cy = L.cy + L.off[1] * ow, cR = Math.cos(RL), sR = Math.sin(RL);
+  const ow = opts.measuring ? 0 : offW(L, E), cx = L.cx + L.off[0] * ow, cy = L.cy + L.off[1] * ow - (opts.measuring ? 0 : opts.lift ?? 0), cR = Math.cos(RL), sR = Math.sin(RL);
   L.vs = s; L.sE = sE; L.cE = cE; L.Y = Y; L.vcx = cx; L.vcy = cy; L.cR = cR; L.sR = sR;
   const bw = offW(L, E);
   let MX = 0, MY = 0;

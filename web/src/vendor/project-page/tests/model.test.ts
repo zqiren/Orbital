@@ -205,3 +205,19 @@ test('a small project stands on a shorter trunk, full by about fifty files; its 
   ok(stemShare(0) < stemShare(1), 'a bare stem (no file yet) is shorter than any tree with a leaf');
   eq(NAMED_LEAVES, 12);
 });
+
+// ---- the tree's frames at rest (bits.ts turnWait), and the word for a memory file not written yet
+
+import { REST_FPS, TURN_FPS, turnWait } from '../bits.ts';
+
+test('the tree at rest: the full rate while someone is at it, a few frames a second otherwise', () => {
+  eq([TURN_FPS, REST_FPS], [24, 5], 'the two rates');
+  near(turnWait(true), 1000 / 24, 2, 'the window in use, the pointer over the picture');
+  near(turnWait(false), 200, 2, 'the pointer elsewhere, or another window in front');
+  ok(turnWait(false) / 1000 <= 0.5, 'within the longest step one frame of the turn may take (0.5 s): the speed does not change');
+});
+
+test('a memory file not written yet has its word, in both languages', () => {
+  eq(translate('zh', 'mem.unwritten'), '还没有写入');
+  eq(translate('en', 'mem.unwritten'), 'Not written yet');
+});

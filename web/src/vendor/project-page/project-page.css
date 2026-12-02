@@ -117,6 +117,8 @@
 .cx-nav button:hover:not(:disabled) { background: var(--pp-hover); color: var(--pp-ink); }
 .cx-nav button:focus-visible { outline: 2px solid color-mix(in srgb, var(--pp-accent) 50%, transparent); outline-offset: -2px; }
 .cx-nav button[data-over="true"] .cx-n { color: var(--pp-warn); }
+/* a memory file not written yet: named, not a link */
+.cx-mem button:disabled { color: var(--pp-muted); cursor: default; }
 .cx-nav .cx-arts[aria-expanded="true"] { background: var(--pp-hover); color: var(--pp-ink); }
 .cx-nav .cx-arts:disabled { color: var(--pp-muted); cursor: default; }
 

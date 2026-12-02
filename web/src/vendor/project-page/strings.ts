@@ -23,6 +23,7 @@ export const STRINGS = {
   'mem.goals': { zh: '目标', en: 'Goals' },
   'mem.lessons': { zh: '经验', en: 'Lessons' },
   'mem.state': { zh: '现状', en: 'Now' },
+  'mem.unwritten': { zh: '还没有写入', en: 'Not written yet' },
   'nav': { zh: '记忆与产出', en: 'Memory and artifacts' },
   'orbit.edits.one': { zh: '{n} 次编辑', en: '{n} edit' },
   'orbit.edits.other': { zh: '{n} 次编辑', en: '{n} edits' },

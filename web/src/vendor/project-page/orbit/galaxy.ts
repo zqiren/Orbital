@@ -34,7 +34,7 @@ import { buildPoints, type Points } from './points.ts';
 import { Fades, MarkImages, agentFocus, drawFocus, drawStrip, stripLayout, type Strip } from './strip.ts';
 import { galaxyLabel, memLabel, tipHtml } from './tip.ts';
 import { TAU, clamp } from './util.ts';
-import { DRIFT, placePoints, type Focus, type ViewAngles } from './view.ts';
+import { DRIFT, liftFor, placePoints, type Focus, type ViewAngles } from './view.ts';
 import { fmtN } from '../model.ts';
 
 export interface GalaxyHost {
@@ -48,6 +48,8 @@ export interface GalaxyHost {
   motion: boolean;
   reserve: () => { left: number; top: number };
   covered: () => boolean;
+  /** how much of the stage's foot something covers now (px): the artifact sheet a chosen folder raises; absent: nothing */
+  cover?: () => number;
   mark: (slug: string) => AgentMark;
   name: (slug: string) => string;
   canOpenSession: () => boolean;
@@ -74,6 +76,8 @@ export class Galaxy {
   private W = 0; private H = 0; private dpr = 1; private q = 0.5;
   view: ViewAngles = { e: 0, yaw: 0, roll: 0 }; private target: ViewAngles = { e: 0, yaw: 0, roll: 0 };
   private viewed = false; private glide = false;
+  /** the picture risen by this much (px), so the chosen swarm stays above the sheet its choice raised (view.ts liftFor) */
+  private lift = 0;
   /** the motion clock (s) and how much of the motion is on (0 under the pointer) */
   private tm = 0; private mv = 1; private inside = false;
   private drag: { x: number; y: number; e0: number; y0: number; moved: boolean; id: number; touch: boolean } | null = null;
@@ -308,7 +312,8 @@ export class Galaxy {
     tip.innerHTML = tipHtml(h, this.M, { t: this.t, mark: this.h.mark, name: this.h.name }); tip.dataset.show = 'true';
     const tw = tip.offsetWidth, th = tip.offsetHeight; let tx = x + 16, ty = y + 16;
     if (tx + tw > r.width) tx = x - tw - 16;
-    if (ty + th > r.height) ty = y - th - 16;
+    // above the pointer where it would run off the stage's foot, or under the sheet a chosen folder raised
+    if (ty + th > r.height - (this.chosen && this.h.cover ? this.h.cover() : 0)) ty = y - th - 16;
     tip.style.transform = `translate(${Math.max(0, tx)}px, ${Math.max(0, ty)}px)`;
   }
   private hoverOut() {
@@ -359,19 +364,31 @@ export class Galaxy {
     return busy;
   }
 
+  /* The rise: towards what keeps the chosen swarm clear of the sheet, eased like a glide; back down when the choice or
+     the sheet goes. Read from the last frame's place of the swarm, less the rise it was drawn with. */
+  private stepLift(dt: number): boolean {
+    const L = this.L!, c = this.chosen, cover = c && !c.field && this.h.cover ? this.h.cover() : 0;
+    const want = c && cover > 0 ? liftFor(L.csy[c.ix] + this.lift, L.chr[c.ix], this.H, cover) : 0;
+    const d = want - this.lift;
+    if (Math.abs(d) < 0.5) { this.lift = want; return false; }
+    this.lift += d * (dt ? 1 - Math.exp(-dt / 0.2) : 0); this.names.dirty = true;
+    return true;
+  }
+
   /** Draw one frame; true while something is still moving (the view easing, a fade, a name sliding). */
   draw(dt = 0): boolean {
     const { M, Pt, L, P, painter, ctx, hctx } = this;
     if (!M || !Pt || !L || !P || !painter || !ctx || !hctx || this.disposed) return false;
     const tnow = now(), W = this.W, H = this.H, dpr = this.dpr, still = !this.h.motion;
     const busyView = this.stepView(dt);
+    const busyLift = this.stepLift(dt);
     const hc = clusterOf(this.hover);
     const target = this.chosen ? this.chosen.key : this.keep >= 0 ? agentFocus(this.keep)
       : this.hover?.kind === 'agent' ? agentFocus(this.hover.k) : hc && !hc.field ? hc.key : null;
     const busyFade = this.fades.step(target, tnow);
     if (this.lit && !this.fades.v.has(this.lit.key)) this.lit = null;
     const focus: Focus = { chosen: this.chosen, keep: this.keep, lit: this.lit, litF: this.lit ? this.fades.of(this.lit.key) : 0, hoverMem: this.hover?.kind === 'mem' ? this.hover.key : null };
-    placePoints(L, M, Pt, this.view, this.tm, focus, { still });
+    placePoints(L, M, Pt, this.view, this.tm, focus, { still, lift: this.lift });
     this.gridDirty = true;
     // 1. the halos, into the layer under the cores
     const { hR, hA } = haloOf(P.dark, L.sc.glow, L.Zk);
@@ -389,7 +406,7 @@ export class Galaxy {
     drawStrip(ctx, this.strip, M, P, (k) => this.h.mark(M.slugs[k]), this.imgs,
       { hoverMem: focus.hoverMem, hoverAgent: this.hover?.kind === 'agent' ? this.hover.k : -1, keep: this.keep, dim: !!this.chosen, chosen: !!this.chosen });
     this.ring(ctx);
-    return busyView || busyFade || moving;
+    return busyView || busyLift || busyFade || moving;
   }
 
   private ring(ctx: CanvasRenderingContext2D) {
@@ -411,7 +428,7 @@ export class Galaxy {
     if (!M || !L || !Pt) return null;
     const pick = (kind: number) => { for (let i = 0; i < Pt.n; i++) if (Pt.kind[i] === kind && Pt.A[i] > 0.5) return [Pt.X[i], Pt.Y[i]]; return null; };
     return {
-      n: Pt.n, files: M.files.length, build: this.buildMs, zoom: L.zoom, scale: L.vs, view: { ...this.view }, chosen: this.chosen?.path ?? null, keep: this.keep,
+      n: Pt.n, files: M.files.length, build: this.buildMs, zoom: L.zoom, scale: L.vs, view: { ...this.view }, chosen: this.chosen?.path ?? null, keep: this.keep, lift: this.lift,
       names: this.names.cands.map((x) => ({ name: x.c.name, box: x.box })),
       marks: this.strip?.marks.map((m) => ({ slug: M.slugs[m.k], x: m.x, y: m.y })) ?? [],
       words: this.strip?.words.map((w) => ({ key: w.m.key, box: w.box })) ?? [],
