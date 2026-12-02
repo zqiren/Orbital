@@ -206,15 +206,48 @@ test('a small project stands on a shorter trunk, full by about fifty files; its 
   eq(NAMED_LEAVES, 12);
 });
 
-// ---- the tree's frames at rest (bits.ts turnWait), and the word for a memory file not written yet
+// ---- the tree's turn at rest (bits.ts turnWanted, turnPhase, turnSpeed, turnDrawn), and the word for a memory file not written yet
 
-import { REST_FPS, TURN_FPS, turnWait } from '../bits.ts';
+import { TURN_EASE_S, TURN_FPS, turnDrawn, turnPhase, turnSpeed, turnWanted } from '../bits.ts';
 
-test('the tree at rest: the full rate while someone is at it, a few frames a second otherwise', () => {
-  eq([TURN_FPS, REST_FPS], [24, 5], 'the two rates');
-  near(turnWait(true), 1000 / 24, 2, 'the window in use, the pointer over the picture');
-  near(turnWait(false), 200, 2, 'the pointer elsewhere, or another window in front');
-  ok(turnWait(false) / 1000 <= 0.5, 'within the longest step one frame of the turn may take (0.5 s): the speed does not change');
+test('the tree at rest turns while its window is in front and the pointer is elsewhere; under the pointer, behind another window or hidden it stands still', () => {
+  const at = (focused: boolean, shown: boolean, over: boolean, canHover = true) => turnWanted({ focused, shown, over, canHover });
+  ok(at(true, true, false), 'the window in front, the pointer not over the picture: it turns');
+  ok(!at(true, true, true), 'the pointer over the picture: it stands still');
+  ok(!at(false, true, false) && !at(false, true, true), 'another window in front: it stands still');
+  ok(!at(true, false, false) && !at(false, false, false), 'the page hidden or the picture off screen: it stands still');
+  ok(at(true, true, true, false) && at(true, true, false, false), 'a touch screen (no hovering pointer): the focus alone');
+  ok(!at(false, true, false, false) && !at(true, false, false, false), 'a touch screen behind another window, or hidden: still');
+  eq(TURN_FPS, 24, 'turning, it is drawn at the full rate');
+});
+
+test('the turn slows to a stop over half a second and picks up again the same way, with no jump in its speed', () => {
+  eq(TURN_EASE_S, 0.5);
+  const dt = 1 / TURN_FPS;
+  // slowing: from turning to standing in 12 frames of 1/24 s, the speed falling a little every frame
+  let p = 1, speeds = [turnSpeed(p)];
+  for (let i = 0; i < 12; i++) { p = turnPhase(p, false, dt); speeds.push(turnSpeed(p)); }
+  near(p, 0, 9, 'standing after half a second');
+  ok(speeds.every((v, i) => i === 0 || v <= speeds[i - 1]), 'the speed only falls');
+  ok(speeds.every((v, i) => i === 0 || speeds[i - 1] - v <= 0.13), 'never more than an eighth of the full speed from one frame to the next');
+  // the angle covered while slowing is half of what half a second at full speed would turn: it does not stop dead
+  let covered = 0; p = 1;
+  for (let i = 0; i < 1200; i++) { p = turnPhase(p, false, 0.5 / 1200); covered += turnSpeed(p) * 0.5 / 1200; }
+  near(covered / 0.5, 0.5, 2, 'half the angle');
+  // picking up: the same way back
+  p = 0; for (let i = 0; i < 12; i++) p = turnPhase(p, true, dt);
+  near(p, 1, 9, 'turning again after half a second');
+  eq([turnSpeed(0), turnSpeed(0.5), turnSpeed(1)], [0, 0.5, 1], 'eased in and out');
+  // a change of mind halfway goes back from where it is
+  p = turnPhase(turnPhase(1, false, 0.25), true, 0.125);
+  near(p, 0.75, 6, 'back from halfway');
+  eq([turnPhase(0.5, true, -0.1), turnPhase(0, false, 1), turnPhase(1, true, 1)], [0.5, 0, 1], 'no step back in time, no step past either end');
+});
+
+test('standing still, the tree schedules nothing: the loop draws while the turn is wanted or still slowing', () => {
+  ok(turnDrawn(1, true) && turnDrawn(0, true), 'turning, or about to pick up');
+  ok(turnDrawn(0.3, false), 'slowing down');
+  ok(!turnDrawn(0, false), 'standing still: no frame, no timer');
 });
 
 test('a memory file not written yet has its word, in both languages', () => {

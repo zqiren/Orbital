@@ -2,7 +2,7 @@
   "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the Orbit plugin repo, then run the script again.",
   "plugin_repo": "~/orbital-wt/plugin-shared-page",
   "source": "web/src/project-page",
-  "commit": "dfc9b5d9df6d1aba2527770a1eebdaa174024ecd",
+  "commit": "5017abe876521cefe01f14b5c82383d34a6b81fa",
   "uncommitted": false,
   "files": [
     {
@@ -17,8 +17,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "5de3871995661968ef11f9f30c93ec7ff8ff7b46bc1f7912ec42a18f0350d11a",
-      "bytes": 7074
+      "sha256": "61ac89af652d14a9b5215b9061b422c347b9249b7dc0a107db66fbbd7ace0540",
+      "bytes": 7494
     },
     {
       "path": "Tree.tsx",
@@ -32,8 +32,8 @@
     },
     {
       "path": "bits.ts",
-      "sha256": "0b039cc0b4bb978cbe35f360c26111c5876191e209a0f6b6050a3184c5566895",
-      "bytes": 1775
+      "sha256": "4eab605143f14c13229f03dfdfa69ab580c275816800bb5595e7aee771773b93",
+      "bytes": 3272
     },
     {
       "path": "canopy/agents.ts",
@@ -62,8 +62,8 @@
     },
     {
       "path": "canopy/view.ts",
-      "sha256": "e1b7d482f1cd5ba1c155a249e9e19ccdb11ebea9857672d9a63fe8a7f02d959d",
-      "bytes": 58386
+      "sha256": "6ba27522fd02c7584d795db9bafeb1ae75177f7dfb1058242e857cf1c0663349",
+      "bytes": 59937
     },
     {
       "path": "check_shape.py",
@@ -192,8 +192,8 @@
     },
     {
       "path": "tests/model.test.ts",
-      "sha256": "0852a98c1efad15deabfd750111d2084bae0fdadd275bc4acdd4e10c01f14ad8",
-      "bytes": 13589
+      "sha256": "12a731bce92be236013ebed3449c2537a467442fadb96379b88f636e1b4d5b7a",
+      "bytes": 16041
     },
     {
       "path": "tests/roots.test.ts",

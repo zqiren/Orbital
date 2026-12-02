@@ -16,7 +16,12 @@
 //
 // Drag turns it, a pinch (or ⌘/ctrl and the wheel) zooms, a double click
 // sets the zoom back; left alone it turns slowly, 24 frames a second, and
-// holds still inside a folder. Reduced motion: no turning and no moves.
+// holds still inside a folder. The slow turn goes on only while the window
+// is in front and the pointer is not over the picture: under the pointer it
+// slows to a stop (half a second) and picks up again when the pointer
+// leaves; another window in front or the page hidden, it stands still with
+// no frame or timer running (bits.ts turnWanted). Reduced motion: no
+// turning and no moves.
 //
 // Live (`setLive`): while the first read runs the forest is the part read so
 // far; with each answer the folders and files new to it grow in (a branch
@@ -25,7 +30,7 @@
 
 import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, type CNode, type Scene, type TreeIn } from './scene.ts';
 import { SLOT_ANG, type TreeAgent } from './agents.ts';
-import { turnWait } from '../bits.ts';
+import { TURN_FPS, turnDrawn, turnPhase, turnSpeed, turnWanted } from '../bits.ts';
 import { FONT, PAL, drawGlyph, fmtN, homeBox, label, render, roundRect, type Box, type Buf, type Cam, type CamSpec, type Fit, type Frame, type ViewState, type Words } from './render.ts';
 
 /** how long a new folder or file takes to grow in, ms */
@@ -140,10 +145,12 @@ export class Canopy {
   private zoomAnim: { t0: number; dur?: number; from: ViewState; to: Partial<ViewState> } | null = null;
   private pointers = new Map<number, { x: number; y: number }>();
   private visible = true;
-  /** the pointer is over the picture; a screen with no hovering pointer (touch) counts as over it */
+  /** the pointer is over the picture; whether the device's pointer hovers at all (a touch screen: never over it) */
   private inside = false; private canHover = true;
-  /** the last frame was one of the slow turn at rest, drawn at REST_FPS: its turn takes the whole time since */
-  private rested = false;
+  /** the window's focus as its focus and blur events last said (with document.hasFocus(), see focused()) */
+  private winFocus = true;
+  /** the slow turn's phase (bits.ts turnPhase): 0 standing still, 1 turning */
+  private turnP: number;
   private disposed = false;
   /** the first read is under way (the front page's forest grows with it) */
   live = false;
@@ -159,6 +166,8 @@ export class Canopy {
     this.o = o;
     this.LV = o.kind === 'all' ? { kind: 'all' } : { kind: 'tree' };
     this.spinV = o.motion ? 1 : 0;
+    this.winFocus = typeof document.hasFocus !== 'function' || document.hasFocus();
+    this.turnP = o.motion && this.winFocus ? 1 : 0;
     const { canvas, root } = o;
     const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Document | Window, ev: K, fn: (e: HTMLElementEventMap[K]) => void, opt?: AddEventListenerOptions) => {
       el.addEventListener(ev, fn as EventListener, opt); this.cleanup.push(() => el.removeEventListener(ev, fn as EventListener, opt));
@@ -224,16 +233,18 @@ export class Canopy {
       if (row.dataset.unit != null && this.LV.kind !== 'all') this.nav({ kind: 'folder', path: row.dataset.unit }, true);
       else if (row.dataset.file) this.setSel(row.dataset.file === this.selPath ? null : row.dataset.file, true);
     });
-    // the slow turn at rest is drawn at the full rate only while someone is at it (bits.ts turnWait): the pointer coming
-    // over the picture, or the window getting the focus back, draws the next frame at once
+    // the slow turn at rest (bits.ts turnWanted): the pointer over the picture slows it to a stop (the running loop sees it
+    // on its next frame); the pointer leaving, or the window getting the focus back, starts the loop again. Hidden, it
+    // stops at once and picks up again from standing when shown.
     this.canHover = typeof matchMedia === 'undefined' || matchMedia('(hover: hover)').matches;
-    const enter = () => { if (!this.inside) { this.inside = true; this.kick(); } };
+    const enter = () => { this.inside = true; };
     on(root, 'pointerenter', enter); on(root, 'pointermove', enter);
-    on(root, 'pointerleave', () => { this.inside = false; });
-    on(window, 'focus', () => this.kick());
-    const vis = () => { if (document.hidden) this.stop(); else this.kick(); };
+    on(root, 'pointerleave', () => { this.inside = false; if (this.turnWantedNow()) this.kick(); });
+    on(window, 'focus', () => { this.winFocus = true; if (this.turnWantedNow()) this.kick(); });
+    on(window, 'blur', () => { this.winFocus = false; });
+    const vis = () => { if (document.hidden) { this.stop(); this.turnP = 0; } else this.kick(); };
     document.addEventListener('visibilitychange', vis); this.cleanup.push(() => document.removeEventListener('visibilitychange', vis));
-    const io = new IntersectionObserver((es) => { this.visible = es[es.length - 1].isIntersecting; if (this.visible) this.kick(); else this.stop(); });
+    const io = new IntersectionObserver((es) => { this.visible = es[es.length - 1].isIntersecting; if (this.visible) this.kick(); else { this.stop(); this.turnP = 0; } });
     io.observe(root); this.cleanup.push(() => io.disconnect());
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(root); this.cleanup.push(() => ro.disconnect());
@@ -444,17 +455,18 @@ export class Canopy {
   private tick = (now: number) => {
     this.raf = 0;
     if (this.disposed) return;
-    const prevT = this.lastT, dt = Math.min(0.12, (now - prevT) / 1000); this.lastT = now; this.camDt = dt;
+    const dt = Math.min(0.12, (now - this.lastT) / 1000); this.lastT = now; this.camDt = dt;
     this.frames.push(now); if (this.frames.length > 600) this.frames.shift();
     this.ease = 1 - Math.exp(-dt * 11);
     const idle = now - this.lastInteract, view = this.view;
     // drifting turns the picture slowly; an open folder holds still (dragging still turns it)
     const still = this.LV.kind === 'folder' || !!this.CAM.dur;
+    // the turn at rest slows to a stop under the pointer and with the window behind another (bits.ts turnWanted)
+    const wanted = this.turnWantedNow();
+    if (this.o.motion) this.turnP = turnPhase(this.turnP, wanted, dt);
     if (this.o.motion && !this.drag && !this.pinch) {
       const target = idle > 2600 && !still ? SPIN_SPEED : 0;
-      // a frame of the turn at rest (REST_FPS) turns by all the time since the last one, so the speed is the same
-      const turnDt = this.rested ? Math.min(0.5, (now - prevT) / 1000) : dt;
-      this.spinV += (target / SPIN_SPEED - this.spinV) * Math.min(1, turnDt * (still ? 6 : 1.2)); view.yaw += this.spinV * SPIN_SPEED * turnDt;
+      this.spinV += (target / SPIN_SPEED - this.spinV) * Math.min(1, dt * (still ? 6 : 1.2)); view.yaw += this.spinV * SPIN_SPEED * dt * turnSpeed(this.turnP);
     }
     const inr = this.inertia;
     if (inr && !this.drag) {
@@ -471,16 +483,18 @@ export class Canopy {
     this.draw();
     if (document.hidden || !this.visible) return;
     const busy = this.drag || this.pinch || this.inertia || this.zoomAnim || this.CAM.dur || this.BUF?.moving || this.growing || this.camMoving || this.live;
-    const drifting = this.o.motion && !(this.LV.kind === 'folder' && this.spinV < 0.002);
-    this.rested = false;
+    // at rest only the slow turn moves, at TURN_FPS; standing still (under the pointer, another window in front) nothing
+    // is scheduled at all until an event starts the loop again
+    const drifting = this.o.motion && !(this.LV.kind === 'folder' && this.spinV < 0.002) && turnDrawn(this.turnP, wanted);
     if (busy) this.raf = requestAnimationFrame(this.tick);
-    else if (drifting) {
-      // at rest only the slow turn moves: the full rate while someone is at it, a few frames a second otherwise
-      const watched = (typeof document.hasFocus !== 'function' || document.hasFocus()) && (this.inside || !this.canHover);
-      this.rested = !watched;
-      this.timer = setTimeout(() => { this.timer = 0; this.raf = requestAnimationFrame(this.tick); }, turnWait(watched) - 4);
-    }
+    else if (drifting) this.timer = setTimeout(() => { this.timer = 0; this.raf = requestAnimationFrame(this.tick); }, 1000 / TURN_FPS - 4);
   };
+  /** the window has the focus: its last focus or blur event, or document.hasFocus() (either is enough, so a focus that
+   *  moved into a frame of the page, or an event the page missed, does not stop the tree) */
+  private focused() { return this.winFocus || typeof document.hasFocus !== 'function' || document.hasFocus(); }
+  private turnWantedNow() {
+    return turnWanted({ focused: this.focused(), shown: !document.hidden && this.visible, over: this.inside, canHover: this.canHover });
+  }
 
   /* ---------------------------------------------------------------- moving between levels (one project) */
   private stagesTo(tg: Level): Stage[] {
@@ -849,7 +863,9 @@ export class Canopy {
     return {
       info: () => ({ draws: self.draws, level: { ...self.LV }, moving: !!self.CAM.dur, files: self.SC?.nL ?? 0, folders: self.SC?.nF ?? 0,
         trees: self.SC?.trees.length ?? 0, frameMs: self.lastFrameMs, firstDraw: self.firstDraw, buildMs: self.buildMs, chosen: self.chosen(),
-        fps: (() => { const f = self.frames; if (f.length < 2) return 0; return (f.length - 1) / ((f[f.length - 1] - f[0]) / 1000); })() }),
+        fps: (() => { const f = self.frames; if (f.length < 2) return 0; return (f.length - 1) / ((f[f.length - 1] - f[0]) / 1000); })(),
+        // the slow turn: its phase (0 standing, 1 turning), whether it is wanted now, and what the loop has scheduled
+        turn: self.turnP, turnWanted: self.turnWantedNow(), loop: self.raf ? 'frame' : self.timer ? 'timer' : 'none' }),
       fpsSince: (t: number) => { const f = self.frames.filter((x) => x >= t); return f.length < 2 ? 0 : (f.length - 1) / ((f[f.length - 1] - f[0]) / 1000); },
       bench: (n = 30) => { const t0 = performance.now(); for (let i = 0; i < n; i++) { self.view.yaw += 0.01; self.draw(); } return (performance.now() - t0) / n; },
       snapshot: () => (self.SC ? snapshot(self.SC) : {}),

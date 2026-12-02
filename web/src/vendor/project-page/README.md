@@ -86,6 +86,10 @@ own folder (live reload), and the copy is left alone. Off by default. Run the sy
 
 `?pp-growth=text` shows the growth row as plain text (first day · today's change) instead of the curve, for comparing
 the two. On the tree's canvas, `__canopy.yaw(v)` sets the turn and `__canopy.extent()` reports where the drawn tree
-reaches (the framing check over a turn); `__canopy.leafNames()` lists a small project's named leaves. On the orbit's
+reaches (the framing check over a turn); `__canopy.leafNames()` lists a small project's named leaves;
+`__canopy.info()` also tells the slow turn (`turn`: 0 standing still, 1 turning; `turnWanted`; `loop`: `frame`, `timer`
+or `none`). The turn's rule (bits.ts `turnWanted`): it turns while the window is in front and the pointer is not over
+the picture, slows to a stop over half a second under the pointer or with another window in front, and stands still
+with no frame or timer running then and while the page is hidden. On the orbit's
 canvas, `__galaxy()` reports the drawn picture (build time, scale, view, names, marks, swarms, where a file or a point of
 a kind is) and has `setView(tilt, turn)` and `bench(n)` for screenshots and frame times.
