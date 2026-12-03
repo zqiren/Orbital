@@ -504,8 +504,10 @@ def _worker_prompt(tmp_path, *, pinned, single_line=False, monkeypatch=None):
 
 def test_pinned_worker_may_draft_the_goals_file(tmp_path):
     text = _worker_prompt(tmp_path, pinned=True)
-    line = next(l for l in text.splitlines() if l.startswith("Do not modify the other"))
-    assert "project_goals.md" in line and "[Orbital memory]" in line
+    # One sentence, found in the text itself: on Windows the prompt is a
+    # single line, so there is no line that starts with it.
+    assert ('instructions/project_goals.md when an "[Orbital memory]" message asks '
+            'you to draft or revise it') in " ".join(text.split())
 
 
 # ---------------------------------------------------------------------------

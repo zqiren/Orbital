@@ -237,7 +237,7 @@ def test_no_model_facing_text_names_an_old_tool():
         text = path.read_text(encoding="utf-8", errors="ignore")
         for old in OLD_NAMES:
             if old in text:
-                hits.append((str(path.relative_to(root)), old))
+                hits.append((path.relative_to(root).as_posix(), old))
     # The REST route functions keep their own names (not model-facing).
     hits = [h for h in hits if h[0] != "api/routes/agents_v2.py"]
     assert hits == []
