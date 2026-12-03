@@ -24,6 +24,14 @@ The same endpoint also serves a worker its shared connectors
 (``connector_sharing``): the token's context lists them, and a worker below
 the seat holds a connectors-only token (``can_dispatch=False``) that never
 lists or runs ``dispatch``.
+
+The seat-holder also gets the manager's two read-only session tools,
+``list_sessions`` and ``read_session`` (``SESSION_TOOL_NAMES``), built by the
+same factory the manager's registry uses (``sessions_tool.session_tools``):
+same parameters, same output, scoped to the token's project with the
+caller's own session excluded by default. Same gate as ``dispatch``: listed
+only to a seat token, run only while the caller's turn is the top of its
+session.
 """
 
 from __future__ import annotations
@@ -35,7 +43,8 @@ from dataclasses import dataclass
 from typing import Annotated
 
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.types import Tool as MCPTool
 from pydantic import Field
 from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from starlette.routing import Route
@@ -155,6 +164,13 @@ def no_dispatch_note() -> str:
 NO_DISPATCH_TEXT = ("Error: this agent cannot hand tasks to other agents. Do the "
                     "task yourself or tell the user.")
 
+#: The manager's session tools, served to the seat-holder under the same names.
+SESSION_TOOL_NAMES = ("list_sessions", "read_session")
+NO_SESSIONS_TEXT = ("Error: this agent cannot read the project's other sessions "
+                    "from here. Ask the user instead.")
+STALE_LINK_TEXT = ("Error: this link to Orbital is no longer valid (the agent was "
+                   "restarted). Tell the user.")
+
 
 def _holds_seat_now(sub_agent_manager, ctx: DispatchContext) -> bool:
     """Spec 195: the tool is fixed when the worker spawns and lives as long
@@ -211,8 +227,11 @@ class DispatchServer:
     caller's context from its bearer token. Mounted as a plain route on the
     daemon's FastAPI app; its session manager runs for the daemon's life."""
 
-    def __init__(self, sub_agent_manager):
+    def __init__(self, sub_agent_manager, agent_manager=None):
         self._sam = sub_agent_manager
+        # The session list behind list_sessions / read_session; None (a
+        # standalone server) serves dispatch and connectors only.
+        self._am = agent_manager
         from agent_os.daemon_v2.connector_sharing import WorkerConnectorTools
         self._connectors = WorkerConnectorTools(sub_agent_manager)
         server_self = self
@@ -226,6 +245,7 @@ class DispatchServer:
                         tool.description = tool_description(ctx)
                 if ctx is not None and not ctx.can_dispatch:
                     tools = [t for t in tools if t.name != TOOL_NAME]
+                tools = tools + server_self._session_tool_list(ctx)
                 if ctx is not None and ctx.connectors:
                     shared = await server_self._connectors.list(ctx)
                     logger.info("orbital MCP tools/list for %s/%s: dispatch=%s, "
@@ -239,6 +259,8 @@ class DispatchServer:
                 if name == TOOL_NAME and ctx is not None and not ctx.can_dispatch:
                     return CallToolResult(isError=True, content=[TextContent(
                         type="text", text=NO_DISPATCH_TEXT)])
+                if name in SESSION_TOOL_NAMES and server_self._am is not None:
+                    return await server_self._call_session_tool(ctx, name, arguments)
                 if name != TOOL_NAME and ctx is not None and ctx.connectors:
                     result = await server_self._connectors.call(
                         ctx, name, arguments, request=_request_of(self.get_context()))
@@ -272,6 +294,56 @@ class DispatchServer:
         self.route = Route("/mcp", endpoint=StreamableHTTPASGIApp(mcp.session_manager))
         self._task: asyncio.Task | None = None
         self._stop: asyncio.Event | None = None
+
+    def _serves_sessions(self, ctx: DispatchContext | None) -> bool:
+        """Dispatch's own listing rule: a seat token (not a connectors-only
+        one below the seat), and a session list to read from."""
+        return self._am is not None and ctx is not None and ctx.can_dispatch
+
+    def _session_tools(self, ctx: DispatchContext) -> dict:
+        from agent_os.agent.tools.sessions_tool import session_tools
+        project = self._sam._project_store.get_project(ctx.project_id) or {}
+        workspace = project.get("workspace")
+        if not isinstance(workspace, str) or not workspace:
+            raise LookupError(f"project {ctx.project_id} has no workspace")
+        tools = session_tools(
+            list_sessions=lambda: self._am.list_sessions(ctx.project_id),
+            workspace=workspace, current_session_id=ctx.session_id)
+        return {tool.name: tool for tool in tools}
+
+    def _session_tool_list(self, ctx: DispatchContext | None) -> list[MCPTool]:
+        if not self._serves_sessions(ctx):
+            return []
+        # Descriptions and schemas only: no project lookup, no disk.
+        from agent_os.agent.tools.sessions_tool import session_tools
+        return [MCPTool(name=tool.name, description=tool.description,
+                        inputSchema=tool.parameters,
+                        annotations=ToolAnnotations(readOnlyHint=True))
+                for tool in session_tools(list_sessions=lambda: [], workspace=os.sep,
+                                          current_session_id=None)]
+
+    async def _call_session_tool(self, ctx: DispatchContext | None, name: str,
+                                 arguments: dict | None) -> CallToolResult:
+        def _error(text: str) -> CallToolResult:
+            return CallToolResult(isError=True, content=[TextContent(type="text", text=text)])
+        if ctx is None:
+            return _error(STALE_LINK_TEXT)
+        if not ctx.can_dispatch or not _holds_seat_now(self._sam, ctx):
+            logger.info("%s from %s/%s refused: not the top of the session",
+                        name, ctx.project_id, ctx.handle)
+            return _error(NO_SESSIONS_TEXT)
+
+        def _run() -> str:
+            # Off the event loop: list_sessions and the grep scan read disk.
+            return self._session_tools(ctx)[name].execute(**dict(arguments or {})).content
+        try:
+            text = await asyncio.to_thread(_run)
+        except Exception as exc:  # noqa: BLE001 — the model gets text, never a trace
+            logger.warning("%s from %s/%s failed", name, ctx.project_id, ctx.handle,
+                           exc_info=True)
+            return _error(f"Error: {name} failed ({type(exc).__name__}).")
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              isError=text.startswith("Error"))
 
     def _context_of(self, ctx) -> DispatchContext | None:
         try:
@@ -337,16 +409,18 @@ class BoundPortProbe:
         await self._app(scope, receive, send)
 
 
-def attach_dispatch_server(app, sub_agent_manager, connector_manager=None) -> DispatchServer:
+def attach_dispatch_server(app, sub_agent_manager, connector_manager=None,
+                           agent_manager=None) -> DispatchServer:
     """Mount ``/mcp`` on ``app`` and tell the sub-agent manager its URL.
 
     The URL comes from ``AGENT_OS_PORT`` when set; otherwise from the port
     the first request shows the daemon is bound to (``BoundPortProbe``).
     ``connector_manager`` (connectors shared with workers) is what the same
-    endpoint serves a worker's connector tools from."""
+    endpoint serves a worker's connector tools from; ``agent_manager`` is the
+    session list the seat-holder's ``list_sessions`` / ``read_session`` read."""
     if connector_manager is not None:
         sub_agent_manager._connector_manager = connector_manager
-    server = DispatchServer(sub_agent_manager)
+    server = DispatchServer(sub_agent_manager, agent_manager=agent_manager)
     app.router.routes.append(server.route)
     app.on_event("startup")(server.start)
     app.on_event("shutdown")(server.stop)

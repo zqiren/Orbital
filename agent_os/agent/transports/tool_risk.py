@@ -46,6 +46,10 @@ _TOOL_CATEGORY: dict[str, str] = {
     "ExecuteBash": SHELL,
     # delegation tools
     "Agent":       DELEGATE,
+    # Orbital's own read-only session tools, served to the seat-holder over
+    # the dispatch MCP endpoint (dispatch_tools.SESSION_TOOL_NAMES).
+    "mcp__orbital__list_sessions": READ,
+    "mcp__orbital__read_session":  READ,
 }
 
 
