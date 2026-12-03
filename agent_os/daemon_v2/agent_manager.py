@@ -2048,25 +2048,10 @@ class AgentManager:
         except ImportError:
             pass
         try:
-            from agent_os.agent.tools.triggers import (
-                CreateTriggerTool, ListTriggersTool,
-                UpdateTriggerTool, DeleteTriggerTool,
-            )
-            registry.register(CreateTriggerTool(
-                project_id=project_id,
-                project_store=self._project_store,
-                trigger_manager=self._trigger_manager,
-            ))
-            registry.register(ListTriggersTool(
-                project_id=project_id,
-                project_store=self._project_store,
-            ))
-            registry.register(UpdateTriggerTool(
-                project_id=project_id,
-                project_store=self._project_store,
-                trigger_manager=self._trigger_manager,
-            ))
-            registry.register(DeleteTriggerTool(
+            # One tool, four actions (2026-12-03; it replaced the four per-action
+            # trigger tools, see tools/triggers.py).
+            from agent_os.agent.tools.triggers import TriggerTool
+            registry.register(TriggerTool(
                 project_id=project_id,
                 project_store=self._project_store,
                 trigger_manager=self._trigger_manager,

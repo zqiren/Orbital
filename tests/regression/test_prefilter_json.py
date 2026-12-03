@@ -97,8 +97,7 @@ class TestPrefilterJSON:
         assert json.loads(filtered) == json.loads(PRETTY_JSON)
 
     @pytest.mark.parametrize("tool", [
-        "list_triggers", "create_trigger", "update_trigger", "delete_trigger",
-        "calendar_read", "list_sessions", "read_session",
+        "trigger", "calendar_read", "list_sessions", "read_session",
     ])
     def test_dispatch_compacts_builtin_api_tools(self, tool):
         filtered = dispatch_prefilter(tool, {}, PRETTY_JSON)
@@ -123,5 +122,5 @@ class TestPrefilterJSON:
     def test_dispatch_does_not_compact_non_json(self):
         """dispatch_prefilter does not apply JSON filter to non-JSON content."""
         plain = "Exit code: 0\nSome output here"
-        assert dispatch_prefilter("list_triggers", {}, plain) == plain
+        assert dispatch_prefilter("trigger", {"action": "list"}, plain) == plain
         assert dispatch_prefilter("read", {"path": "file.txt"}, plain) == plain

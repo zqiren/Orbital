@@ -22,7 +22,7 @@ const ATT = buildAttachmentsBlock([
   { path: '/Users/me/notes.md', mime: 'text/markdown', size: 12, local: true },
 ]);
 const SKILL = buildSkillBlock({ name: 'contract-review', path: '/w/orbital/skills/c/SKILL.md' });
-const INLINE_SKILL = buildInlineSkillBlock('automate', '(built-in)', '# Automate\nUse create_trigger.');
+const INLINE_SKILL = buildInlineSkillBlock('automate', '(built-in)', '# Automate\nUse the trigger tool.');
 const QUOTES = QUOTES_HEADING + '\n[1] notes.md lines 3–4\n    > first\n    >\n[2] Browser · "Docs" · box 1,2 3x4 (page pixels) — see attached annotation-2.png';
 
 describe('rebuildEditedContent (spec 156 §5.2)', () => {

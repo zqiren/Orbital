@@ -2551,6 +2551,22 @@ describe('describeWorkerTool', () => {
 });
 
 
+// 2026-12-03: one `trigger` tool replaced create_trigger / list_triggers /
+// update_trigger / delete_trigger. Old sessions keep calls to the old names;
+// both render as an ordinary tool row.
+describe('trigger tool rows', () => {
+  const en: ActivityTranslate = (k, v) => translate('en', k, v);
+
+  it.each(['trigger', 'create_trigger', 'list_triggers', 'update_trigger', 'delete_trigger'])(
+    '%s renders as a used-tool row',
+    (name) => {
+      expect(describeLiveActivity(name, { action: 'create', name: 'x' }, '/w', en, '')).toBe(
+        translate('en', 'activity.usedTool', { name }),
+      );
+    },
+  );
+});
+
 // --------------------------------------------------------------------------
 // Spec 116 D5 — a pinned send refused for an old CLI (b17edb8's
 // "could not start" row) renders, and a reason-tagged row is translated.

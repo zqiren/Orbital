@@ -195,7 +195,7 @@ The project agent has access to these tool categories:
 | **Shell** | `shell` | Command execution with network-aware detection |
 | **File** | `read`, `write`, `edit`, `glob`, `grep` | File operations and search within workspace |
 | **Browser** | 26 actions via Patchright | Navigate, click, type, extract, screenshot, multi-tab, PDF, web search, URL fetch |
-| **Triggers** | `create_trigger`, `list_triggers`, `update_trigger`, `delete_trigger` | Schedule and file-watch triggers via natural language |
+| **Triggers** | `trigger` (actions: create, list, update, delete) | Schedule and file-watch triggers via natural language |
 | **Credentials** | `request_credential` | Agent-initiated credential request — opens secure modal |
 | **Delegation** | `agent_message` | Route tasks to sub-agents |
 | **Access** | `request_access` | Request sandbox portal to a path outside the workspace |
@@ -225,7 +225,7 @@ Agents run continuously via triggers — no manual intervention needed. Create t
 > *"Watch the uploads/ folder for new .jpg files and analyze them"*
 > *"Run a research scan every morning at 6 AM"*
 
-The project agent translates this into a `create_trigger` tool call with the appropriate type and parameters.
+The project agent translates this into a `trigger` tool call (`action="create"`) with the appropriate type and parameters.
 
 **Trigger types:**
 

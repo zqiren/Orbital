@@ -176,7 +176,7 @@ describe('built-in skills (/automate)', () => {
     expect(parts.payload).toBeUndefined();
     expect(parts.pointerBlock).toBe('');
     expect(parts.contentPrefix.startsWith('<use_skill name="automate"')).toBe(true);
-    expect(parts.contentPrefix).toContain('create_trigger');
+    expect(parts.contentPrefix).toContain('`trigger` tool with `action="create"`');
     expect(parts.contentPrefix).toContain('Asia/Shanghai');
 
     const installed: SkillCatalogEntry = {

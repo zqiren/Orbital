@@ -125,7 +125,7 @@ describe('useTriggers — vanish-on-disable regression', () => {
   it('a disable performed on ANOTHER surface updates this row instead of removing it', async () => {
     // The load-bearing case: no local PATCH response to fall back on, only the
     // broadcast. This is the App-level strip toggling, or the agent's
-    // update_trigger tool firing. Under the old event model the wire carried
+    // trigger tool (action update) firing. Under the old event model the wire carried
     // trigger.deleted here and the row disappeared.
     const trigger = makeTrigger();
     stubApi([trigger]);

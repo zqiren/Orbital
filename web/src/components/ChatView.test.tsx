@@ -5741,7 +5741,7 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     // injectMessage(projectId, content, target, nonce, attachments, sessionId, pinned, skill)
     const content = injectCalls[0][1] as string;
     expect(content.startsWith('<use_skill name="automate" path="orbital:builtin/automate" inline="true">\n')).toBe(true);
-    expect(content).toContain('create_trigger');
+    expect(content).toContain('`trigger` tool with `action="create"`');
     expect(content.endsWith('Every Monday at 8am, write the weekly plan')).toBe(true);
     expect(injectCalls[0][2]).toBeUndefined(); // the manager
     expect(injectCalls[0][7]).toBeUndefined();
@@ -5749,7 +5749,7 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     const bubble = container.querySelector('[data-testid="user-message"]');
     expect(bubble?.querySelector('[data-testid="message-skill-chip"]')?.textContent).toContain('automate');
     expect(bubble?.textContent).not.toContain('use_skill');
-    expect(bubble?.textContent).not.toContain('create_trigger');
+    expect(bubble?.textContent).not.toContain('action="create"');
   });
 
   it('/automate goes to the manager even with a worker pinned (only it has the trigger tools)', async () => {

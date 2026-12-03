@@ -402,7 +402,7 @@ export default function AutomationsList({ projectId, agents = [], onTryInChat, o
 
       {!loading && triggers.length === 0 && !creating && (
         // A teaching empty state: the agent can create schedules and file
-        // watches from chat (its create_trigger tool), and nothing else in the
+        // watches from chat (its trigger tool), and nothing else in the
         // UI says so — a bare "none configured" made this form look like the
         // only way in. One example per automation kind; a click opens the chat
         // with it in the composer.
