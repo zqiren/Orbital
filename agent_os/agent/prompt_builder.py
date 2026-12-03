@@ -84,11 +84,13 @@ class PromptContext:
     # section uses it; None leaves it as it was.
     language_signals: dict | None = None
     # Session worktree (2026-12-03): the session's working folder when it is
-    # not the project folder, and its branch. Read only by the per-call tail
-    # (``_runtime``): the cached prefix and the semi-stable block stay
-    # byte-identical to every other session of the project.
+    # not the project folder, and the branch it was started from (absent for
+    # a checkout the user made or a detached start). Not its current branch:
+    # the agent may rename or switch it, and can ask git. Read only by the
+    # per-call tail (``_runtime``): the cached prefix and the semi-stable
+    # block stay byte-identical to every other session of the project.
     working_dir: str = ""
-    working_branch: str | None = None
+    working_base_branch: str | None = None
 
     def __post_init__(self):
         if self.active_sub_agents is None:
@@ -154,16 +156,18 @@ _SEP = "\n\n---\n\n"
 # ---------------------------------------------------------------------------
 
 def working_folder_line(workspace: str, working_dir: str,
-                        branch: str | None = None) -> str | None:
+                        base_branch: str | None = None) -> str | None:
     """The tail line of a session that works in a git worktree, else None.
 
+    Names the branch the worktree was started from (``base_branch``), never
+    a saved current branch: the agent may rename or switch it in its shell.
     Static for the session, but it lives in the per-call tail so nothing the
     sessions of a project share moves out of the cached prefix."""
     if not working_dir or not workspace or os.path.normpath(working_dir) == os.path.normpath(workspace):
         return None
-    on = f" on branch {branch}" if branch else ""
+    started = f", started from `{base_branch}`" if base_branch else ""
     return (
-        f"Working folder: {working_dir} (a git worktree of this project{on}). "
+        f"Working folder: {working_dir} (a git worktree of this project{started}). "
         "This session's file tools, relative paths and shell work there, not in "
         f"{workspace}. Project memory stays in {workspace}/orbital/."
     )
@@ -854,7 +858,7 @@ class PromptBuilder:
             f"Current time: {context.datetime_now}"
         )
         working = working_folder_line(context.workspace, context.working_dir,
-                                      context.working_branch)
+                                      context.working_base_branch)
         return f"{text}\n{working}" if working else text
 
     def _sub_agent_states(self, context: PromptContext) -> str | None:

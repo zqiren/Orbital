@@ -1666,8 +1666,8 @@ class AgentManager:
             safe_mode=self._project_safe_mode(project_id),
             language_signals=self._language_signals(),
             working_dir=config.working_dir,
-            working_branch=((getattr(session, "worktree", None) or {}).get("branch")
-                            if config.working_dir else None),
+            working_base_branch=((getattr(session, "worktree", None) or {}).get("base_branch")
+                                 if config.working_dir else None),
         )
 
         # 4b. Reconcile default skills for legacy projects that never had them

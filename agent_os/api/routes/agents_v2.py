@@ -2514,7 +2514,12 @@ async def list_project_sessions(project_id: str):
     # Offloaded: list_sessions() scans + parses every on-disk session JSONL
     # that has no live handle, which must not run on the event loop (this
     # endpoint is refetched on every agent.status WS event).
-    sessions = await asyncio.to_thread(_agent_manager.list_sessions, project_id)
+    # Session worktree: the branch mark is what the worktree has checked out
+    # now (the agent may rename or switch it), read in the same thread and
+    # outside the cached rows.
+    from agent_os.daemon_v2.worktrees import live_branches
+    sessions = await asyncio.to_thread(
+        lambda: live_branches(_agent_manager.list_sessions(project_id)))
     # ``worker_running`` (spec 102, additive): a worker has an open turn in
     # this session while the manager-only ``status`` reads idle (a pinned
     # dispatch runs zero management turns). Computed HERE on the event loop,

@@ -546,6 +546,7 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
     sub_agent_manager._worker_deps_factory = agent_manager.build_worker_deps
     # Session worktree: workers launch in their session's working folder.
     sub_agent_manager._working_dir_resolver = agent_manager.session_working_dir
+    sub_agent_manager._worktree_resolver = agent_manager.session_worktree
 
     # 6b. Trigger manager
     trigger_manager = TriggerManager(project_store, agent_manager, ws_manager=ws_manager,

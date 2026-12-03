@@ -243,6 +243,10 @@ class SubAgentManager:
         # (``AgentManager.session_working_dir``), set at app startup. None
         # (tests, an unwired manager) = workers launch in the project folder.
         self._working_dir_resolver = None
+        # ``(project_id, session_id) -> worktree meta | None``
+        # (``AgentManager.session_worktree``): the worker brief's "started
+        # from" branch. None = the brief names no branch.
+        self._worktree_resolver = None
         # Prompt execution is serialized independently for every owning
         # management session and sub-agent handle.  The existing
         # ProcessManager dispatch-id deque labels transcript boundaries; it
@@ -971,6 +975,21 @@ class SubAgentManager:
                            session_id, exc_info=True)
             return workspace
 
+    def _launch_base_branch(self, project_id: str, session_id: str | None) -> str | None:
+        """The branch a session's worktree was started from, for the worker
+        brief; None when unknown. Blocking (one log line, then cached)."""
+        resolver = self._worktree_resolver
+        if resolver is None or not session_id:
+            return None
+        try:
+            meta = resolver(project_id, session_id)
+        except Exception:
+            logger.warning("worktree lookup failed for %s/%s", project_id,
+                           session_id, exc_info=True)
+            return None
+        base = meta.get("base_branch") if isinstance(meta, dict) else None
+        return base if isinstance(base, str) and base else None
+
     def _determine_resume(self, workspace: str, project_id: str, handle: str,
                           session_id: str | None):
         """Resume decision for a (SessionKey, handle) dispatch.
@@ -1668,6 +1687,9 @@ class SubAgentManager:
         # ``workspace`` is each transport's cwd). Project state (MEMORY.md,
         # transcripts, jobs, the prompt's memory paths) stays in ``workspace``.
         launch_dir = await asyncio.to_thread(self._launch_dir, project_id, session_id, workspace)
+        launch_base_branch = (
+            await asyncio.to_thread(self._launch_base_branch, project_id, session_id)
+            if launch_dir != workspace else None)
 
         try:
             # Off the loop: resolving the binary can probe it by subprocess,
@@ -1814,6 +1836,7 @@ class SubAgentManager:
                     pinned=pinned,
                     background_jobs=(jobs_hint if transport_kind == "pi-rpc" else None),
                     working_dir=launch_dir if launch_dir != workspace else None,
+                    base_branch=launch_base_branch,
                 )
             except Exception:
                 logger.exception(

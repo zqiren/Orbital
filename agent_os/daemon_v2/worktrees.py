@@ -196,6 +196,97 @@ def existing_worktree_meta(project_folder: str, path: str) -> dict | None:
 
 
 # --------------------------------------------------------------------------
+# What is checked out in a session's worktree now (the branch mark)
+# --------------------------------------------------------------------------
+
+_SHORT_SHA = 7
+_HEX = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+
+def _head_file(path: str) -> str | None:
+    """The HEAD file of the checkout holding ``path``: ``<root>/.git/HEAD``
+    for a main checkout, the linked worktree's own gitdir ``HEAD`` when
+    ``<root>/.git`` is a ``gitdir: …`` file. None when nothing is found."""
+    cur = os.path.abspath(path)
+    for _ in range(64):
+        dot = os.path.join(cur, ".git")
+        if os.path.isdir(dot):
+            return os.path.join(dot, "HEAD")
+        if os.path.isfile(dot):
+            with open(dot, "r", encoding="utf-8", errors="replace") as fh:
+                first = fh.readline().strip()
+            if not first.startswith("gitdir:"):
+                return None
+            gitdir = first[len("gitdir:"):].strip()
+            if not os.path.isabs(gitdir):
+                gitdir = os.path.join(cur, gitdir)
+            return os.path.join(gitdir, "HEAD")
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+    return None
+
+
+def current_branch(worktree: dict | None, *, git_ok: bool | None = None) -> str | None:
+    """What a session's worktree has checked out now, for display: the branch
+    name, or a short commit id for a detached HEAD. The agent may rename or
+    switch the branch in its shell; the saved ``branch`` never changes.
+
+    Reads the checkout's HEAD file (no git process; a few small file reads).
+    Falls back to the saved ``branch`` when the folder is gone, git is not
+    available, or HEAD cannot be read. Blocking: call off the event loop.
+    The saved record is not touched (cleanup deletes the ``orbital/…``
+    branch by its saved name). ``git_ok``: a caller's one ``git_available()``
+    answer for a whole list."""
+    if not isinstance(worktree, dict):
+        return None
+    saved = worktree.get("branch") if isinstance(worktree.get("branch"), str) else None
+    path = worktree.get("path")
+    if git_ok is None:
+        git_ok = git_available()
+    if not git_ok or not isinstance(path, str) or not path or not os.path.isdir(path):
+        return saved
+    try:
+        head = _head_file(path)
+        if head is None:
+            return saved
+        with open(head, "r", encoding="utf-8", errors="replace") as fh:
+            text = fh.read(512).strip()
+    except OSError:
+        return saved
+    if text.startswith("ref:"):
+        ref = text[len("ref:"):].strip()
+        name = ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+        if name and name != ".invalid":
+            return name
+        # A reftable repository keeps HEAD in its tables (the file holds
+        # ``refs/heads/.invalid``): ask git, which is rare enough to spawn.
+        out = (_out(path, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+        if out == "HEAD":
+            out = (_out(path, "rev-parse", f"--short={_SHORT_SHA}", "HEAD") or "").strip()
+        return out or saved
+    if _HEX.fullmatch(text):
+        return text[:_SHORT_SHA]
+    return saved
+
+
+def live_branches(rows: list[dict]) -> list[dict]:
+    """Session list rows with each ``worktree`` mark's branch read live by
+    :func:`current_branch`. Each such row gets a NEW ``worktree`` dict: the
+    rows may share it with a cached list entry, which must keep the saved
+    name. Rows without a worktree are returned as they are. Blocking."""
+    git_ok: bool | None = None
+    for row in rows:
+        wt = row.get("worktree") if isinstance(row, dict) else None
+        if isinstance(wt, dict) and isinstance(wt.get("path"), str):
+            if git_ok is None:
+                git_ok = git_available()
+            row["worktree"] = {"path": wt["path"], "branch": current_branch(wt, git_ok=git_ok)}
+    return rows
+
+
+# --------------------------------------------------------------------------
 # New worktree
 # --------------------------------------------------------------------------
 
