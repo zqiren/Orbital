@@ -308,8 +308,31 @@ export function splitTrailingChildCards(
 }
 
 /** True when any card is in the conversation (spec 195 item 7). */
-export function hasDispatchCards(items: DisplayItem[]): boolean {
+export function hasDispatchCards(items: readonly DisplayItem[]): boolean {
   return items.some((it) => it.type === 'dispatch_card');
+}
+
+/**
+ * The agents that get a tile on the worker line under the session title
+ * (spec 195 item 7). A running card carries its agent's dot and stop, so that
+ * agent's tile would show the same status twice. With no card in the
+ * conversation every agent keeps its tile, idle ones included, as before
+ * cards existed. Once there are cards, a tile shows only for an agent that is
+ * working or has background work alive AND has no running card. A status this
+ * build does not know reads as idle, as the bar's chip does.
+ */
+export function uncoveredWorkerTiles<A extends { handle: string; status: string }>(
+  agents: A[],
+  items: readonly DisplayItem[],
+): A[] {
+  if (!hasDispatchCards(items)) return agents;
+  const covered = new Set<string>();
+  for (const it of items) {
+    if (it.type === 'dispatch_card' && it.status === 'running') covered.add(it.handle);
+  }
+  return agents.filter(
+    (a) => (a.status === 'running' || a.status === 'background-running') && !covered.has(a.handle),
+  );
 }
 
 /** How a live worker event says which dispatch it belongs to (spec 195). */

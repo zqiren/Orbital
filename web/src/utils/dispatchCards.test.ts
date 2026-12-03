@@ -15,6 +15,7 @@ import {
   splitTrailingChildCards,
   unwrapCard,
   updateCardSteps,
+  uncoveredWorkerTiles,
   type DispatchCardItem,
 } from './dispatchCards';
 
@@ -147,5 +148,47 @@ describe('live cards', () => {
     const { items } = ensureLiveCard([], { handle: 'codex', initiator: 'worker:claude-code', timestamp: TS });
     const ended = endCard(items, 0, 'completed', TS2, (s) => s);
     expect(splitTrailingChildCards(ended, 'claude-code').tail).toHaveLength(0);
+  });
+});
+
+describe('uncoveredWorkerTiles (the worker line under the title)', () => {
+  const agent = (handle: string, status: 'running' | 'background-running' | 'idle') =>
+    ({ handle, display_name: handle, status, background_commands: [] as string[] });
+  const cardOf = (handle: string, status: DispatchCardItem['status']): DisplayItem => ({
+    type: 'dispatch_card', card_id: `c-${handle}-${status}`, handle, label: 'x', status,
+    started_at: 0, ended_at: status === 'running' ? null : 1, steps: [], timestamp: TS,
+  });
+
+  it('no cards in the conversation: every agent, idle ones included, as before', () => {
+    const agents = [agent('codex', 'idle'), agent('claude-code', 'running')];
+    expect(uncoveredWorkerTiles(agents, [])).toBe(agents);
+  });
+
+  it('with cards: an agent whose card is running is covered by it and hidden', () => {
+    const agents = [agent('codex', 'running')];
+    expect(uncoveredWorkerTiles(agents, [cardOf('codex', 'running')])).toEqual([]);
+  });
+
+  it('with cards: a background agent whose card ended long ago still shows', () => {
+    const agents = [agent('claude-code', 'background-running'), agent('codex', 'idle')];
+    const shown = uncoveredWorkerTiles(agents, [cardOf('codex', 'completed')]);
+    expect(shown.map((a) => a.handle)).toEqual(['claude-code']);
+  });
+
+  it('with cards: a working agent no card stands for shows; idle agents stay hidden', () => {
+    const agents = [agent('claude-code', 'running'), agent('codex', 'idle'), agent('pi', 'idle')];
+    const shown = uncoveredWorkerTiles(agents, [cardOf('codex', 'stopped'), cardOf('claude-code', 'completed')]);
+    expect(shown.map((a) => a.handle)).toEqual(['claude-code']);
+  });
+
+  it('with cards: only a RUNNING card covers; the same agent with an ended card and a running one is hidden', () => {
+    const agents = [agent('codex', 'background-running')];
+    expect(uncoveredWorkerTiles(agents, [cardOf('codex', 'completed'), cardOf('codex', 'running')])).toEqual([]);
+    expect(uncoveredWorkerTiles(agents, [cardOf('codex', 'error')]).map((a) => a.handle)).toEqual(['codex']);
+  });
+
+  it('a status this build does not know reads as idle (hidden once cards exist)', () => {
+    const agents = [{ ...agent('codex', 'idle'), status: 'paused' as never }];
+    expect(uncoveredWorkerTiles(agents, [cardOf('pi', 'completed')])).toEqual([]);
   });
 });
