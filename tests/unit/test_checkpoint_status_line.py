@@ -40,8 +40,10 @@ def test_status_line_in_flight_overrides_last_update():
     ))
     assert "in flight" in line
     assert "turn 14" in line
-    # Must warn against the two incident failure modes:
-    assert "re-trigger" in line.lower()
+    # Must warn against hand-trimming (checkpoint_state is gone, 2026-12-03,
+    # so there is nothing to re-trigger):
+    assert "do not trim memory files by hand" in line.lower()
+    assert "checkpoint_state" not in line
     assert "persist" in line.lower()
 
 

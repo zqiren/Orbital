@@ -238,7 +238,6 @@ def _agent_manager(tmp_path, *, scratch):
 
 
 async def _start(tmp_path, *, scratch):
-    from agent_os.agent.tools.checkpoint_state import CheckpointStateTool
     from agent_os.daemon_v2.models import AgentConfig
     mgr = _agent_manager(tmp_path, scratch=scratch)
     session = Session.new("chat0001", str(tmp_path))
@@ -259,7 +258,9 @@ async def _start(tmp_path, *, scratch):
         await mgr.start_agent("p1", config, session=session)
         kwargs = MockLoop.call_args.kwargs
         registered = [c.args[0] for c in reg.register.call_args_list if c.args]
-        has_checkpoint = any(isinstance(t, CheckpointStateTool) for t in registered)
+        # checkpoint_state is deleted (2026-12-03): no session registers it.
+        has_checkpoint = any(getattr(t, "name", None) == "checkpoint_state"
+                             for t in registered)
     return kwargs, has_checkpoint
 
 
@@ -272,11 +273,11 @@ async def test_scratch_loop_gets_no_memory_pass_and_no_checkpoint_tool(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_project_loop_keeps_memory_pass_and_checkpoint_tool(tmp_path):
+async def test_project_loop_keeps_memory_pass_without_a_checkpoint_tool(tmp_path):
     kwargs, has_checkpoint = await _start(tmp_path, scratch=False)
     assert callable(kwargs["on_session_end_refresh"])
     assert callable(kwargs["on_session_end"])
-    assert has_checkpoint is True
+    assert has_checkpoint is False
 
 
 @pytest.mark.asyncio

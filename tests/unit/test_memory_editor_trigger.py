@@ -211,10 +211,10 @@ def test_over_budget_refuses_when_stopped(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_state_still_schedules_a_pass(tmp_path):
+async def test_the_agent_can_no_longer_request_a_pass(tmp_path):
+    """2026-12-03: checkpoint_state is deleted; passes are automatic only."""
     calls = []
     lp = _loop(str(tmp_path), calls)
-    msg = await lp.trigger_checkpoint()
-    assert "scheduled" in msg.lower()
+    assert not hasattr(lp, "trigger_checkpoint")
     await lp.drain_refresh()
-    assert calls == [("sess", "agent_decided")]
+    assert calls == []

@@ -135,6 +135,11 @@ _PROJECT_REFRESH: dict[str, dict] = {}
 # loop.
 _EMPTY_RESPONSE_NUDGE_LIMIT = 2
 
+# The queue dispatcher's task signals. Offered to the model, and honoured, only
+# in a session that runs a queue item (``AgentLoop.runs_queue_item``); anywhere
+# else a call to one is a call to a tool that does not exist.
+QUEUE_SIGNAL_TOOLS = frozenset({"mark_task_complete", "mark_task_blocked"})
+
 # ---------------------------------------------------------------------------
 # Spec 112 A6 — the end-of-run memory record turn.
 #
@@ -652,6 +657,41 @@ class AgentLoop:
     @property
     def is_running(self) -> bool:
         return self._running
+
+    def runs_queue_item(self) -> bool:
+        """True in a session the queue dispatcher runs an item in: one it
+        minted for an attempt (origin ``queue``, stable for the session's
+        life, so its tool list never changes), or one it marked running (an
+        attempt resumed or retried on a session without that origin)."""
+        return (getattr(self._session, "origin", None) == "queue"
+                or self._queue_state == "running")
+
+    def _withheld_tools(self) -> set[str]:
+        """Tool names not offered on this call: the registry's own (a tool
+        whose availability is off, e.g. the permission tools with safe mode
+        off) plus the task signals outside a queue run."""
+        hidden: set[str] = set()
+        withheld = getattr(self._tool_registry, "withheld", None)
+        if callable(withheld):
+            try:
+                names = withheld()
+            except Exception:
+                names = None
+            if isinstance(names, (set, frozenset)):
+                hidden |= names
+        if not self.runs_queue_item():
+            hidden |= QUEUE_SIGNAL_TOOLS
+        return hidden
+
+    def _offered_tool_schemas(self, hidden: set[str]) -> list[dict]:
+        """The registry's schemas minus ``hidden``. One helper for the run's
+        calls and the record turn's, so both send the same tool list."""
+        schemas = self._tool_registry.schemas()
+        if not hidden or not isinstance(schemas, list):
+            return schemas
+        return [s for s in schemas
+                if ((s.get("function") or {}).get("name") if isinstance(s, dict) else None)
+                not in hidden]
 
     def get_completion_state(self) -> "tuple[str, str | None, str | None]":
         """Return how the last run ended: (exit_reason, summary, block_reason).
@@ -1355,7 +1395,7 @@ class AgentLoop:
                 if hasattr(self._context_manager, "_turns_since_last_update"):
                     self._context_manager._turns_since_last_update = self._turns_since_last_update
 
-                # Pick up a coalesced/deferred checkpoint_state request. The
+                # Pick up a coalesced/deferred scheduler request. The
                 # automatic trigger is not here: prepare() reports over-budget
                 # files to _schedule_over_budget_edit on every call.
                 self._maybe_consume_dirty()
@@ -1376,8 +1416,10 @@ class AgentLoop:
                 # Prepare context
                 context = self._context_manager.prepare()
 
-                # Get tool schemas
-                tool_schemas = self._tool_registry.schemas()
+                # Get tool schemas. ``hidden`` is read once per call so what
+                # the model is offered is exactly what this batch honours.
+                hidden = self._withheld_tools()
+                tool_schemas = self._offered_tool_schemas(hidden)
 
                 # Stream LLM response (using active provider from rotation).
                 # Wrap in asyncio.Task so cancel_turn() can interrupt it.
@@ -1803,14 +1845,16 @@ class AgentLoop:
                 # through the normal per-tool path below. This replaces the
                 # old short-circuit, which discarded co-emitted tools
                 # outright and silently dropped batched work like notify +
-                # checkpoint_state alongside mark_task_complete. The signal
+                # a memory call alongside mark_task_complete. The signal
                 # itself is only honored once every sibling has run without
-                # pausing or aborting the batch.
+                # pausing or aborting the batch. Only in a queue run: anywhere
+                # else the signals are not offered (``hidden``) and a call to
+                # one takes the per-tool path as an unknown tool.
                 tool_calls = [normalize_tool_call(tc) for tc in response.tool_calls]
                 _signal_tc = None
                 _signal_tc_ids: set[str] = set()
                 for _tc in tool_calls:
-                    if _tc["name"] in ("mark_task_complete", "mark_task_blocked"):
+                    if _tc["name"] in QUEUE_SIGNAL_TOOLS and _tc["name"] not in hidden:
                         if not _tc["id"]:
                             _tc["id"] = uuid4().hex
                         _signal_tc_ids.add(_tc["id"])
@@ -1890,8 +1934,13 @@ class AgentLoop:
                             self._session.append_tool_result(tc["id"], refusal)
                             continue
 
+                    # A tool not offered on this call (``hidden``) does not
+                    # exist for the model: no approval card, the unknown-tool
+                    # result below, and the run goes on.
+                    _not_offered = tc["name"] in hidden
+
                     # Interceptor check (fail-closed)
-                    if self._interceptor is not None:
+                    if self._interceptor is not None and not _not_offered:
                         try:
                             should_intercept = self._interceptor.should_intercept(tc)
                         except Exception:
@@ -1968,7 +2017,9 @@ class AgentLoop:
                     self._run_tool_calls += 1
                     self.last_run_stats["tool_calls"] += 1
                     try:
-                        if self._tool_registry.is_async(tc["name"]):
+                        if _not_offered:
+                            result = ToolResult(content=f"Error: unknown tool '{tc['name']}'")
+                        elif self._tool_registry.is_async(tc["name"]):
                             result: ToolResult = await self._tool_registry.execute_async(
                                 tc["name"],
                                 tc["arguments"],
@@ -2835,7 +2886,7 @@ class AgentLoop:
                     break
                 llm_calls += 1
                 context = self._context_manager.prepare()
-                tool_schemas = self._tool_registry.schemas()
+                tool_schemas = self._offered_tool_schemas(self._withheld_tools())
                 try:
                     response = await self._record_call(
                         provider, context, tool_schemas, llm_calls)
@@ -3126,8 +3177,7 @@ class AgentLoop:
         self._spawn_refresh(trigger)
         return ("Consolidation scheduled in background. It can take a few "
                 "minutes — the [MEMORY HYGIENE] flag may persist for several "
-                "turns while it runs; do not re-trigger checkpoint_state or "
-                "hand-edit the file in the meantime.")
+                "turns while it runs; do not hand-edit the file in the meantime.")
 
     def _schedule_over_budget_edit(self, over_keys: list[str]) -> bool:
         """Automatic memory-editor trigger (spec 089 §4.2).
@@ -3197,14 +3247,6 @@ class AgentLoop:
                     raise
             except Exception:
                 pass  # _run_refresh already logged it
-
-    async def trigger_checkpoint(self) -> str:
-        """Public entry point for the agent-decided refresh trigger.
-
-        Spec 013: schedules a BACKGROUND pass and returns the scheduler's
-        status string immediately — never blocks the loop.
-        """
-        return self.schedule_checkpoint("agent_decided")
 
     # ------------------------------------------------------------------
     # Cancellation API (cancel_turn / terminate)

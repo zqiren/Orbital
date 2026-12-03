@@ -250,6 +250,7 @@ class ContextManager:
         sub_agent_provider=None,
         scope_projects_provider=None,
         sub_agent_deployment_instructions_provider=None,
+        safe_mode_provider=None,
     ):
         self._session = session
         self._prompt_builder = prompt_builder
@@ -282,6 +283,11 @@ class ContextManager:
         self._sub_agent_deployment_instructions_provider = (
             sub_agent_deployment_instructions_provider
         )  # callable() -> str
+        # callable() -> bool: the project's safe-mode switch, read on every
+        # prepare() so the prompt follows a flip from the next call (the
+        # permission tools' availability reads the same switch). None keeps
+        # ``base_prompt_context.safe_mode``.
+        self._safe_mode_provider = safe_mode_provider
         # Spec 112: the record turn's rows are its own mini-conversation and
         # are in the window only while it runs (AgentLoop sets this for the
         # duration of ``_memory_record_turn``). Every later call drops them:
@@ -298,6 +304,9 @@ class ContextManager:
         # 1109 R6: the semi-stable block + [Project Instructions] text for
         # the current run (None until the run's first prepare()).
         self._semi_snapshot: _SemiSnap | None = None
+        # The safe-mode value the semi-stable snapshot was taken under: its
+        # network section follows the switch, so a flip retakes it.
+        self._semi_safe_mode: bool | None = None
         self._semi_drift_memo: tuple[str, list[str]] | None = None
         self._run_start_turn: int | None = None
         # Spec 124 §3.7: Layer-1 rows handed over by another run (the Memory
@@ -601,6 +610,12 @@ class ContextManager:
 
         # Update transient fields in PromptContext
         active_subs = self._sub_agent_provider() if self._sub_agent_provider else []
+        safe_mode = self._base_ctx.safe_mode
+        if self._safe_mode_provider is not None:
+            try:
+                safe_mode = bool(self._safe_mode_provider())
+            except Exception:  # noqa: BLE001 — an unreadable switch keeps the last value
+                logger.debug("safe_mode_provider failed", exc_info=True)
         # Compute turns_since_last_update for the checkpoint metadata block.
         # We don't have a turn counter here; the loop passes iteration via
         # _last_checkpoint_turn. The delta is stored separately on the loop
@@ -630,6 +645,7 @@ class ContextManager:
             last_state_update_outcome=self._last_checkpoint_outcome,
             refresh_in_flight=self._refresh_in_flight,
             refresh_in_flight_since_turn=self._refresh_in_flight_since_turn,
+            safe_mode=safe_mode,
         )
 
         # Build system prompt
@@ -656,9 +672,14 @@ class ContextManager:
         project_memory = not self._base_ctx.is_scratch
         instructions_fresh = (self._read_instructions(pp.instructions_dir)
                               if project_memory else None)
+        if self._semi_snapshot is not None and self._semi_safe_mode != ctx.safe_mode:
+            # Safe mode flipped mid-run: the network section and the offered
+            # tools change on this call, so the snapshot is taken again.
+            self._semi_snapshot = None
         if self._semi_snapshot is None:
             self._semi_snapshot = _SemiSnap(
                 semi_fresh, self._semi_parts(ctx), instructions_fresh)
+            self._semi_safe_mode = ctx.safe_mode
         semi_snap = self._semi_snapshot
         semi_stable = semi_snap.text
         prompt_drift: list[str] = []

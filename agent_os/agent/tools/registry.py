@@ -11,6 +11,7 @@ implement their own substitution logic.
 """
 
 import asyncio
+from typing import Callable
 
 from .base import Tool, ToolResult  # re-export ToolResult for downstream consumers
 from .browser_safety import detect_secrets, substitute_secrets
@@ -21,6 +22,9 @@ class ToolRegistry:
 
     def __init__(self, user_credential_store=None):
         self._tools: dict[str, Tool] = {}
+        # name -> callable() -> bool: whether a registered tool is offered to
+        # the model right now (``register(available=...)``). Absent = always.
+        self._available: dict[str, Callable[[], bool]] = {}
         self._user_credential_store = user_credential_store
         self._resolver = self._make_resolver(user_credential_store)
 
@@ -110,11 +114,33 @@ class ToolRegistry:
             meta=_walk(result.meta) if result.meta is not None else None,
         )
 
-    def register(self, tool: Tool) -> None:
-        """Register a tool. Raises ValueError on duplicate name."""
+    def register(self, tool: Tool, *,
+                 available: Callable[[], bool] | None = None) -> None:
+        """Register a tool. Raises ValueError on duplicate name.
+
+        ``available`` is read on every ``schemas()`` / ``execute`` call: while
+        it returns False the tool is not offered to the model and a call to it
+        gets the unknown-tool result (e.g. the permission tools on a project
+        with safe mode off). A callable that raises leaves the tool offered.
+        """
         if tool.name in self._tools:
             raise ValueError(f"Duplicate tool: {tool.name}")
         self._tools[tool.name] = tool
+        if available is not None:
+            self._available[tool.name] = available
+
+    def _is_available(self, name: str) -> bool:
+        check = self._available.get(name)
+        if check is None:
+            return True
+        try:
+            return bool(check())
+        except Exception:
+            return True
+
+    def withheld(self) -> set[str]:
+        """Registered tools that are not offered right now."""
+        return {name for name in self._available if not self._is_available(name)}
 
     def is_async(self, name: str) -> bool:
         """Return True if the named tool has an async execute method."""
@@ -124,7 +150,7 @@ class ToolRegistry:
     def execute(self, name: str, arguments: dict) -> ToolResult:
         """Execute a sync tool by name. NEVER raises — returns ToolResult with error on failure."""
         tool = self._tools.get(name)
-        if not tool:
+        if not tool or not self._is_available(name):
             return ToolResult(content=f"Error: unknown tool '{name}'")
         scrub_map: dict[str, str] = {}
         try:
@@ -147,7 +173,7 @@ class ToolRegistry:
     async def execute_async(self, name: str, arguments: dict) -> ToolResult:
         """Execute an async tool by name. NEVER raises — returns ToolResult with error on failure."""
         tool = self._tools.get(name)
-        if not tool:
+        if not tool or not self._is_available(name):
             return ToolResult(content=f"Error: unknown tool '{name}'")
         scrub_map: dict[str, str] = {}
         try:
@@ -159,8 +185,9 @@ class ToolRegistry:
             )
 
     def schemas(self) -> list[dict]:
-        """Return OpenAI-compatible schemas for all registered tools."""
-        return [t.schema() for t in self._tools.values()]
+        """Return OpenAI-compatible schemas for the tools offered right now."""
+        return [t.schema() for name, t in self._tools.items()
+                if self._is_available(name)]
 
     def reset_run_state(self) -> None:
         """Reset per-run state on all tools. Called at loop start."""
@@ -170,5 +197,5 @@ class ToolRegistry:
                 hook()
 
     def tool_names(self) -> list[str]:
-        """Return list of registered tool names."""
+        """Return list of registered tool names (offered or not)."""
         return list(self._tools.keys())

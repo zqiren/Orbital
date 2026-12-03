@@ -239,9 +239,13 @@ class PromptBuilder:
                 "one sentence. Proceed without multi-step permission requests."
             ),
             Autonomy.SUPERVISED: (
+                # The interceptor (daemon_v2/autonomy.py) shows the approval
+                # card at the call itself, so asking in chat first asked twice.
                 "## Operating Mode: Supervised\n\n"
-                "Present your plan before taking action. Wait for user confirmation before "
-                "executing tool calls. You may read files and take snapshots without asking."
+                "Before a tool call, say in one line what you are about to do, then make the "
+                "call; Orbital asks the user to approve it before it runs. read, glob and grep "
+                "(and browser snapshots and screenshots) run without approval. When the user's "
+                "intent is unclear, ask in chat first."
             ),
         }
         return directives[context.autonomy]
@@ -363,18 +367,30 @@ class PromptBuilder:
                 "work with something outside the workspace (a file or folder, their home "
                 "directory, another project, a command such as whoami), do it directly — "
                 "acting on the user's request is not exploring, and you should not refuse "
-                "or second-guess it. No request_access or portal is needed: shell reaches "
-                "anything the user can, and read, glob and grep accept absolute paths.\n"
+                "or second-guess it. Shell reaches anything the user can.\n"
             )
+            # write/edit refuse any path outside the workspace (write.py,
+            # edit.py: resolve_safe); read/glob/grep take absolute paths here
+            # (open_reads); the shell runs unsandboxed (shell.py).
             path_rule = (
                 "- Inside the workspace, file tools (read, write, edit, glob, grep) take "
                 "workspace-relative paths ('src/main.py', '.' for the root), never "
                 "absolute ones. For something outside the workspace that the user "
-                "asked about, pass its absolute path.\n"
+                "asked about, read, glob and grep take its absolute path; write and edit "
+                "work only inside the workspace, so to change a file outside it, use shell.\n"
             )
             outside_rule = (
-                "Outside the workspace, act on the user's requests directly (see FOCUS); "
-                "request_access is not needed while safe mode is off.\n"
+                "Outside the workspace, act on the user's requests directly (see FOCUS).\n"
+            )
+        if "request_credential" in (getattr(context, "tool_names", None) or ()):
+            credentials = (
+                "CREDENTIALS: at a login page, use request_credential. "
+                "NEVER ask users to type passwords in chat."
+            )
+        else:
+            credentials = (
+                "CREDENTIALS: NEVER ask users to type passwords in chat. For a site that "
+                "needs a sign-in, the user can sign in via Settings → Browser Sign-In."
             )
         return (
             "RULES:\n"
@@ -402,8 +418,7 @@ class PromptBuilder:
             "\n"
             # 1109 R13: the token rules live in the browser section and the
             # request_credential result.
-            "CREDENTIALS: at a login page, use request_credential. "
-            "NEVER ask users to type passwords in chat."
+            + credentials
         )
 
     def _status_reporting(self) -> str:
@@ -657,7 +672,10 @@ class PromptBuilder:
             ) +
             '- If unclear → ask: "Should this apply to just this project or all your projects?"\n\n'
             'When the user says "forget X" or "stop doing X":\n'
-            "- Remove the matching line from the appropriate file.\n\n"
+            f"- If it's a rule for this project → remove the matching line from {orbital}/instructions/user_directives.md\n"
+            # The user-level file is outside the workspace and
+            # remember_about_user only appends to it.
+            "- If it's a personal/global fact → tell the user to remove it in Global Settings → About You\n\n"
             "Keep each directive to one line.\n\n"
             "Skill creation: after a task of 3+ distinct tool-call steps that is likely to recur,\n"
             "offer to save it as orbital/skills/{task-name}/SKILL.md (in hands-off autonomy, just\n"
@@ -782,7 +800,9 @@ class PromptBuilder:
         return _BROWSER_USAGE_PROMPT_TEXT_ONLY
 
     def _network_access_section(self, context: PromptContext) -> str | None:
-        if "request_network_access" not in context.tool_names:
+        # Safe mode off: no proxy, no allowlist, and the tool is not offered.
+        if ("request_network_access" not in context.tool_names
+                or getattr(context, "safe_mode", True) is False):
             return None
         return _NETWORK_ROUTING_GUIDANCE
 
@@ -883,9 +903,8 @@ class PromptBuilder:
             )
             return (
                 f"State checkpoint: memory editor pass in flight{since} — it "
-                "can take a few minutes. Do not re-trigger checkpoint_state "
-                "and do not trim memory files by hand; [MEMORY HYGIENE] flags "
-                "may persist until the pass lands."
+                "can take a few minutes. Do not trim memory files by hand; "
+                "[MEMORY HYGIENE] flags may persist until the pass lands."
             )
         if (context.last_state_update_turn is not None
                 and context.last_state_update_outcome in ("backstop_only", "failed")):
@@ -893,7 +912,7 @@ class PromptBuilder:
                 f"State checkpoint: last at turn {context.last_state_update_turn} "
                 f"({context.last_state_update_ts}). That pass could not run its "
                 "memory editor (deterministic backstop only); it retries on its "
-                "own once the files change — no need to re-trigger checkpoint_state."
+                "own once the files change."
             )
         return None
 

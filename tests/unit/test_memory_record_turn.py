@@ -111,6 +111,7 @@ class _ScriptedLLM:
         self._raise_on_call = raise_on_call
         self.calls = 0
         self.sent: list[list[dict]] = []
+        self.tools_sent: list[list[str]] = []
         self.in_flight = asyncio.Event()
         self.release = asyncio.Event()
 
@@ -118,6 +119,7 @@ class _ScriptedLLM:
         idx = self.calls
         self.calls += 1
         self.sent.append(list(messages))
+        self.tools_sent.append([t["function"]["name"] for t in (tools or [])])
         if idx == self._gate_call:
             self.in_flight.set()
             await self.release.wait()
@@ -401,12 +403,25 @@ async def test_record_turn_prompt_extends_the_previous_prefix_byte_for_byte(tmp_
 
 
 @pytest.mark.asyncio
+async def test_record_turn_is_offered_the_same_tools_as_the_run(tmp_path):
+    """The record turn rides the run's cached prefix, tool list included; a
+    chat run is not offered the queue's task-signal tools."""
+    llm = _ScriptedLLM([_reply("the reply"), _reply("nothing to record")])
+    session, tools, loop = _rig(tmp_path, llm)
+    await loop.run()
+    assert llm.calls == 2
+    assert llm.tools_sent[0] == llm.tools_sent[1]
+    assert "mark_task_complete" not in llm.tools_sent[0]
+
+
+@pytest.mark.asyncio
 async def test_mark_task_complete_end_also_records_and_keeps_the_exit_reason(tmp_path):
     llm = _ScriptedLLM([
         _tool_calls(("tc_done", "mark_task_complete", {"summary": "shipped"})),
         _reply("Done, updated state."),
     ])
-    session, tools, loop = _rig(tmp_path, llm)
+    session, tools, loop = _rig(tmp_path, llm, origin="queue")
+    assert "mark_task_complete" in tools.tool_names()
     await loop.run()
     assert len(_memory_rows(session)) == 1
     assert llm.calls == 2

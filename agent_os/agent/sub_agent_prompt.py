@@ -154,9 +154,19 @@ def render_sub_agent_prompt(
     lines.append("")
     lines.append(skills_line)
     lines.append("")
+    # 2026-12-03 owner decision: the files guide the work, and a clear new
+    # request wins. A dispatched worker may not write the memory files, so it
+    # reports the change for the manager's record turn; a pinned worker
+    # records it itself when the "[Orbital memory]" message comes.
+    record = (
+        "record the change when your turn ends" if pinned
+        else "say in your final reply what changed, so it gets recorded"
+    )
     lines.append(
-        "They are authoritative: if they conflict with the user's immediate request, "
-        "ask for clarification rather than proceeding."
+        "They guide your work. When the user's request clearly changes something they "
+        f"say, do what is asked and {record}. Ask for clarification only when it is "
+        "unclear whether the request is meant to change it, or when the conflict is "
+        "consequential and unresolved."
     )
     lines.append("")
     lines.append("You have your own long-term memory at:")
@@ -239,8 +249,9 @@ def render_sub_agent_prompt(
                 "explicit user request."
             )
         lines.append(
-            "Do not modify the other orbital-managed files (instructions/, "
-            "sub_agents/ other than your own MEMORY.md)."
+            "Do not modify the other orbital-managed files (instructions/, except "
+            "instructions/project_goals.md when an \"[Orbital memory]\" message asks "
+            "you to draft or revise it; sub_agents/ other than your own MEMORY.md)."
         )
         lines.append("")
     else:

@@ -211,6 +211,7 @@ async def test_exit_task_complete(tmp_path, caplog):
            "function": {"name": "mark_task_complete",
                         "arguments": '{"summary": "all done"}'}}]
     loop, _ = _make_loop(tmp_path, [_tool_resp(tc, text="[STATUS: wrapping up]")])
+    loop._session.origin = "queue"  # the signal is honoured only in a queue run
     persist_user_row(loop._session, "finish")
     await loop.run()
     assert "task_complete" in _exits(caplog)

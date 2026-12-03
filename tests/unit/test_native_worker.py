@@ -319,11 +319,11 @@ async def test_is_alive_false_once_broken(tmp_path, stub_worker_deps_err):
 
 
 @pytest.mark.asyncio
-async def test_tool_completion_falls_back_to_completion_state(tmp_path):
-    """A turn that ends via mark_task_complete (not a trailing text-only
-    assistant message) exercises _read_final_response()'s fallback to
-    loop.get_completion_state() for real — the loop's own tool-call
-    short-circuit path, not a mocked _read_final_response()."""
+async def test_task_signal_is_not_a_worker_completion(tmp_path):
+    """A fanout worker is not a queue run (2026-12-03): mark_task_complete is
+    not offered to it, a call to it is an unknown tool, and a turn that never
+    produces text reports no output through _read_final_response()'s
+    completion-state fallback — it is not read as "complete"."""
     deps = WorkerDeps(
         provider=_ToolCallProvider("mark_task_complete", {"summary": "did the thing"}),
         workspace=str(tmp_path),
@@ -334,7 +334,7 @@ async def test_tool_completion_falls_back_to_completion_state(tmp_path):
     a = NativeWorkerAdapter(deps=deps, handle="worker:x-2", display_name="t2",
                             allowed_paths=None, forbidden_paths=None)
     await a.send("do it")
-    assert a._last_response == "did the thing"
+    assert a._last_response == "Error: worker turn ended with no output."
 
 
 @pytest.mark.asyncio

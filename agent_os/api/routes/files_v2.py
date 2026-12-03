@@ -597,9 +597,10 @@ async def _notify_upload(project_id: str, rel_path: str, filename: str, size: in
         store = _agent_manager.get_queue_store(project_id, workspace=workspace)
         item = store.add_item(
             content=(
+                # Memory files are written only in the end-of-run record
+                # turn, which lists new files in INDEX.md itself.
                 f"User uploaded `{filename}` to `{rel_path}`. Read the file and "
-                "determine if it's relevant to your current work. If it changes "
-                "your understanding of the project, update INDEX.md."
+                "use it if it is relevant to your current work."
             ),
             file_refs=[rel_path],
             source="upload",

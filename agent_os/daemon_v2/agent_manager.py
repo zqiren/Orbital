@@ -1500,6 +1500,9 @@ class AgentManager:
                     "sub_agent_deployment_instructions", ""
                 ) or ""
             ),
+            # The same switch the permission tools' availability reads, so the
+            # prompt and the offered tools agree on every call.
+            safe_mode_provider=lambda: self._project_safe_mode(project_id),
         )
 
         # 10. Interceptor
@@ -1615,7 +1618,7 @@ class AgentManager:
                     bypass_idempotency=True,
                     project_id=project_id,
                     list_sessions=lambda: self.list_sessions(project_id),
-                    # An explicit checkpoint_state runs even under budget.
+                    # An explicit schedule_checkpoint request runs even under budget.
                     force=trigger_name in ("agent_decided", "agent_decided_coalesced"),
                     run_turn=_memory_turn_runner(trigger_name),
                     trigger=trigger_name,
@@ -1796,25 +1799,6 @@ class AgentManager:
         loop.on_goals_created = self._goals_confirm_hook(project_id, session_id)
         self._note_goals_state_at_run_start(project_id, loop)
 
-        # 12a. Register checkpoint_state tool now that the loop exists.
-        # The tool calls loop.trigger_checkpoint() (agent-decided trigger).
-        # Not for a session with no project: there is no memory to tidy.
-        if not config.is_scratch:
-            try:
-                from agent_os.agent.tools.checkpoint_state import CheckpointStateTool
-
-                async def on_agent_checkpoint():
-                    return await loop.trigger_checkpoint()
-
-                registry.register(CheckpointStateTool(on_checkpoint=on_agent_checkpoint))
-                # Keep tool_names in PromptContext in sync
-                base_prompt_context.tool_names.append("checkpoint_state")
-            except Exception:
-                logger.warning(
-                    "checkpoint_state tool registration failed; agent-decided trigger disabled",
-                    exc_info=True,
-                )
-
         # 13. Store handle
         project_handle = ProjectHandle(
             session=session,
@@ -1879,10 +1863,11 @@ class AgentManager:
                         *, session_id: str | None = None,
                         context_window: int | None = None) -> None:
         """Register all tools. Imports are deferred to avoid circular deps at module level."""
-        # Queue signal tools — always registered, used by the queue dispatcher
-        # to detect attempt completion. Detection happens at response-parsing
-        # time in AgentLoop, before tool dispatch, so these classes' execute()
-        # serves only as a defensive fallback path.
+        # Queue signal tools — registered in every session; AgentLoop offers
+        # them, and honours a call, only while the session runs a queue item
+        # (``AgentLoop.runs_queue_item``). Detection happens at response-
+        # parsing time in AgentLoop, before tool dispatch, so these classes'
+        # execute() serves only as a defensive fallback path.
         try:
             from agent_os.agent.tools.queue_signals import (
                 MarkTaskBlockedTool,
@@ -2003,14 +1988,19 @@ class AgentManager:
             ))
         except ImportError:
             pass
+        # The permission tools exist only while safe mode is on: with it off
+        # there is no portal or allowlist to ask for. Read per call, like the
+        # shell and read tools, so a flip applies from the next model call;
+        # the prompt reads the same switch (ContextManager safe_mode_provider).
         try:
             from agent_os.agent.tools.request_access import RequestAccessTool
-            registry.register(RequestAccessTool())
+            registry.register(RequestAccessTool(), available=safe_mode_cb)
         except ImportError:
             pass
         try:
             from agent_os.agent.tools.request_network_access import RequestNetworkAccessTool
-            registry.register(RequestNetworkAccessTool(safe_mode_cb=safe_mode_cb))
+            registry.register(RequestNetworkAccessTool(safe_mode_cb=safe_mode_cb),
+                              available=safe_mode_cb)
         except ImportError:
             pass
         try:

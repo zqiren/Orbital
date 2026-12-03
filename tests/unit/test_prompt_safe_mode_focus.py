@@ -10,7 +10,8 @@ command as the user with the user's own permissions, so the old wording made
 the model refuse ``whoami`` / ``ls ~/.ssh`` / a Desktop listing even when the
 user explicitly asked. OFF keeps the "don't wander on your own initiative"
 intent but says that a user request outside the workspace may be done
-directly — no request_access / portal needed.
+directly; the permission tools are not offered then (2026-12-03), so the
+prompt does not name them.
 """
 
 from dataclasses import replace
@@ -70,7 +71,13 @@ def test_safe_mode_off_lets_the_agent_act_on_the_users_request_outside_the_works
     assert "safe mode is off" in lowered
     assert "user's own permissions" in lowered
     assert "when the user asks" in lowered
-    assert "no request_access or portal is needed" in lowered
+    # 2026-12-03: request_access is not offered with safe mode off, so the
+    # prompt does not name it; and only read/glob/grep take absolute paths
+    # (write/edit refuse them), so a change outside goes through shell.
+    assert "request_access" not in lowered
+    assert "read, glob and grep take its absolute path" in lowered
+    assert "write and edit work only inside the workspace" in lowered
+    assert "use shell" in lowered
 
 
 def test_safe_mode_off_changes_only_the_safety_section():
