@@ -338,15 +338,25 @@ def _sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def test_safe_mode_on_prompt_bytes_are_unchanged():
-    """Hashes taken from the untouched base (d004ffc3) with the same context."""
+_DROPPED_OUTSIDE_RULE = ("If you need access to files outside your workspace, use the "
+                         "request_access tool to ask the user. Never try to access them "
+                         "directly.\n\n")
+
+
+def test_safe_mode_on_prompt_bytes_are_pinned():
+    """The safe-mode-on safety text is d004ffc3's minus one sentence (batch 2:
+    request_access is explained once, in FOCUS); the network section is
+    d004ffc3's byte for byte. Cached-prefix hashes taken at batch 2 (no Web
+    Access block, no identity clauses that a later rule contradicts)."""
     pb = PromptBuilder(workspace=None)
     for autonomy, cached_sha in (
-        (Autonomy.HANDS_OFF, "b01ad897bf50033f8376d524a307361d37b2f4bd962f51b892c22cabcb93b5fa"),
-        (Autonomy.CHECK_IN, "10a234be7207ae67d1906db6ced687468828e4ecebdfe104b20c21d188f56ed3"),
+        (Autonomy.HANDS_OFF, "fc29d1f7bfd1c7b6188119aa09bc948a8c0eb554cb03169fc9f6342b231e69d6"),
+        (Autonomy.CHECK_IN, "abe924aa239d10eda2284b46c053ae1736b5903c78be4e98d04cf335091de53c"),
     ):
         ctx = _pctx(autonomy=autonomy)
-        assert _sha(pb._safety(ctx)) == "e0f00ae2767a9aeba71a51d22117556fc0ce2415a2fd65f3cc9106af1fd6875c"
+        safety = pb._safety(ctx)
+        assert _sha(safety.replace("CREDENTIALS:", _DROPPED_OUTSIDE_RULE + "CREDENTIALS:", 1)) == (
+            "e0f00ae2767a9aeba71a51d22117556fc0ce2415a2fd65f3cc9106af1fd6875c")
         assert _sha(pb._network_access_section(ctx)) == (
             "885629935539b21e78de4b1a61ef795acc94cb5a0477396fa44512aff6fe12df")
         assert _sha(pb.build(ctx)[0]) == cached_sha

@@ -302,13 +302,15 @@ class TestSkillConsultationStrength:
 
 
 class TestContextBudgetReflection:
+    """2026-12-03 batch 2: the per-call skill reflection is gone at every
+    level; the memory section's "Skill creation" paragraph says when to save
+    a skill."""
 
-    def test_70pct_includes_skill_reflection(self):
-        """At 75% context, reflection prompt about skills is present."""
+    def test_75pct_no_skill_reflection(self):
         builder = PromptBuilder()
         ctx = make_context(context_usage_pct=0.75)
         _, _, dynamic = builder.build(ctx)
-        assert "workflow worth saving as a skill" in dynamic
+        assert "workflow worth saving as a skill" not in dynamic
 
     def test_50pct_no_skill_reflection(self):
         """At 50% context, no reflection prompt about skills."""
@@ -323,7 +325,7 @@ class TestContextBudgetReflection:
         ctx = make_context(context_usage_pct=0.90)
         _, _, dynamic = builder.build(ctx)
         assert "URGENT" in dynamic
-        assert "workflow worth saving as a skill" in dynamic
+        assert "workflow worth saving as a skill" not in dynamic
 
 
 # ===========================================================================

@@ -41,9 +41,11 @@ _VARIANTS = {
 
 
 def _ctx(vision: bool) -> PromptContext:
+    # The token line is rendered only when request_credential is offered
+    # (2026-12-03 batch 2); that is the case these tests are about.
     return PromptContext(
         workspace="/ws", model="test-model", autonomy=Autonomy.HANDS_OFF,
-        enabled_agents=[], tool_names=["browser"], os_type="linux",
+        enabled_agents=[], tool_names=["browser", "request_credential"], os_type="linux",
         datetime_now="2026-06-12T00:00:00", vision_enabled=vision,
     )
 

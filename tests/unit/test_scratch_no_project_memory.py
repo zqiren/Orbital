@@ -200,7 +200,9 @@ def test_scratch_tail_does_not_suggest_saving_a_skill(rig):
     builder = PromptBuilder(ws)
     hot = dict(context_usage_pct=0.9)
     assert "Reflection" not in builder._context_budget(_ctx(ws, umem, prefs, scratch=True, **hot))
-    assert "Reflection" in builder._context_budget(_ctx(ws, umem, prefs, scratch=False, **hot))
+    # 2026-12-03 batch 2: no project tail asks for one either; the memory
+    # section's "Skill creation" paragraph says when to save a skill.
+    assert "Reflection" not in builder._context_budget(_ctx(ws, umem, prefs, scratch=False, **hot))
 
 
 def test_scratch_prompt_does_not_depend_on_workspace_memory(rig):

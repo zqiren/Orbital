@@ -34,12 +34,13 @@ class RequestNetworkAccessTool(Tool):
     def __init__(self, safe_mode_cb: Callable[[], bool] | None = None):
         self._safe_mode_cb = safe_mode_cb
         self.name = "request_network_access"
+        # When to use the browser instead, and what a proxy 403 means, are
+        # in the prompt's network section (prompt_builder
+        # _NETWORK_ROUTING_GUIDANCE), rendered whenever this tool is offered.
         self.description = (
-            "Request permanent approval for shell/network access to a domain "
-            "not on this project's allowlist. Use when a command needs an "
-            "unapproved API or host (a proxy 403 means policy, not a broken "
-            "network). For merely READING web content, use the browser tool "
-            "instead — it needs no approval."
+            "Ask the user to approve a domain for this project's shell network "
+            "access; once approved it stays on the project's allowlist. Call it "
+            "when a command needs a host that is not on the allowlist."
         )
         self.parameters = {
             "type": "object",

@@ -206,7 +206,8 @@ class TestTokenPressureNudge:
             _base_ctx(str(tmp_path), context_usage_pct=0.75)
         )
         assert "INDEX.md" not in dyn and "PROJECT_STATE" not in dyn
-        assert "worth saving as a skill" in dyn
+        # 2026-12-03 batch 2: no skill reflection either.
+        assert "worth saving as a skill" not in dyn
 
     def test_high_pressure_says_orbital_asks_what_to_record(self, tmp_path):
         _c, _s, dyn = PromptBuilder(str(tmp_path)).build(

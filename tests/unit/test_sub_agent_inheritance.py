@@ -151,36 +151,27 @@ class TestRenderSubAgentPromptPaths:
         assert "claude-code" in prompt
         assert "Other sub-agents in this project" not in prompt
 
-    def test_skills_index_renders_when_skills_present(self, workspace):
+    def test_no_names_only_skills_index(self, workspace):
+        """2026-12-03 batch 2: the worker's skills list is the described
+        catalog in its first message (SubAgentManager._dispatch_prompt_locked
+        + skills.worker_skills_note); the system prompt names only the
+        skills folder."""
         paths = ProjectPaths(workspace)
-        os.makedirs(paths.skills_dir, exist_ok=True)
-        # Top-level .md skill
-        with open(os.path.join(paths.skills_dir, "alpha.md"), "w") as f:
-            f.write("# alpha")
-        # Subdir-style skill
         beta_dir = os.path.join(paths.skills_dir, "beta")
         os.makedirs(beta_dir, exist_ok=True)
         with open(os.path.join(beta_dir, "SKILL.md"), "w") as f:
             f.write("# beta")
-
-        prompt = render_sub_agent_prompt(
-            workspace=workspace,
-            namespace=None,
-            agent_slug="claude-code",
-            enabled_sub_agents=["claude-code"],
-        )
-        assert "Available skills:" in prompt
-        assert "alpha.md" in prompt
-        assert "beta/SKILL.md" in prompt or "beta\\SKILL.md" in prompt
-
-    def test_skills_index_renders_none_when_no_skills(self, workspace):
-        prompt = render_sub_agent_prompt(
-            workspace=workspace,
-            namespace=None,
-            agent_slug="claude-code",
-            enabled_sub_agents=["claude-code"],
-        )
-        assert "Available skills: (none)" in prompt
+        for pinned in (False, True):
+            prompt = render_sub_agent_prompt(
+                workspace=workspace,
+                namespace=None,
+                agent_slug="claude-code",
+                enabled_sub_agents=["claude-code"],
+                pinned=pinned,
+            )
+            assert "Available skills" not in prompt
+            assert "beta/SKILL.md" not in prompt and "beta\\SKILL.md" not in prompt
+            assert paths.skills_dir in prompt
 
     def test_render_sub_agent_prompt_contains_no_newlines(self, workspace, monkeypatch):
         """Regression guard against the Windows claude.exe argv-newline hang.
@@ -235,7 +226,7 @@ class TestRenderSubAgentPromptPaths:
         assert "; (" not in prompt and "for; " not in prompt
         for line in prompt.split("\n"):
             stripped = line.strip()
-            if (not stripped or stripped.startswith(("-", "Available skills"))
+            if (not stripped or stripped.startswith("-")
                     or os.path.isabs(stripped)):  # a path line (POSIX or C:\…)
                 continue
             # Every prose line is a whole sentence or ends in a colon.

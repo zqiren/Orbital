@@ -551,7 +551,10 @@ class TestPromptFocusParagraph:
         from agent_os.agent.prompt_builder import PromptBuilder
 
         builder = PromptBuilder()
-        text = builder._safety(type("Ctx", (), {"workspace": "/ws"})())
+        # The manager's context: request_access is offered (2026-12-03 batch
+        # 2: the escape hatch names it only when it is).
+        text = builder._safety(type("Ctx", (), {"workspace": "/ws",
+                                                "tool_names": ["request_access"]})())
 
         assert "FOCUS:" in text
         assert "even to \"check\"" in text

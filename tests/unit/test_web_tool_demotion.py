@@ -7,7 +7,7 @@
 Validates:
 - web_search and web_fetch tools are never registered (removed)
 - Browser tool handles search/fetch natively
-- Prompt includes correct web access instructions when browser is available
+- The browser tool's description (not the prompt) says what search/fetch are for
 """
 
 from unittest.mock import MagicMock
@@ -100,15 +100,26 @@ class TestWebToolsRemoved:
 # ---------------------------------------------------------------------------
 
 class TestWebAccessInstructions:
-    """Prompt includes correct web access guidance based on available tools."""
+    """2026-12-03 batch 2: what search and fetch are for lives in the browser
+    tool's own description (sent with every request that offers it), so the
+    cached prefix no longer carries a "### Web Access" block."""
 
-    def test_browser_shows_search_fetch_actions(self, tmp_path):
+    def test_browser_prompt_has_no_web_access_block(self, tmp_path):
         builder = PromptBuilder(workspace=str(tmp_path))
         ctx = _make_context(tmp_path, tool_names=["read", "write", "browser"])
         cached, _, _ = builder.build(ctx)
-        assert "### Web Access" in cached
-        assert 'action="search"' in cached
-        assert 'action="fetch"' in cached
+        assert "### Web Access" not in cached
+        assert 'action="search"' not in cached
+        assert 'action="fetch"' not in cached
+
+    def test_browser_tool_description_carries_search_and_fetch(self):
+        from agent_os.agent.tools.browser import BrowserTool
+        desc = BrowserTool.description
+        assert "search is a quick web search" in desc
+        assert "fetch returns the text of one URL" in desc
+        params = BrowserTool.parameters["properties"]
+        assert params["query"]["description"].startswith("search:")
+        assert params["url"]["description"].startswith("navigate, fetch:")
 
     def test_no_browser_no_web_section(self, tmp_path):
         builder = PromptBuilder(workspace=str(tmp_path))
