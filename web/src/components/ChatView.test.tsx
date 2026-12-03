@@ -76,6 +76,8 @@ let skillCatalogResponse: unknown[] = [];
 // Spec 185: the daemon's sub-agent status list per session, as GET
 // /sub-agents/status answers it. Empty by default (the old catch-all answer).
 const subAgentStatusBySession = new Map<string, Map<string, Record<string, unknown>>>();
+// POST /sub-agents/{handle}/stop — logged; the daemon's StopResult answer.
+const subAgentStopCalls: string[] = [];
 // Spec 166: per-path answer (the `?worker=` pin), when a test sets one.
 let skillCatalogResponder: ((path: string) => unknown[]) | null = null;
 // Spec 065: GET /files/history/status and /files/history/turn. null = the
@@ -140,6 +142,15 @@ vi.mock('../config', () => ({
     }
     if (path.includes('/session-asks')) {
       return sessionAsksResponse;
+    }
+    if (opts?.method === 'POST' && /\/sub-agents\/[^/]+\/stop/.test(path)) {
+      subAgentStopCalls.push(path);
+      const handle = path.split('/sub-agents/')[1].split('/')[0];
+      for (const m of subAgentStatusBySession.values()) {
+        const a = m.get(handle);
+        if (a) m.set(handle, { ...a, status: 'idle', background_commands: [] });
+      }
+      return { handle, status: 'stopped', background_terminated: [], warning: '' };
     }
     if (!opts?.method && path.includes('/sub-agents/status')) {
       const sid = new URLSearchParams(path.split('?')[1] ?? '').get('session_id') ?? '';
@@ -431,6 +442,7 @@ beforeEach(() => {
   skillCatalogResponse = [];
   skillCatalogResponder = null;
   subAgentStatusBySession.clear();
+  subAgentStopCalls.length = 0;
   historyStatusResponse = null;
   historyTurnResponse = null;
   forkCalls.length = 0;
@@ -7155,15 +7167,75 @@ describe('Spec 195: dispatch cards (live)', () => {
     expect(container.textContent).toContain('inplace.csv');
   });
 
-  it('the worker tiles hide while a card is in the conversation', async () => {
-    subAgentStatusBySession.set('s1', new Map([['codex', { handle: 'codex', display_name: 'Codex', status: 'running', background_commands: [] }]]));
+  it('a worker\'s tile hides while its own card is running; a working agent no card stands for keeps its tile', async () => {
+    subAgentStatusBySession.set('s1', new Map([
+      ['codex', { handle: 'codex', display_name: 'Codex', status: 'running', background_commands: [] }],
+    ]));
     await renderChat({ sessionId: 's1' });
     await flushEffects();
-    expect(container.querySelector('[data-testid="sub-agent-status-bar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="sub-agent-chip-codex"]')).not.toBeNull();
     await act(async () => {
       dispatched('codex', 'd8');
     });
+    // Codex's card carries its dot and stop: no second status for it.
     expect(container.querySelector('[data-testid="sub-agent-status-bar"]')).toBeNull();
+    const claude = { handle: 'claude-code', display_name: 'Claude Code', status: 'running', background_commands: [] };
+    subAgentStatusBySession.get('s1')!.set('claude-code', claude);
+    await act(async () => {
+      emitWs('sub_agent.status', {
+        type: 'sub_agent.status', project_id: 'p1', session_id: 's1', handle: 'claude-code',
+        display_name: 'Claude Code', status: 'running', awaiting_approval: false, background_commands: [],
+      });
+    });
+    const bar = container.querySelector('[data-testid="sub-agent-status-bar"]');
+    expect(bar).not.toBeNull();
+    expect(bar!.querySelector('[data-testid="sub-agent-chip-claude-code"]')).not.toBeNull();
+    expect(bar!.querySelector('[data-testid="sub-agent-chip-codex"]')).toBeNull();
+  });
+
+  it('after a card ended, a background agent shows its tile and stop; idle agents stay hidden', async () => {
+    subAgentStatusBySession.set('s1', new Map([
+      ['claude-code', { handle: 'claude-code', display_name: 'Claude Code', status: 'background-running', background_commands: ['npm run build'] }],
+      ['codex', { handle: 'codex', display_name: 'Codex', status: 'idle', background_commands: [] }],
+    ]));
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    await act(async () => {
+      dispatched('codex', 'd9');
+      completed('codex');
+    });
+    await flushEffects();
+    expect(cards()).toHaveLength(1);
+    const bar = container.querySelector('[data-testid="sub-agent-status-bar"]');
+    expect(bar).not.toBeNull();
+    expect(bar!.querySelector('[data-testid="sub-agent-badge-claude-code"]')?.getAttribute('data-state'))
+      .toBe('background-running');
+    expect(bar!.querySelector('[data-testid="sub-agent-stop-claude-code"]')).not.toBeNull();
+    expect(bar!.querySelector('[data-testid="sub-agent-chip-codex"]')).toBeNull();
+  });
+
+  it('stopping that background agent keeps the "stopped" note after its tile leaves', async () => {
+    subAgentStatusBySession.set('s1', new Map([
+      ['claude-code', { handle: 'claude-code', display_name: 'Claude Code', status: 'background-running', background_commands: ['npm run build'] }],
+    ]));
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    await act(async () => {
+      dispatched('codex', 'd11');
+      completed('codex');
+    });
+    await flushEffects();
+    await act(async () => {
+      (container.querySelector('[data-testid="sub-agent-stop-claude-code"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (document.querySelector('[data-testid="sub-agent-stop-confirm-button"]') as HTMLButtonElement).click();
+    });
+    await flushEffects();
+    expect(subAgentStopCalls).toEqual(['/api/v2/agents/p1/sub-agents/claude-code/stop?session_id=s1']);
+    // The agent is idle now: its tile left the line, the result note stays.
+    expect(container.querySelector('[data-testid="sub-agent-chip-claude-code"]')).toBeNull();
+    expect(container.querySelector('[data-testid="sub-agent-stop-result"]')).not.toBeNull();
   });
 
   it('a worker\'s approval shows that worker\'s mark, and its card turns amber', async () => {

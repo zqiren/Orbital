@@ -36,8 +36,8 @@ import {
   endCard,
   ensureLiveCard,
   findCardIndex,
-  hasDispatchCards,
   isCardedInitiator,
+  uncoveredWorkerTiles,
   unwrapCard,
   type DispatchCardItem,
   type WorkerEventRoute,
@@ -1234,9 +1234,11 @@ function escapeOwnedElsewhere(): boolean {
 }
 
 /**
- * Spec 195 item 7: the worker tiles under the session title repeat each
- * card's dot and stop, so they hide while cards are in the conversation.
- * One switch, to revert this alone.
+ * Spec 195 item 7: a running card carries its agent's dot and stop, so that
+ * agent's tile under the session title would repeat it. Once cards are in the
+ * conversation the line keeps only agents with live work no running card
+ * stands for (`uncoveredWorkerTiles`). One switch, to revert this alone:
+ * false shows every tile, as before cards.
  */
 const HIDE_WORKER_TILES_WITH_CARDS = true;
 
@@ -1868,7 +1870,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   useEffect(() => {
     publishDispatchCards(sessionMessagesKey(projectId, sessionId), dispatchCards);
   }, [projectId, sessionId, dispatchCards]);
-  const showWorkerTiles = !(HIDE_WORKER_TILES_WITH_CARDS && hasDispatchCards(dispatchCards));
+  // The bar stays mounted with the filtered list, so its "stopped" note
+  // outlives the tile of the worker it stopped.
+  const { agents: subAgents, refresh: refreshSubAgents } = subAgentStatus;
+  const workerTiles = useMemo(
+    () => ({
+      agents: HIDE_WORKER_TILES_WITH_CARDS ? uncoveredWorkerTiles(subAgents, dispatchCards) : subAgents,
+      refresh: refreshSubAgents,
+    }),
+    [subAgents, dispatchCards, refreshSubAgents],
+  );
   // A card's amber dot: its agent waits on the user's approval.
   const needsYouHandles = useMemo(() => {
     const out = new Set<string>();
@@ -4951,9 +4962,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         />
       )}
       {/* Piece 3 Part D: honest sub-agent status badge + user stop control */}
-      {showWorkerTiles && (
-        <SubAgentStatusBar projectId={projectId} sessionId={sessionId} live={subAgentStatus} />
-      )}
+      <SubAgentStatusBar projectId={projectId} sessionId={sessionId} live={workerTiles} />
       {drillIn ? (
         <SubAgentDrillIn
           projectId={projectId}
