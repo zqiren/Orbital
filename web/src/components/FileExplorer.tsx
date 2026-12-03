@@ -17,7 +17,8 @@ import {
 import { api, isRelayMode } from '../config';
 import type { FileEntry, DirectoryListing, FileContent } from '../types';
 import FilePreview from './FilePreview';
-import { openInBrowser, revealPath } from '../hooks/useFiles';
+import { fileContentPath, openInBrowser, revealPath, withFilesSession } from '../hooks/useFiles';
+import { useFilesSession } from '../hooks/filesSession';
 import { canRevealInFileManager, revealLabelKey } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -56,6 +57,8 @@ interface TreeNode {
 
 export default function FileExplorer({ projectId, initialPath, onSelectFile, onOpenFile }: FileExplorerProps) {
   const t = useT();
+  // Session worktree: a worktree session's tree is the worktree's.
+  const filesSession = useFilesSession();
   const [rootNodes, setRootNodes] = useState<TreeNode[]>([]);
   const [rootLoading, setRootLoading] = useState(true);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -78,16 +81,16 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
   const handleReveal = useCallback(
     async (path: string) => {
       setActionFailed(null);
-      if (!(await revealPath(projectId, path))) setActionFailed('fileExplorer.revealFailed');
+      if (!(await revealPath(projectId, path, filesSession))) setActionFailed('fileExplorer.revealFailed');
     },
-    [projectId],
+    [projectId, filesSession],
   );
   const handleOpenInBrowser = useCallback(
     async (path: string) => {
       setActionFailed(null);
-      if (!(await openInBrowser(projectId, path))) setActionFailed('fileExplorer.openInBrowserFailed');
+      if (!(await openInBrowser(projectId, path, filesSession))) setActionFailed('fileExplorer.openInBrowserFailed');
     },
-    [projectId],
+    [projectId, filesSession],
   );
   useEffect(() => {
     if (!actionFailed) return;
@@ -99,11 +102,11 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
     async (path: string): Promise<FileEntry[]> => {
       const query = path ? `?path=${encodeURIComponent(path)}` : '';
       const data = await api<DirectoryListing>(
-        `/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`,
+        withFilesSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`, filesSession),
       );
       return sortEntries(data.entries);
     },
-    [projectId],
+    [projectId, filesSession],
   );
 
   const fetchFileContent = useCallback(
@@ -112,9 +115,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
       try {
         // `document_preview=1`: this tab renders documents (spec 090), so it
         // opts in to the `document` envelope (see useFiles' fileContentPath).
-        const data = await api<FileContent>(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`,
-        );
+        const data = await api<FileContent>(fileContentPath(projectId, path, undefined, filesSession));
         setFileContent(data);
       } catch {
         setFileContent(null);
@@ -122,7 +123,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
         setContentLoading(false);
       }
     },
-    [projectId],
+    [projectId, filesSession],
   );
 
   // Persist an edited `.md` file (last-write-wins). Mirrors `useFiles`'
@@ -134,14 +135,14 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
       try {
         await api(
           `/api/v2/projects/${encodeURIComponent(projectId)}/files/content`,
-          { method: 'PUT', body: JSON.stringify({ path, content }) },
+          { method: 'PUT', body: JSON.stringify({ path, content, ...(filesSession && { session_id: filesSession }) }) },
         );
         return true;
       } catch {
         return false;
       }
     },
-    [projectId],
+    [projectId, filesSession],
   );
 
   // Spec 065: a restore from the history column rewrote the open file —
@@ -153,15 +154,13 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
   const handleHistoryChanged = useCallback(() => {
     const path = selectedPathRef.current;
     if (!path) return;
-    void api<FileContent>(
-      `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`,
-    ).then(
+    void api<FileContent>(fileContentPath(projectId, path, undefined, filesSession)).then(
       (data) => {
         if (selectedPathRef.current === path) setFileContent(data);
       },
       () => {},
     );
-  }, [projectId]);
+  }, [projectId, filesSession]);
   const historyOpts = useMemo(
     () => ({ projectId, onChanged: handleHistoryChanged }),
     [projectId, handleHistoryChanged],

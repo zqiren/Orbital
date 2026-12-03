@@ -268,6 +268,11 @@ class InjectSkill(BaseModel):
     path: str = Field(max_length=4096)
 
 
+class InjectWorktree(BaseModel):
+    new: bool = False
+    path: str | None = None
+
+
 class InjectRequest(BaseModel):
     content: str
     target: str | None = None
@@ -300,6 +305,11 @@ class InjectRequest(BaseModel):
     # project"). Stamped on the session only when this send creates it; an
     # older daemon ignores it.
     routed_by: Literal["model", "agent", "fallback"] | None = None
+    # Session worktree (2026-12-03): the composer's working-folder choice for
+    # a session this send creates — ``{"new": true}`` (Orbital makes a
+    # worktree) or ``{"path": <an existing checkout>}``. Ignored for a session
+    # that already exists (the choice is fixed); an older daemon ignores it.
+    worktree: InjectWorktree | None = None
 
     @field_validator("content")
     @classmethod
@@ -833,6 +843,18 @@ async def create_project_from_request(req: CreateProjectRequest, *,
     ``orbital/queue.json``) until first use — see
     :mod:`agent_os.onboarding.deferred_seed`. Raises HTTPException."""
     _require_known_card(req.card_id)
+    # Session worktree (2026-12-03): a folder that is a linked git worktree
+    # of a repository whose main checkout is already a project is that
+    # project (git common dir test) — never a second one. Its sessions pick
+    # the worktree in the composer.
+    if req.workspace and not req.is_scratch:
+        from agent_os.daemon_v2.worktrees import project_for_worktree
+        existing = await asyncio.to_thread(
+            project_for_worktree, _project_store.list_projects(), req.workspace)
+        if existing is not None:
+            logger.info("create project: %s is a worktree of project %s",
+                        req.workspace, existing.get("project_id"))
+            return _redact_project(_project_store.get_project(existing["project_id"]) or existing)
     project_data = {
         "name": req.name,
         "workspace": req.workspace,
@@ -1566,6 +1588,13 @@ async def delete_project(project_id: str):
     await _cancel_jobs(project_id)
     await _file_history_remove(project_id)
 
+    # Session worktrees Orbital made: the same never-lose-work rule as a
+    # session delete (clean + merged/pushed goes; everything else stays).
+    try:
+        await asyncio.to_thread(_agent_manager.remove_project_worktrees, project_id)
+    except Exception:
+        logger.warning("worktree cleanup failed for project %s", project_id, exc_info=True)
+
     # Clean up project files on disk
     workspace = project.get("workspace", "")
     if workspace:
@@ -1855,6 +1884,23 @@ async def inject_message(project_id: str, req: InjectRequest):
             elif kind == "change":
                 turn_note = "\n\n" + turn_note_block(lang)
 
+    # Session worktree: a send that creates the session carries the
+    # composer's working-folder choice. Resolved (and a new worktree made)
+    # before anything is written; a refusal is a 400 with git's words. Only
+    # with a ``session_id``: a send without one names no new session to fix
+    # the folder on (the composer always mints one first).
+    new_worktree = None
+    if req.worktree is not None and req.session_id and (req.worktree.new or req.worktree.path):
+        exists = await asyncio.to_thread(
+            _agent_manager.session_has_messages, project_id, req.session_id)
+        if not exists:
+            from agent_os.daemon_v2.worktrees import WorktreeError
+            try:
+                new_worktree = await asyncio.to_thread(
+                    _agent_manager.prepare_session_worktree, project_id,
+                    req.session_id, req.worktree.model_dump(), req.content)
+            except (WorktreeError, ValueError) as e:
+                raise HTTPException(status_code=400, detail=f"Worktree: {e}")
     # Build the ``<attached_files>...</attached_files>`` prefix BEFORE the branch split so
     # both the management-agent branch and the sub-agent branch see the
     # prefixed content. Validation runs against the project workspace; a
@@ -1865,7 +1911,18 @@ async def inject_message(project_id: str, req: InjectRequest):
             resolved_attachments = validate_attachments(workspace, req.attachments)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=f"Invalid attachment: {e}")
-        attach_prefix = format_prefix(resolved_attachments)
+        # Session worktree: uploads land in the project folder, which is not
+        # where the session works, so their lines carry absolute paths.
+        if new_worktree is not None:
+            working_dir = new_worktree.get("path") or ""
+        elif req.session_id:
+            working_dir = await asyncio.to_thread(
+                _agent_manager.session_working_dir, project_id, req.session_id)
+        else:
+            working_dir = workspace
+        in_worktree = bool(working_dir) and working_dir != workspace
+        attach_prefix = format_prefix(resolved_attachments,
+                                      base=workspace if in_worktree else None)
         attachment_dicts: list[dict] | None = [
             a.as_row() for a in resolved_attachments
         ]
@@ -1955,6 +2012,7 @@ async def inject_message(project_id: str, req: InjectRequest):
                     lambda: _agent_manager.persist_mention_message(
                         project_id, inject_session_id, user_msg,
                         **({"routed_by": req.routed_by} if req.routed_by else {}),
+                        **({"worktree": new_worktree} if new_worktree else {}),
                     ))
         except FileLockError:
             # Still contended after the whole backoff budget: refuse cleanly
@@ -2114,6 +2172,7 @@ async def inject_message(project_id: str, req: InjectRequest):
                 project_id, effective_content + turn_note, nonce=req.nonce,
                 session_id=req.session_id,
                 **({"routed_by": req.routed_by} if req.routed_by else {}),
+                **({"worktree": new_worktree} if new_worktree else {}),
                 # A message that queues keeps its attachments (in memory) so
                 # the composer's queue block can restore its chips on edit.
                 **({"queue_meta": {"text": req.content,
@@ -2124,6 +2183,7 @@ async def inject_message(project_id: str, req: InjectRequest):
             # Auto-start could not construct the LLM provider (missing/invalid
             # credentials). Surface a structured 400 the frontend can translate
             # — never a swallowed 500.
+            await _drop_unused_worktree(project_id, req.session_id, new_worktree)
             raise HTTPException(status_code=400,
                                 detail=provider_error_detail(e))
         # inject_message returns either a str (legacy: "queued"/"delivered"/
@@ -2132,6 +2192,35 @@ async def inject_message(project_id: str, req: InjectRequest):
         if isinstance(result, dict):
             return result
         return {"status": result}
+
+
+async def _drop_unused_worktree(project_id: str, session_id: str | None,
+                                worktree: dict | None) -> None:
+    """A worktree made for a send that then created no session (refused
+    before its first row) is removed again — it is fresh, so the no-loss
+    rule always allows it; anything else keeps it."""
+    if not worktree or worktree.get("orbital") is not True:
+        return
+    try:
+        if not await asyncio.to_thread(_agent_manager.session_has_messages,
+                                       project_id, session_id):
+            await asyncio.to_thread(_agent_manager.remove_session_worktree,
+                                    project_id, worktree)
+    except Exception:
+        logger.warning("could not drop an unused worktree %s", worktree.get("path"),
+                       exc_info=True)
+
+
+@router.get("/projects/{project_id}/worktrees")
+async def get_project_worktrees(project_id: str):
+    """Session worktree (2026-12-03): what the composer of a session that
+    has not started may offer. ``{"available": false}`` when the project
+    folder is not in a git repository or no git is found (no control shown);
+    else ``{"available": true, "can_create": bool, "worktrees": [{"path",
+    "branch", "main"}]}``."""
+    if _project_store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return await asyncio.to_thread(_agent_manager.worktree_options, project_id)
 
 
 class SessionScopeBody(BaseModel):
@@ -2834,7 +2923,9 @@ async def move_session(project_id: str, session_id: str, req: MoveSessionRequest
     - 404 ``Project not found`` / ``Session not found``
     - 400 ``same_project`` / ``destination_missing`` / ``not_movable``
     - 409 ``moving`` (a move of this session is in flight) /
-      ``destination_exists``
+      ``destination_exists`` / ``worktree`` (the session works in a git
+      worktree and the destination is not the same place in that
+      repository: its work would be left behind; nothing is touched)
     - 503 while the session file stays locked
     - 200 ``{project_id: <destination>, session_id, woke}``; then
       ``workbench.changed`` for both projects.

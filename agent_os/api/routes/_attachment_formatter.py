@@ -131,8 +131,13 @@ def validate_attachments(
     return out
 
 
-def format_prefix(attachments: "Sequence[InjectAttachment]") -> str:
+def format_prefix(attachments: "Sequence[InjectAttachment]", *,
+                  base: str | None = None) -> str:
     """Build the ``<attached_files>...</attached_files>`` block.
+
+    ``base`` (a session that works in a git worktree): uploaded files live in
+    the PROJECT folder, so their lines carry the absolute path under it
+    instead of a path the session would resolve in its worktree.
 
     - Empty list → ``""``
     - Non-empty list → XML-tagged block with one bullet line per attachment
@@ -151,7 +156,8 @@ def format_prefix(attachments: "Sequence[InjectAttachment]") -> str:
             lines.append(f"- {a.path} ({a.mime}, {_human_size(a.size)}, "
                          f"{LOCAL_FILE_MARKER})")
         else:
-            lines.append(f"- {a.path} ({a.mime}, {_human_size(a.size)})")
+            shown = os.path.join(base, *a.path.lstrip("/\\").split("/")) if base else a.path
+            lines.append(f"- {shown} ({a.mime}, {_human_size(a.size)})")
     lines.append("</attached_files>")
     return "\n".join(lines) + "\n\n"
 

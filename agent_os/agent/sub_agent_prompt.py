@@ -94,6 +94,7 @@ def render_sub_agent_prompt(
     *,
     pinned: bool = False,
     background_jobs: str | None = None,
+    working_dir: str | None = None,
 ) -> str:
     """Render the sub-agent inheritance system prompt.
 
@@ -111,6 +112,8 @@ def render_sub_agent_prompt(
             the user's recently dropped asks.
         background_jobs: Spec 134 Part B — the launcher paragraph for a
             worker whose shell is its own (Pi), appended as its own block.
+        working_dir: The session's git worktree when it works in one (the
+            worker's cwd); None = the project folder. Adds one line.
 
     Returns:
         The full rendered system prompt string. Callers must not cache it.
@@ -140,6 +143,10 @@ def render_sub_agent_prompt(
 
     lines: list[str] = []
     lines.append(f"You are a sub-agent dispatched within an Orbital project at {workspace}.")
+    if working_dir and os.path.normpath(working_dir) != os.path.normpath(workspace):
+        lines.append(f"This session works in a git worktree of it: {working_dir} (your "
+                     "current folder). Make code changes there; the project files below "
+                     "stay at the paths given.")
     lines.append("")
     # 1109 W1: a dispatched worker already gets a self-contained brief and
     # the chat recap; a mandatory read of all six paths cost 4-6 reads per

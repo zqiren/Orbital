@@ -128,6 +128,9 @@ class NullProvider(PlatformProvider):
         working_dir: str,
         timeout_sec: int = 300,
         extra_env: dict[str, str] | None = None,
+        # A session in a git worktree: the project folder (logs, grants).
+        # Windows runs in ``working_dir``; nothing else here reads it.
+        state_dir: str | None = None,
     ) -> CommandResult:
         env = os.environ.copy()
         if extra_env:

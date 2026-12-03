@@ -73,7 +73,11 @@ export function useProjects() {
       method: 'POST',
       body: JSON.stringify(data),
     });
-    setProjects((prev) => [...prev, project]);
+    // A folder that is a git worktree of an existing project's repository
+    // answers with that project (2026-12-03): never listed twice.
+    setProjects((prev) => (prev.some((p) => p.project_id === project.project_id)
+      ? prev.map((p) => (p.project_id === project.project_id ? project : p))
+      : [...prev, project]));
     return project;
   }, []);
 

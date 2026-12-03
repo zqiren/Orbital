@@ -239,6 +239,10 @@ class SubAgentManager:
         # tasks (asyncio keeps only weak refs to bare create_task results).
         self._fanout_stagger_tasks: set[asyncio.Task] = set()
         self._worker_deps_factory = None
+        # Session worktree (2026-12-03): ``(project_id, session_id) -> folder``
+        # (``AgentManager.session_working_dir``), set at app startup. None
+        # (tests, an unwired manager) = workers launch in the project folder.
+        self._working_dir_resolver = None
         # Prompt execution is serialized independently for every owning
         # management session and sub-agent handle.  The existing
         # ProcessManager dispatch-id deque labels transcript boundaries; it
@@ -813,8 +817,14 @@ class SubAgentManager:
 
     def _resolve_transport(self, manifest, config_dict, autonomy=None, system_prompt: str | None = None,
                            resume_record: dict | None = None,
-                           dispatch_mcp: dict | None = None):
+                           dispatch_mcp: dict | None = None,
+                           project_workspace: str | None = None):
         """Resolve the appropriate transport for a manifest.
+
+        ``project_workspace`` is the project folder when the worker launches
+        in a session worktree (``config_dict["workspace"]`` is then the
+        worktree): Orbital's own files stay in the project folder. None: the
+        two are the same folder.
 
         system_prompt, when provided, is forwarded to transports that
         support it (SDK, Pipe, Pi RPC). PTYTransport does not currently support
@@ -916,12 +926,16 @@ class SubAgentManager:
             # (model-is-config, AMENDS piece 2). Rollout pre-check happened
             # in _determine_resume. system_prompt is NOT forwarded — the
             # protocol's developerInstructions param is live-untested.
+            extra = {}
+            if project_workspace:
+                extra["extra_writable_roots"] = [ProjectPaths(project_workspace).orbital_dir]
             return CodexTransport(
                 autonomy=autonomy,
                 resume_record=resume_record,
                 dispatch_url=(dispatch_mcp or {}).get("url"),
                 serves_dispatch=(dispatch_mcp or {}).get("dispatch", True),
                 long_tool_calls=bool((dispatch_mcp or {}).get("connectors")),
+                **extra,
             )
         elif transport_type == "pi-rpc":
             from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport
@@ -930,7 +944,7 @@ class SubAgentManager:
             # provider session store sits beside the sub-agent's other
             # per-project files, the dsh layout; resume identity is confirmed
             # by pi's get_state after start (transport.resume_outcome).
-            workspace = (config_dict or {}).get("workspace") or ""
+            workspace = project_workspace or (config_dict or {}).get("workspace") or ""
             session_dir = os.path.join(
                 ProjectPaths(workspace).sub_agent_dir(manifest.slug),
                 f"{manifest.slug}-sessions") if workspace else None
@@ -943,6 +957,19 @@ class SubAgentManager:
         else:
             # Fallback: no transport, use legacy CLIAdapter path
             return None
+
+    def _launch_dir(self, project_id: str, session_id: str | None, workspace: str) -> str:
+        """Where a worker of this session runs: the session's worktree when
+        it works in one, else the project folder. Blocking (one log line)."""
+        resolver = self._working_dir_resolver
+        if resolver is None or not workspace:
+            return workspace
+        try:
+            return resolver(project_id, session_id) or workspace
+        except Exception:
+            logger.warning("working folder lookup failed for %s/%s", project_id,
+                           session_id, exc_info=True)
+            return workspace
 
     def _determine_resume(self, workspace: str, project_id: str, handle: str,
                           session_id: str | None):
@@ -1636,6 +1663,11 @@ class SubAgentManager:
 
         project = self._project_store.get_project(project_id) if self._project_store else {}
         workspace = project.get("workspace", "") if project else ""
+        # Session worktree: every worker launches in the session's working
+        # folder (one route for all transports: the adapter config's
+        # ``workspace`` is each transport's cwd). Project state (MEMORY.md,
+        # transcripts, jobs, the prompt's memory paths) stays in ``workspace``.
+        launch_dir = await asyncio.to_thread(self._launch_dir, project_id, session_id, workspace)
 
         try:
             # Off the loop: resolving the binary can probe it by subprocess,
@@ -1645,7 +1677,7 @@ class SubAgentManager:
             config_dict = await asyncio.to_thread(
                 self._setup_engine.get_adapter_config,
                 slug=handle,
-                project_workspace=workspace,
+                project_workspace=launch_dir,
             )
         except ValueError as e:
             self._note_start_failure(project_id, handle, "spawn", exc=e, started=started)
@@ -1781,6 +1813,7 @@ class SubAgentManager:
                     enabled_sub_agents=enabled_sub_agents,
                     pinned=pinned,
                     background_jobs=(jobs_hint if transport_kind == "pi-rpc" else None),
+                    working_dir=launch_dir if launch_dir != workspace else None,
                 )
             except Exception:
                 logger.exception(
@@ -1820,7 +1853,7 @@ class SubAgentManager:
                 None, "fresh", "resume_failed")
         else:
             resume_record, resume_status, resume_reason = await asyncio.to_thread(
-                self._determine_resume, workspace, project_id, handle, session_id,
+                self._determine_resume, launch_dir, project_id, handle, session_id,
             )
 
         # Resolve transport from manifest. An unrecognised transport hint
@@ -1859,10 +1892,14 @@ class SubAgentManager:
                 manifest, config_dict, autonomy=autonomy, system_prompt=system_prompt,
                 resume_record=resume_record,
                 dispatch_mcp=dispatch_mcp,
+                **({"project_workspace": workspace}
+                   if workspace and launch_dir != workspace else {}),
             )
         except ValueError as e:
             self._dispatch_tokens.pop(dispatch_token, None)
             return f"Error: unsupported transport in manifest: {e}"
+        if transport is not None and workspace and launch_dir != workspace:
+            transport.ledger_workspace = workspace
         if dispatch_token is not None:
             if getattr(transport, "dispatch_mcp", None) is not None:
                 pass  # claude-code, ACP, pi: the transport carries the token

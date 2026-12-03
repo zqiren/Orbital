@@ -125,11 +125,14 @@ def _worker_tool_paths(name: str, arguments) -> list[str]:
     return paths
 
 
-def worker_turn_changed_files(tool_rows: list[dict], workspace: str) -> tuple[list[str], bool]:
+def worker_turn_changed_files(tool_rows: list[dict], workspace: str,
+                              cwd: str | None = None) -> tuple[list[str], bool]:
     """``(changed workspace files, wrote a memory file)`` for one worker turn,
     from the transcript's tool rows (``name`` + ``arguments``; ``tool_name``
-    accepted too). Paths are shown relative to the workspace; duplicates
-    collapse; anything under orbital/ is never listed."""
+    accepted too). Paths are shown relative to the workspace (``cwd``, the
+    session's worktree, when it works in one); duplicates collapse; anything
+    under orbital/ is never listed."""
+    shown_base = cwd or workspace
     changed: list[str] = []
     wrote_memory = False
     for row in tool_rows or []:
@@ -144,9 +147,9 @@ def worker_turn_changed_files(tool_rows: list[dict], workspace: str) -> tuple[li
             if kind != "workspace":
                 continue
             shown = path
-            if os.path.isabs(shown) and workspace:
+            if os.path.isabs(shown) and shown_base:
                 try:
-                    shown = os.path.relpath(shown, workspace).replace(os.sep, "/")  # POSIX form on every platform (the row text is prompt bytes)
+                    shown = os.path.relpath(shown, shown_base).replace(os.sep, "/")  # POSIX form on every platform (the row text is prompt bytes)
                 except ValueError:
                     pass
             if shown not in changed:
@@ -467,6 +470,182 @@ class AgentManager:
             )
         return dict(record)
 
+    # ------------------------------------------------------------------
+    # Session worktree (2026-12-03): a session's working folder
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _working_dir_of(workspace: str, session) -> str:
+        """The working folder of ``session``: its worktree path when it has
+        one that still exists, else the project folder ``workspace``."""
+        return AgentManager._worktree_dir(workspace, getattr(session, "worktree", None))
+
+    @staticmethod
+    def _worktree_dir(workspace: str, wt) -> str:
+        path = wt.get("path") if isinstance(wt, dict) else None
+        if isinstance(path, str) and path and workspace and os.path.isdir(path):
+            return path
+        return workspace
+
+    @staticmethod
+    def _worktree_entry(wt) -> dict:
+        """The session list's ``worktree`` field (path + branch), or nothing."""
+        if not isinstance(wt, dict) or not isinstance(wt.get("path"), str):
+            return {}
+        return {"worktree": {"path": wt["path"], "branch": wt.get("branch")}}
+
+    def session_worktree(self, project_id: str, session_id: str | None, *,
+                         workspace: str | None = None) -> dict | None:
+        """The ``worktree`` meta of a session (live handle first, else the
+        head of its log), or None. Cheap: one line of the log at most.
+        ``workspace``: the project folder when the caller has it already."""
+        if not session_id:
+            return None
+        handle = self._handles.get(make_session_key(project_id, session_id))
+        if handle is not None and getattr(handle, "session", None) is not None:
+            wt = getattr(handle.session, "worktree", None)
+            return wt if isinstance(wt, dict) else None
+        if workspace is None:
+            project = self._project_store.get_project(project_id) if self._project_store else None
+            workspace = (project or {}).get("workspace") or ""
+        if not workspace or not re.fullmatch(r"[A-Za-z0-9._-]+", session_id):
+            return None
+        # Cached once the log exists: the key is written with the log's first
+        # line and never changes after, so a cached answer cannot go stale.
+        cache = self.__dict__.setdefault("_worktree_meta_cache", {})
+        key = (project_id, session_id)
+        if key in cache:
+            return cache[key]
+        from agent_os.agent.session import read_session_start
+        path = os.path.join(ProjectPaths(workspace).sessions_dir, f"{session_id}.jsonl")
+        start = read_session_start(path)
+        wt = (start or {}).get("worktree")
+        wt = wt if isinstance(wt, dict) and isinstance(wt.get("path"), str) else None
+        if start is not None:
+            cache[key] = wt
+        return wt
+
+    def session_working_dir(self, project_id: str, session_id: str | None) -> str:
+        """Where a session works: its worktree, else the project folder.
+        The one resolver every working-folder consumer reads (the file tools'
+        read roots, worker launch cwd, the files panel)."""
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace") or ""
+        if not workspace or (project or {}).get("is_scratch"):
+            return workspace
+        return self._worktree_dir(workspace, self.session_worktree(project_id, session_id))
+
+    def worktree_options(self, project_id: str) -> dict:
+        """The composer's working-folder choices (blocking: runs git)."""
+        from agent_os.daemon_v2 import worktrees
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace") or ""
+        if not workspace or (project or {}).get("is_scratch"):
+            return {"available": False}
+        return worktrees.worktree_options(workspace)
+
+    def prepare_session_worktree(self, project_id: str, session_id: str | None,
+                                 choice: dict, first_message: str | None) -> dict | None:
+        """The ``worktree`` meta for a session being created with ``choice``
+        (``{"new": true}`` or ``{"path": <existing checkout>}``), creating the
+        worktree for ``new``. None for no choice. Blocking (git): call off
+        the event loop. Raises ``worktrees.WorktreeError`` / ``ValueError``."""
+        from agent_os.daemon_v2 import worktrees
+        if not isinstance(choice, dict):
+            return None
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace") or ""
+        if not workspace or (project or {}).get("is_scratch"):
+            return None
+        if choice.get("new"):
+            data_dir = getattr(self._project_store, "_data_dir", None)
+            if not isinstance(data_dir, str) or not data_dir:
+                raise worktrees.WorktreeError("no data folder for worktrees")
+            return worktrees.create_worktree(
+                workspace, data_dir=data_dir, project_id=project_id,
+                first_message=first_message, session_id=session_id or project_id)
+        path = choice.get("path")
+        if isinstance(path, str) and path:
+            meta = worktrees.existing_worktree_meta(workspace, path)
+            if meta is None:
+                raise ValueError("not a worktree of this project's repository")
+            return meta
+        return None
+
+    def session_has_messages(self, project_id: str, session_id: str | None) -> bool:
+        """The session already exists (live, or its log is on disk): its
+        working folder is fixed."""
+        if not session_id:
+            return False
+        if self._handles.get(make_session_key(project_id, session_id)) is not None:
+            return True
+        return self._resolve_session_uuid_on_disk(project_id, session_id) is not None
+
+    def remove_session_worktree(self, project_id: str, worktree: dict | None, *,
+                                except_session: str | None = None) -> str:
+        """Deleting never loses work: remove an Orbital-made worktree only
+        when it is clean and merged or pushed, and no other session of the
+        project works in it. Returns the verdict. Blocking (git)."""
+        from agent_os.daemon_v2 import worktrees
+        if not isinstance(worktree, dict) or worktree.get("orbital") is not True:
+            return "not_orbital"
+        path = worktree.get("path")
+        for other in self._sessions_in_folder(project_id, path):
+            if other != except_session:
+                return "in_use"
+        verdict = worktrees.remove_worktree(worktree)
+        logger.info("session worktree %s: %s", path, verdict)
+        return verdict
+
+    def _sessions_in_folder(self, project_id: str, path) -> list[str]:
+        """Session ids of the project whose worktree path is ``path``."""
+        if not isinstance(path, str) or not path:
+            return []
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace") or ""
+        if not workspace:
+            return []
+        from agent_os.agent.session import read_session_start
+        want = os.path.normcase(os.path.realpath(path))
+        out: list[str] = []
+        sessions_dir = ProjectPaths(workspace).sessions_dir
+        try:
+            names = os.listdir(sessions_dir)
+        except OSError:
+            return []
+        for name in names:
+            if not name.endswith(".jsonl"):
+                continue
+            wt = (read_session_start(os.path.join(sessions_dir, name)) or {}).get("worktree")
+            p = wt.get("path") if isinstance(wt, dict) else None
+            if isinstance(p, str) and os.path.normcase(os.path.realpath(p)) == want:
+                out.append(name[:-len(".jsonl")])
+        return out
+
+    def remove_project_worktrees(self, project_id: str) -> dict[str, str]:
+        """Project delete: the same rule for every Orbital-made worktree of
+        its sessions (clean + merged/pushed goes; anything else stays)."""
+        from agent_os.agent.session import read_session_start
+        from agent_os.daemon_v2 import worktrees
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace") or ""
+        out: dict[str, str] = {}
+        if not workspace:
+            return out
+        sessions_dir = ProjectPaths(workspace).sessions_dir
+        try:
+            names = os.listdir(sessions_dir)
+        except OSError:
+            return out
+        for name in names:
+            if not name.endswith(".jsonl"):
+                continue
+            wt = (read_session_start(os.path.join(sessions_dir, name)) or {}).get("worktree")
+            if isinstance(wt, dict) and wt.get("orbital") is True and isinstance(wt.get("path"), str) \
+                    and wt["path"] not in out:
+                out[wt["path"]] = worktrees.remove_worktree(wt)
+        return out
+
     def _compute_scope_roots(self, project_id: str,
                              session_id: str | None, *,
                              include_portals: bool = False,
@@ -490,7 +669,11 @@ class AgentManager:
         """
         project = self._project_store.get_project(project_id) if self._project_store else None
         workspace = (project or {}).get("workspace") or ""
-        roots: list[str] = [workspace]
+        # Session worktree: the session's working folder is its primary root.
+        primary = workspace
+        if project and not project.get("is_scratch") and session_id:
+            primary = self.session_working_dir(project_id, session_id)
+        roots: list[str] = [primary]
         labels: dict[str, str] = {}
         if project and project.get("is_scratch"):
             scope = self.get_session_scope(project_id, session_id)
@@ -542,6 +725,17 @@ class AgentManager:
                          project_id, session_id, exc_info=True)
             session = None
         extra = sorted(attachment_grants.granted(project_id))
+        # Session worktree: the read tool also reaches the project folder —
+        # its orbital/ (memory, archives) and the uploads/ the composer's
+        # attachments land in. Read only, and only the read tool.
+        store = getattr(self, "_project_store", None)
+        if session_id and roots and store is not None:
+            project = store.get_project(project_id)
+            ws = (project or {}).get("workspace") or ""
+            if ws and os.path.realpath(roots[0]) != os.path.realpath(ws):
+                for extra_root in (os.path.join(ws, "orbital"), ws):
+                    if extra_root not in roots and extra_root not in extra:
+                        extra.append(extra_root)
         # Spec 180 (owner decision 11): a session moved here may read the
         # folders it came from — read only, this session only, derived from
         # its own ``session_moved`` rows.
@@ -1324,6 +1518,13 @@ class AgentManager:
         if initial_message is not None:
             persist_user_row(session, initial_message, initial_nonce)
 
+        # Session worktree (2026-12-03): the one place a session's working
+        # folder is resolved for its run. A session without one keeps the
+        # project folder, and ``config`` is passed on untouched.
+        working_dir = self._working_dir_of(config.workspace, session)
+        if working_dir != config.workspace:
+            config = dataclasses.replace(config, working_dir=working_dir)
+
         # Guard: check platform capabilities (skip for NullProvider / no isolation)
         if self._platform_provider is not None:
             caps = self._platform_provider.get_capabilities()
@@ -1343,6 +1544,15 @@ class AgentManager:
                     config.workspace, "read_write",
                     scope=os.path.realpath(config.workspace),
                 )
+                # A worktree session's working folder: read-write under its
+                # OWN scope, like a project's own folder — never listed in the
+                # project's Folder access, never in another session's profile.
+                if config.working_dir:
+                    await asyncio.to_thread(
+                        self._platform_provider.grant_folder_access,
+                        config.working_dir, "read_write",
+                        scope=os.path.realpath(config.working_dir),
+                    )
                 # Quick Tasks (scratch) also gets read-only portals for every
                 # in-scope project workspace so its SHELL can cross-project read
                 # exactly what its file tools can (Spec 12 §2a).
@@ -1455,6 +1665,9 @@ class AgentManager:
             # Kept current on a live flip by on_safe_mode_changed.
             safe_mode=self._project_safe_mode(project_id),
             language_signals=self._language_signals(),
+            working_dir=config.working_dir,
+            working_branch=((getattr(session, "worktree", None) or {}).get("branch")
+                            if config.working_dir else None),
         )
 
         # 4b. Reconcile default skills for legacy projects that never had them
@@ -1828,6 +2041,7 @@ class AgentManager:
             trigger_name=trigger_name if trigger_source else None,
             config_snapshot={
                 "workspace": config.workspace,
+                "working_dir": config.cwd,
                 "model": config.model,
                 "autonomy": config.autonomy.value if hasattr(config.autonomy, 'value') else str(config.autonomy),
                 "provider": config.provider,
@@ -1930,44 +2144,49 @@ class AgentManager:
         # search roots on every call.
         file_read_roots_cb = lambda: self._read_roots_with_attached(
             project_id, session_id, read_roots_cb())
+        # Session worktree: the file tools work in the session's working
+        # folder; orbital/ paths go to the project folder (``memory_home``).
+        # Without a worktree both are the project folder, as before.
+        cwd = config.cwd
+        home = {"memory_home": config.workspace} if config.working_dir else {}
         try:
             from agent_os.agent.tools.read import ReadTool
             # context_window sizes the read cap to the active model — same
             # model_info.context_window ContextManager uses.
-            registry.register(ReadTool(workspace=config.workspace,
+            registry.register(ReadTool(workspace=cwd,
                                        read_roots=file_read_roots_cb,
                                        context_window=context_window,
                                        open_reads=open_reads_cb,
                                        cross_project=cross_project,
-                                       memory_roots=memory_roots_cb))
+                                       memory_roots=memory_roots_cb, **home))
         except ImportError:
             pass
         try:
             from agent_os.agent.tools.write import WriteTool
-            registry.register(WriteTool(workspace=config.workspace, session_id=session_id))
+            registry.register(WriteTool(workspace=cwd, session_id=session_id, **home))
         except ImportError:
             pass
         try:
             from agent_os.agent.tools.edit import EditTool
-            registry.register(EditTool(workspace=config.workspace, session_id=session_id))
+            registry.register(EditTool(workspace=cwd, session_id=session_id, **home))
         except ImportError:
             pass
         try:
             from agent_os.agent.tools.glob_tool import GlobTool
-            registry.register(GlobTool(workspace=config.workspace,
+            registry.register(GlobTool(workspace=cwd,
                                        read_roots=read_roots_cb, root_labels=root_labels_cb,
                                        open_reads=open_reads_cb,
                                        cross_project=cross_project,
-                                       memory_roots=memory_roots_cb))
+                                       memory_roots=memory_roots_cb, **home))
         except ImportError:
             pass
         try:
             from agent_os.agent.tools.grep_tool import GrepTool
-            registry.register(GrepTool(workspace=config.workspace,
+            registry.register(GrepTool(workspace=cwd,
                                        read_roots=read_roots_cb, root_labels=root_labels_cb,
                                        open_reads=open_reads_cb,
                                        cross_project=cross_project,
-                                       memory_roots=memory_roots_cb))
+                                       memory_roots=memory_roots_cb, **home))
         except ImportError:
             pass
         try:
@@ -2000,6 +2219,7 @@ class AgentManager:
                 # outliving it would wake a session that never started it.
                 jobs=getattr(self, "_job_registry", None),
                 session_id=session_id,
+                cwd=config.working_dir or None,
             ))
         except ImportError:
             pass
@@ -2138,6 +2358,12 @@ class AgentManager:
 
         project = self._project_store.get_project(project_id) if self._project_store else None
         workspace = (project or {}).get("workspace", "")
+        # Session worktree: fanout workers work where their session works.
+        cwd = (self._worktree_dir(workspace, self.session_worktree(
+            project_id, session_id, workspace=workspace))
+               if workspace and not (project or {}).get("is_scratch") else workspace)
+        home = ({"memory_home": workspace}
+                if workspace and cwd and os.path.realpath(cwd) != os.path.realpath(workspace) else {})
 
         sk = make_session_key(project_id, session_id)
         handle = self._handles.get(sk)
@@ -2177,22 +2403,22 @@ class AgentManager:
             # single model window that covers both. None → the 100_000-char
             # default, i.e. exactly what workers had before. Thread it if
             # worker reads ever need to scale with the model.
-            registry.register(ReadTool(workspace=workspace, read_roots=read_roots_cb,
+            registry.register(ReadTool(workspace=cwd, read_roots=read_roots_cb,
                                        context_window=None, open_reads=open_reads_cb,
                                        cross_project=cross_project,
-                                       memory_roots=memory_roots_cb))
-            registry.register(WriteTool(workspace=workspace, session_id=session_id,
-                                        worker=worker_handle))
-            registry.register(EditTool(workspace=workspace, session_id=session_id,
-                                       worker=worker_handle))
-            registry.register(GlobTool(workspace=workspace,
+                                       memory_roots=memory_roots_cb, **home))
+            registry.register(WriteTool(workspace=cwd, session_id=session_id,
+                                        worker=worker_handle, **home))
+            registry.register(EditTool(workspace=cwd, session_id=session_id,
+                                       worker=worker_handle, **home))
+            registry.register(GlobTool(workspace=cwd,
                                        read_roots=read_roots_cb, root_labels=root_labels_cb,
                                        open_reads=open_reads_cb, cross_project=cross_project,
-                                       memory_roots=memory_roots_cb))
-            registry.register(GrepTool(workspace=workspace,
+                                       memory_roots=memory_roots_cb, **home))
+            registry.register(GrepTool(workspace=cwd,
                                        read_roots=read_roots_cb, root_labels=root_labels_cb,
                                        open_reads=open_reads_cb, cross_project=cross_project,
-                                       memory_roots=memory_roots_cb))
+                                       memory_roots=memory_roots_cb, **home))
             registry.register(ShellTool(
                 workspace=workspace,
                 os_type=detect_os(),
@@ -2200,6 +2426,7 @@ class AgentManager:
                 project_id=project_id,
                 safe_mode_cb=safe_mode_cb,
                 unsandboxed_cb=unsandboxed_cb,
+                cwd=cwd if home else None,
             ))
             if self._browser_manager is not None:
                 try:
@@ -2223,7 +2450,7 @@ class AgentManager:
                 except ImportError:
                     pass
             if allowed is not None or forbidden is not None:
-                return ScopedToolRegistry(registry, allowed, forbidden, workspace=workspace)
+                return ScopedToolRegistry(registry, allowed, forbidden, workspace=cwd)
             return registry
 
         return WorkerDeps(
@@ -3124,12 +3351,19 @@ class AgentManager:
                 return
             workspace = (project or {}).get("workspace", "") if isinstance(project, dict) else ""
             tool_rows = self._worker_run_tool_rows(project_id, session_id, handle, session)
-            changed, wrote_memory = worker_turn_changed_files(tool_rows or [], workspace)
+            cwd = self.session_working_dir(project_id, session_id) or workspace
+            in_worktree = bool(workspace) and cwd != workspace
+            changed, wrote_memory = worker_turn_changed_files(
+                tool_rows or [], workspace, cwd if in_worktree else None)
             # Spec 167: missing goals override "this turn already recorded".
             goals_missing = project_goals_missing(workspace)
             if wrote_memory and not goals_missing:
                 return
-            text = build_worker_memory_record_text(changed, goals_missing=goals_missing)
+            # A worker in a worktree is told the project's memory by absolute
+            # path: its own relative orbital/ would be the worktree's copy.
+            text = build_worker_memory_record_text(
+                changed, goals_missing=goals_missing,
+                memory_dir=os.path.join(workspace, "orbital") if in_worktree else None)
             if goals_missing:
                 self._stamp_goals_pending(project_id, True)
             task = asyncio.ensure_future(self._send_worker_memory_record(
@@ -3327,7 +3561,8 @@ class AgentManager:
 
     async def persist_mention_message(self, project_id: str, session_id: str | None,
                                       user_msg: dict, *,
-                                      routed_by: str | None = None) -> str:
+                                      routed_by: str | None = None,
+                                      worktree: dict | None = None) -> str:
         """Append an authored @mention user record to the project's canonical
         chat session and return that session's concrete id — WITHOUT waking the
         management loop.
@@ -3384,6 +3619,10 @@ class AgentManager:
                 # session (stamped only here, at creation).
                 if routed_by:
                     session.set_routed_by(routed_by)
+                # Session worktree: the composer's working-folder choice,
+                # fixed from the first message on (stamped only here).
+                if worktree:
+                    session.set_worktree(worktree)
         await retry_session_lock(lambda: session.append(user_msg))
         return resolved
 
@@ -3430,6 +3669,7 @@ class AgentManager:
         queue_state: str = "chat",
         session: "Session | None" = None,
         routed_by: str | None = None,
+        worktree: dict | None = None,
     ) -> str:
         """Write-ahead the user's row, THEN run the start window (bug #59).
 
@@ -3471,6 +3711,10 @@ class AgentManager:
             # "Orbital chose this project" mark.
             if routed_by:
                 session.set_routed_by(routed_by)
+            # Session worktree: only the send that creates the session
+            # chooses its working folder.
+            if worktree:
+                session.set_worktree(worktree)
         # Wire observers BEFORE the write: the user row must fire the canonical
         # chat.user_message echo (nonce + timestamp + session_id) that the
         # frontend dedups its optimistic bubble against. start_agent re-wires
@@ -3669,7 +3913,8 @@ class AgentManager:
                              session_id: str | None = None,
                              queue_state: str = "chat",
                              routed_by: str | None = None,
-                             queue_meta: dict | None = None) -> "str | dict":
+                             queue_meta: dict | None = None,
+                             worktree: dict | None = None) -> "str | dict":
         """Inject a message. Four cases:
         1. Loop running -> queue (returns "queued_same_session")
         1b. Loop paused for approval -> auto-deny pending, deliver, resume
@@ -3753,7 +3998,7 @@ class AgentManager:
             return await self._start_with_persisted_message(
                 project_id, config, content, nonce,
                 session_id=session_id, queue_state=queue_state,
-                routed_by=routed_by,
+                routed_by=routed_by, worktree=worktree,
             )
 
         # User interaction — defer idle eviction. (Cold-start paths above
@@ -4288,6 +4533,11 @@ class AgentManager:
                 logger.debug("history candidates: running_session_ids failed", exc_info=True)
         out: list[tuple[str, list[str]]] = []
         for sid in sorted(sids):
+            # Session worktree: a session working in a worktree cannot have
+            # written the project folder's work files (its memory writes are
+            # not on the changed-files line), so it is never credited.
+            if self.session_worktree(project_id, sid) is not None:
+                continue
             agents: list[str] = []
             if sam is not None:
                 try:
@@ -4775,13 +5025,17 @@ class AgentManager:
 
     # ── Spec 117 D5/D6 — running a command outside the sandbox ──────────
 
-    async def _run_unsandboxed_command(self, project_id: str, command: str) -> str:
+    async def _run_unsandboxed_command(self, project_id: str, command: str,
+                                       session_id: str | None = None) -> str:
         """Run ``command`` through the shell tool's open path (``_execute_unsandboxed``)
-        in the project's workspace and return the tool's content."""
+        in the session's working folder (the project's workspace unless the
+        session works in a worktree) and return the tool's content."""
         from agent_os.agent.tools.shell import ShellTool
         project = self._project_store.get_project(project_id) or {}
         workspace = project.get("workspace") or ""
-        tool = ShellTool(workspace=workspace, os_type=detect_os())
+        cwd = self.session_working_dir(project_id, session_id) if session_id else workspace
+        tool = ShellTool(workspace=workspace, os_type=detect_os(),
+                         cwd=cwd if cwd != workspace else None)
         meta = tool._detect_network(command)
         result = await asyncio.to_thread(tool._execute_unsandboxed, command, meta)
         content = result.content
@@ -4847,7 +5101,7 @@ class AgentManager:
             decision = "once"
         await self._apply_unsandboxed_decision(project_id, command, decision)
         try:
-            output = await self._run_unsandboxed_command(project_id, command)
+            output = await self._run_unsandboxed_command(project_id, command, session_id)
         except Exception as exc:  # the row must land even if the run blew up
             logger.warning("unsandboxed run failed for %s", project_id, exc_info=True)
             output = f"Error running the command: {exc}"
@@ -4886,7 +5140,8 @@ class AgentManager:
         command = str(entry.get("command") or "")
         await self._apply_unsandboxed_decision(project_id, command, decision)
         try:
-            output = await self._run_unsandboxed_command(project_id, command)
+            output = await self._run_unsandboxed_command(
+                project_id, command, entry.get("session_id") or None)
         except Exception as exc:
             logger.warning("parked unsandboxed run failed for %s", project_id, exc_info=True)
             output = f"Error running the command: {exc}"
@@ -5791,12 +6046,32 @@ class AgentManager:
             except KeyError:
                 pass
 
+        # Session worktree: read before the log (which holds it) goes.
+        from agent_os.agent.session import read_session_start
+        worktree = (await asyncio.to_thread(read_session_start, jsonl_path) or {}).get("worktree")
+
         # Remove the JSONL from disk. The session_start meta (and thus the
         # name) lives inside the file and is deleted with it (Option A).
         try:
             os.remove(jsonl_path)
         except FileNotFoundError:
             pass
+        cache = self.__dict__.get("_worktree_meta_cache")
+        if cache:
+            for key in ((project_id, session_id), (project_id, session_uuid)):
+                cache.pop(key, None)
+        # Deleting never loses work: an Orbital-made worktree goes only when
+        # clean and merged or pushed (and no other session works in it).
+        worktree_verdict = None
+        if isinstance(worktree, dict) and worktree.get("orbital") is True:
+            try:
+                worktree_verdict = await asyncio.to_thread(
+                    self.remove_session_worktree, project_id, worktree,
+                    except_session=session_uuid)
+            except Exception:
+                logger.warning("session worktree cleanup failed for %s/%s",
+                               project_id, session_uuid, exc_info=True)
+                worktree_verdict = "error"
 
         # Drop any recorded terminal event so a stale warning glyph can't
         # outlive the deleted session in a future re-list.
@@ -5808,7 +6083,10 @@ class AgentManager:
             "delete_session(%s): removed session %s (uuid %s)",
             project_id, session_id, session_uuid,
         )
-        return {"status": "deleted", "session_id": session_id}
+        result = {"status": "deleted", "session_id": session_id}
+        if worktree_verdict is not None:
+            result["worktree"] = worktree_verdict
+        return result
 
     def _session_busy_for_fork(self, project_id: str, ids: set[str]) -> bool:
         """Spec 156 §5.3 step 2, per session (spec 155): the manager is live
@@ -5987,6 +6265,15 @@ class AgentManager:
         start = await asyncio.to_thread(read_session_start, a_path) or {}
         if start.get("origin") == "memory":
             raise MoveError("not_movable")
+        # Session worktree: a worktree belongs to one repository. Kept only
+        # when B is the same place in it; refused (409 ``worktree``) when the
+        # session would leave its work in a folder nothing points at. The
+        # worktree itself is never removed by a move.
+        from agent_os.daemon_v2 import worktrees
+        wt_verdict = await asyncio.to_thread(
+            worktrees.move_verdict, start.get("worktree"), b_workspace)
+        if wt_verdict == "refuse":
+            raise MoveError("worktree", 409)
         ids = {session_id, stem}
         if isinstance(start.get("session_id"), str) and start["session_id"]:
             ids.add(start["session_id"])
@@ -6011,7 +6298,8 @@ class AgentManager:
             await asyncio.to_thread(
                 transfer_session_files, a_workspace=a_workspace,
                 b_workspace=b_workspace, a_path=a_path, stem=stem, ids=ids,
-                from_info=from_info, to_info=to_info)
+                from_info=from_info, to_info=to_info,
+                keep_worktree=wt_verdict == "keep")
             gate["dest"] = b_id
         finally:
             for k in ids:
@@ -6352,6 +6640,9 @@ class AgentManager:
                 # entry carries it too so the sidebar can render it inline.
                 "scope": self.get_session_scope(pid, sid),
                 **({"ask_ids": ask_ids} if ask_ids else {}),
+                # Session worktree (2026-12-03): the branch mark. Absent for a
+                # session in the project folder, as on a disk entry.
+                **self._worktree_entry(getattr(handle.session, "worktree", None)),
             })
         # Merge in disk-only sessions not currently hydrated in memory, so the
         # sidebar shows every persisted session log. In-memory entries above

@@ -293,6 +293,18 @@ async def _create_imported(folder: str, members: list[dict]) -> dict:
         req, deferred_seed=True, extra_fields=extra)
 
 
+def _merge_imported_members(project_id: str | None, members: list[dict]) -> None:
+    """Add ``members`` to a project's stored ``imported_sessions`` (dedup)."""
+    if not project_id or not members or _project_store is None:
+        return
+    project = _project_store.get_project(project_id) or {}
+    have = list(project.get("imported_sessions") or [])
+    keys = {(m.get("agent"), m.get("native_id")) for m in have if isinstance(m, dict)}
+    added = [m for m in members if (m.get("agent"), m.get("native_id")) not in keys]
+    if added:
+        _project_store.update_project(project_id, {"imported_sessions": have + added})
+
+
 @router.post("/import")
 async def import_projects(body: ImportBody):
     """Create the checked folders and groups as projects (contract §3)."""
@@ -329,6 +341,15 @@ async def import_projects(body: ImportBody):
         except Exception:
             logger.exception("onboarding import: could not create a project for %s", path)
             skipped.append({"path": path, "reason": "invalid"})
+            return
+        if path_key(project.get("workspace") or "") != path_key(path):
+            # Session worktree (2026-12-03): ``path`` is a linked worktree of
+            # a repository whose main checkout is already a project; it
+            # resolved to that project. Its sessions join that project's
+            # imported list (their working folder is the worktree).
+            _merge_imported_members(project.get("project_id"), members)
+            skipped.append({"path": path, "reason": "worktree_of_project",
+                            "project_id": project.get("project_id")})
             return
         taken.add(path_key(path))
         created.append({"project_id": project.get("project_id"), "name": project.get("name"),

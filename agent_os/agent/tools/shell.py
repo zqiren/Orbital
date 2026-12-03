@@ -485,22 +485,29 @@ class ShellTool(Tool):
     def _mask_workspace(self, command: str) -> str:
         """Blank out the workspace path wherever it appears, so its pieces are
         never scanned as separate paths. Case-insensitive on Windows."""
-        workspace = os.path.normpath(self._workspace or "")
-        if not workspace or workspace in (os.sep, "."):
-            return command
         flags = re.IGNORECASE if self._os_type == "windows" else 0
-        variants = {workspace, workspace.replace("\\", "/")}
-        for variant in sorted(variants, key=len, reverse=True):
-            command = re.sub(re.escape(variant) + self._WS_BOUNDARY, "", command,
-                             flags=flags)
+        # A worktree session masks its working folder too (both are its own).
+        for root in dict.fromkeys((self._workspace, getattr(self, "_cwd", None))):
+            workspace = os.path.normpath(root or "")
+            if not workspace or workspace in (os.sep, "."):
+                continue
+            variants = {workspace, workspace.replace("\\", "/")}
+            for variant in sorted(variants, key=len, reverse=True):
+                command = re.sub(re.escape(variant) + self._WS_BOUNDARY, "", command,
+                                 flags=flags)
         return command
 
     def __init__(self, workspace: str, os_type: str,
                  platform_provider=None, project_id: str | None = None,
                  safe_mode_cb: Callable[[], bool] | None = None,
                  unsandboxed_cb: Callable[[], list[str]] | None = None,
-                 jobs=None, session_id: str | None = None):
+                 jobs=None, session_id: str | None = None,
+                 cwd: str | None = None):
         self._workspace = workspace
+        # Session worktree (2026-12-03): the folder commands run in. The
+        # project folder (``workspace``) keeps Orbital's own state (scripts in
+        # orbital/.tmp, shell output, jobs, the launcher). None = the project.
+        self._cwd = cwd or workspace
         self._os_type = os_type
         self._platform_provider = platform_provider
         self._project_id = project_id
@@ -525,6 +532,21 @@ class ShellTool(Tool):
         }
         if jobs is not None:
             self.parameters["properties"]["background"] = dict(_BACKGROUND_PARAM)
+
+    def _separate_cwd(self) -> bool:
+        """The session works in a folder other than the project folder."""
+        return os.path.normpath(self._cwd or "") != os.path.normpath(self._workspace or "")
+
+    def _in_cwd(self, command: str) -> str:
+        """*command* run from the session's working folder, for the one path
+        whose process starts in the project folder (a detached job, which the
+        job registry spawns there). Unchanged when the two are the same."""
+        if not self._separate_cwd():
+            return command
+        if self._os_type == "windows":
+            quoted = "'" + self._cwd.replace("'", "''") + "'"
+            return f"Set-Location -LiteralPath {quoted}\n{command}"
+        return f"cd {shlex.quote(self._cwd)} || exit 1\n{command}"
 
     def _is_toolchain_path(self, path: str) -> bool:
         """True when the path is a tool reading its own installation.
@@ -573,7 +595,8 @@ class ShellTool(Tool):
         candidates.extend(self._HOME_REL_RE.findall(command))
         candidates.extend(self._ENV_VAR_RE.findall(command))
 
-        workspace_norm = os.path.normcase(os.path.normpath(os.path.abspath(self._workspace)))
+        inside_roots = [os.path.normcase(os.path.normpath(os.path.abspath(r)))
+                        for r in dict.fromkeys((self._workspace, getattr(self, "_cwd", None))) if r]
         external: list[str] = []
         for path in candidates:
             if self._is_toolchain_path(path):
@@ -586,9 +609,8 @@ class ShellTool(Tool):
             path_norm = os.path.normcase(os.path.normpath(os.path.abspath(path)))
             # Trailing separator so a sibling directory that merely shares a
             # name prefix ("/ws-old" vs "/ws") is not read as inside.
-            if path_norm != workspace_norm and not path_norm.startswith(
-                workspace_norm + os.sep
-            ):
+            if not any(path_norm == root or path_norm.startswith(root + os.sep)
+                       for root in inside_roots):
                 if path not in external:
                     external.append(path)
         return external
@@ -703,13 +725,18 @@ class ShellTool(Tool):
         shell = cmd[0]
         args = cmd[1:]
 
+        # A worktree session runs in its own folder; the provider keeps its
+        # logs and the sandbox's read-write grant on the project folder too
+        # (``state_dir``). Passed only then, so every other call is unchanged.
+        separate = self._separate_cwd()
         try:
             cmd_result = self._run_async(self._platform_provider.run_command(
                 project_id=self._project_id,
                 command=shell,
                 args=args,
-                working_dir=self._workspace,
+                working_dir=self._cwd,
                 timeout_sec=_TIMEOUT,
+                **({"state_dir": self._workspace} if separate else {}),
             ))
         except RuntimeError as e:
             return ToolResult(content=f"Error: {e}", meta=meta)
@@ -774,7 +801,7 @@ class ShellTool(Tool):
         try:
             run = run_foreground(
                 cmd,
-                cwd=self._workspace,
+                cwd=self._cwd,
                 timeout=_TIMEOUT,
                 env=env,
                 log_dir=None,
@@ -826,7 +853,7 @@ class ShellTool(Tool):
             if job is None:
                 return failure
         else:
-            cmd, _script = self._build_cmd(command, as_user=True)
+            cmd, _script = self._build_cmd(self._in_cwd(command), as_user=True)
             env = {
                 k: v for k, v in os.environ.items()
                 if k.upper() not in _PROXY_ENV_VARS
@@ -1003,7 +1030,7 @@ class ShellTool(Tool):
                 # disprove in one command, and then it stops trusting the rest.
                 warning = (
                     f"[focus] This command references paths outside your "
-                    f"workspace ({self._workspace}): {', '.join(external_paths)}. "
+                    f"workspace ({self._cwd}): {', '.join(external_paths)}. "
                     f"Files outside the workspace and granted portals are not "
                     f"project context — do not read or explore them. If you need "
                     f"that folder, use request_access.\n"

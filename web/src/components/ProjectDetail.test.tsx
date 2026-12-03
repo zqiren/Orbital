@@ -1089,7 +1089,8 @@ describe('ProjectDetail — links inside the preview drawer', () => {
     await act(async () => {
       fireEvent.click(link);
     });
-    expect(filesMock.getFileContent).toHaveBeenLastCalledWith('proj-42', 'orbital/imported/claude-code/deploy-rig.md');
+    // No worktree session here: no session scope (undefined revision, undefined session).
+    expect(filesMock.getFileContent).toHaveBeenLastCalledWith('proj-42', 'orbital/imported/claude-code/deploy-rig.md', undefined, undefined);
   });
 });
 

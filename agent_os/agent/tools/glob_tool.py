@@ -23,7 +23,9 @@ from ._path_utils import (
     memory_file_paths,
     open_reads_active,
     real_memory_roots,
+    remap_orbital,
     resolve_safe_read,
+    session_orbital_root,
 )
 from .base import Tool, ToolResult
 
@@ -137,7 +139,11 @@ class GlobTool(Tool):
                  root_labels: Callable[[], dict[str, str]] | None = None,
                  open_reads: Callable[[], bool] | None = None,
                  cross_project: bool | None = None,
-                 memory_roots: Callable[[], list[str]] | None = None):
+                 memory_roots: Callable[[], list[str]] | None = None,
+                 memory_home: str | None = None):
+        # Session worktree: an explicit orbital/ path searches the project's
+        # copy; None = unchanged.
+        self._memory_home = memory_home
         # ``cross_project`` picks the LLM-facing text: the scratch (Quick
         # Tasks) wording that names other in-scope projects, or the normal
         # single-root wording. Defaults to "a root callable was given" so
@@ -220,7 +226,12 @@ class GlobTool(Tool):
             memory_list = self._memory_roots() if self._memory_roots else None
             memory_reals = real_memory_roots(memory_list)
 
-            path_arg = arguments.get("path", ".")
+            path_arg = remap_orbital(self._workspace, self._memory_home, arguments.get("path", "."))
+            orbital_root = session_orbital_root(self._workspace, self._memory_home, path_arg)
+            if orbital_root is not None and orbital_root not in secondary_reals:
+                roots = [*roots, orbital_root]
+                secondary_reals = [*secondary_reals, orbital_root]
+                labels = {**labels, orbital_root: orbital_root}
             if path_arg not in (".", "", None):
                 # Explicit path: scope the search to that single resolved dir
                 # (may be a secondary root's subtree via an absolute path).

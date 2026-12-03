@@ -13,6 +13,8 @@
 import { useCallback, useState } from 'react';
 import { BASE_URL, isRelayMode } from '../config';
 import { useT } from '../i18n/useT';
+import { useFilesSession } from './filesSession';
+import { withFilesSession } from './useFiles';
 
 export const MAX_UPLOAD_SIZE = 10 * 1024 * 1024; // 10MB
 
@@ -30,8 +32,16 @@ export interface WorkspaceUpload {
   clearError: () => void;
 }
 
-export function useWorkspaceUpload(projectId: string): WorkspaceUpload {
+/**
+ * `sessionId` (a worktree session): the file lands in that worktree, where
+ * the files panel's tree is. Defaults to the surrounding worktree session
+ * (`useFilesSession`); an explicit value wins, for a caller that sits above
+ * its own provider.
+ */
+export function useWorkspaceUpload(projectId: string, sessionId?: string): WorkspaceUpload {
   const t = useT();
+  const scoped = useFilesSession();
+  const filesSession = sessionId ?? scoped;
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -47,7 +57,7 @@ export function useWorkspaceUpload(projectId: string): WorkspaceUpload {
         const formData = new FormData();
         formData.append('file', file);
         const baseUrl = isRelayMode ? window.location.origin : BASE_URL;
-        const url = `${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload`;
+        const url = withFilesSession(`${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload`, filesSession);
         const headers: Record<string, string> = {};
         if (isRelayMode) {
           try {
@@ -79,7 +89,7 @@ export function useWorkspaceUpload(projectId: string): WorkspaceUpload {
     },
     // `t` is a fresh closure per render; the locale it reads is what matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId],
+    [projectId, filesSession],
   );
 
   const clearError = useCallback(() => setError(null), []);

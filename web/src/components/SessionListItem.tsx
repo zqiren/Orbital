@@ -51,6 +51,7 @@ import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { formatRelativeTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
+import { BranchMark } from './WorkingFolderSelect';
 
 export interface SessionListItemProps {
   session: SessionListEntry;
@@ -358,6 +359,8 @@ function SessionListItemBase({
             >
               {label}
             </span>
+            {/* Session worktree: a small branch mark (the name on hover). */}
+            {session.worktree && <BranchMark worktree={session.worktree} compact />}
             {/* Unread dot (spec 108) — the "something for you" accent blue the
                 waiting/queued glyphs use. Not in the glyph slot (status and
                 pin own it) and not where ⚠ sits. */}
@@ -439,7 +442,9 @@ function SessionListItemBase({
               >
                 {t('sessionItem.rename')}
               </button>
-              {onMove && moveProjects && moveProjects.length > 1 && (
+              {/* A worktree session stays in its repository's project: moving
+                  it elsewhere would leave its work behind (the daemon refuses). */}
+              {onMove && moveProjects && moveProjects.length > 1 && !session.worktree?.path && (
                 <button
                   type="button"
                   role="menuitem"

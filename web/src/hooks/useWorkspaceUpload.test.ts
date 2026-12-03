@@ -4,6 +4,8 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createElement, type ReactNode } from 'react';
+import { FilesSessionContext } from './filesSession';
 import { MAX_UPLOAD_SIZE, useWorkspaceUpload } from './useWorkspaceUpload';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -54,5 +56,32 @@ describe('useWorkspaceUpload', () => {
     expect(result.current.error).toBe('Disk full');
     act(() => result.current.clearError());
     expect(result.current.error).toBeNull();
+  });
+});
+
+describe('useWorkspaceUpload — a worktree session (session worktree)', () => {
+  async function urlOf(hook: () => ReturnType<typeof useWorkspaceUpload>, wrap?: string) {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = wrap
+      ? ({ children }: { children: ReactNode }) => createElement(FilesSessionContext.Provider, { value: wrap }, children)
+      : undefined;
+    const { result } = renderHook(hook, { wrapper });
+    await act(async () => {
+      await result.current.upload(fileOfSize(10));
+    });
+    return String((fetchMock.mock.calls[0] as unknown as [string])[0]);
+  }
+
+  it('no session: the URL is unchanged', async () => {
+    expect(await urlOf(() => useWorkspaceUpload('p'))).toMatch(/\/api\/v2\/projects\/p\/files\/upload$/);
+  });
+
+  it('inside a worktree session the file goes where its tree is', async () => {
+    expect(await urlOf(() => useWorkspaceUpload('p'), 'wt_1')).toMatch(/\/files\/upload\?session_id=wt_1$/);
+  });
+
+  it('an explicit session wins (ChatTab sits above its own provider)', async () => {
+    expect(await urlOf(() => useWorkspaceUpload('p', 'wt_2'))).toMatch(/\/files\/upload\?session_id=wt_2$/);
   });
 });

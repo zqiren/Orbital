@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiBytes } from '../config';
+import { useFilesSession } from './filesSession';
 import type { DirectoryListing, FileContent, RecentFile } from '../types';
 
 export type FileBytesState =
@@ -57,9 +58,19 @@ export function useFileBytes(url: string | null): FileBytesState {
  * still matches, without reading the file; an older daemon ignores it and
  * sends the full body, which the caller's revision compare already absorbs.
  */
-export function fileContentPath(projectId: string, path: string, ifRevision?: string): string {
+export function fileContentPath(projectId: string, path: string, ifRevision?: string, sessionId?: string): string {
   const base = `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`;
-  return ifRevision ? `${base}&if_revision=${encodeURIComponent(ifRevision)}` : base;
+  return withFilesSession(ifRevision ? `${base}&if_revision=${encodeURIComponent(ifRevision)}` : base, sessionId);
+}
+
+/**
+ * Session worktree (2026-12-03): a session working in a git worktree sees
+ * that worktree's files. `sessionId` is set only for such a session (see
+ * `useFilesSession`); otherwise the URL is unchanged, byte for byte.
+ */
+export function withFilesSession(url: string, sessionId?: string): string {
+  if (!sessionId) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}session_id=${encodeURIComponent(sessionId)}`;
 }
 
 /**
@@ -68,11 +79,11 @@ export function fileContentPath(projectId: string, path: string, ifRevision?: st
  * when the daemon refuses (missing path, relayed request, unsupported OS)
  * rather than throwing, so a click handler can just report it.
  */
-export async function revealPath(projectId: string, path: string): Promise<boolean> {
+export async function revealPath(projectId: string, path: string, sessionId?: string): Promise<boolean> {
   try {
     await api(`/api/v2/projects/${encodeURIComponent(projectId)}/files/reveal`, {
       method: 'POST',
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, ...(sessionId && { session_id: sessionId }) }),
     });
     return true;
   } catch {
@@ -85,11 +96,11 @@ export async function revealPath(projectId: string, path: string): Promise<boole
  * the daemon. Same contract as `revealPath`: `false` when the daemon refuses
  * (not an HTML file, missing, relayed, unsupported OS) or could not open it.
  */
-export async function openInBrowser(projectId: string, path: string): Promise<boolean> {
+export async function openInBrowser(projectId: string, path: string, sessionId?: string): Promise<boolean> {
   try {
     await api(`/api/v2/projects/${encodeURIComponent(projectId)}/files/open-in-browser`, {
       method: 'POST',
-      body: JSON.stringify({ path }),
+      body: JSON.stringify({ path, ...(sessionId && { session_id: sessionId }) }),
     });
     return true;
   } catch {
@@ -101,11 +112,12 @@ export async function openInBrowser(projectId: string, path: string): Promise<bo
  * Spec 187 — the project's 50 most recently modified files, newest first.
  * `null` on any failure (404 from an older daemon, 503 when ripgrep is
  * missing, a network error): the caller has one failure path.
+ * `sessionId` (a worktree session): that worktree's files instead.
  */
-export async function listRecent(projectId: string): Promise<RecentFile[] | null> {
+export async function listRecent(projectId: string, sessionId?: string): Promise<RecentFile[] | null> {
   try {
     const data = await api<{ files: RecentFile[] }>(
-      `/api/v2/projects/${encodeURIComponent(projectId)}/files/recent`,
+      withFilesSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files/recent`, sessionId),
     );
     return Array.isArray(data?.files) ? data.files : null;
   } catch {
@@ -117,6 +129,7 @@ export async function listRecent(projectId: string): Promise<RecentFile[] | null
  *  into a single follow-up. `alive` dies with the effect that made it. */
 interface RecentGeneration {
   projectId: string;
+  sessionId: string | undefined;
   alive: boolean;
   inFlight: boolean;
   pending: boolean;
@@ -130,10 +143,13 @@ interface RecentGeneration {
  *
  * A scan can outlast the 150 ms tick coalesce on a big workspace, so at most
  * one request is in flight and a tick during it sets `pending`, answered by
- * exactly one follow-up. A project switch or unmount kills the generation:
+ * exactly one follow-up. A project (or worktree session) switch or unmount kills the generation:
  * its late response is dropped and its pending follow-up never fires.
  */
 export function useRecentFiles(projectId: string, tick: number, active: boolean): RecentFile[] {
+  // Session worktree: inside a worktree session's subtree, the worktree's
+  // files (the same scope the tree beside it lists).
+  const scoped = useFilesSession();
   const [files, setFiles] = useState<RecentFile[]>([]);
   const genRef = useRef<RecentGeneration | null>(null);
   const activeRef = useRef(active);
@@ -148,7 +164,7 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
     }
     gen.inFlight = true;
     const run = () => {
-      void listRecent(gen.projectId).then((result) => {
+      void listRecent(gen.projectId, gen.sessionId).then((result) => {
         gen.inFlight = false;
         if (!gen.alive) return;
         if (result !== null) setFiles(result);
@@ -165,7 +181,7 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
   }, []);
 
   useEffect(() => {
-    const gen: RecentGeneration = { projectId, alive: true, inFlight: false, pending: false };
+    const gen: RecentGeneration = { projectId, sessionId: scoped, alive: true, inFlight: false, pending: false };
     genRef.current = gen;
     setFiles([]);
     if (activeRef.current) request(gen);
@@ -173,7 +189,7 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
       gen.alive = false;
       if (genRef.current === gen) genRef.current = null;
     };
-  }, [projectId, request]);
+  }, [projectId, scoped, request]);
 
   useEffect(() => {
     // Tick 0 is the mount, which the effect above already fetched for.
@@ -187,19 +203,22 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
 }
 
 export function useFiles() {
+  // Session worktree: inside a worktree session's subtree every call reads
+  // that worktree (an explicit `sessionId` argument wins).
+  const scoped = useFilesSession();
   const [directory, setDirectory] = useState<DirectoryListing | null>(null);
   const [fileContent, setFileContent] = useState<FileContent | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const listDirectory = useCallback(
-    async (projectId: string, path?: string) => {
+    async (projectId: string, path?: string, sessionId?: string) => {
       setLoading(true);
       setError(null);
       try {
         const query = path ? `?path=${encodeURIComponent(path)}` : '';
         const data = await api<DirectoryListing>(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`,
+          withFilesSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`, sessionId ?? scoped),
         );
         setDirectory(data);
         return data;
@@ -211,15 +230,15 @@ export function useFiles() {
         setLoading(false);
       }
     },
-    [],
+    [scoped],
   );
 
   const getFileContent = useCallback(
-    async (projectId: string, path: string, ifRevision?: string) => {
+    async (projectId: string, path: string, ifRevision?: string, sessionId?: string) => {
       setLoading(true);
       setError(null);
       try {
-        const data = await api<FileContent>(fileContentPath(projectId, path, ifRevision));
+        const data = await api<FileContent>(fileContentPath(projectId, path, ifRevision, sessionId ?? scoped));
         setFileContent(data);
         return data;
       } catch (e) {
@@ -230,31 +249,31 @@ export function useFiles() {
         setLoading(false);
       }
     },
-    [],
+    [scoped],
   );
 
   const resolvePath = useCallback(
-    async (projectId: string, path: string): Promise<string[] | null> => {
+    async (projectId: string, path: string, sessionId?: string): Promise<string[] | null> => {
       try {
         const data = await api<{ matches: string[] }>(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files/resolve?path=${encodeURIComponent(path)}`,
+          withFilesSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files/resolve?path=${encodeURIComponent(path)}`, sessionId ?? scoped),
         );
         return data.matches;
       } catch {
         return null;
       }
     },
-    [],
+    [scoped],
   );
 
   const saveFileContent = useCallback(
-    async (projectId: string, path: string, content: string): Promise<boolean> => {
+    async (projectId: string, path: string, content: string, sessionId?: string): Promise<boolean> => {
       try {
         await api(
           `/api/v2/projects/${encodeURIComponent(projectId)}/files/content`,
           {
             method: 'PUT',
-            body: JSON.stringify({ path, content }),
+            body: JSON.stringify({ path, content, ...((sessionId ?? scoped) && { session_id: sessionId ?? scoped }) }),
           },
         );
         return true;
@@ -262,7 +281,16 @@ export function useFiles() {
         return false;
       }
     },
-    [],
+    [scoped],
+  );
+
+  const revealScoped = useCallback(
+    (projectId: string, path: string, sessionId?: string) => revealPath(projectId, path, sessionId ?? scoped),
+    [scoped],
+  );
+  const openScoped = useCallback(
+    (projectId: string, path: string, sessionId?: string) => openInBrowser(projectId, path, sessionId ?? scoped),
+    [scoped],
   );
 
   return {
@@ -274,7 +302,7 @@ export function useFiles() {
     getFileContent,
     resolvePath,
     saveFileContent,
-    revealPath,
-    openInBrowser,
+    revealPath: revealScoped,
+    openInBrowser: openScoped,
   };
 }

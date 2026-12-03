@@ -193,8 +193,14 @@ class CodexTransport(AgentTransport):
                  dispatch_url: str | None = None,
                  serves_dispatch: bool = True,
                  long_tool_calls: bool = False,
-                 ephemeral: bool = False):
+                 ephemeral: bool = False,
+                 extra_writable_roots: list[str] | None = None):
         record = resume_record or {}
+        # Session worktree: the worker runs in the worktree, and the project's
+        # ``orbital/`` (its memory) sits outside that cwd, so Codex's
+        # workspace-write sandbox gets it as one more writable root. None for
+        # every other session: the app-server argv is unchanged.
+        self._extra_writable_roots = [r for r in (extra_writable_roots or []) if r]
         # One-off question mode (keyless Workbench routing, 2026-11-23): an
         # ``ephemeral`` thread (no rollout file, not in Codex's thread list),
         # read-only sandbox, never asks for approval, no MCP servers, and none
@@ -588,7 +594,7 @@ class CodexTransport(AgentTransport):
             normalized = normalize_usage(token_usage, ProviderSemantics.OPENAI_COMPAT)
             model = self._effective_model or self._model or "unknown"
             append_event(
-                self._workspace,
+                self.ledger_workspace or self._workspace,
                 LedgerEvent(
                     session_id=self._thread_id or "",
                     source=SOURCE_SUBAGENT_CODEX,
@@ -924,9 +930,13 @@ class CodexTransport(AgentTransport):
         needs approval under ``approvalPolicy: never`` (probe 2026-11-06), and
         Orbital's own tool is approved by the user putting this worker in the
         seat; Codex's policy for every other tool is untouched."""
+        roots = getattr(self, "_extra_writable_roots", None)
+        extra = (["-c", "sandbox_workspace_write.writable_roots="
+                  + json.dumps([r.replace("\\", "/") for r in roots], ensure_ascii=False)]
+                 if roots else [])
         if not self._dispatch_url:
-            return []
-        argv = [
+            return extra
+        argv = extra + [
             "-c", f"mcp_servers.orbital.url={self._dispatch_url}",
             "-c", f"mcp_servers.orbital.bearer_token_env_var={_DISPATCH_TOKEN_ENV}",
             "-c", 'mcp_servers.orbital.default_tools_approval_mode="approve"',

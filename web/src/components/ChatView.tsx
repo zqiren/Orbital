@@ -80,6 +80,8 @@ import { seenKey } from '../utils/sessionUnread';
 import ContextStrip from './ContextStrip';
 import AccessLevelSelect from './AccessLevelSelect';
 import ComposerModelPicker from './ComposerModelPicker';
+import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolderSelect';
+import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import { useContextUsage } from '../hooks/useContextUsage';
 import { useT, translate } from '../i18n/useT';
@@ -1071,6 +1073,7 @@ import type {
   FanoutCompletedEvent,
   WebSocketEvent,
   Project,
+  WorkingFolderChoice,
 } from '../types';
 import ChatMessage from './ChatMessage';
 import { OpenPathContext } from './filePreviewContext';
@@ -1286,6 +1289,9 @@ interface InjectSend {
   attachments?: AttachmentPayload[];
   skill?: { key: string; path: string };
   answering?: { id: string; words: string };
+  /** Session worktree: the composer's working-folder choice, sent only by
+   *  the message that creates the session. */
+  worktree?: { new: true } | { path: string };
   /** The typed words, put back by edit if the message queues. */
   rawText: string;
   /** Its attachments as chips, restored by edit if the message queues. */
@@ -1499,6 +1505,23 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [pinSessions, sessionId]);
   // The session's own pin record; undefined = no record yet.
   const recordedPin = viewedEntry?.pinned_target;
+  // Session worktree (2026-12-03): a started session's working folder is
+  // fixed (a branch mark); an unstarted one offers the choice when the
+  // project folder is in a git repository. `items` covers a minted session
+  // whose first message is on screen before the list carries it.
+  const sessionWorktree = viewedEntry?.worktree;
+  const sessionStarted = viewedEntry !== undefined || items.length > 0
+    || (sessionId !== undefined && loading);
+  const worktreeOptions = useWorktreeOptions(projectId, !sessionStarted && !project.is_scratch);
+  const [folderPick, setFolderPick] = useState<{ sessionId: string | undefined; choice: WorkingFolderChoice }>(
+    () => ({ sessionId, choice: { kind: 'project' } }),
+  );
+  const folderChoice: WorkingFolderChoice =
+    folderPick.sessionId === sessionId ? folderPick.choice : { kind: 'project' };
+  const handleFolderChange = useCallback(
+    (choice: WorkingFolderChoice) => setFolderPick({ sessionId, choice }),
+    [sessionId],
+  );
   // Keyless onboarding (contract §2/§3): a session with no pin record starts
   // on the project's effective pin — its sticky choice, or with no key the
   // first available worker. An older daemon sends neither (→ Orbital).
@@ -2763,7 +2786,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // same gates as 修改 (idle, persisted human input), once the project's
   // history is watching and has recorded a change. Opens 065's sheet for the
   // message to now; no age or session limit, no rewind, no second dialog.
-  const undoWired = sessionId !== undefined && onUndoTurn !== undefined;
+  // File history watches the project folder only: a worktree session's
+  // edits are never versioned, so it offers no undo (and no changed-files
+  // line from history).
+  const undoWired = sessionId !== undefined && onUndoTurn !== undefined && !sessionWorktree;
   const historyStatus = useHistoryStatus(undoWired ? projectId : undefined);
   const undoSinceOk = undoWired && historyStatus?.status === 'watching' && historyVisible(projectId, historyStatus);
 
@@ -4507,6 +4533,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       attachments: attachmentsPayload.length > 0 ? attachmentsPayload : undefined,
       skill: skillPayload,
       answering,
+      ...(!sessionStarted && { worktree: choiceToInject(folderChoice) }),
       // An annotated send keeps its quotes in the text edit puts back.
       rawText: pendingAnnotations.length > 0 ? content.slice(skillParts.contentPrefix.length) : text,
       chips: queuedChips,
@@ -4615,6 +4642,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         send.pinned,
         send.skill,
         send.answering,
+        undefined,
+        send.worktree,
       );
       onUserSend?.(result);
       // Spec 180: the session had moved (another device, or a moment ago) and
@@ -5376,7 +5405,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                     const before = items[index - 1];
                     return before?.type === 'agent_message' && before.isHeaderOnly === true && isStatusFold(item);
                   })()}
-                  {...(span && sessionId
+                  {...(span && sessionId && !sessionWorktree
                     ? {
                         projectId,
                         sessionId,
@@ -5817,6 +5846,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             {!bareAsk && !pinnedTarget && (
               <AccessLevelSelect safeMode={safeMode} onChange={handleSafeModeChange} />
             )}
+            {/* Session worktree: where this session works. Chosen before the
+                first message; after it, the branch mark. */}
+            {!bareAsk && (sessionWorktree
+              ? <BranchMark worktree={sessionWorktree} />
+              : !sessionStarted && (
+                <WorkingFolderSelect
+                  options={worktreeOptions}
+                  value={folderChoice}
+                  onChange={handleFolderChange}
+                />
+              ))}
             <span className="min-w-1 flex-1" aria-hidden />
             {/* Context meter: the manager's context, so only while Orbital is
                 the target. Per-SESSION (the header is per-project). Its offer

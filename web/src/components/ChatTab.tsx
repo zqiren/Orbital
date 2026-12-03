@@ -42,6 +42,7 @@ import type {
 } from '../types';
 import type { Route } from '../route';
 import { addOptimisticSession, useSessions } from '../hooks/useSessions';
+import { FilesSessionContext, setShownFilesSession, worktreeSessionId } from '../hooks/filesSession';
 import { useSession } from '../hooks/useSession';
 import { useSessionNav } from '../hooks/useSessionNav';
 import { useFiles } from '../hooks/useFiles';
@@ -166,6 +167,13 @@ export default function ChatTab({
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
   const routeSessionId = route.sessionId;
+  // Session worktree: this session's panel, previews and file links read the
+  // worktree it works in (undefined for every other session).
+  const filesSession = worktreeSessionId(sessions, routeSessionId);
+  useEffect(() => {
+    setShownFilesSession(projectId, filesSession);
+    return () => setShownFilesSession(projectId, undefined);
+  }, [projectId, filesSession]);
   // The project context page (2026-11-29): a project opened on desktop with
   // no session named lands here, not on its most recent session. Quick
   // Tasks and the phone keep today's behaviour.
@@ -496,7 +504,7 @@ export default function ChatTab({
   // composer takes attachments.
   const canUpload = isRelayMode;
   const { upload, uploading, error: uploadError, clearError: clearUploadError } =
-    useWorkspaceUpload(projectId);
+    useWorkspaceUpload(projectId, filesSession);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
   const handleUploadClick = useCallback(() => {
@@ -702,6 +710,7 @@ export default function ChatTab({
   );
 
   return (
+    <FilesSessionContext.Provider value={filesSession}>
     <div className="relative flex h-full min-h-0" data-testid="chat-tab">
       {/* A file opened from the context page, over the whole main area. */}
       {contextFile && (
@@ -896,5 +905,6 @@ export default function ChatTab({
         </div>
       )}
     </div>
+    </FilesSessionContext.Provider>
   );
 }

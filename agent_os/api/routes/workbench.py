@@ -592,6 +592,9 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "stop": stop,
             # Task sources: the source this session's task came from, or None.
             "source": _source_mark(row.get("session_id")),
+            # Session worktree: {path, branch} when it works in a git
+            # worktree (its card offers no move to another project).
+            "worktree": row.get("worktree") or None,
         })
     # Asks no session opened (shell, an external agent, pre-146): their own rows.
     for ask_id, a in open_asks.items():
@@ -603,7 +606,7 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "trigger_type": None, "routed_by": None, "last_user_at": None,
             "last_reply_at": None, "last_activity_at": None, "checked_reply_at": None,
             "ask": _feed_ask(project_id, a, tz, now), "result_line": None, "stop": None,
-            "source": None,
+            "source": None, "worktree": None,
         })
     return out
 

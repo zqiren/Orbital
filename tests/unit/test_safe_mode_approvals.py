@@ -211,7 +211,7 @@ class _ShellSpy:
     def __init__(self):
         self.commands: list[str] = []
 
-    async def __call__(self, project_id, command):
+    async def __call__(self, project_id, command, session_id=None):
         self.commands.append(command)
         return f"Exit code: 0\nran {command}"
 

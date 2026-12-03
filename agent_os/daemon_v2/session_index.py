@@ -44,7 +44,8 @@ INDEX_FILENAME = ".session-index.sqlite"
 #   "4": ``last_user_at`` skips bookkeeping rows; ``ask_ids`` (spec 154 §5.3).
 #   "5": ``routed_by`` — "Orbital chose this project" (spec 180).
 #   "6": a pin to a retired slug reads as its successor (spec 193).
-INDEX_VERSION = "6"
+#   "7": ``worktree`` on a session that works in a git worktree (2026-12-03).
+INDEX_VERSION = "7"
 
 # ``_kind`` tags of daemon bookkeeping rows (spec 112 A6, 124, 146). Some are
 # ``role: "user"`` (the record turn's [MEMORY] ask), but none is the user's
@@ -299,6 +300,7 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
     stored_trigger_type = None  # `trigger_type` (spec 066 4b)
     stored_routed_by = None  # `routed_by` (spec 180); null once cleared
     imported_from = None  # session import (2026-10-21): {agent, native_id}
+    worktree = None  # session worktree (2026-12-03): {path, branch, ...}
     origin = "chat"  # session_start meta origin; legacy logs → chat
     first_user_content = None  # for name backfill
     is_worker = False  # session_kind:"worker" meta (spec 009 fanout)
@@ -338,6 +340,9 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
                         stored_routed_by = rec["routed_by"]
                     if isinstance(rec.get("imported_from"), dict):
                         imported_from = rec["imported_from"]
+                    if isinstance(rec.get("worktree"), dict) and isinstance(
+                            rec["worktree"].get("path"), str):
+                        worktree = rec["worktree"]
                 elif rec.get("event") == "session_kind" and rec.get("kind") == "worker":
                     # Fanout native-worker session (spec 009 §3a): a one-shot,
                     # anonymous sub-task thread tagged immediately at
@@ -399,6 +404,11 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
         # ASKS.md open event carries no session). Only when non-empty, so
         # almost every row keeps its exact shape.
         entry["ask_ids"] = ask_ids
+    if worktree is not None:
+        # The session's working folder (2026-12-03): only such sessions
+        # carry the key, so every other row keeps its exact shape.
+        entry["worktree"] = {"path": worktree.get("path"),
+                             "branch": worktree.get("branch")}
     if imported_from is not None:
         # A materialized imported session (contract §6): the list dedupes the
         # native session's virtual entry on ``imported_from.native_id``, and

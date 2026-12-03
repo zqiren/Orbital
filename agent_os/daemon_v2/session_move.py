@@ -216,10 +216,13 @@ def checkpoint(step: str) -> None:
 
 def transfer_session_files(*, a_workspace: str, b_workspace: str, a_path: str,
                            stem: str, ids: set[str], from_info: dict,
-                           to_info: dict, now: datetime | None = None) -> dict:
+                           to_info: dict, now: datetime | None = None,
+                           keep_worktree: bool = False) -> dict:
     """Steps 4-7 of spec 180 §5.4 for an already-stopped session. Returns
     ``{"b_path", "retired_path", "resumed": bool}``. Raises ``MoveError``
-    (``destination_exists``, 409) when B holds a different log of this id."""
+    (``destination_exists``, 409) when B holds a different log of this id.
+    ``keep_worktree``: B is the same place in the session's worktree's
+    repository, so B's log keeps the ``worktree`` record."""
     from agent_os.agent import blob_store
     from agent_os.agent.project_paths import ProjectPaths
     from agent_os.agent.session import (
@@ -282,7 +285,7 @@ def transfer_session_files(*, a_workspace: str, b_workspace: str, a_path: str,
             text, moved_from={"project_id": from_info["project_id"],
                               "at": now.isoformat()},
             move_row=move_row, rewrite_transcript=lambda p: mapping.get(p),
-            session_uuid=stem)
+            session_uuid=stem, keep_worktree=keep_worktree)
         resumed = False
         try:
             write_new_session_file(b_sessions, stem, lines)
