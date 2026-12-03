@@ -286,11 +286,16 @@ class BrowserTool(Tool):
         # 1109 R3: the retry advice, short. `_track_result` backs it: an
         # advisory note at 3 consecutive failures of one action and a hard
         # BLOCKED refusal at 5 for element actions (6235a11f).
-        "Full browser automation. Call snapshot to see the page, then target elements by ref. "
+        # 1203 batch 2: search/fetch are said here, not in a prompt block.
+        "Full browser automation. search is a quick web search (top results); fetch "
+        "returns the text of one URL without interactive browsing. For anything "
+        "interactive, call snapshot to see the page, then target elements by ref. "
         "If an action fails twice, change approach (another URL, element, search or fetch); "
         "if a site blocks automation, tell the user and use other sources."
     )
 
+    # Each parameter's description starts with the action(s) that read it
+    # (the handlers below: ``args.get(...)`` per ``_action_<name>``).
     parameters = {
         "type": "object",
         "properties": {
@@ -305,14 +310,23 @@ class BrowserTool(Tool):
                     "search", "fetch",
                 ],
             },
-            "url": {"type": "string"},
-            "query": {"type": "string", "description": "Search query (for search action)"},
-            "ref": {"type": "string", "description": "Element ref from snapshot (e.g. 'e5')"},
-            "text": {"type": "string"},
-            "key": {"type": "string"},
-            "value": {"type": "string"},
-            "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
-            "amount": {"type": "integer"},
+            "url": {"type": "string",
+                    "description": "navigate, fetch: the URL. tab_new: optional URL to open."},
+            "query": {"type": "string", "description": "search: the search terms."},
+            "ref": {"type": "string",
+                    "description": "click, type, hover, select, upload_file, scroll: element ref "
+                                   "from the latest snapshot (e.g. 'e5'); scroll brings it into view."},
+            "text": {"type": "string",
+                     "description": "type: text to enter (replaces the field's content). "
+                                    "search_page: text to find. wait: text to wait for. "
+                                    "done: your closing note."},
+            "key": {"type": "string",
+                    "description": "press: key or chord, e.g. 'Enter', 'Control+A'."},
+            "value": {"type": "string", "description": "select: the option's value or label."},
+            "direction": {"type": "string", "enum": ["up", "down", "left", "right"],
+                          "description": "scroll: default down."},
+            "amount": {"type": "integer",
+                       "description": "scroll: steps of 100 px, default 3."},
             "fields": {
                 "type": "array",
                 "items": {
@@ -320,27 +334,43 @@ class BrowserTool(Tool):
                     "properties": {"ref": {"type": "string"}, "value": {"type": "string"}},
                     "required": ["ref", "value"],
                 },
+                "description": "fill: several fields at once, [{ref, value}].",
             },
-            "start_ref": {"type": "string"},
-            "end_ref": {"type": "string"},
-            "file_path": {"type": "string"},
-            "javascript": {"type": "string"},
-            "seconds": {"type": "number"},
-            "text_gone": {"type": "string", "description": "Wait for text to disappear"},
-            "selector": {"type": "string", "description": "Wait for CSS selector to appear"},
-            "url_pattern": {"type": "string", "description": "Wait for URL to match pattern"},
+            "start_ref": {"type": "string", "description": "drag: ref of the element to drag."},
+            "end_ref": {"type": "string", "description": "drag: ref of the element to drop on."},
+            "file_path": {"type": "string",
+                          "description": "upload_file: workspace file to upload (click the upload "
+                                         "button first, or pass the file input's ref). pdf: leave "
+                                         "unset to save under orbital/output/pdfs/."},
+            "javascript": {"type": "string",
+                           "description": "evaluate: JavaScript run in the page; its return "
+                                          "value is returned."},
+            "seconds": {"type": "number",
+                        "description": "wait: seconds to sleep. Give wait one condition (seconds, "
+                                       "text, text_gone, selector, url_pattern or load_state); "
+                                       "each waits up to 30 s."},
+            "text_gone": {"type": "string", "description": "wait: text to wait to disappear."},
+            "selector": {"type": "string", "description": "wait: CSS selector to wait for."},
+            "url_pattern": {"type": "string", "description": "wait: URL glob to wait for."},
             "load_state": {
                 "type": "string",
                 "enum": ["load", "domcontentloaded", "networkidle"],
-                "description": "Wait for page load state",
+                "description": "wait: page load state to wait for.",
             },
-            "tab_id": {"type": "string"},
-            "interactive_only": {"type": "boolean"},
-            "annotate": {"type": "boolean"},
+            "tab_id": {"type": "string",
+                       "description": "tab_switch, tab_close: id returned by tab_new; tab_close "
+                                      "without it closes the last tab."},
+            "interactive_only": {"type": "boolean",
+                                 "description": "snapshot: only interactive elements, for "
+                                                "large pages."},
+            "annotate": {"type": "boolean",
+                         "description": "screenshot: draw the latest snapshot's refs on the image."},
             "actions": {
                 "type": "array",
                 "items": {"type": "object"},
-                "description": "Batch: array of action objects executed sequentially",
+                "description": 'batch: with action "batch", calls run in order, each shaped '
+                               'like a single call, e.g. [{"action": "click", "ref": "e5"}, '
+                               '{"action": "press", "key": "Enter"}].',
             },
         },
         "required": ["action"],

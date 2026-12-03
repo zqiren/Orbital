@@ -2,11 +2,18 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Trigger CRUD tools — create, list, update, delete triggers.
+"""The ``trigger`` tool — create, list, update and delete a project's triggers.
 
-Management agent calls these when it recognizes scheduling/watching intent.
-Tools modify the project's triggers array in project config and notify
-the TriggerManager to register/unregister timers.
+The management agent calls it when it recognizes scheduling/watching intent.
+It modifies the project's triggers array in project config and notifies the
+TriggerManager to register/unregister timers.
+
+2026-12-03: one tool with an ``action`` replaced the four tools
+create_trigger / list_triggers / update_trigger / delete_trigger. Their
+classes below stay as the four actions' implementations (TriggerTool hands
+each call to one of them), so behaviour, validation and results are the
+same; none of them is registered as a tool any more, and a call to an old
+name is an ordinary unknown tool.
 """
 
 import json
@@ -330,3 +337,104 @@ class DeleteTriggerTool(Tool):
             }))
         except Exception as e:
             return ToolResult(content=f"Error: {str(e)}")
+
+
+TRIGGER_ACTIONS = ("create", "list", "update", "delete")
+
+
+class TriggerTool(Tool):
+    """One tool for the four trigger actions, in the style of ``browser``."""
+
+    def __init__(self, project_id: str, project_store, trigger_manager=None):
+        self._actions = {
+            "create": CreateTriggerTool(project_id, project_store, trigger_manager),
+            "list": ListTriggersTool(project_id, project_store),
+            "update": UpdateTriggerTool(project_id, project_store, trigger_manager),
+            "delete": DeleteTriggerTool(project_id, project_store, trigger_manager),
+        }
+        self.name = "trigger"
+        self.description = (
+            "Manage this project's automations: a schedule (cron) or a file watch that "
+            "runs a task unattended. action create, list, update or delete; update and "
+            "delete take the trigger_id that list or create returns."
+        )
+        self.parameters = {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": list(TRIGGER_ACTIONS),
+                },
+                "trigger_id": {
+                    "type": "string",
+                    "description": "update, delete: required; the id from list or create "
+                                   "(e.g. 'trg_abc12345').",
+                },
+                "name": {
+                    "type": "string",
+                    "description": "create: required, a short name (e.g. 'Morning PDF "
+                                   "summary'). update: a new name.",
+                },
+                "type": {
+                    "type": "string",
+                    "enum": ["schedule", "file_watch"],
+                    "description": "create: required. schedule runs on a cron; file_watch "
+                                   "runs when files change in a folder.",
+                },
+                "task": {
+                    "type": "string",
+                    "description": "create: required, what to do each time it fires, "
+                                   "written to stand on its own. update: a new task.",
+                },
+                "cron": {
+                    "type": "string",
+                    "description": "create (schedule): required, a cron expression, e.g. "
+                                   "'0 7 * * *'. update: a new expression.",
+                },
+                "human": {
+                    "type": "string",
+                    "description": "create (schedule): required, the schedule in words, e.g. "
+                                   "'Every day at 7:00 AM'. update: new words for a new cron.",
+                },
+                "timezone": {
+                    "type": "string",
+                    "description": "create, update (schedule): IANA zone of the cron, e.g. "
+                                   "'Asia/Shanghai'; create defaults to UTC.",
+                },
+                "watch_path": {
+                    "type": "string",
+                    "description": "create (file_watch): required, the folder to watch, "
+                                   "relative to the workspace (e.g. 'incoming/').",
+                },
+                "patterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "create (file_watch): glob patterns of the files to "
+                                   "watch, e.g. ['*.jpg']; empty means all files.",
+                },
+                "recursive": {
+                    "type": "boolean",
+                    "description": "create (file_watch): watch subfolders too; default false.",
+                },
+                "debounce_seconds": {
+                    "type": "integer",
+                    "description": "create (file_watch): seconds after the last change "
+                                   "before it fires; default 5.",
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "update: turn the trigger on (true) or off (false).",
+                },
+            },
+            "required": ["action"],
+        }
+
+    def execute(self, **arguments) -> ToolResult:
+        action = arguments.get("action")
+        impl = self._actions.get(action) if isinstance(action, str) else None
+        if impl is None:
+            return ToolResult(content=(
+                f"Error: unknown trigger action {action!r}; use one of: "
+                + ", ".join(TRIGGER_ACTIONS) + "."
+            ))
+        return impl.execute(**{k: v for k, v in arguments.items() if k != "action"})

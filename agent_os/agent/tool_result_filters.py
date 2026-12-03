@@ -25,10 +25,7 @@ _JSON_API_TOOLS = frozenset({
     "calendar_read",
     "list_sessions",
     "read_session",
-    "create_trigger",
-    "list_triggers",
-    "update_trigger",
-    "delete_trigger",
+    "trigger",
 })
 
 

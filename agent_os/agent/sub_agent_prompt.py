@@ -62,30 +62,6 @@ def _pinned_dropped_asks(workspace: str) -> list[str]:
         return []
 
 
-def _list_skill_files(skills_dir: str) -> list[str]:
-    """Return sorted skill .md filenames at the top level of skills_dir.
-
-    We only emit names, not contents (per spec §5: skills index in prompt).
-    Recurses one level deep into skill subdirectories to surface SKILL.md.
-    """
-    if not os.path.isdir(skills_dir):
-        return []
-    names: list[str] = []
-    try:
-        for entry in sorted(os.listdir(skills_dir)):
-            full = os.path.join(skills_dir, entry)
-            if os.path.isfile(full) and entry.endswith(".md"):
-                names.append(entry)
-            elif os.path.isdir(full):
-                # Sub-directory style: skills/{name}/SKILL.md
-                skill_md = os.path.join(full, "SKILL.md")
-                if os.path.isfile(skill_md):
-                    names.append(f"{entry}/SKILL.md")
-    except OSError:
-        return []
-    return names
-
-
 def render_sub_agent_prompt(
     workspace: str,
     namespace: str | None,
@@ -130,14 +106,12 @@ def render_sub_agent_prompt(
         if os.path.isfile(peer_path):
             peers_with_memory.append(peer_path)
 
-    # Skills index: filenames only (not contents). Per dispatcher
-    # disambiguation #3: render compact one-liner.
-    skill_filenames = _list_skill_files(paths.skills_dir)
-    if skill_filenames:
-        skills_line = "Available skills: " + ", ".join(skill_filenames)
-    else:
-        skills_line = "Available skills: (none)"
-
+    # 1203 batch 2: no names-only "Available skills:" line. Every CLI
+    # worker message (pinned, manager dispatch, queue, automation) goes out
+    # through SubAgentManager._dispatch_prompt_locked, which prepends the
+    # described catalog (skills.worker_skills_note) to the worker's first
+    # message and again when it changes; that reaches transports that drop
+    # this system prompt too. The skills folder stays named below.
     lines: list[str] = []
     lines.append(f"You are a sub-agent dispatched within an Orbital project at {workspace}.")
     lines.append("")
@@ -152,11 +126,19 @@ def render_sub_agent_prompt(
     lines.append(f"- {paths.instructions_dir}{os.sep}      — user directives and project goals")
     lines.append(f"- {paths.skills_dir}{os.sep}            — reusable skills available in this project")
     lines.append("")
-    lines.append(skills_line)
-    lines.append("")
+    # 2026-12-03 owner decision: the files guide the work, and a clear new
+    # request wins. A dispatched worker may not write the memory files, so it
+    # reports the change for the manager's record turn; a pinned worker
+    # records it itself when the "[Orbital memory]" message comes.
+    record = (
+        "record the change when your turn ends" if pinned
+        else "say in your final reply what changed, so it gets recorded"
+    )
     lines.append(
-        "They are authoritative: if they conflict with the user's immediate request, "
-        "ask for clarification rather than proceeding."
+        "They guide your work. When the user's request clearly changes something they "
+        f"say, do what is asked and {record}. Ask for clarification only when it is "
+        "unclear whether the request is meant to change it, or when the conflict is "
+        "consequential and unresolved."
     )
     lines.append("")
     lines.append("You have your own long-term memory at:")
@@ -239,8 +221,9 @@ def render_sub_agent_prompt(
                 "explicit user request."
             )
         lines.append(
-            "Do not modify the other orbital-managed files (instructions/, "
-            "sub_agents/ other than your own MEMORY.md)."
+            "Do not modify the other orbital-managed files (instructions/, except "
+            "instructions/project_goals.md when an \"[Orbital memory]\" message asks "
+            "you to draft or revise it; sub_agents/ other than your own MEMORY.md)."
         )
         lines.append("")
     else:

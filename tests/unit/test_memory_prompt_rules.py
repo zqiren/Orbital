@@ -13,7 +13,6 @@ do with a pointer — to a source of truth, or to an archived entry.
 from agent_os.agent.prompt_builder import (
     Autonomy, PromptBuilder, PromptContext,
 )
-from agent_os.agent.tools.checkpoint_state import CheckpointStateTool
 
 
 def _ctx(**overrides) -> PromptContext:
@@ -64,12 +63,15 @@ def test_scratch_projects_get_none_of_it():
     assert "source of truth" not in text
 
 
-def test_checkpoint_state_descriptions_say_it_is_automatic_and_records_nothing():
-    # 1109 R1: the prompt's tool roster is gone; the schema description is
-    # the only copy.
-    for desc in (CheckpointStateTool(lambda: None).description,):
-        assert "automatically" in desc
-        assert "never records new facts" in desc.lower() or "does not record new facts" in desc.lower()
+def test_no_manual_memory_pass_is_offered():
+    # 2026-12-03: checkpoint_state is deleted — tidying is automatic, so
+    # nothing in the prompt invites the model to ask for a pass.
+    import importlib.util
+    assert importlib.util.find_spec("agent_os.agent.tools.checkpoint_state") is None
+    builder = PromptBuilder()
+    for ctx in (_ctx(), _ctx(refresh_in_flight=True, refresh_in_flight_since_turn=3)):
+        cached, semi, dynamic = builder.build(ctx)
+        assert "checkpoint_state" not in cached + semi + dynamic
 
 
 def test_status_line_names_the_editor():

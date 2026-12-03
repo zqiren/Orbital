@@ -57,7 +57,7 @@ export interface BuiltinSkillStrings {
  */
 export function automateSkillBody(timeZone: string): string {
   return [
-    'Create an automation for this project from what the user wrote below, using the `create_trigger` tool.',
+    'Create an automation for this project from what the user wrote below, using the `trigger` tool with `action="create"`.',
     '- A time or a rhythm ("every weekday at 9am") is `type="schedule"`: write the cron expression, a short `human` description, and `timezone` = `' +
       timeZone +
       '` unless the user names another.',

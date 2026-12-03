@@ -79,8 +79,8 @@ def _guess_reply(lang: str, multi_agent: bool, agent_picks: bool = False) -> str
         "  PROJECT_STATE.md; none when you wrote none.\n"
         "- Do not ask a question and do not start any step: Orbital asks the user whether\n"
         "  your understanding is right, and offers your step 1, once you stop.\n"
-        "- That summary is your final message, as plain text, not a tool call (do not call\n"
-        "  mark_task_complete). Then stop. Do not start any work or dispatch an agent in this run."
+        "- That summary is your final message, as plain text. Then stop. Do not start any\n"
+        "  work or dispatch an agent in this run."
     )
 
 

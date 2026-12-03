@@ -659,7 +659,8 @@ class TestChurnTrim:
         assert pct_line(0.0) == "Context usage: ~0%."
 
     def test_usage_thresholds_still_use_the_raw_value(self):
-        """Rounding is display-only — the 70% / 85% nudges must not shift."""
+        """Rounding is display-only — the 85% nudge must not shift (the 70%
+        skill reflection is gone since 2026-12-03 batch 2)."""
         def budget(value):
             return PromptBuilder()._context_budget(PromptContext(
                 workspace="/ws", model="m", autonomy=Autonomy.HANDS_OFF,
@@ -667,8 +668,8 @@ class TestChurnTrim:
                 datetime_now="2026-08-03T09:29", context_usage_pct=value,
             ))
 
-        assert "worth saving as a skill" in budget(0.71)
-        assert "worth saving as a skill" not in budget(0.70)
+        assert "worth saving as a skill" not in budget(0.71)
+        assert "URGENT" in budget(0.851)
         assert "URGENT" in budget(0.86)
         assert "URGENT" not in budget(0.85)
 

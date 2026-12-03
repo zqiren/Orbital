@@ -36,8 +36,7 @@ logger = logging.getLogger(__name__)
 TRIGGER_RUN_NOTE = (
     "[This run was started unattended by the trigger above; the task is the "
     "message above. Carry it out according to your project goals and autonomy "
-    "settings. If asked to change scheduled tasks, use create_trigger, "
-    "list_triggers, update_trigger or delete_trigger.]"
+    "settings. If asked to change scheduled tasks, use the trigger tool.]"
 )
 
 

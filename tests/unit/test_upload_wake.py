@@ -157,3 +157,15 @@ async def test_dedup_reupload_of_done_item_does_not_wake(tmp_path):
     store.set_queue_state(QueueRunState.IDLE)
     await files_v2._notify_upload("proj_x", "uploads/f.txt", "f.txt", 10)
     assert dispatcher.resume_calls == 0
+
+
+@pytest.mark.asyncio
+async def test_upload_item_asks_to_read_the_file_not_to_edit_memory(tmp_path):
+    """Memory files are written only in the end-of-run record turn, which
+    lists new files in INDEX.md itself (2026-12-03 prompt audit)."""
+    store, _ = _wire(tmp_path)
+    await files_v2._notify_upload("proj_x", "uploads/f.txt", "f.txt", 10)
+    content = store.load().items[-1].content
+    assert content == ("User uploaded `f.txt` to `uploads/f.txt`. Read the file and "
+                       "use it if it is relevant to your current work.")
+    assert "INDEX.md" not in content

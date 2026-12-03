@@ -254,8 +254,25 @@ WORKER_NATIVE_SKILL_FOLDERS: dict[str, tuple[tuple[str, str], ...]] = {
     "codex": (("home", ".agents"), ("home", ".codex"),
               ("workspace", ".agents"), ("workspace", ".codex")),
 }
-# One line per skill in the worker's note.
+# One line per skill, in the worker's note and the manager's "## Skills" list.
 WORKER_SKILL_DESCRIPTION_MAX = 200
+# Left off a cut description before its "…", so it never ends "word,…".
+_CUT_TRAILING = " \t,;:-–—(/，、；：（"
+
+
+def cap_skill_description(description) -> str:
+    """One line, at most ``WORKER_SKILL_DESCRIPTION_MAX`` characters. A longer
+    description is cut at the last word break that keeps at least half of
+    it (anywhere for text without spaces, e.g. Chinese), trailing
+    punctuation dropped, and ends with "…"."""
+    desc = " ".join(str(description or "").split())
+    if len(desc) <= WORKER_SKILL_DESCRIPTION_MAX:
+        return desc
+    cut = desc[:WORKER_SKILL_DESCRIPTION_MAX - 1]
+    space = cut.rfind(" ")
+    if space >= WORKER_SKILL_DESCRIPTION_MAX // 2 and desc[len(cut)] != " ":
+        cut = cut[:space]
+    return cut.rstrip(_CUT_TRAILING) + "…"
 
 
 def _native_skills(agent: str, workspace: str, home: str) -> tuple[set[str], set[str]]:
@@ -308,9 +325,7 @@ def worker_skills_note(skills: list[dict]) -> str:
     lines = ["Skills you can use (from Orbital): when your task matches one, "
              "read its SKILL.md first and follow it."]
     for s in skills:
-        desc = " ".join(str(s.get("description") or "").split())
-        if len(desc) > WORKER_SKILL_DESCRIPTION_MAX:
-            desc = desc[:WORKER_SKILL_DESCRIPTION_MAX - 1].rstrip() + "…"
+        desc = cap_skill_description(s.get("description"))
         lines.append(f"- {s['name']}: {desc} ({s['path']})" if desc
                      else f"- {s['name']} ({s['path']})")
     return "\n".join(lines)

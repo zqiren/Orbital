@@ -4,13 +4,14 @@
 
 """Spec 117 D3 — the FOCUS rule follows the project's safe-mode switch.
 
-Safe mode ON keeps the spec-077 focus rule byte-identical (don't read/list/
-explore outside the workspace; use request_access). Safe mode OFF runs every
+Safe mode ON keeps the spec-077 focus rule (don't read/list/explore outside
+the workspace; use request_access, said once since 2026-12-03). Safe mode OFF runs every
 command as the user with the user's own permissions, so the old wording made
 the model refuse ``whoami`` / ``ls ~/.ssh`` / a Desktop listing even when the
 user explicitly asked. OFF keeps the "don't wander on your own initiative"
 intent but says that a user request outside the workspace may be done
-directly — no request_access / portal needed.
+directly; the permission tools are not offered then (2026-12-03), so the
+prompt does not name them.
 """
 
 from dataclasses import replace
@@ -49,8 +50,11 @@ def test_default_context_is_safe_mode_on():
 def test_safe_mode_on_keeps_the_existing_focus_rule_verbatim():
     text = _safety(_ctx())
     assert OLD_FOCUS in text
-    assert OLD_ESCAPE in text
+    # 2026-12-03 batch 2: request_access is explained once, in FOCUS; the
+    # separate escape sentence that repeated it is gone.
+    assert OLD_ESCAPE not in text
     assert "use request_access so the user can grant it as a portal" in text
+    assert text.count("request_access") == 1
     # Explicit True is byte-identical to the default (existing callers).
     assert _safety(_ctx(safe_mode=True)) == text
     pb = PromptBuilder(workspace="/w")
@@ -70,7 +74,13 @@ def test_safe_mode_off_lets_the_agent_act_on_the_users_request_outside_the_works
     assert "safe mode is off" in lowered
     assert "user's own permissions" in lowered
     assert "when the user asks" in lowered
-    assert "no request_access or portal is needed" in lowered
+    # 2026-12-03: request_access is not offered with safe mode off, so the
+    # prompt does not name it; and only read/glob/grep take absolute paths
+    # (write/edit refuse them), so a change outside goes through shell.
+    assert "request_access" not in lowered
+    assert "read, glob and grep take its absolute path" in lowered
+    assert "write and edit work only inside the workspace" in lowered
+    assert "use shell" in lowered
 
 
 def test_safe_mode_off_changes_only_the_safety_section():

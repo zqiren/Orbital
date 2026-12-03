@@ -157,12 +157,14 @@ class TestSubAgentsSection:
 class TestContextBudgetWarning:
 
     def test_75_pct_context_warning(self):
-        # 1109 R10: no mid-run memory write; a skill reflection only.
+        # 1109 R10: no mid-run memory write. 2026-12-03 batch 2: no skill
+        # reflection either (the memory section's "Skill creation" says it).
         builder = PromptBuilder()
         ctx = make_context(context_usage_pct=0.75)
         _, _, dynamic = builder.build(ctx)
         assert "PROJECT_STATE.md" not in dynamic
-        assert "worth saving as a skill" in dynamic
+        assert "worth saving as a skill" not in dynamic
+        assert dynamic.endswith("Context usage: ~75%.")
 
 
 # ===========================================================================

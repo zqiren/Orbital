@@ -68,7 +68,10 @@ async def test_scheduled_ack_sets_duration_and_persistence_expectations():
     msg = loop.schedule_checkpoint("agent_decided")
     assert "minute" in msg                   # can take a few minutes
     assert "may persist" in msg              # the hygiene flag will linger
-    assert "do not re-trigger" in msg.lower() or "no further calls" in msg.lower()
+    # 2026-12-03: no tool requests a pass any more, so nothing to re-trigger;
+    # the hand-edit warning stays.
+    assert "checkpoint_state" not in msg
+    assert "do not hand-edit" in msg.lower()
     await loop.drain_refresh()
 
 

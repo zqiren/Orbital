@@ -358,7 +358,16 @@ class LifecycleObserver:
         """
         preview = message_preview[:100]
         display_content = f'[Sub-agent] Message sent to {handle}: "{preview}". Transcript: {transcript_path}'
-        if initiator == "queue_item":
+        if initiator == "queue_item" and not self._runs_queue_item(project_id, session_id):
+            # An automation the user assigned to this sub-agent: the session
+            # runs no queue item, so its wake turn is not offered the task
+            # signals and ends with a plain reply.
+            content = display_content + (
+                " The user assigned this automation to this sub-agent, which"
+                " is running it now — do NOT do the task yourself. When the"
+                " sub-agent reports back, verify its result."
+            )
+        elif initiator == "queue_item":
             # Read on the WAKE turn, not now (suppress_wake below). Explicit
             # and imperative on purpose: a weaker manager model otherwise
             # re-does the task itself instead of verifying it (the M3
@@ -415,6 +424,25 @@ class LifecycleObserver:
             # The card's title: exactly the text the marker row stores.
             "preview": preview,
         })
+
+    def _runs_queue_item(self, project_id: str, session_id: str | None) -> bool:
+        """Whether a queue item is running in ``session_id`` — a worker-
+        assigned item, as opposed to a worker-assigned automation, which is
+        dispatched with the same initiator. Unknown (a manager that cannot be
+        asked, a failed read) answers True: the queue's wording, as before."""
+        get = getattr(self._agent_manager, "get_dispatcher", None)
+        if not callable(get) or not session_id:
+            return True
+        try:
+            dispatcher = get(project_id)
+            if dispatcher is None:
+                return False  # no queue in this project, so no item
+            finder = getattr(dispatcher, "_running_item_by_session", None)
+            if not callable(finder):
+                return True
+            return finder(session_id) is not None
+        except Exception:
+            return True
 
     async def on_interaction_required(
         self, project_id: str, handle: str, *, interaction_id: str,

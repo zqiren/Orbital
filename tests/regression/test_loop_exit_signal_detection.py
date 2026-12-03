@@ -80,7 +80,9 @@ class _OneShotProvider:
 
 
 def _make_session(tmp_path, sid="sess_signal_test"):
-    return Session.new(sid, str(tmp_path))
+    # The signals are offered and honoured only in a queue run (2026-12-03);
+    # the chat-session side lives in tests/unit/test_prompt_audit_1203.py.
+    return Session.new(sid, str(tmp_path), origin="queue")
 
 
 def _make_loop(session, provider, registry=None):

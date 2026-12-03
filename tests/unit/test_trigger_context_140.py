@@ -33,8 +33,7 @@ def _ctx(workspace, **extra):
         model="deepseek-v4.1-flash",
         autonomy=Autonomy.HANDS_OFF,
         enabled_agents=[{"handle": "codex", "display_name": "Codex", "type": "cli"}],
-        tool_names=["read", "write", "shell", "create_trigger", "list_triggers",
-                    "update_trigger", "delete_trigger"],
+        tool_names=["read", "write", "shell", "trigger"],
         os_type="macos",
         datetime_now="2026-10-28T10:00:00",
         project_name="Marketing",
@@ -104,8 +103,10 @@ def _manager():
 def test_note_says_what_the_old_system_section_said():
     assert "unattended" in TRIGGER_RUN_NOTE
     assert "project goals and autonomy settings" in TRIGGER_RUN_NOTE
+    # 2026-12-03: one trigger tool replaced the four per-action tools.
+    assert "use the trigger tool" in TRIGGER_RUN_NOTE
     for tool in ("create_trigger", "list_triggers", "update_trigger", "delete_trigger"):
-        assert tool in TRIGGER_RUN_NOTE
+        assert tool not in TRIGGER_RUN_NOTE
 
 
 @pytest.mark.asyncio
