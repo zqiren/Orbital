@@ -17,7 +17,7 @@ import { PointGrid, hitAt, hoverOf } from '../orbit/hit.ts';
 import { act, escape } from '../orbit/choice.ts';
 
 const art = (rel: string, agents: Record<string, number>, at = '2026-11-20T00:00:00Z', session = 's1'): PageArtifact => ({
-  rel, name: rel.split('/').pop()!, dir: rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true, agents,
+  rel, name: rel.split('/').pop()!, dir: rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true, document: true, agents,
   edits: Object.values(agents).reduce((a, b) => a + b, 0), sessions: 1, first_at: at, at,
   lineage: Object.keys(agents).length ? [{ session, agents, at, edits: Object.values(agents).reduce((a, b) => a + b, 0), created: true }] : [],
 });
@@ -183,4 +183,101 @@ test('lift: the whole picture moves by it (stars, hearts, the core), nothing els
   ok(x0.every((x, i) => Math.abs(L.fx[i] - x) < 1e-3), 'no star moved sideways');
   ok(c0.every((y, i) => Math.abs(L.csy[i] - (y - 80)) < 1e-3), 'every heart 80 higher');
   near(L.core.y, core0 - 80, 2, 'the core too');
+});
+
+// ---------------------------------------------------------------- what a frame places again (orbit/view.ts placeDue, litEnds)
+
+import { LIT_STEPS, litEnds, placeDue, restWait, sameBut, type PlaceFor, type Placed } from '../orbit/view.ts';
+
+const at0: PlaceFor = { e: 0.6, yaw: 0.3, roll: 0, tm: 10, lift: 0, still: false, snap: false, chosen: null, keep: -1, lit: null, litF: 0, hoverMem: null };
+const placedAt = (p: PlaceFor, at: number, wait: number): Placed => ({ ...p, at, wait });
+
+test('placing: a frame drawn for the pointer (a strand, a name, the ring) shows the points as they were', () => {
+  const was = placedAt(at0, 1000, 200);
+  // what the pointer changes is not in what the points are placed for: the same view, clock and focus a frame later
+  eq(placeDue(was, { ...at0 }, 1016), false, 'the pointer moved, nothing the points depend on changed');
+  eq(placeDue(was, { ...at0 }, 9000), false, 'however long it rests with the clock stopped (under the pointer)');
+  eq(placeDue(null, at0, 0), true, 'nothing placed yet');
+});
+
+test('placing: the slow turn moves the points as often as at rest, not on every frame drawn for something else', () => {
+  const was = placedAt(at0, 1000, 200);
+  eq(placeDue(was, { ...at0, tm: 10.01 }, 1016), false, 'a frame later the clock moved a little: the points stay');
+  eq(placeDue(was, { ...at0, tm: 10.2 }, 1170), false, 'not yet the rest frame');
+  eq(placeDue(was, { ...at0, tm: 10.2 }, 1180), true, 'the rest frame (up to 25 ms early is it: the rest loop waits wait - 16 ms, then a frame)');
+  eq(placeDue(placedAt({ ...at0, still: true }, 1000, Infinity), { ...at0, still: true }, 99999), false, 'reduced motion: never for the clock');
+});
+
+test('placing: any change of the view, the rise or the focus places them again at once', () => {
+  const was = placedAt(at0, 1000, 200), c = { key: 'c' } as unknown as PlaceFor['lit'];
+  for (const [k, v] of [['e', 0.61], ['yaw', 0.31], ['roll', 0.1], ['lift', 3], ['snap', true], ['chosen', c], ['keep', 1], ['litF', 0.25], ['hoverMem', 'goals']] as const) {
+    eq(placeDue(was, { ...at0, [k]: v, ...(k === 'litF' ? { lit: c } : {}) }, 1001), true, `${k} changed`);
+  }
+  // a swarm lit at 0 dims nothing (placePoints): the same placing as none lit
+  ok(sameBut({ ...at0, lit: c, litF: 0 }, at0), 'lit at 0 is none lit');
+  ok(!sameBut({ ...at0, lit: c, litF: 0.5 }, { ...at0, lit: { key: 'd' } as unknown as PlaceFor['lit'], litF: 0.5 }), 'another swarm lit');
+});
+
+test('placing: a lit fade is placed at its steps only, each frame between two of them mixing them', () => {
+  const c = { key: 'c' } as unknown as PlaceFor['lit'];
+  eq(litEnds({ ...at0, lit: c, litF: 0 }), null, 'not fading: none lit');
+  eq(litEnds({ ...at0, lit: c, litF: 1 }), null, 'not fading: fully lit');
+  const steps = new Set<number>();
+  for (let f = 0.01; f < 1; f += 0.01) {
+    const e = litEnds({ ...at0, lit: c, litF: f })!;
+    ok(e[0].litF < f + 1e-12 && e[1].litF > f - 1e-12 && e[1].litF - e[0].litF === 1 / LIT_STEPS, `f ${f}: between two neighbouring steps`);
+    near(e[0].litF + (e[1].litF - e[0].litF) * e[2], f, 9, `f ${f}: the mix lands on it`);
+    ok(e[0].litF ? e[0].lit === c : e[0].lit === null, 'the first step at 0 is none lit');
+    steps.add(e[0].litF); steps.add(e[1].litF);
+  }
+  eq([...steps].sort(), Array.from({ length: LIT_STEPS + 1 }, (_, k) => k / LIT_STEPS), 'a whole fade places the points at its steps only');
+  // a frame at a step is that step itself, placed exactly
+  eq(litEnds({ ...at0, lit: c, litF: 0.5 })![2], 0, 'at a step: no mixing');
+});
+
+test('placing: the rest wait is the slow turn moving the outermost point about 0.6 px, a frame to a third of a second', () => {
+  const L = { vs: 1, Rext: 600 };
+  near(restWait(L, 1), 0.6 / (600 * Math.PI * 2 / 1200) * 1000, 6, 'at full motion');
+  eq(restWait({ vs: 1, Rext: 1e6 }, 1), 1000 / 60, 'never faster than a frame');
+  eq(restWait(L, 0), 330, 'never slower than a third of a second');
+});
+
+// ---------------------------------------------------------------- the slow turn behind another window (orbit/view.ts driftPaused,
+// driftOn, restDue; bits.ts inFront, the rule the tree's turn reads too)
+
+import { inFront, turnWanted } from '../bits.ts';
+import { driftOn, driftPaused, restDue } from '../orbit/view.ts';
+
+test('in front: the last focus or blur event, or document.hasFocus(); either is enough (a frame of the page holding the focus)', () => {
+  ok(inFront(true, true) && inFront(true, false), 'the focus event last: in front');
+  ok(inFront(false, true), 'a blur, but the document still has the focus (it moved into a frame of the page): in front');
+  ok(!inFront(false, false), 'a blur and no focus: another window is in front');
+  ok(inFront(false, undefined), 'no hasFocus() to ask: in front');
+});
+
+test('the orbit stands still while another window is in front, as the tree does, and picks up from where it stood', () => {
+  const behind = inFront(false, false), front = inFront(true, true);
+  // the same rule as the tree's turn: behind another window neither moves
+  ok(!turnWanted({ focused: behind, shown: true, over: false, canHover: true }), 'the tree stands still behind');
+  ok(driftPaused({ front: behind, over: false, dragging: false }), 'the orbit stands still behind');
+  ok(!driftPaused({ front, over: false, dragging: false }), 'in front, the pointer elsewhere: it turns');
+  ok(driftPaused({ front, over: true, dragging: false }) && driftPaused({ front, over: false, dragging: true }), 'under the pointer or dragged: still');
+  // behind: the rest loop eases the motion out (as under the pointer), then schedules nothing and places nothing more
+  const L = { vs: 1, Rext: 600 };
+  let mv = 1, tm = 10, t = 0, frames = 0;
+  while (restDue(mv, true, true) && frames < 1000) { const dt = restWait(L, mv) / 1000; mv = driftOn(mv, true, dt); tm += dt * mv; t += dt; frames++; }
+  eq(mv, 0, 'standing still behind');
+  ok(t < 5 && frames < 60, `stopped within a few seconds (${t.toFixed(2)} s, ${frames} frames)`);
+  ok(!restDue(mv, true, true), 'behind and still: no frame and no timer');
+  const was = placedAt({ ...at0, tm }, 50_000, restWait(L, mv));
+  eq(placeDue(was, { ...at0, tm }, 500_000), false, 'a frame drawn behind (the pointer over it) places nothing');
+  // back in front: the loop runs again, and its first frame (dt 0: the clock is not run on for the time behind) moves nothing
+  ok(restDue(mv, false, true), 'back in front: a rest frame is scheduled');
+  // (the clock moves dt * mv a frame: 0 here, and mv itself still 0, so the next frames ease in from standing)
+  const mv0 = driftOn(mv, false, 0);
+  eq(mv0, 0, 'the first frame back stands where it stood: no jump to where it would have been');
+  let m = mv0; for (let i = 0; i < 30; i++) m = driftOn(m, false, 0.1);
+  ok(m > 0.99, 'it picks the turn up again over a few seconds');
+  // reduced motion: never a rest frame, in front or not
+  ok(!restDue(1, false, false) && !restDue(0, false, false), 'reduced motion: no rest frames');
 });

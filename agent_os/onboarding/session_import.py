@@ -357,6 +357,36 @@ def orbital_thread_owners(workspace: str) -> dict[str, list[str]]:
     return owners
 
 
+def imported_pairs(workspace: str, *, members=None, **kwargs) -> set[tuple[str, str]]:
+    """``{(agent, native id)}``: the native sessions imported into the
+    project at ``workspace``, as its session list has them: the ones
+    ``list_native_sessions`` lists (run in the folder, not Orbital's own, plus
+    the ``members``), and the ones already opened here (materialized: their
+    ``imp_…`` session file holds the native thread, so the listing leaves
+    them out as Orbital's own). Metadata only; never raises."""
+    try:
+        pairs = {(n.agent, n.native_id)
+                 for n in list_native_sessions(workspace, members=members, **kwargs)}
+    except Exception:
+        logger.warning("session import: listing failed for %s", workspace, exc_info=True)
+        pairs = set()
+    if not workspace or not os.path.isdir(workspace):
+        return pairs
+    try:
+        owners = orbital_thread_owners(workspace)
+    except Exception:
+        logger.warning("session import: session records unreadable in %s", workspace, exc_info=True)
+        return pairs
+    for native_id, stems in owners.items():
+        for stem in stems:
+            if not is_imported_session_id(stem):
+                continue
+            agent = next((a for a in AGENT_DISPLAY_NAMES if imported_session_id(a, native_id) == stem), None)
+            if agent is not None:
+                pairs.add((agent, native_id))
+    return pairs
+
+
 def _orbital_thread_files(workspace: str) -> dict[str, frozenset]:
     """``{session file name: the native ids its records hold}`` for the
     project's sessions folder (see ``orbital_thread_ids``)."""

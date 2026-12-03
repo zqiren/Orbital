@@ -37,6 +37,7 @@
       "name": "index.html",
       "dir": "site",
       "exists": true,
+      "document": true,
       "agents": { "claude-code": 3 },
       "edits": 3,
       "sessions": 1,

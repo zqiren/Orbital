@@ -236,11 +236,14 @@ def test_build_counts_sessions_tokens_and_artifacts(tmp_path):
     assert ba["codex"]["sessions"] == 1 and ba["codex"]["tokens"] == 300
     assert ba["orbital"]["tokens"] == 100 + 5 + 7 and ba["claude-code"]["tokens"] == 100
     assert sum(b["sessions"] for b in ba.values()) == len(entries)
-    # artifacts: index.html only (code and memory are not artifacts)
-    assert [a["rel"] for a in out["artifacts"]] == ["site/index.html"]
-    a = out["artifacts"][0]
+    # artifacts: every file an agent wrote, code too (2026-12-03); memory never
+    arts = {a["rel"]: a for a in out["artifacts"]}
+    assert set(arts) == {"site/index.html", "src/x.py"}
+    a = arts["site/index.html"]
     assert a["agents"] == {"orbital": 1, "claude-code": 1} and a["sessions"] == 2 and a["exists"]
-    assert by["o1"]["artifacts"] == 1 and by["k1"]["artifacts"] == 0
+    assert a["document"] is True and arts["src/x.py"]["document"] is False
+    assert arts["src/x.py"]["agents"] == {"claude-code": 1} and arts["src/x.py"]["exists"] is False
+    assert by["o1"]["artifacts"] == 1 and by["c1"]["artifacts"] == 2 and by["k1"]["artifacts"] == 0
     # memory: who wrote DECISIONS (an entry's mark and the file's history)
     dec = next(f for f in out["memory"]["files"] if f["key"] == "decisions")
     assert set(dec["writers"]) == {"claude-code"} and dec["count"] == 2
@@ -346,8 +349,10 @@ def test_build_imported_session_edits_become_artifacts(tmp_path):
     out = page.build(workspace=ws, entries=entries, ledger={}, native={}, native_paths={},
                      native_written={"imp_claude-code_a": {"notes/plan.md": (3, True), "x.py": (1, False)}},
                      versions=[], mem=_mem(ws), unfinished={})
-    assert [(a["rel"], a["agents"]) for a in out["artifacts"]] == [("notes/plan.md", {"claude-code": 3})]
-    assert out["artifacts"][0]["exists"] is False
+    # the code it wrote is listed too (2026-12-03), after nothing: no times, so by path
+    assert sorted((a["rel"], a["agents"], a["document"]) for a in out["artifacts"]) == [
+        ("notes/plan.md", {"claude-code": 3}, True), ("x.py", {"claude-code": 1}, False)]
+    assert all(a["exists"] is False for a in out["artifacts"])
 
 
 def test_project_context_reads_disk_and_writes_nothing(tmp_path):
@@ -780,7 +785,7 @@ def test_route_ignores_a_stored_answer_with_the_fresh_figures(tmp_path, monkeypa
     re-reads out): it is not served, even for the same project, and the
     answer built instead has no fresh figures."""
     client, route, ws, data = _route_client(tmp_path, monkeypatch, request)
-    assert route.STORE_VERSION == 3
+    assert route.STORE_VERSION > 2
     old = {"project": {"id": "p1"}, "sessions": [{"id": "old"}], "by_agent": {}, "tokens": 5, "tokens_fresh": 1,
            "tokens_by_day": [{"day": "2026-11-29", "tokens": 5, "fresh": 1}]}
     _write(os.path.join(data, "context-pages", "p1.json"), json.dumps({"v": 2, "project_id": "p1", "answer": old}))

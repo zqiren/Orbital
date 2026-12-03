@@ -85,6 +85,9 @@ def rich(tmp_path, monkeypatch):
          "attrib": {"kind": "tool", "sessions": [{"session_id": "o1", "agents": ["orbital"]}]}},
         {"v": 1, "ts": "2026-11-26T10:00:00+00:00", "path": "docs/a.md", "sha": "y", "kind": "create",
          "attrib": {"kind": "tool", "sessions": [{"session_id": "c1", "agents": ["claude-code"]}]}},
+        # code an agent wrote: listed too, not a document
+        {"v": 1, "ts": "2026-11-26T11:00:00+00:00", "path": "src/app.py", "sha": "z", "kind": "create",
+         "attrib": {"kind": "tool", "sessions": [{"session_id": "c1", "agents": ["claude-code"]}]}},
     ])
     tid = "019a0000-0000-7000-8000-000000000002"
     _jsonl(str(home / ".codex" / "sessions" / "2026" / "11" / "20" / f"rollout-2026-11-20T10-00-00-{tid}.jsonl"), [
@@ -103,6 +106,8 @@ def test_the_answer_has_the_shared_shape(rich):
     # every list the sample describes has rows here, so every level is compared
     assert rich["sessions"] and rich["artifacts"] and rich["tokens_by_day"] and rich["by_agent"]
     assert any(f["entries"] for f in rich["memory"]["files"])
+    assert {a["rel"]: a["document"] for a in rich["artifacts"]} == {
+        "site/index.html": True, "docs/a.md": True, "src/app.py": False}
     assert _checker().problems(json.loads(json.dumps(rich)), EXTRAS) == []
 
 

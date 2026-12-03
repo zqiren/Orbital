@@ -84,6 +84,17 @@ export function sortedArtifacts(list: PageArtifact[]): PageArtifact[] {
   return [...list].sort((x, y) => y.edits - x.edits || t(y.at) - t(x.at) || (x.rel ?? x.name).localeCompare(y.rel ?? y.name));
 }
 
+/** A document (the reading list), else another file an agent wrote (code, data). Unmarked: a document (an answer from
+ *  before the mark listed only those). */
+export const isDocument = (a: PageArtifact): boolean => a.document !== false;
+
+/** The sheet's two groups, each the most edited first: the documents, then the other files agents wrote, so the reading
+ *  list is not buried under a repository's code. */
+export function sheetGroups(list: PageArtifact[]): { docs: PageArtifact[]; other: PageArtifact[] } {
+  const sorted = sortedArtifacts(list);
+  return { docs: sorted.filter(isDocument), other: sorted.filter((a) => !isDocument(a)) };
+}
+
 /** The artifacts under a folder (null or '': all of them); `own`: only those directly in it (the orbit's swarm of a folder
  *  the Tree opens into its parts holds only its own files). */
 export function artifactsIn(list: PageArtifact[], folder: string | null, own = false): PageArtifact[] {

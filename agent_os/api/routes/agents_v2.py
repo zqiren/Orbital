@@ -949,6 +949,14 @@ async def create_project_from_request(req: CreateProjectRequest, *,
     except Exception:
         logger.warning("session import: sync failed for new project %s", pid,
                        exc_info=True)
+    # The files the folder's native sessions' commands made (commands_made.py):
+    # looked for now, in the background, so the project page has them.
+    try:
+        from agent_os.api.routes.onboarding import get_scanner
+        get_scanner().find_made_later()
+    except Exception:
+        logger.warning("commands' files: could not start for new project %s", pid,
+                       exc_info=True)
     return _redact_project(project)
 
 

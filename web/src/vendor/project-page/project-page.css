@@ -136,6 +136,9 @@
 .cx-sheet-h button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--pp-muted); }
 .cx-sheet-h button:hover { background: var(--pp-hover); color: var(--pp-ink); }
 .cx-sheet-list { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }
+/* a group of the list (documents, other files): named only when there are both */
+.cx-sheet-g { display: flex; align-items: baseline; gap: 6px; padding: 10px 10px 3px; font-size: 12px; font-weight: 500; color: var(--pp-ink-2); }
+.cx-sheet-g:first-child { padding-top: 2px; }
 .cx-sheet-tab { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; display: flex; flex-direction: column; }
 
 /* narrow: the picture under the figures (it frames itself below them); too narrow for it, the figures alone */

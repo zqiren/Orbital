@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // What the two pictures share: an agent's mark as HTML for their tooltips and
-// the file card, and when Esc is theirs; and the rule of the tree's turn at
-// rest (pure, so the tests can hold it).
+// the file card, and when Esc is theirs; when the window is in front (both
+// pictures' turn at rest stops behind another window); and the rule of the
+// tree's turn at rest (pure, so the tests can hold it).
 
 import type { AgentMark } from './host.ts';
 
@@ -12,6 +13,27 @@ export function markHtml(m: AgentMark): string {
   return m.src
     ? `<span class="cx-mark${m.tile ? ' cx-tile' : ''}"><img alt="" src="${esc(m.src)}"></span>`
     : `<span class="cx-mark" style="background:${esc(m.color)};color:#fff">${esc(m.letter.slice(0, 1))}</span>`;
+}
+
+/** The window is the one in front (it has the focus): its last focus or blur event said so, or `document.hasFocus()` does
+ *  (undefined: nothing to ask, in front). Either is enough, so a focus that moved into a frame of the page, or an event the
+ *  page missed, never stops a picture. Both pictures read it (watchFront): the tree's turn at rest and the orbit's. */
+export function inFront(lastEvent: boolean, hasFocus: boolean | undefined): boolean {
+  return lastEvent || hasFocus !== false;
+}
+
+const docHasFocus = () => (typeof document !== 'undefined' && typeof document.hasFocus === 'function' ? document.hasFocus() : undefined);
+
+/** Follow the window's focus for a picture: `front()` is inFront now; `onFront` runs when the window comes back in front
+ *  (its focus event). `dispose` removes the listeners. */
+export function watchFront(onFront: () => void): { front: () => boolean; dispose: () => void } {
+  let last = inFront(false, docHasFocus());
+  const f = () => { last = true; onFront(); }, b = () => { last = false; };
+  window.addEventListener('focus', f); window.addEventListener('blur', b);
+  return {
+    front: () => inFront(last, docHasFocus()),
+    dispose: () => { window.removeEventListener('focus', f); window.removeEventListener('blur', b); },
+  };
 }
 
 /** The tree's slow turn at rest is drawn at TURN_FPS frames a second, or not at all (see turnWanted). */

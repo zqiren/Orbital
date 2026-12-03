@@ -74,6 +74,11 @@ export interface PageArtifact {
   /** rel's folder ('' at the top), null outside */
   dir: string | null;
   exists: boolean;
+  /** a document (Markdown, HTML, PDF, slides, sheets, word-processor files; the app's: finished video too), what the sheet
+   *  lists first. The app sends false for any other file an agent is recorded writing (code, data, text, images), and
+   *  lists a file no agent is recorded writing only when it is a document. The plugin lists documents only and always
+   *  sends true. */
+  document: boolean;
   agents: Record<string, number>;
   edits: number;
   sessions: number;

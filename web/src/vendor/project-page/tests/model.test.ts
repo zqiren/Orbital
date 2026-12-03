@@ -5,8 +5,8 @@
 
 import { eq, near, ok, test } from './harness.ts';
 import {
-  artifactsIn, cumulative, edgeFade, firstDay, fmtTok, agentMade, growthOrder, hasRoots, isBlank, made, pictureAgents, pictures, rootsInput, sessionAgents, sinceDay,
-  sortedArtifacts, sparkPath, todayTokens, treeInput, when,
+  artifactsIn, cumulative, edgeFade, firstDay, fmtTok, agentMade, growthOrder, hasRoots, isBlank, isDocument, made, pictureAgents, pictures, rootsInput, sessionAgents,
+  sheetGroups, sinceDay, sortedArtifacts, sparkPath, todayTokens, treeInput, when,
 } from '../model.ts';
 import { STRINGS, translate, translator } from '../strings.ts';
 import { inSlotOrder } from '../agents.ts';
@@ -31,7 +31,7 @@ function page(over: Partial<ProjectPageData> = {}): ProjectPageData {
 const sess = (id: string, at: string | null, tokens: number | null): PageSession =>
   ({ id, agent: 'orbital', title: null, at, tokens, artifacts: 0, unfinished: false });
 const art = (rel: string | null, first: string | null, at: string | null = first, agents: Record<string, number> = { orbital: 1 }): PageArtifact =>
-  ({ rel, name: rel ?? 'x', dir: rel == null ? null : rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true, agents,
+  ({ rel, name: rel ?? 'x', dir: rel == null ? null : rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true, document: true, agents,
     edits: Object.values(agents).reduce((s, x) => s + x, 0), sessions: 1, first_at: first, at, lineage: [] });
 
 test('a list edge fades only where more of it is hidden', () => {
@@ -110,6 +110,29 @@ test("the folder's own files (no agent): quiet leaves in the tree only; the rest
 test('artifacts: the most edited first, then the latest', () => {
   const a = (rel: string, edits: number, at: string) => ({ ...art(rel, at), edits });
   eq(sortedArtifacts([a('x', 1, '2026-11-01T00:00:00Z'), a('y', 3, '2026-10-01T00:00:00Z'), a('z', 1, '2026-11-20T00:00:00Z')]).map((x) => x.rel), ['y', 'z', 'x']);
+});
+
+test('the sheet: documents first, then the other files agents wrote, each the most edited first', () => {
+  const a = (rel: string, edits: number, document: boolean) => ({ ...art(rel, '2026-11-01T00:00:00Z'), edits, document });
+  const g = sheetGroups([a('src/app.py', 9, false), a('docs/plan.md', 1, true), a('data.json', 4, false), a('site/index.html', 3, true)]);
+  eq(g.docs.map((x) => x.rel), ['site/index.html', 'docs/plan.md'], 'a heavily edited code file does not push a document down');
+  eq(g.other.map((x) => x.rel), ['src/app.py', 'data.json']);
+  eq(sheetGroups([a('x.md', 1, true)]).other, [], 'documents only: one group');
+  eq(sheetGroups([]), { docs: [], other: [] });
+});
+
+test('an artifact with no document mark (an answer from before it) is a document', () => {
+  const old = { ...art('a.md', null) } as Partial<PageArtifact>;
+  delete old.document;
+  ok(isDocument(old as PageArtifact), 'unmarked: a document');
+  ok(!isDocument({ ...art('a.py', null), document: false }), 'marked false: another file');
+});
+
+test('code an agent wrote is made by an agent, drawn in the tree like any file', () => {
+  const d = page({ artifacts: [{ ...art('src/app.py', '2026-11-20T00:00:00Z', null, { codex: 3 }), document: false }] });
+  ok(!isBlank(d), 'a project whose agents wrote only code is not blank');
+  eq(agentMade(d).artifacts.length, 1);
+  eq(treeInput(d, ['codex']).files.map((f) => [f.path, f.ed]), [['src/app.py', [3]]]);
 });
 
 test('the tree takes the artifacts inside the folder once each, edits in the agents’ order', () => {

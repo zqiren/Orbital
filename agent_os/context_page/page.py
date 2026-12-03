@@ -23,8 +23,10 @@ already has instead of the plugin's own scan:
   ``tokens``;
 * **artifacts** — ``artifacts.py``: the file history's attributed writes (of
   any session of the project's: automation runs and deleted sessions too, see
-  ``build``) and the imported sessions' own edits, by the plugin's artifact
-  rule;
+  ``build``), the imported sessions' own edits, and the files their commands
+  made (``onboarding/commands_made.py``, found by the history scanner),
+  whatever their format (``artifacts.is_drawn``), each marked ``document``
+  or not; and the folder's own documents no agent is recorded writing;
 * **memory** — ``memory.py`` (the plugin's reader), each file with who wrote
   it (the entries' ``by`` marks and the file history of the file);
 * **unfinished** — the app's own left-off rule (``left_off_for_project``),
@@ -54,8 +56,10 @@ ORBITAL = "orbital"
 
 # The most files one answer lists (2026-12-02). A docs or site folder holds
 # tens of thousands of pages; each costs ~240 bytes of answer, sent and kept
-# on every open. Every file an agent wrote is listed whatever their number;
-# the folder's own files fill what is left, newest first, and the answer's
+# on every open. The cap holds for the whole answer (2026-12-03: with code
+# counted, the files agents wrote alone pass it in a big repo): every
+# document first (the agents', then the folder's own, each newest first),
+# then the agents' other files, newest first; the answer's
 # ``artifacts_left_out`` (an app extra, absent when zero) counts the rest.
 MAX_ARTIFACTS = 5000
 
@@ -90,7 +94,8 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
           versions: list[dict], mem: dict, unfinished: dict[str, dict],
           ledger_days: dict | None = None, native_days: dict | None = None,
           threads: dict[str, list[str]] | None = None,
-          today: str | None = None, found: dict[str, str] | None = None) -> dict:
+          today: str | None = None, found: dict[str, str] | None = None,
+          native_made: dict[str, dict[str, str]] | None = None) -> dict:
     """Pure assembly (no I/O but ``os.path.isfile`` for an artifact's
     ``exists``).
 
@@ -106,15 +111,31 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     id: [Orbital session stem, …]}`` (``session_import.orbital_thread_owners``);
     ``today``: the local date (default: now). ``found``: ``{rel: mtime
     ISO}`` of the files in the folder the artifact rule takes
-    (``artifacts.found_files``).
+    (``artifacts.found_files``). ``native_made``: ``{session_id: {rel:
+    birth ISO}}``, the files each imported session's commands made, no other
+    session claiming them (``_native_written``).
 
-    **The folder's own files**: a found file no session is recorded writing
-    is an artifact too, listed after the agents' (``agents`` empty,
+    **What an agent wrote** is listed by ``artifacts.is_drawn``: its
+    documents exactly as the documents-only rule listed them, and its code,
+    markup, config, data and scripts (not media, fonts, binaries or logs);
+    ``document`` says whether it is a document (``artifacts.is_artifact``),
+    which the page lists first. What is not listed is not counted either
+    (``by_agent``, a session's ``artifacts`` and ``agents``). A file an
+    imported session's command made counts as one created write of that
+    session, at the file's birth, unless the file history records a session
+    creating it (a recorded author beats a found one).
+
+    **The folder's own files**: a found document no session is recorded
+    writing is an artifact too, listed after the agents' (``agents`` empty,
     ``edits`` and ``sessions`` 0, no lineage, ``first_at`` and ``at`` its
-    modification time). It counts in no agent's or session's figures. At
-    most ``MAX_ARTIFACTS`` files are listed in all: the agents' always, then
-    the newest of these; ``artifacts_left_out`` counts the ones not listed
-    (the key is absent when there are none).
+    modification time). It counts in no agent's or session's figures.
+
+    **The cap**: at most ``MAX_ARTIFACTS`` files are listed in all: the
+    agents' documents, then the folder's own, then the agents' other files,
+    each newest first; ``artifacts_left_out`` counts the ones not listed (the
+    key is absent when there are none). ``by_agent`` and each session's
+    ``artifacts`` count every file an agent wrote that ``is_drawn`` takes,
+    listed or not.
 
     **The total is the project's spend**: every ledger row counts, whoever
     its session was. A row goes to a listed session when its id is that
@@ -185,7 +206,7 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     # disk about it.
     for v in versions:
         rel = art.confined(v["path"])
-        if rel is None or not art.is_artifact(rel):
+        if rel is None or not art.is_drawn(rel):
             continue
         for s in v["sessions"]:
             key = s["session_id"]
@@ -203,8 +224,22 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         at = by_session_entry[sid].get("last_activity_at")
         for raw, (edits, created) in written.items():
             rel = art.confined(raw)
-            if rel is not None and art.is_artifact(rel):
+            if rel is not None and art.is_drawn(rel):
                 add(rel, sid, [agent], at, max(1, edits), created)
+    # What an imported session's commands made (commands_made.py): not where
+    # the file history records a session creating the file.
+    recorded = {v["path"] for v in versions if v["sessions"] and v["kind"] == "create"}
+    for sid, made in (native_made or {}).items():
+        if sid not in ids:
+            continue
+        agent = session_agent(by_session_entry[sid])
+        for raw, born in made.items():
+            rel = art.confined(raw)
+            if rel is None or not art.is_drawn(rel) or rel in recorded:
+                continue
+            if rel in arts and sid in arts[rel]["lineage"]:
+                continue        # its own write tools wrote it: theirs
+            add(rel, sid, [agent], born or by_session_entry[sid].get("last_activity_at"), 1, True)
 
     # -- tokens: every ledger row to the listed session it belongs to, or to
     # the project alone
@@ -305,27 +340,41 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
         out_arts.append({
             "rel": rel, "name": a["name"],
             "dir": rel.rsplit("/", 1)[0] if "/" in rel else "",
-            "exists": os.path.isfile(os.path.join(workspace, *rel.split("/"))),
+            "exists": None,      # asked of the disk below, for the listed ones only
+            "document": art.is_artifact(rel),
             "agents": by, "edits": sum(by.values()), "sessions": len(lineage),
             "first_at": min(dated) if dated else None, "at": max(dated) if dated else None,
             "lineage": [{"session": r["session"], "agents": r["agents"], "at": r["at"],
                          "edits": r["edits"], "created": r["created"]} for r in lineage],
         })
-    out_arts.sort(key=lambda x: (x["at"] or "", x["rel"]), reverse=True)
-    # the folder's own files, after the agents' work
+    newest = lambda x: (x["at"] or "", x["rel"])      # noqa: E731
+    out_arts.sort(key=newest, reverse=True)
+    # the folder's own files (documents only), after the agents' work
     ground = []
     for rel, at in (found or {}).items():
         if rel in arts or not art.is_artifact(rel):
             continue
         ground.append({"rel": rel, "name": rel.rsplit("/", 1)[-1], "dir": rel.rsplit("/", 1)[0] if "/" in rel else "",
-                       "exists": True, "agents": {}, "edits": 0, "sessions": 0,
+                       "exists": True, "document": True, "agents": {}, "edits": 0, "sessions": 0,
                        "first_at": at, "at": at, "lineage": []})
-    ground.sort(key=lambda x: (x["at"] or "", x["rel"]), reverse=True)
-    # The cap: every file an agent wrote stays; the folder's own fill what
-    # is left of MAX_ARTIFACTS, newest first; the rest are only counted.
-    room = max(0, MAX_ARTIFACTS - len(out_arts))
-    left_out = max(0, len(ground) - room)
-    ground = ground[:room]
+    ground.sort(key=newest, reverse=True)
+    # The cap, for the whole answer: every document first (the agents', then
+    # the folder's own, each newest first), then the agents' other files,
+    # newest first; the rest are only counted. So whatever the documents-only
+    # rule listed is still listed unless it capped it itself. The figures
+    # below count every file an agent wrote, listed or not.
+    every = out_arts
+    room = MAX_ARTIFACTS
+    docs = [a for a in out_arts if a["document"]][:room]
+    room -= len(docs)
+    own_kept = ground[:room]
+    room -= len(own_kept)
+    other = [a for a in out_arts if not a["document"]][:room]
+    left_out = len(every) + len(ground) - len(docs) - len(own_kept) - len(other)
+    out_arts = sorted(docs + other, key=newest, reverse=True)
+    ground = own_kept
+    for a in out_arts:
+        a["exists"] = os.path.isfile(os.path.join(workspace, *a["rel"].split("/")))
 
     # -- per agent: the column's sessions (automation runs too) once each,
     # under its own agent; every token of the ledger
@@ -339,7 +388,7 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
     for g, n in rest.items():
         b = by_agent.setdefault(g, _tally(g))
         b["tokens"] = (b["tokens"] or 0) + n
-    for a in out_arts:
+    for a in every:
         for g, n in a["agents"].items():
             b = by_agent.setdefault(g, _tally(g))
             b["artifacts"] += 1
@@ -459,6 +508,7 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                 if isinstance(e.get("imported"), dict) and e["imported"].get("native_id")}
     native_paths: dict[str, str] = {}
     native_written: dict[str, dict[str, tuple[int, bool]]] = {}
+    native_made: dict[str, dict[str, str]] = {}
     if imported and not project.get("is_scratch"):
         try:
             from agent_os.onboarding.session_import import list_native_sessions
@@ -478,7 +528,7 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
             if n is not None:
                 native_paths[sid] = n.path
         if scanner is not None:
-            native_written = _native_written(project, workspace, scanner, imported)
+            native_written, native_made = _native_written(project, workspace, scanner, imported)
     native, native_days = tok.native_usage(
         [(imported[sid].get("agent"), path) for sid, path in native_paths.items()])
 
@@ -500,7 +550,7 @@ def project_context(project: dict, entries: list[dict], *, scanner=None,
                  native_paths=native_paths, native_written=native_written,
                  versions=versions, mem=mem, unfinished=unfinished,
                  ledger_days=ledger_days, native_days=native_days, threads=threads,
-                 today=tok.today(), found=_found(project, workspace))
+                 today=tok.today(), found=_found(project, workspace), native_made=native_made)
     return {"project": header, **data, "now": _now()}
 
 
@@ -515,10 +565,22 @@ def _found(project: dict, workspace: str) -> dict[str, str]:
         return {}
 
 
-def _native_written(project: dict, workspace: str, scanner, imported: dict) -> dict:
-    """``{session_id: {rel: (edits, created)}}``: the files each imported
-    session's own write tools touched inside the project folder (the app's
-    history reader)."""
+def _native_written(project: dict, workspace: str, scanner, imported: dict) -> tuple[dict, dict]:
+    """``({session_id: {rel: (edits, created)}}, {session_id: {rel: birth
+    ISO}})``: the files each imported session's own write tools touched
+    inside the project folder, and those its commands made there (the app's
+    history reader and its commands' files pass, ``commands_made.py``).
+
+    A file is credited to a session's command only when no one else could
+    claim it: no other session the pass looked at names it as made by its
+    commands, and no other session's write tool created it (any scanned
+    session). The app's pass looks only at sessions imported into a project
+    (any project's: ``onboarding._made_scope``); on this Mac's history,
+    sessions outside that would have contested 2 of 555 credited files
+    (2026-12-03), all Orbital's own worker threads, whose writes the file
+    history records. Two sessions claiming one newborn file is ambiguous
+    (two runs at once, one of them only listing the folder), and is
+    credited to neither."""
     from agent_os.onboarding.session_import import imported_session_id
     try:
         # Every scanned session, matched by id to the imported ones the list
@@ -527,27 +589,58 @@ def _native_written(project: dict, workspace: str, scanner, imported: dict) -> d
         sessions = scanner.collect()
     except Exception:
         logger.warning("context page: history unavailable", exc_info=True)
-        return {}
+        return {}, {}
     want = set(imported)
-    out: dict[str, dict[str, tuple[int, bool]]] = {}
     root = workspace.rstrip(os.sep) + os.sep
+
+    def rel_of(path) -> str | None:
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return None
+        norm = os.path.normpath(path)
+        if not norm.startswith(root):
+            return None
+        return os.path.relpath(norm, workspace).replace(os.sep, "/")
+
+    claims: dict[str, set] = {}        # rel -> sessions whose commands made it
+    tool_created: dict[str, set] = {}  # rel -> sessions whose write tools created it
+    for s in sessions:
+        key = (s.agent, s.native_id)
+        for path in (getattr(s, "made", None) or {}):
+            rel = rel_of(path)
+            if rel is not None:
+                claims.setdefault(rel, set()).add(key)
+        for path in (s.creates or {}):
+            rel = rel_of(path)
+            if rel is not None:
+                tool_created.setdefault(rel, set()).add(key)
+
+    out: dict[str, dict[str, tuple[int, bool]]] = {}
+    out_made: dict[str, dict[str, str]] = {}
     for s in sessions:
         sid = imported_session_id(s.agent, s.native_id)
         if sid not in want:
             continue
+        key = (s.agent, s.native_id)
         files: dict[str, tuple[int, bool]] = {}
         for path, n in list((s.edits or {}).items()) + list((s.creates or {}).items()):
-            if not isinstance(path, str) or not os.path.isabs(path):
+            rel = rel_of(path)
+            if rel is None:
                 continue
-            norm = os.path.normpath(path)
-            if not norm.startswith(root):
-                continue
-            rel = os.path.relpath(norm, workspace).replace(os.sep, "/")
             edits, created = files.get(rel, (0, False))
             files[rel] = (edits + int(n or 0), created or path in (s.creates or {}))
         if files:
-            out[sid] = files
-    return out
+            out[sid] = {**out.get(sid, {}), **files}
+        made: dict[str, str] = {}
+        for path, born in (getattr(s, "made", None) or {}).items():
+            rel = rel_of(path)
+            if rel is None or rel in files:
+                continue
+            if claims.get(rel, set()) - {key} or tool_created.get(rel, set()) - {key}:
+                continue
+            made[rel] = born if isinstance(born, str) else None
+        if made:
+            out_made[sid] = {**out_made.get(sid, {}), **made}
+    return out, out_made
 
 
 def short_path(path: str, home: str | None = None) -> str:

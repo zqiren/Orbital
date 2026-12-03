@@ -40,7 +40,7 @@ const mem = (key: 'goals' | 'state' | 'decisions' | 'lessons', n: number) => ({
 
 const art = (rel: string, at: string, agents: Record<string, number> = { 'claude-code': 3 }): PageArtifact => ({
   rel, name: rel.slice(rel.lastIndexOf('/') + 1), dir: rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true,
-  agents, edits: Object.values(agents).reduce((s, x) => s + x, 0), sessions: 1, first_at: at, at, lineage: [],
+  document: !/\.(py|json|txt|cjs|js|ts)$/.test(rel), agents, edits: Object.values(agents).reduce((s, x) => s + x, 0), sessions: 1, first_at: at, at, lineage: [],
 });
 
 function full(): ProjectPageData {
@@ -229,6 +229,28 @@ describe('ProjectContextPage', () => {
     expect(onOpenFile).toHaveBeenCalledWith('site/index.html');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(isOpen()).toBe(false);
+  });
+
+  it('the sheet lists the documents first, then the code and data agents wrote, each group named', async () => {
+    const d = full();
+    await show({ ...d, artifacts: [...d.artifacts, art('src/app.py', '2026-11-28T11:00:00Z', { codex: 40 }), art('data/out.json', '2026-11-20T10:00:00Z')] });
+    expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('Artifacts5');
+    fireEvent.click(screen.getByTestId('context-artifacts-open'));
+    const rows = within(sheet()).getAllByTestId('context-artifact-row');
+    // a heavily edited code file stays below the documents
+    expect(rows.map((r) => r.getAttribute('title'))).toEqual(['docs/a.md', 'site/index.html', 'docs/guide/b.md', 'src/app.py', 'data/out.json']);
+    expect(within(sheet()).getByTestId('context-group-docs')).toHaveTextContent('Documents3');
+    expect(within(sheet()).getByTestId('context-group-other')).toHaveTextContent('Other files2');
+    const order = [...sheet().querySelectorAll('[data-testid^="context-group-"], [data-testid="context-artifact-row"]')]
+      .map((el) => el.getAttribute('data-testid') === 'context-artifact-row' ? el.getAttribute('title') : el.getAttribute('data-testid'));
+    expect(order).toEqual(['context-group-docs', 'docs/a.md', 'site/index.html', 'docs/guide/b.md', 'context-group-other', 'src/app.py', 'data/out.json']);
+  });
+
+  it('documents only: the sheet names no group', async () => {
+    await show(full());
+    fireEvent.click(screen.getByTestId('context-artifacts-open'));
+    expect(within(sheet()).queryByTestId('context-group-docs')).toBeNull();
+    expect(within(sheet()).queryByTestId('context-group-other')).toBeNull();
   });
 
   it('a press outside lowers the sheet; a press inside keeps it; 产出 again lowers it', async () => {
