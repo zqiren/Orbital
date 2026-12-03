@@ -23,6 +23,17 @@ Every file comes from **[lobehub/lobe-icons](https://github.com/lobehub/lobe-ico
 | `pi.svg` | `pi.svg` | Earendil Pi — fetched 2026-09-16; upstream ships `currentColor`/`1em`, normalized here to pi.dev's mark colour `#111111` + 24px box. lobe-icons titles it "Pi Agent" with description `https://pi.dev`, and its geometry matches pi.dev's own `favicon.svg` scaled into the 24px box — this is Earendil's Pi, not Inflection's |
 | `kimi.svg` | `kimi.svg` | Moonshot Kimi (Kimi Code) — fetched 2026-10-11; upstream ships `currentColor`/`1em`, normalized here to black `#000000` (Kimi's own mark is black) + 24px box |
 | `minimax.svg` | `minimax.svg` | MiniMax (MiniMax Code) — fetched 2026-10-11; upstream ships `currentColor`/`1em`, normalized here to MiniMax magenta `#E2167E` (the leading stop of the vendor's brand gradient) + 24px box |
+| `copilot.svg` | `githubcopilot.svg` | GitHub Copilot (GitHub Copilot CLI) — fetched 2026-12-03; upstream ships `currentColor`/`1em`, normalized here to black `#000000` (GitHub's own mark is black) + 24px box |
+| `opencode.svg` | `opencode.svg` | OpenCode — fetched 2026-12-03; upstream ships `currentColor`/`1em`, normalized here to black `#000000` (OpenCode's own mark is black) + 24px box |
+| `cline.svg` | `cline.svg` | Cline — fetched 2026-12-03; `currentColor`/`1em` normalized to black `#000000` + 24px box |
+| `devin.svg` | `devin.svg` | Cognition Devin — fetched 2026-12-03; `currentColor`/`1em` normalized to black `#000000` + 24px box |
+| `goose.svg` | `goose.svg` | Block Goose — fetched 2026-12-03; `currentColor`/`1em` normalized to black `#000000` + 24px box |
+| `kiro.svg` | `kiro.svg` | Kiro — fetched 2026-12-03; `currentColor`/`1em` normalized to Kiro purple `#9046FF` (the fill of upstream `kiro-color.svg`) + 24px box |
+| `qwen.svg` | `qwen.svg` | Qwen (Qwen Code) — fetched 2026-12-03; `currentColor`/`1em` normalized to `#082DFF` (the fill of upstream `qwen-color.svg`) + 24px box |
+
+Grok Build reuses `grok.svg`. lobe-icons has no mark for Factory Droid,
+Augment Auggie or oh-my-pi (checked 2026-12-03), so those three show grey
+letters pinned in `agentIcons.ts` (AU, DR, OM).
 
 ## Local modifications
 

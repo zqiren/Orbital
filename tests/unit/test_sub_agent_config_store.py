@@ -187,3 +187,63 @@ class TestMiniMaxCodeSchema:
 
     def test_defaults_without_a_store(self):
         assert resolve_params("minimax-code") == {"permission-mode": "auto"}
+
+
+class TestOpenCodeSchema:
+    """OpenCode rejects ``--model`` anywhere on its command line ("Unrecognized
+    flag: --model in command opencode acp"), so its model never reaches argv:
+    it goes only as the ACP session's ``model`` option, which OpenCode
+    advertises with every provider/model it can serve."""
+
+    def test_model_is_free_text_and_an_acp_session_option(self, store):
+        schema = SCHEMA["opencode"]["model"]
+        assert schema.allowed is None
+        assert schema.flag_template is None
+        assert schema.acp_config_option == "model"
+        store.set("opencode", {"model": "opencode/deepseek-v4.1-flash-free"})
+        assert store.build_extra_args("opencode") == [
+            "--orbital-permission-mode", "auto"]
+        assert store.build_acp_config_options("opencode") == {
+            "model": "opencode/deepseek-v4.1-flash-free"}
+
+    def test_permission_mode_is_the_acp_policy(self):
+        schema = SCHEMA["opencode"]["permission-mode"]
+        assert schema.allowed == ("auto", "ask")
+        assert schema.default == "auto"
+        assert schema.flag_template == "--orbital-permission-mode {value}"
+
+    def test_defaults_without_a_store(self, store):
+        assert resolve_params("opencode") == {"permission-mode": "auto"}
+        assert store.build_acp_config_options("opencode") == {}
+
+
+class TestCopilotCliSchema:
+    """Copilot advertises no model option over ACP (only mode and allow_all),
+    so its model is argv: ``copilot --acp --model <id>``."""
+
+    def test_model_is_free_text_and_argv_delivered(self, store):
+        assert SCHEMA["copilot-cli"]["model"].allowed is None
+        assert SCHEMA["copilot-cli"]["model"].flag_template == "--model {value}"
+        store.set("copilot-cli", {"model": "auto"})
+        argv = store.build_extra_args("copilot-cli")
+        assert argv[argv.index("--model") + 1] == "auto"
+        assert store.build_acp_config_options("copilot-cli") == {}
+
+    def test_permission_mode_is_the_acp_policy(self):
+        schema = SCHEMA["copilot-cli"]["permission-mode"]
+        assert schema.allowed == ("auto", "ask")
+        assert schema.default == "auto"
+        assert schema.flag_template == "--orbital-permission-mode {value}"
+
+    def test_defaults_without_a_store(self):
+        assert resolve_params("copilot-cli") == {"permission-mode": "auto"}
+
+
+@pytest.mark.parametrize("slug", ["auggie", "cline", "devin", "droid", "goose",
+                                  "grok", "kiro", "omp", "qwen-code"])
+def test_unverified_beta_agents_take_no_params(slug, store):
+    """No model or permission knob was observed for these, so none is wired:
+    their cards say there are no daemon-level parameters."""
+    assert slug not in SCHEMA
+    assert store.build_extra_args(slug) == []
+    assert store.build_acp_config_options(slug) == {}

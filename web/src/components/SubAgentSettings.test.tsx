@@ -69,6 +69,7 @@ interface CredentialSpec {
 interface Entry {
   slug: string;
   name: string;
+  beta?: boolean;
   installed: boolean;
   binary_path: string | null;
   version: string | null;
@@ -418,6 +419,44 @@ describe('SubAgentSettings', () => {
     expect(screen.getByTestId('sub-agent-model-hint-kimi-code')).toHaveTextContent(/kimi-code\/k3/);
     expect(screen.queryByTestId('sub-agent-host-note-kimi-code')).toBeNull();
     expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+  });
+
+  it('tags a beta agent\'s name "Beta" and leaves the others untagged', async () => {
+    api.mockResolvedValueOnce([
+      // Not installed: the not-detected row carries the tag too.
+      makeEntry({ slug: 'grok', name: 'Grok Build', beta: true, installed: false, binary_path: null, version: null }),
+      makeEntry({ slug: 'qwen-code', name: 'Qwen Code', beta: true }),
+      makeEntry({ slug: 'opencode', name: 'OpenCode', beta: false }),
+      makeEntry({ slug: 'codex', name: 'Codex' }),
+    ]);
+
+    render(<SubAgentSettings />);
+
+    await waitFor(() => expect(screen.getByText('Grok Build')).toBeInTheDocument());
+    const badges = screen.getAllByTestId('beta-badge');
+    expect(badges).toHaveLength(2);
+    // Each tag sits in its own agent's header, next to the name.
+    expect(badges[0]).toHaveTextContent('Beta');
+    expect(badges[0].parentElement).toHaveTextContent('Grok Build');
+    expect(badges[1].parentElement).toHaveTextContent('Qwen Code');
+    expect(screen.getByTestId('sub-agent-not-detected-grok')).toContainElement(badges[0]);
+  });
+
+  it('shows the OpenCode and Copilot model hints', async () => {
+    const schema = {
+      model: { allowed: null, default: null },
+      'permission-mode': { allowed: ['auto', 'ask'], default: 'auto' },
+    };
+    api.mockResolvedValueOnce([
+      makeEntry({ slug: 'opencode', name: 'OpenCode', param_schema: schema }),
+      makeEntry({ slug: 'copilot-cli', name: 'GitHub Copilot CLI', param_schema: schema }),
+    ]);
+
+    render(<SubAgentSettings />);
+
+    await waitFor(() => expect(screen.getByText('OpenCode')).toBeInTheDocument());
+    expect(screen.getByTestId('sub-agent-model-hint-opencode')).toHaveTextContent(/opencode models/);
+    expect(screen.getByTestId('sub-agent-model-hint-copilot-cli')).toHaveTextContent(/copilot help config/);
   });
 
   it('makes Cursor auto permission policy legible without a persisted override', async () => {

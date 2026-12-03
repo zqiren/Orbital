@@ -192,6 +192,9 @@ class AgentManifest:
     # False keeps the agent off every list (spec 171 B2: the PTY agents).
     # It stays registered, so a pin or automation that names it still runs.
     listed: bool = True
+    # True puts a "Beta" tag next to the agent's name wherever it is chosen
+    # or configured: an integration verified only partly (handshake or docs).
+    beta: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -402,4 +405,5 @@ class ManifestLoader:
             capabilities=capabilities,
             permissions=permissions,
             listed=data.get("listed", True) is not False,
+            beta=data.get("beta", False) is True,
         )

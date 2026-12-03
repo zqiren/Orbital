@@ -38,15 +38,29 @@ const ICONS: Record<string, AgentIcon> = {
   antigravity: { src: '/agents/gemini.svg', monogram: 'AG', color: '#4285F4' },
   'claude-code': { src: '/agents/claude-code.svg', monogram: 'CC', color: '#D97757' },
   claude: { src: '/agents/claude-code.svg', monogram: 'CC', color: '#D97757' },
+  cline: { src: '/agents/cline.svg', monogram: 'CL', color: '#000000' },
   codex: { src: '/agents/codex.svg', monogram: 'CX', color: '#10A37F' },
   codebuddy: { src: '/agents/codebuddy.svg', monogram: 'CB', color: '#0052D9' },
+  // GitHub Copilot CLI's slug is `copilot-cli`; the prefix match lands here.
+  copilot: { src: '/agents/copilot.svg', monogram: 'GC', color: '#000000' },
   cursor: { src: '/agents/cursor.svg', monogram: 'CU', color: '#1A1A1A' },
+  devin: { src: '/agents/devin.svg', monogram: 'DV', color: '#000000' },
   dsh: { src: '/agents/dsh.svg', monogram: 'DS', color: '#4D6BFE' },
   gemini: { src: '/agents/gemini.svg', monogram: 'GM', color: '#4285F4' },
+  goose: { src: '/agents/goose.svg', monogram: 'GO', color: '#000000' },
   grok: { src: '/agents/grok.svg', monogram: 'GK', color: '#000000' },
   kimi: { src: '/agents/kimi.svg', monogram: 'KM', color: '#000000' },
+  kiro: { src: '/agents/kiro.svg', monogram: 'KR', color: '#9046FF' },
   minimax: { src: '/agents/minimax.svg', monogram: 'MM', color: '#E2167E' },
+  opencode: { src: '/agents/opencode.svg', monogram: 'OC', color: '#000000' },
   pi: { src: '/agents/pi.svg', monogram: 'PI', color: '#111111' },
+  // Qwen Code's slug is `qwen-code`; the prefix match lands here.
+  qwen: { src: '/agents/qwen.svg', monogram: 'QW', color: '#082DFF' },
+  // Factory Droid, Augment Auggie and oh-my-pi have no lobe-icons mark: grey
+  // letters only, pinned here so a slug change never reshuffles them.
+  auggie: { monogram: 'AU', color: '#6B7280' },
+  droid: { monogram: 'DR', color: '#6B7280' },
+  omp: { monogram: 'OM', color: '#6B7280' },
 };
 
 export function getAgentIcon(handle: string): AgentIcon {
@@ -66,7 +80,8 @@ export function getAgentIcon(handle: string): AgentIcon {
 /**
  * The colour to tint an agent's chrome with in dark mode (chips in the
  * sub-agent bar, the author line on a message). Its brand colour, except
- * near-black brands (Cursor, Grok, Kimi, Pi), which vanish as a tint on a dark
+ * near-black brands (Cline, Copilot, Cursor, Devin, Goose, Grok, Kimi,
+ * OpenCode, Pi), which vanish as a tint on a dark
  * surface and fall back to a neutral grey.
  */
 export function agentTint(handle: string): string {

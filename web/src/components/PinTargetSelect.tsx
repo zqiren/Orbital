@@ -87,6 +87,7 @@ export function nextMenuRow(rows: HTMLElement[], key: string): HTMLElement | nul
   }
 }
 import { issueLabelKey, notReadyOf } from '../utils/agentIssue';
+import BetaBadge from './BetaBadge';
 
 /** Result of resolving one composer send against the session pin. */
 export interface ResolvedSendTarget {
@@ -119,7 +120,7 @@ export function resolveSendTarget(
 
 interface PinTargetSelectProps {
   /** Installed sub-agents (App-level `/agents/available`, built-in excluded). */
-  agents: Array<{ slug: string; name: string }>;
+  agents: Array<{ slug: string; name: string; beta?: boolean }>;
   /** Currently pinned slug, or null when talking to Orbital (the manager). */
   value: string | null;
   /** Fired with the new slug, or null when Orbital is selected (unpin). */
@@ -754,6 +755,7 @@ function PinTargetSelect({
                     decorative
                   />
                   <span className="font-medium whitespace-nowrap">{a.name}</span>
+                  {a.beta && <BetaBadge />}
                   <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap tabular-nums">
                     {lines[0] && (
                       <span

@@ -1,0 +1,120 @@
+# -----------------------------------------------------------------------
+# Grok Build (xAI) — Research Notes (probed 2026-12-03, v1.0.100 via npx)
+# -----------------------------------------------------------------------
+# Verification rung: HANDSHAKE ONLY. No `grok` CLI on this Mac (the
+#   "/Applications/Grok Build.app" here is an IDE whose bin/grok-build is a
+#   Cursor-style editor launcher, not this agent), so the registry's pinned
+#   package ran signed out in a scratch HOME: `npx -y @xai-official/grok@1.0.100
+#   agent stdio`. No live turn, no resume, no model switch observed.
+# CLI command: grok   (npm @xai-official/grok; launch per the official ACP
+#   registry: `grok agent stdio`)
+# ACP initialize (observed): protocol v1, loadSession=true,
+#   sessionCapabilities list/resume/close, image + embedded-context prompts,
+#   http + sse MCP. One auth method, "grok.com" ("Sign in with Grok").
+#   initialize's _meta.modelState listed grok-4.6 (current) and grok-4.5.
+# Signed out: session/new fails -32000 "Authentication required" (data "no
+#   auth method id provided"), so a spawn fails fast with that text.
+# Unverified (documentation only, Orca's launch spec): `grok login` signs in;
+#   a cached sign-in or XAI_API_KEY may advertise other auth methods that the
+#   client must select with `authenticate` before session/new. Orbital calls
+#   no authenticate today; if a signed-in grok still answers "Authentication
+#   required", that is the first thing to fix.
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired (no session model option or flag was observed).
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "Grok Build"
+slug: "grok"
+description: "xAI's Grok Build coding agent, driven over ACP"
+author: "xai"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "grok"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["agent", "stdio"]
+
+setup:
+  dependencies:
+    - name: "Node.js"
+      check_command: "node --version"
+      min_version: "20.0.0"
+      install:
+        windows: "winget install OpenJS.NodeJS"
+        macos: "brew install node"
+  install_command: "npm install -g @xai-official/grok"
+  check_command: "grok --version"
+  npm_package: "@xai-official/grok"
+  credentials:
+    - key: "grok_auth"
+      label: "Grok account (sign in once with `grok login`)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%APPDATA%\\npm\\grok.cmd"
+      - "%PROGRAMFILES%\\nodejs\\grok.cmd"
+    macos:
+      - "/opt/homebrew/bin/grok"
+      - "/usr/local/bin/grok"
+      - "$HOME/.npm-global/bin/grok"
+      - "$HOME/.npm/bin/grok"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/grok"
+      - "$HOME/.volta/bin/grok"
+      - "$HOME/Library/pnpm/grok"
+      - "$HOME/.bun/bin/grok"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/grok"
+      - "$HOME/Library/Application Support/fnm/node-versions/*/installation/bin/grok"
+      - "/opt/homebrew/opt/node@*/bin/grok"
+      - "$HOME/.local/bin/grok"
+    linux:
+      - "/usr/local/bin/grok"
+      - "$HOME/.npm-global/bin/grok"
+      - "$HOME/.npm/bin/grok"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/grok"
+      - "$HOME/.volta/bin/grok"
+      - "$HOME/.local/share/pnpm/grok"
+      - "$HOME/.bun/bin/grok"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/grok"
+      - "$HOME/.local/bin/grok"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on xAI's Grok models via Grok Build"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

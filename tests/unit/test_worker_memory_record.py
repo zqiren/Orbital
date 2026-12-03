@@ -149,6 +149,25 @@ def test_worker_turn_changed_files_flags_memory_writes(tmp_path):
     assert changed == ["src/a.py"] and wrote_memory is True
 
 
+def test_worker_turn_changed_files_reads_apply_patch_input(tmp_path):
+    """GitHub Copilot CLI over ACP edits through ``apply_patch``, whose only
+    argument is the patch text (``{"input": "*** Begin Patch\\n*** Add File:
+    <path>\\n+hi\\n*** End Patch\\n"}``, seen live 2026-12-03): the paths are
+    the patch's own file headers."""
+    ws = str(tmp_path)
+    patch = ("*** Begin Patch\n"
+             f"*** Add File: {os.path.join(ws, 'hello.txt')}\n+hi\n"
+             "*** Update File: src/a.py\n@@\n-x\n+y\n"
+             "*** Delete File: old.txt\n"
+             f"*** Add File: {os.path.join(ws, 'orbital', 'PROJECT_STATE.md')}\n+s\n"
+             "*** End Patch\n")
+    rows = [{"name": "apply_patch", "arguments": {"input": patch}},
+            {"name": "Bash", "arguments": {"input": "*** Add File: not-a-patch-tool.txt"}}]
+    changed, wrote_memory = worker_turn_changed_files(rows, ws)
+    assert changed == ["hello.txt", "src/a.py", "old.txt"]
+    assert wrote_memory is True
+
+
 # ---------------------------------------------------------------------------
 # The reminder dispatch
 # ---------------------------------------------------------------------------

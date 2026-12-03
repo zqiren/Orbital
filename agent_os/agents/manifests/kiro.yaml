@@ -1,0 +1,77 @@
+# -----------------------------------------------------------------------
+# Kiro CLI — Research Notes (documentation only, 2026-12-03)
+# -----------------------------------------------------------------------
+# Verification rung: DOCUMENTATION ONLY. Not installed on this Mac and
+#   distributed as a binary (registry v3.8.1), which this batch did not
+#   download. Nothing below was observed.
+# Launch per the official ACP registry: `kiro-cli acp`. (Orca launches
+#   `kiro-cli acp --agent-engine v3 --auth-method cli`; not adopted unverified.)
+# From Orca's launch spec: install script puts kiro-cli in ~/.local/bin
+#   (%LOCALAPPDATA%\Kiro-Cli on Windows); `kiro-cli login` signs in; KIRO_HOME
+#   holds settings and sessions.
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired.
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "Kiro CLI"
+slug: "kiro"
+description: "Kiro's coding agent CLI, driven over ACP"
+author: "kiro"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "kiro-cli"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["acp"]
+
+setup:
+  install_command: "curl -fsSL https://cli.kiro.dev/install | bash"
+  check_command: "kiro-cli --version"
+  credentials:
+    - key: "kiro_auth"
+      label: "Kiro account (sign in once with `kiro-cli login`)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%LOCALAPPDATA%\\Kiro-Cli\\kiro-cli.exe"
+    macos:
+      - "/opt/homebrew/bin/kiro-cli"
+      - "/usr/local/bin/kiro-cli"
+      - "$HOME/.local/bin/kiro-cli"
+    linux:
+      - "/usr/local/bin/kiro-cli"
+      - "$HOME/.local/bin/kiro-cli"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on the models in the user's Kiro plan"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

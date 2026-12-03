@@ -1011,6 +1011,8 @@ def _build_sub_agent_status_entry(s) -> dict:
         "override_missing": bool(getattr(s, "override_missing", False)),
         "supports_update": bool(manifest is not None
                                 and manifest.setup.update_command),
+        # The manifest's ``beta``: the UI tags the name "Beta".
+        "beta": bool(getattr(manifest, "beta", False) is True),
         "dependencies_met": s.dependencies_met,
         "missing_dependencies": s.missing_dependencies,
         "credentials_configured": s.credentials_configured,

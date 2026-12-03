@@ -122,7 +122,15 @@ def _worker_tool_paths(name: str, arguments) -> list[str]:
         for c in changes:
             if isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"].strip():
                 paths.append(c["path"].strip())
+    # An ``apply_patch`` call whose only argument is the patch text (GitHub
+    # Copilot CLI over ACP): the paths are the patch's file headers.
+    patch = arguments.get("input")
+    if "patch" in lowered and isinstance(patch, str):
+        paths.extend(m.strip() for m in _PATCH_FILE_HEADER_RE.findall(patch) if m.strip())
     return paths
+
+
+_PATCH_FILE_HEADER_RE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", re.MULTILINE)
 
 
 def worker_turn_changed_files(tool_rows: list[dict], workspace: str) -> tuple[list[str], bool]:

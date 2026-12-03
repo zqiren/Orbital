@@ -21,6 +21,7 @@ import type { SubAgentListEntry } from '../../hooks/useSubAgentList';
 import { useAgentLogin } from '../../hooks/useAgentLogin';
 import { useT } from '../../i18n/useT';
 import { sendTelemetry } from '../../utils/telemetry';
+import BetaBadge from '../BetaBadge';
 import HintSign from '../HintSign';
 import LoginCodeField from '../LoginCodeField';
 import NotDetectedRow, { installCommandOf } from '../NotDetectedRow';
@@ -114,8 +115,9 @@ function AgentTile({ entry, state, emphasis, onChanged, recheck, checking }: {
         {/* An issue label beside the name gives way first (shrink-[100]):
             the name stays readable, the label truncates, the hover holds the
             rest. A spacer keeps the trailing controls at the edge. */}
-        <span className={`min-w-0 truncate text-body font-medium text-primary ${state === 'off' ? 'shrink' : 'flex-1'}`}>{entry.name}</span>
-        {state === 'off' && <span className="min-w-0 flex-1" aria-hidden="true" />}
+        <span className={`min-w-0 truncate text-body font-medium text-primary ${state === 'off' || entry.beta ? 'shrink' : 'flex-1'}`}>{entry.name}</span>
+        {entry.beta && <BetaBadge />}
+        {(state === 'off' || entry.beta) && <span className="min-w-0 flex-1" aria-hidden="true" />}
         {state === 'ready' && (
           <Check
             aria-label={t('wizard.agents.signedIn')}
@@ -289,6 +291,7 @@ export function AgentsBandBody({ entries, error, reload }: AgentsBandProps) {
                   <NotDetectedRow
                     slug={pickedEntry.slug}
                     name={pickedEntry.name}
+                    beta={pickedEntry.beta === true}
                     overridePath={pickedEntry.override_path}
                     overrideMissing={pickedEntry.override_missing}
                     installCommand={installCommandOf(pickedEntry.setup_actions)}

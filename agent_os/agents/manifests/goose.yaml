@@ -1,91 +1,60 @@
 # -----------------------------------------------------------------------
-# Goose (by Block) — Research Notes
+# Goose (Block) — Research Notes (documentation only, 2026-12-03)
 # -----------------------------------------------------------------------
-# CLI command: goose
-# Verify installation: goose --version
-# Prompt input: Interactive session by default; `goose run "prompt"` or
-#   `goose run --instructions "prompt"` for non-interactive
-#   Also supports: --text flag, stdin piping
-# Output format: Plain text (interactive), structured via MCP
-# Approval prompts: Asks before executing shell commands and file modifications
-#   VERIFY: exact prompt patterns not confirmed — using conservative patterns
-# Activity output: Shows file edits, command execution, MCP tool calls
-# Install: Platform-specific installers:
-#   macOS: brew install block/tap/goose
-#   Linux: curl -fsSL https://github.com/block/goose/releases/latest/download/install.sh | sh
-#   Also available as cargo install or pre-built binaries
-# Dependencies: None (standalone Rust binary)
-# Auth: Supports many providers via env vars: provider-specific API keys
-#   configured via `goose configure` or env vars
-# GitHub: github.com/block/goose — 32K+ stars, very actively maintained
-# Notes: Written in Rust; MCP-native; supports 25+ LLM providers;
-#   contributed to Linux Foundation's Agentic AI Foundation
+# Verification rung: DOCUMENTATION ONLY. Not installed on this Mac and
+#   distributed as a binary (registry v1.61.1), which this batch did not
+#   download. Nothing below was observed.
+# Moved from the retired PTY manifest (spec 171 B2, unlisted) to ACP per the
+#   official ACP registry: `goose acp`.
+# From Orca's launch spec: install script puts the binary in ~/.local/bin;
+#   `goose configure` picks a provider/model and stores its keys (no separate
+#   login); GOOSE_PATH_ROOT moves config, sessions and state together.
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired.
 # -----------------------------------------------------------------------
 
 manifest_version: "1"
 name: "Goose"
 slug: "goose"
-description: "Block's open-source AI agent that goes beyond code suggestions"
+description: "Block's open-source Goose agent, driven over ACP"
 author: "block"
 version: "1.0.0"
-# Spec 171 B2: off every list (no turn-end signal, no resume; issue #74).
-# Still registered, so an existing pin or automation keeps running it.
-listed: false
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
 
 runtime:
   adapter: cli
   command: "goose"
-  transport: pty
-  mode: interactive
-  args: []
-  prompt_flag: "--text"
-  approval_patterns:
-    - regex: "\\(y/n\\)"
-      type: confirm
-    - regex: "\\(Y/n\\)"
-      type: confirm
-    - regex: "Allow this action\\?"
-      type: confirm
-    # VERIFY: exact Goose approval prompt patterns
-  activity_patterns:
-    - regex: "Reading (.+)"
-      label: "Read {1}"
-    - regex: "Writing (.+)"
-      label: "Write {1}"
-    - regex: "Executing (.+)"
-      label: "Shell: {1}"
-    # VERIFY: exact Goose activity output patterns
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["acp"]
 
 setup:
-  dependencies: []
-  # Goose is a standalone Rust binary — no runtime dependencies
-  install_command: "brew install block/tap/goose"
+  install_command: "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash"
   check_command: "goose --version"
   credentials:
-    - key: "OPENAI_API_KEY"
-      label: "OpenAI API Key (or other provider key)"
-      type: secret
-      required: false
-      env_var: "OPENAI_API_KEY"
-    - key: "ANTHROPIC_API_KEY"
-      label: "Anthropic API Key"
-      type: secret
-      required: false
-      env_var: "ANTHROPIC_API_KEY"
-      # Goose supports 25+ providers; at least one API key is needed
+    - key: "goose_auth"
+      label: "A provider set up in Goose (run `goose configure` once)"
+      type: oauth_cli
+      required: true
   auto_detect:
     windows:
+      - "%USERPROFILE%\\.local\\bin\\goose.exe"
       - "%LOCALAPPDATA%\\Programs\\goose\\goose.exe"
-      - "%USERPROFILE%\\.goose\\bin\\goose.exe"
-      # VERIFY: Windows install paths for Goose
     macos:
-      - "/usr/local/bin/goose"
       - "/opt/homebrew/bin/goose"
+      - "/usr/local/bin/goose"
+      - "$HOME/.local/bin/goose"
       - "$HOME/.goose/bin/goose"
     linux:
       - "/usr/local/bin/goose"
-      - "$HOME/.goose/bin/goose"
       - "$HOME/.local/bin/goose"
+      - "$HOME/.goose/bin/goose"
 
 capabilities:
   skills:
@@ -94,18 +63,18 @@ capabilities:
     - debugging
     - testing
     - refactoring
-    - task_planning
+    - documentation
   input_types: [text, files]
   output_types: [text, files]
   file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
-  routing_hint: "Use for coding tasks: writing code, debugging, testing, orchestrating workflows"
+  routing_hint: "Use for coding tasks and multi-step workflows on any provider Goose is set up with"
   needs_shell: true
   needs_network: true
 
 permissions:
-  network_domains:
-    - "api.openai.com"
-    - "api.anthropic.com"
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
   shell: true
   workspace_access: read_write
-  autonomy_recommended: check_in
+  autonomy_recommended: hands_off

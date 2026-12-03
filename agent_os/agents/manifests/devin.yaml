@@ -1,0 +1,77 @@
+# -----------------------------------------------------------------------
+# Devin CLI (Cognition) — Research Notes (documentation only, 2026-12-03)
+# -----------------------------------------------------------------------
+# Verification rung: DOCUMENTATION ONLY. Not installed on this Mac and
+#   distributed as a binary (registry v3000.16.11), which this batch did not
+#   download. Nothing below was observed.
+# Launch per the official ACP registry: `devin acp`. (Orca adds
+#   `--process-model in-process`; not adopted unverified.)
+# From Orca's launch spec: install script puts devin in ~/.local/bin;
+#   `devin auth login` signs in; sign-in and sessions live under
+#   $XDG_DATA_HOME/devin/cli.
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired.
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "Devin"
+slug: "devin"
+description: "Cognition's Devin coding agent CLI, driven over ACP"
+author: "cognition"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "devin"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["acp"]
+
+setup:
+  install_command: "curl -fsSL https://cli.devin.ai/install.sh | bash"
+  check_command: "devin --version"
+  credentials:
+    - key: "devin_auth"
+      label: "Devin account (sign in once with `devin auth login`)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%LOCALAPPDATA%\\devin\\cli\\bin\\devin.exe"
+    macos:
+      - "/opt/homebrew/bin/devin"
+      - "/usr/local/bin/devin"
+      - "$HOME/.local/bin/devin"
+    linux:
+      - "/usr/local/bin/devin"
+      - "$HOME/.local/bin/devin"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on the user's Devin account"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

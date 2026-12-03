@@ -1,0 +1,120 @@
+# -----------------------------------------------------------------------
+# Auggie (Augment Code) — Research Notes (probed 2026-12-03, v1.2.3 + v0.37.0 via npx)
+# -----------------------------------------------------------------------
+# Verification rung: HANDSHAKE ONLY, signed out, scratch HOME. No live turn.
+#   v1.2.3 (npm `latest`, what install_command installs): `npx -y
+#   @augmentcode/auggie@1.2.3 --acp`. initialize: protocol v1,
+#   loadSession=true, sessionCapabilities resume/close/list/
+#   additionalDirectories, image prompts, no auth methods. session/new
+#   SUCCEEDS signed out (one `model` select option, current "unknown/unknown",
+#   no choices); session/prompt then fails -32603 "Internal error", details
+#   "No API key found for unknown. Use /login or set an API key environment
+#   variable." `auggie --help` lists `auggie auth login [--headless]` and
+#   `auggie auth status`.
+#   v0.37.0 (the official ACP registry's pin) behaves differently: no
+#   resume/close, and session/new itself fails -32000 "Authentication
+#   required: ... Please run `auggie login` from your terminal".
+# Launch per the official ACP registry: `auggie --acp` (the registry also
+#   sets AUGMENT_DISABLE_AUTO_UPDATE=1; manifests carry no launch env).
+# Unverified (Orca's launch spec): its oldest supported release is 1.2.0
+#   ("0.x fails session/new"); its ACP server ignores session/new mcpServers.
+# Node floor: the 1.2.3 package's engines field (>=20.6.0).
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired (the session `model` option was empty signed out).
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "Auggie"
+slug: "auggie"
+description: "Augment Code's Auggie agent, driven over ACP"
+author: "augmentcode"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "auggie"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["--acp"]
+
+setup:
+  dependencies:
+    - name: "Node.js"
+      check_command: "node --version"
+      min_version: "20.6.0"
+      install:
+        windows: "winget install OpenJS.NodeJS"
+        macos: "brew install node"
+  install_command: "npm install -g @augmentcode/auggie"
+  check_command: "auggie --version"
+  npm_package: "@augmentcode/auggie"
+  credentials:
+    - key: "auggie_auth"
+      label: "Augment account (sign in once with `auggie auth login`)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%APPDATA%\\npm\\auggie.cmd"
+      - "%PROGRAMFILES%\\nodejs\\auggie.cmd"
+    macos:
+      - "/opt/homebrew/bin/auggie"
+      - "/usr/local/bin/auggie"
+      - "$HOME/.npm-global/bin/auggie"
+      - "$HOME/.npm/bin/auggie"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/auggie"
+      - "$HOME/.volta/bin/auggie"
+      - "$HOME/Library/pnpm/auggie"
+      - "$HOME/.bun/bin/auggie"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/auggie"
+      - "$HOME/Library/Application Support/fnm/node-versions/*/installation/bin/auggie"
+      - "/opt/homebrew/opt/node@*/bin/auggie"
+      - "$HOME/.local/bin/auggie"
+    linux:
+      - "/usr/local/bin/auggie"
+      - "$HOME/.npm-global/bin/auggie"
+      - "$HOME/.npm/bin/auggie"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/auggie"
+      - "$HOME/.volta/bin/auggie"
+      - "$HOME/.local/share/pnpm/auggie"
+      - "$HOME/.bun/bin/auggie"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/auggie"
+      - "$HOME/.local/bin/auggie"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks that lean on Augment's codebase context engine"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

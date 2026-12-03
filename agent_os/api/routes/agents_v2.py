@@ -4107,11 +4107,15 @@ async def available_agents():
     # must never scan. A login, locate or install patches or drops that sweep.
     statuses = await asyncio.to_thread(
         _setup_engine.check_all, allow_stale=True, refresh_if_stale=False)
+    registry = getattr(_setup_engine, "_registry", None)
     result = []
     for s in statuses:
+        manifest = registry.get(s.slug) if registry is not None else None
         entry = {
             "slug": s.slug,
             "name": s.name,
+            # The manifest's ``beta``: the pin menu tags the name "Beta".
+            "beta": bool(getattr(manifest, "beta", False) is True),
             "installed": s.installed,
             "binary_path": s.binary_path,
             "version": s.version,

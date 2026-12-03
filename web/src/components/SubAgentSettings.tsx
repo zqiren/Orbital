@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
 import { refreshAgentAvailability } from '../hooks/useAgentAvailability';
 import { useWebSocket } from '../hooks/useWebSocket';
+import BetaBadge from './BetaBadge';
 import MessageAvatar from './MessageAvatar';
 import NotDetectedRow, { installCommandOf } from './NotDetectedRow';
 import type { StringKey } from '../i18n/strings';
@@ -89,6 +90,9 @@ interface DesktopAppInfo {
 interface SubAgentEntry {
   slug: string;
   name: string;
+  /** The manifest's `beta`: a partly verified integration; the card tags
+   *  the name "Beta". Absent on an older daemon. */
+  beta?: boolean;
   installed: boolean;
   binary_path: string | null;
   version: string | null;
@@ -200,8 +204,10 @@ export function shortVersion(raw: string | null | undefined): string {
  *  are not guessable from the vendor's model names. */
 const MODEL_HINT_KEY: Record<string, StringKey> = {
   pi: 'subAgentCard.pi.modelHint',
+  'copilot-cli': 'subAgentCard.copilot.modelHint',
   'kimi-code': 'subAgentCard.kimiCode.modelHint',
   'minimax-code': 'subAgentCard.minimaxCode.modelHint',
+  opencode: 'subAgentCard.opencode.modelHint',
 };
 
 // Map daemon param names (kebab-case) to camelCase request body fields.
@@ -494,6 +500,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
                   <NotDetectedRow
                     slug={entry.slug}
                     name={entry.name}
+                    beta={entry.beta === true}
                     overridePath={entry.override_path}
                     overrideMissing={entry.override_missing}
                     onChanged={load}
@@ -917,6 +924,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
           <div className="flex items-center gap-2">
             <MessageAvatar variant="agent" agentHandle={entry.slug} />
             <h2 className="text-body font-medium text-primary">{entry.name}</h2>
+            {entry.beta && <BetaBadge />}
             <code className="text-caption text-secondary font-mono">{entry.slug}</code>
           </div>
           <div className="mt-1 flex items-center gap-3 text-caption">
