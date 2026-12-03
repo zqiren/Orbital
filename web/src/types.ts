@@ -670,6 +670,12 @@ export interface SessionListEntry {
   /** Spec 180: Orbital chose the project (Workbench 自动); see WorkbenchFeedRow. */
   routed_by?: 'model' | 'fallback' | null;
   /**
+   * Session worktree (2026-12-03): the git worktree this session works in,
+   * fixed at its first message. Absent for a session in the project folder.
+   * `branch` is null for a detached checkout.
+   */
+  worktree?: SessionWorktree;
+  /**
    * The `last_reply_at` the user has checked in this session, from the
    * daemon's checked store (spec 154 §5.1: shared by every device). null =
    * nothing checked; absent on an older daemon (the client then falls back to
@@ -1883,6 +1889,9 @@ export interface WorkbenchFeedRow {
   /** Task sources: the source this session came from (its mark on the card
    *  opens the Task sources panel at that entry); null for any other task. */
   source?: WorkbenchFeedSource | null;
+  /** Session worktree: the git worktree this session works in (no move to
+   *  another project is offered); null/absent for any other session. */
+  worktree?: SessionWorktree | null;
 }
 
 /** 最近 / Recent (batch 1123): a recent session that is not live, from
@@ -1910,3 +1919,29 @@ export interface WorkbenchFeedSource {
   /** The source was removed since; the mark stays, it opens nothing. */
   removed?: boolean;
 }
+
+/** Session worktree (2026-12-03): a session's working folder when it is not
+ *  the project folder. */
+export interface SessionWorktree {
+  path: string;
+  branch: string | null;
+}
+
+/** `GET /projects/{pid}/worktrees`: the composer's working-folder choices.
+ *  `available: false` = the project folder is not in a git repository, or no
+ *  git binary was found (no control is shown). */
+export type WorktreeOptions =
+  | { available: false }
+  | {
+      available: true;
+      /** False for a repository without a commit (no "new worktree"). */
+      can_create: boolean;
+      /** The repository's other checkouts (never the project folder's own). */
+      worktrees: Array<{ path: string; branch: string | null; main: boolean }>;
+    };
+
+/** The working folder a new session starts in. */
+export type WorkingFolderChoice =
+  | { kind: 'project' }
+  | { kind: 'new' }
+  | { kind: 'existing'; path: string; branch: string | null };

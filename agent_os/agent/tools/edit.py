@@ -7,7 +7,7 @@
 import json
 import os
 
-from ._path_utils import resolve_safe
+from ._path_utils import resolve_safe_in_session
 from .base import Tool, ToolResult
 
 
@@ -15,8 +15,10 @@ class EditTool(Tool):
     """Surgical find and replace within a file in the workspace."""
 
     def __init__(self, workspace: str, *, session_id: str | None = None,
-                 worker: str | None = None):
+                 worker: str | None = None, memory_home: str | None = None):
         self._workspace = os.path.realpath(workspace)
+        # Session worktree: see WriteTool (orbital/ paths go to memory_home).
+        self._memory_home = os.path.realpath(memory_home) if memory_home else None
         # Spec 065: who this tool writes for, so the file-history version is
         # exact (the session's Orbital mark, or the native fanout worker's).
         self._session_id = session_id
@@ -39,7 +41,7 @@ class EditTool(Tool):
             old_text = arguments.get("old_text", "")
             new_text = arguments.get("new_text", "")
 
-            resolved = resolve_safe(self._workspace, path)
+            resolved = resolve_safe_in_session(self._workspace, self._memory_home, path)
             if resolved is None:
                 return ToolResult(content=f"Error: path outside workspace: {path}")
 
@@ -59,7 +61,7 @@ class EditTool(Tool):
                 # raw bytes. Retry against the comment-stripped view; the write
                 # chokepoint below re-attaches every unchanged bullet's id.
                 from agent_os.agent import memory_entries, user_flags
-                if memory_entries.memory_key_for_path(resolved, self._workspace) in memory_entries.ENTRY_KEYS:
+                if memory_entries.memory_key_for_path(resolved, self._memory_home or self._workspace) in memory_entries.ENTRY_KEYS:
                     stripped = user_flags.strip_mem_comments(content)
                     if stripped != content and stripped.count(old_text) == 1:
                         content = stripped
@@ -90,7 +92,7 @@ class EditTool(Tool):
             # resulting content (shared persist path — caps cannot be bypassed
             # via edit). No-op for non-memory files.
             from agent_os.agent import memory_entries
-            new_content, warns = memory_entries.process_on_write(self._workspace, resolved, new_content)
+            new_content, warns = memory_entries.process_on_write(self._memory_home or self._workspace, resolved, new_content)
 
             # Spec 065: the write and its version are one step under the
             # project's history lock (the watcher echo then records nothing).

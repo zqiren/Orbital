@@ -272,14 +272,21 @@ class MacOSPlatformProvider(PlatformProvider):
         working_dir: str,
         timeout_sec: int = 300,
         extra_env: dict[str, str] | None = None,
+        state_dir: str | None = None,
     ) -> CommandResult:
         # Ensure proxy is running for this project
         proxy = await self._ensure_proxy(project_id)
 
         # Generate Seatbelt profile — portals for THIS working dir's scope only.
+        # ``state_dir`` (a session working in a git worktree): the project
+        # folder, whose own grant and portals stay in the profile and which
+        # holds the run's log files; ``working_dir`` is where it runs.
+        portals = self._portals_for_working_dir(state_dir or working_dir)
+        if state_dir:
+            portals = {**portals, **self._portal_paths.get(os.path.realpath(working_dir), {})}
         profile = generate_profile(
             workspace_path=working_dir,
-            portal_paths=self._portals_for_working_dir(working_dir),
+            portal_paths=portals,
             network_proxy_port=proxy.port if proxy else None,
         )
 
@@ -299,7 +306,7 @@ class MacOSPlatformProvider(PlatformProvider):
         # whole tree killed on timeout only, partial output kept, bounded
         # read-back. ``stdout`` carries the rendered head+tail, so the shell
         # tool's own 200-line cut is a no-op on it.
-        paths = ProjectPaths(working_dir)
+        paths = ProjectPaths(state_dir or working_dir)
         run = await asyncio.to_thread(
             run_foreground,
             cmd,

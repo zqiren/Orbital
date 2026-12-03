@@ -1484,7 +1484,7 @@ class SDKTransport(AgentTransport):
             # the last AssistantMessage's model, then a sentinel.
             model = self._last_model or "unknown"
             append_event(
-                self._workspace,
+                self.ledger_workspace or self._workspace,
                 LedgerEvent(
                     session_id=self._session_id or "",
                     source=SOURCE_SUBAGENT_CLAUDE_CODE,

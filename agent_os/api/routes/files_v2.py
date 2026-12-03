@@ -86,10 +86,12 @@ HTML_EXTENSIONS = {".html", ".htm"}
 class WriteFileRequest(BaseModel):
     path: str
     content: str
+    session_id: str | None = None  # a worktree session: its working folder
 
 
 class RevealRequest(BaseModel):
     path: str = ""  # workspace-relative; "" = the workspace root
+    session_id: str | None = None  # a worktree session: its working folder
 
 
 def _is_network_or_device_path(path: str) -> bool:
@@ -103,8 +105,24 @@ def _is_network_or_device_path(path: str) -> bool:
     return path.replace("/", "\\").startswith("\\\\")
 
 
-def _resolve_path(project_id: str, path: str):
-    """Resolve a relative path within the project workspace.
+def _session_root(project_id: str, workspace: str, session_id: str | None) -> str:
+    """The folder a session's files live in: its worktree when it has one,
+    else the project folder (also for no session, or no agent manager)."""
+    if not session_id or _agent_manager is None:
+        return workspace
+    resolver = getattr(_agent_manager, "session_working_dir", None)
+    if resolver is None:
+        return workspace
+    try:
+        return resolver(project_id, session_id) or workspace
+    except Exception:  # noqa: BLE001 - an unreadable session is the project folder
+        logger.debug("session working folder lookup failed", exc_info=True)
+        return workspace
+
+
+def _resolve_path(project_id: str, path: str, session_id: str | None = None):
+    """Resolve a relative path within the project workspace, or within the
+    session's worktree when ``session_id`` names a session that has one.
 
     Returns (workspace, target) or raises HTTPException on error.
     """
@@ -112,7 +130,7 @@ def _resolve_path(project_id: str, path: str):
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    workspace = project["workspace"]
+    workspace = _session_root(project_id, project["workspace"], session_id)
     # 2026-12-02: a UNC or device path is refused on its spelling, before any
     # filesystem call. On Windows ``realpath`` below opens the path, and for
     # ``\\host\share\x`` that is an SMB connection to ``host`` (a stall of
@@ -141,15 +159,15 @@ def _resolve_path(project_id: str, path: str):
 
 
 @router.get("/projects/{project_id}/files")
-async def list_files(project_id: str, path: str = ""):
+async def list_files(project_id: str, path: str = "", session_id: str | None = None):
     # Spec 103 (R4): listdir + a stat per entry off the event loop, which is
     # also streaming the running agent's output. An HTTPException raised in
     # the worker propagates through ``to_thread`` unchanged.
-    return await asyncio.to_thread(_list_files_sync, project_id, path)
+    return await asyncio.to_thread(_list_files_sync, project_id, path, session_id)
 
 
-def _list_files_sync(project_id: str, path: str):
-    _workspace, target = _resolve_path(project_id, path)
+def _list_files_sync(project_id: str, path: str, session_id: str | None = None):
+    _workspace, target = _resolve_path(project_id, path, session_id)
 
     if not os.path.isdir(target):
         raise HTTPException(status_code=404, detail="Directory not found")
@@ -179,8 +197,11 @@ RECENT_FILES_MAX = 50
 
 
 @router.get("/projects/{project_id}/files/recent")
-async def recent_files(project_id: str):
+async def recent_files(project_id: str, session_id: str | None = None):
     """The project's most recently modified files, newest first.
+
+    ``session_id`` (a session working in a git worktree): that worktree's
+    files instead, by the same rule, like the tree beside it.
 
     Membership is file history's rule (``history.rules.list_tracked``: rg
     with gitignore semantics, minus the deny list that drops ``orbital/``,
@@ -190,7 +211,7 @@ async def recent_files(project_id: str):
     ``orbital/`` in an untouched imported folder.
     """
     # Spec 103 (R4): one rg run plus a stat per file, off the event loop.
-    return await asyncio.to_thread(_recent_files_sync, project_id)
+    return await asyncio.to_thread(_recent_files_sync, project_id, session_id)
 
 
 def _nested_roots(project_id: str, workspace: str) -> tuple[str, ...]:
@@ -226,8 +247,8 @@ def _saved_pdfs(workspace: str) -> list[str]:
     return out
 
 
-def _recent_files_sync(project_id: str):
-    workspace, _root = _resolve_path(project_id, "")
+def _recent_files_sync(project_id: str, session_id: str | None = None):
+    workspace, _root = _resolve_path(project_id, "", session_id)
     try:
         listing = history_rules.list_tracked(workspace, _nested_roots(project_id, workspace))
     except history_rules.ListingUnavailable as e:
@@ -259,7 +280,7 @@ MAX_RESOLVE_SCAN = 50_000
 
 
 @router.get("/projects/{project_id}/files/resolve")
-async def resolve_file(project_id: str, path: str):
+async def resolve_file(project_id: str, path: str, session_id: str | None = None):
     """Resolve an abbreviated workspace path to full workspace-relative paths.
 
     Agents abbreviate paths in chat replies ('drafts/x.md' for
@@ -269,11 +290,11 @@ async def resolve_file(project_id: str, path: str):
     boundary, letting the client open a unique match instead of toasting.
     """
     # Spec 103 (R4): the bounded os.walk runs off the event loop.
-    return await asyncio.to_thread(_resolve_file_sync, project_id, path)
+    return await asyncio.to_thread(_resolve_file_sync, project_id, path, session_id)
 
 
-def _resolve_file_sync(project_id: str, path: str):
-    workspace, target = _resolve_path(project_id, path)
+def _resolve_file_sync(project_id: str, path: str, session_id: str | None = None):
+    workspace, target = _resolve_path(project_id, path, session_id)
 
     rel = path.replace("\\", "/")
     while rel.startswith("./"):
@@ -349,17 +370,25 @@ async def get_file_content(
     path: str,
     document_preview: bool = False,
     if_revision: str | None = None,
+    session_id: str | None = None,
 ):
     # Spec 103 (R4): the read + base64 run off the event loop.
     return await asyncio.to_thread(
-        _get_file_content_sync, project_id, path, document_preview, if_revision
+        _get_file_content_sync, project_id, path, document_preview, if_revision, session_id
     )
 
 
 def _get_file_content_sync(
-    project_id: str, path: str, document_preview: bool, if_revision: str | None
+    project_id: str, path: str, document_preview: bool, if_revision: str | None,
+    session_id: str | None = None,
 ):
-    _workspace, target = _resolve_path(project_id, path)
+    _workspace, target = _resolve_path(project_id, path, session_id)
+    # A worktree session's file links carry its session, so the bytes come
+    # from the same folder. Absent for every other session: URLs unchanged.
+    in_session = f"&session_id={quote(session_id, safe='')}" if (
+        session_id and os.path.realpath(_workspace) != os.path.realpath(
+            _project_store.get_project(project_id)["workspace"])
+    ) else ""
 
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
@@ -404,8 +433,8 @@ def _get_file_content_sync(
             "truncated": False,
             # `v` is ignored by the route: it makes a changed document a new URL,
             # which is what the client keys its byte fetch on.
-            "preview_url": f"/api/v2/projects/{project_id}/files/preview?path={encoded_path}&v={revision}",
-            "download_url": f"/api/v2/projects/{project_id}/files/download?path={encoded_path}",
+            "preview_url": f"/api/v2/projects/{project_id}/files/preview?path={encoded_path}&v={revision}{in_session}",
+            "download_url": f"/api/v2/projects/{project_id}/files/download?path={encoded_path}{in_session}",
         }
         if size > MAX_DOWNLOAD_BYTES:
             envelope["preview_unavailable"] = "too_large"
@@ -473,7 +502,7 @@ def _get_file_content_sync(
             "size": size,
             "revision": revision,
             "content": content_b64,
-            "download_url": f"/api/v2/projects/{project_id}/files/download?path={path}",
+            "download_url": f"/api/v2/projects/{project_id}/files/download?path={path}{in_session}",
         }
     except OSError as e:
         raise HTTPException(status_code=400, detail=f"Cannot read file: {e}")
@@ -496,7 +525,7 @@ async def write_file_content(project_id: str, req: WriteFileRequest):
     ``MAX_UPLOAD_BYTES`` (10MB) cap here is a separate, larger backstop against
     an oversized body.
     """
-    _workspace, target = _resolve_path(project_id, req.path)
+    _workspace, target = _resolve_path(project_id, req.path, req.session_id)
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
     ext = os.path.splitext(target)[1].lower()
@@ -520,8 +549,11 @@ async def upload_file(
     file: UploadFile,
     path: str = "/uploads/",
     notify: bool = True,
+    session_id: str | None = None,
 ):
-    workspace, target_dir = _resolve_path(project_id, path.lstrip("/"))
+    # ``session_id`` (a worktree session's files panel): the file lands in the
+    # folder that panel shows.
+    workspace, target_dir = _resolve_path(project_id, path.lstrip("/"), session_id)
 
     # Read file content with size limit
     data = await file.read(MAX_UPLOAD_BYTES + 1)
@@ -563,7 +595,13 @@ async def upload_file(
     # explorer / drag-to-project keep the default (notify=true) — there the
     # queue item IS the intent.
     if notify:
-        await _notify_upload(project_id, rel_path, safe_name, len(data))
+        # The queue runs its items in the project folder, so a file that
+        # landed in a session's worktree is named by its absolute path.
+        project = _project_store.get_project(project_id) or {}
+        in_worktree = os.path.realpath(workspace) != os.path.realpath(
+            project.get("workspace") or workspace)
+        await _notify_upload(project_id, dest if in_worktree else rel_path,
+                             safe_name, len(data))
 
     return {"path": rel_path, "size": len(data)}
 
@@ -648,8 +686,8 @@ async def _notify_upload(project_id: str, rel_path: str, filename: str, size: in
 
 
 @router.get("/projects/{project_id}/files/download")
-async def download_file(project_id: str, path: str):
-    _workspace, target = _resolve_path(project_id, path)
+async def download_file(project_id: str, path: str, session_id: str | None = None):
+    _workspace, target = _resolve_path(project_id, path, session_id)
 
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
@@ -667,7 +705,9 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
 
 
 @router.get("/projects/{project_id}/files/preview")
-async def preview_file(project_id: str, path: str, request: Request):
+async def preview_file(
+    project_id: str, path: str, request: Request, session_id: str | None = None,
+):
     """Raw bytes of a document for the client-side renderer (spec 090).
 
     Only ``DOCUMENT_FORMATS`` are served (415 otherwise), always inline, with
@@ -682,7 +722,7 @@ async def preview_file(project_id: str, path: str, request: Request):
     request (``X-Via-Relay``, set by that client) therefore gets the bytes
     base64-wrapped in JSON, the one encoding that survives it.
     """
-    _workspace, target = _resolve_path(project_id, path)
+    _workspace, target = _resolve_path(project_id, path, session_id)
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -799,7 +839,7 @@ async def reveal_path(project_id: str, req: RevealRequest, request: Request):
             status_code=403,
             detail="Reveal is only available on the computer running Orbital",
         )
-    workspace, target = _resolve_path(project_id, req.path)
+    workspace, target = _resolve_path(project_id, req.path, req.session_id)
     if not os.path.exists(target):
         raise HTTPException(status_code=404, detail="Path not found")
     platform = sys.platform
@@ -919,12 +959,12 @@ def _origin_is_local(request: Request) -> bool:
     return True
 
 
-def _html_target_or_refuse(project_id: str, path: str) -> str:
+def _html_target_or_refuse(project_id: str, path: str, session_id: str | None = None) -> str:
     """The absolute path of the workspace HTML file to open, or an HTTPException.
 
     Blocking (stat / realpath); run it off the loop.
     """
-    _workspace, target = _resolve_path(project_id, path)
+    _workspace, target = _resolve_path(project_id, path, session_id)
     # An NTFS alternate data stream (``run.bat:.html``) is a regular file whose
     # name ends in ``.html`` as far as the checks below can tell. Nothing after
     # the drive part of a Windows path may hold a colon.
@@ -968,7 +1008,7 @@ async def open_in_browser(project_id: str, req: RevealRequest, request: Request)
             detail="Open in browser is only available from the Orbital window",
         )
     try:
-        target = await asyncio.to_thread(_html_target_or_refuse, project_id, req.path)
+        target = await asyncio.to_thread(_html_target_or_refuse, project_id, req.path, req.session_id)
     except (OSError, ValueError) as e:
         logger.warning("open in browser: cannot resolve %r: %s", req.path, e)
         raise HTTPException(status_code=400, detail="Path cannot be opened")

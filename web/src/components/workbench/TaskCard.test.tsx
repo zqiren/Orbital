@@ -157,3 +157,34 @@ function renderCardWithReply(r: WorkbenchFeedRow) {
   );
   return onReply;
 }
+
+describe('TaskCard — move to another project', () => {
+  function renderPickable(r: WorkbenchFeedRow) {
+    const item: FeedItem = { key: 'k', row: r, pending: null, dot: 'new', waiting: true, time: r.last_reply_at, marked: false };
+    render(
+      <TaskCard
+        item={item}
+        projectName={() => 'Marketing'}
+        agentName={(s) => s}
+        activity={null}
+        phone={false}
+        onOpen={vi.fn()}
+        onConfirm={vi.fn()}
+        onReply={vi.fn(() => Promise.resolve(true))}
+        onPickProject={vi.fn()}
+      />,
+    );
+  }
+
+  it('a card with a session offers the project picker', () => {
+    renderPickable(row());
+    expect(screen.getByTestId('wb-card-project').tagName).toBe('BUTTON');
+  });
+
+  it('a session working in a git worktree only shows its project', () => {
+    renderPickable(row({ worktree: { path: '/w', branch: 'orbital/x' } }));
+    const slot = screen.getByTestId('wb-card-project');
+    expect(slot.tagName).toBe('SPAN');
+    expect(slot).toHaveTextContent('Marketing');
+  });
+});

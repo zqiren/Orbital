@@ -4,8 +4,10 @@
 
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createElement, type ReactNode } from 'react';
 import { ApiError } from '../config';
-import { fileContentPath, openInBrowser, revealPath, useFileBytes, useFiles } from './useFiles';
+import { FilesSessionContext } from './filesSession';
+import { fileContentPath, listRecent, openInBrowser, revealPath, useFileBytes, useFiles, useRecentFiles } from './useFiles';
 
 const URL_A = '/api/v2/projects/p1/files/preview?path=a.pdf';
 const URL_B = '/api/v2/projects/p1/files/preview?path=b.pdf';
@@ -121,9 +123,17 @@ describe('revealPath (spec 093)', () => {
     await expect(revealPath('p1', 'gone.md')).resolves.toBe(false);
   });
 
-  it('is exposed on useFiles() for the panel', () => {
+  it('is exposed on useFiles() for the panel, scoped to a worktree session', async () => {
+    fetchMock.mockImplementation(async () => new Response('{"revealed":true}', { status: 200 }));
     const { result } = renderHook(() => useFiles());
-    expect(result.current.revealPath).toBe(revealPath);
+    await result.current.revealPath('p1', 'a.md');
+    expect(JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body))).toEqual({ path: 'a.md' });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(FilesSessionContext.Provider, { value: 'wt_1' }, children);
+    const scoped = renderHook(() => useFiles(), { wrapper });
+    await scoped.result.current.revealPath('p1', 'a.md');
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body)))
+      .toEqual({ path: 'a.md', session_id: 'wt_1' });
   });
 });
 
@@ -147,9 +157,16 @@ describe('openInBrowser', () => {
     await expect(openInBrowser('p1', 'notes.md')).resolves.toBe(false);
   });
 
-  it('is exposed on useFiles() for the panel', () => {
+  it('is exposed on useFiles() for the panel, scoped to a worktree session', async () => {
+    fetchMock.mockImplementation(async () => new Response('{"opened":true}', { status: 200 }));
     const { result } = renderHook(() => useFiles());
-    expect(result.current.openInBrowser).toBe(openInBrowser);
+    await result.current.openInBrowser('p1', 'a.html');
+    expect(JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body))).toEqual({ path: 'a.html' });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(FilesSessionContext.Provider, { value: 'wt_1' }, children);
+    const scoped = renderHook(() => useFiles(), { wrapper });
+    await scoped.result.current.getFileContent('p1', 'a.html');
+    expect(String(fetchMock.mock.calls[1][0])).toContain('&session_id=wt_1');
   });
 });
 
@@ -231,5 +248,31 @@ describe('useFileBytes (spec 090)', () => {
     rerender({ url: URL_B });
     expect(result.current.status).toBe('loading');
     expect(result.current.bytes).toBeNull();
+  });
+});
+
+describe('Recent follows a worktree session (session worktree)', () => {
+  const ok = () => new Response('{"files":[{"path":"greet.py","modified_at":1}]}', {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+
+  it('listRecent adds session_id only when given', async () => {
+    fetchMock.mockImplementation(async () => ok());
+    await listRecent('p1');
+    await listRecent('p1', 'wt_1');
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/v2\/projects\/p1\/files\/recent$/);
+    expect(String(fetchMock.mock.calls[1][0])).toMatch(/\/files\/recent\?session_id=wt_1$/);
+  });
+
+  it('useRecentFiles reads the worktree inside a worktree session, the project folder elsewhere', async () => {
+    fetchMock.mockImplementation(async () => ok());
+    const plain = renderHook(() => useRecentFiles('p1', 0, true));
+    await waitFor(() => expect(plain.result.current).toHaveLength(1));
+    expect(String(fetchMock.mock.calls[0][0])).not.toContain('session_id');
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(FilesSessionContext.Provider, { value: 'wt_1' }, children);
+    const scoped = renderHook(() => useRecentFiles('p1', 0, true), { wrapper });
+    await waitFor(() => expect(scoped.result.current).toHaveLength(1));
+    expect(String(fetchMock.mock.calls[1][0])).toContain('/files/recent?session_id=wt_1');
   });
 });

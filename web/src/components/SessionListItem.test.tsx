@@ -850,6 +850,23 @@ describe('SessionListItem — move to project (spec 180)', () => {
     expect(screen.getByTestId('session-action-move')).toHaveTextContent('Move to project…');
   });
 
+  it('a session working in a git worktree offers no move', async () => {
+    render(
+      <SessionListItem
+        session={makeSession({ session_id: 'sess-wt', worktree: { path: '/data/worktrees/p/x', branch: 'orbital/x' } })}
+        selected={false}
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+        onMove={vi.fn(async () => {})}
+        moveProjects={PROJECTS}
+        projectId="qt"
+      />,
+    );
+    await userEvent.click(screen.getByTestId('session-three-dot-trigger'));
+    expect(screen.queryByTestId('session-action-move')).toBeNull();
+    expect(screen.getByTestId('session-action-delete')).toBeInTheDocument();
+  });
+
   it('no onMove (or nowhere to go): no menu item', async () => {
     render(<SessionListItem session={makeSession()} selected={false} onSelect={vi.fn()} onDelete={vi.fn()} />);
     await userEvent.click(screen.getByTestId('session-three-dot-trigger'));

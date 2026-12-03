@@ -29,6 +29,7 @@ import { useSessionNav } from '../hooks/useSessionNav';
 import { SessionRail, SessionSidebar } from './SessionSidebar';
 import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
 import type { SessionListEntry } from '../types';
+import { shownFilesSession } from '../hooks/filesSession';
 import { fetchPathWithFallback } from '../utils/openPathWithFallback';
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
@@ -197,9 +198,11 @@ export default function ProjectDetail({
       // Agents abbreviate paths in chat ('drafts/x.md', bare 'DECISIONS.md'),
       // so a miss falls back to the resolve endpoint and transparently opens
       // a unique suffix match.
+      // Session worktree: a worktree session's links open its worktree's files.
+      const filesSession = shownFilesSession(project.project_id);
       const outcome = await fetchPathWithFallback(
-        (p) => getFileContent(project.project_id, p),
-        (p) => resolvePath(project.project_id, p),
+        (p) => getFileContent(project.project_id, p, undefined, filesSession),
+        (p) => resolvePath(project.project_id, p, filesSession),
         path,
       );
       // Drop the result if a newer open superseded this one.
@@ -448,7 +451,8 @@ export default function ProjectDetail({
           fileContent={previewContent}
           loading={previewLoading}
           onClose={handleClosePreview}
-          onSave={(path, content) => saveFileContent(project.project_id, path, content)}
+          onSave={(path, content) => saveFileContent(project.project_id, path, content,
+            shownFilesSession(project.project_id))}
           historyProjectId={project.project_id}
         />
       </OpenPathContext.Provider>

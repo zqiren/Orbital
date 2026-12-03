@@ -92,6 +92,9 @@ class FakeManager:
     def list_sessions(self, pid, include_memory=False):
         return []
 
+    def session_working_dir(self, pid, sid):  # session worktree: none here
+        return ""
+
     # new-session / inject
     async def new_session(self, project_id, *, session_id=None):
         self._n += 1

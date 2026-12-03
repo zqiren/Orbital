@@ -152,7 +152,7 @@ async def test_answering_the_card_raised_by_approve_runs_it_and_resumes(tmp_path
 
     ran: list[str] = []
 
-    async def _run(project_id, command):
+    async def _run(project_id, command, session_id=None):
         ran.append(command)
         return "Exit code: 0\nsecret note"
     mgr._run_unsandboxed_command = _run

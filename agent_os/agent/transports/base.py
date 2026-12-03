@@ -20,6 +20,12 @@ class TransportEvent:
 class AgentTransport(ABC):
     """How to talk to an agent process. Separate from what the agent is."""
 
+    # Session worktree (2026-12-03): the project folder when the worker runs
+    # in a session's worktree (``start``'s ``workspace`` is then the
+    # worktree). Orbital's own records (the usage ledger) stay there. None:
+    # the two are one folder.
+    ledger_workspace: str | None = None
+
     @abstractmethod
     async def start(self, command: str, args: list[str], workspace: str, env: dict | None = None) -> None:
         """Spawn or prepare the agent process."""

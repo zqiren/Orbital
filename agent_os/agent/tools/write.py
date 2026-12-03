@@ -7,7 +7,7 @@
 import json
 import os
 
-from ._path_utils import resolve_safe
+from ._path_utils import resolve_safe_in_session
 from .base import Tool, ToolResult
 
 
@@ -15,8 +15,12 @@ class WriteTool(Tool):
     """Create or overwrite a file within the workspace."""
 
     def __init__(self, workspace: str, *, session_id: str | None = None,
-                 worker: str | None = None):
+                 worker: str | None = None, memory_home: str | None = None):
         self._workspace = os.path.realpath(workspace)
+        # Session worktree: ``workspace`` is the session's working folder and
+        # ``memory_home`` the project folder whose orbital/ holds memory.
+        # None (every session without a worktree) = the old single root.
+        self._memory_home = os.path.realpath(memory_home) if memory_home else None
         # Spec 065: who this tool writes for, so the file-history version is
         # exact (the session's Orbital mark, or the native fanout worker's).
         self._session_id = session_id
@@ -37,7 +41,7 @@ class WriteTool(Tool):
             path = arguments.get("path", "")
             content = arguments.get("content", "")
 
-            resolved = resolve_safe(self._workspace, path)
+            resolved = resolve_safe_in_session(self._workspace, self._memory_home, path)
             if resolved is None:
                 return ToolResult(content=f"Error: could not write to {path}: path outside workspace")
 
@@ -45,7 +49,7 @@ class WriteTool(Tool):
             # format (non-destructive). This is the shared persist path so a
             # direct tool write can no longer bypass the memory invariants.
             from agent_os.agent import memory_entries
-            content, warns = memory_entries.process_on_write(self._workspace, resolved, content)
+            content, warns = memory_entries.process_on_write(self._memory_home or self._workspace, resolved, content)
 
             # Auto-create parent directories
             parent = os.path.dirname(resolved)

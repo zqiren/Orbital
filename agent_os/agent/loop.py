@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
@@ -374,14 +375,20 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
 
 
 def build_worker_memory_record_text(changed_files: list[str], *,
-                                    goals_missing: bool = False) -> str:
+                                    goals_missing: bool = False,
+                                    memory_dir: str | None = None) -> str:
     """The pinned direct-chat worker's variant of the record row (spec 112
     A6): sent as the worker's next turn on its resumed session.
     ``goals_missing`` (spec 167): the project has no goals yet, so the turn
     drafts them first."""
-    return _WORKER_MEMORY_RECORD_TEXT.format(
+    text = _WORKER_MEMORY_RECORD_TEXT.format(
         files=", ".join(changed_files) if changed_files else "none",
         goals=_GOALS_DRAFT_TEXT if goals_missing else "")
+    if memory_dir:
+        # Session worktree: the worker's cwd is the worktree, so every
+        # orbital/ path is spelled out under the project folder.
+        text = re.sub(r"(?<![\w/])orbital/", memory_dir.rstrip("/\\").replace("\\", "/") + "/", text)
+    return text
 
 
 def maybe_raise_unsandboxed_run(interceptor, tool_call: dict, result,

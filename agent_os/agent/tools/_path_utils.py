@@ -49,6 +49,62 @@ def resolve_safe(workspace: str, path: str) -> str | None:
     return None
 
 
+def remap_orbital(cwd: str, home: str | None, path):
+    """Session worktree (2026-12-03): send an ``orbital/`` path to the project.
+
+    A session that works in a git worktree (``cwd``) keeps its project's
+    memory, instructions, skills and logs in the PROJECT folder (``home``).
+    A path whose first component is ``orbital`` (relative), or an absolute
+    path under ``cwd/orbital``, is rewritten to the same place under
+    ``home/orbital`` so nothing under ``orbital/`` is ever read from or
+    written to the worktree copy. Every other path, and every call without a
+    separate ``home``, is returned unchanged.
+    """
+    if not home or not isinstance(path, str) or not path:
+        return path
+    if os.path.realpath(home) == os.path.realpath(cwd):
+        return path
+    if os.path.isabs(path):
+        cand = os.path.normpath(path)
+        for base in {os.path.normpath(cwd), os.path.realpath(cwd)}:
+            orb = os.path.join(base, "orbital")
+            if os.path.normcase(cand) == os.path.normcase(orb) or os.path.normcase(cand).startswith(
+                    os.path.normcase(orb) + os.sep):
+                rest = os.path.relpath(cand, orb)
+                return (os.path.join(home, "orbital") if rest == "."
+                        else os.path.join(home, "orbital", rest))
+        return path
+    parts = [p for p in os.path.normpath(path).replace("\\", "/").split("/") if p]
+    if parts and parts[0].casefold() == "orbital":
+        return os.path.join(home, *parts)
+    return path
+
+
+def resolve_safe_in_session(cwd: str, home: str | None, path: str) -> str | None:
+    """``resolve_safe`` for a session's write/edit: inside the working folder,
+    or (worktree session) inside the project's ``orbital/``. With no
+    separate ``home`` this is exactly ``resolve_safe(cwd, path)``."""
+    path = remap_orbital(cwd, home, path)
+    resolved = resolve_safe(cwd, path)
+    if resolved is None and home and os.path.realpath(home) != os.path.realpath(cwd):
+        resolved = resolve_safe(os.path.join(home, "orbital"), path)
+    return resolved
+
+
+def session_orbital_root(cwd: str, home: str | None, path) -> str | None:
+    """The project's ``orbital/`` root when a worktree session's (remapped)
+    ``path`` lies inside it, so read/glob/grep may reach it; else None."""
+    if not home or not isinstance(path, str) or not path:
+        return None
+    if os.path.realpath(home) == os.path.realpath(cwd):
+        return None
+    root = os.path.realpath(os.path.join(home, "orbital"))
+    cand = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    if cand == root or cand.startswith(root + os.sep):
+        return root
+    return None
+
+
 # Runtime/internal subtrees excluded from CROSS-PROJECT (secondary-root) reads.
 # A project's ``orbital/`` holds agent internals (memory, sessions,
 # credentials-adjacent material) and ``.git/`` its VCS internals — reference

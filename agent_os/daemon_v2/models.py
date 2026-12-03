@@ -198,6 +198,18 @@ class AgentConfig:
     budget_period: str = "daily"  # "daily" | "weekly" | "monthly" | "total"
     budget_anchor_ts: str | None = None  # ISO8601; lower bound for the "total" window
     budget_currency: str | None = None  # ISO 4217; the LIMIT owns its currency
+    # Session worktree (2026-12-03): the session's working folder when it is
+    # not the project folder (a git worktree), filled per session at start
+    # from the session's meta; never persisted on the project. "" = the
+    # project folder, so every session without a worktree is unchanged.
+    # ``workspace`` stays the project folder: orbital/ memory, sessions,
+    # ledger and history live there whatever the working folder is.
+    working_dir: str = ""
+
+    @property
+    def cwd(self) -> str:
+        """Where the session's tools, shell and workers work."""
+        return self.working_dir or self.workspace
 
 
 def safe_mode_enabled(project) -> bool:

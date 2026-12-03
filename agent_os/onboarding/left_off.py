@@ -321,6 +321,20 @@ def _entry_json(e: LeftOffEntry) -> dict:
     return {"session_id": e.session_id, "agent": e.agent, "user_text": e.user_text, "at": e.at}
 
 
+def _session_worktree(workspace: str, session_id: str) -> dict | None:
+    """The ``worktree`` meta of one of Orbital's sessions when its folder
+    still exists, else None (not Orbital's, no worktree, gone)."""
+    if not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", session_id):
+        return None
+    from agent_os.agent.project_paths import ProjectPaths
+    from agent_os.agent.session import read_session_start
+    path = os.path.join(ProjectPaths(workspace).sessions_dir, f"{session_id}.jsonl")
+    wt = (read_session_start(path) or {}).get("worktree")
+    if isinstance(wt, dict) and isinstance(wt.get("path"), str) and os.path.isdir(wt["path"]):
+        return wt
+    return None
+
+
 def left_off_for_project(project: dict, scanner: HistoryScanner | None, *,
                          now=None) -> dict:
     workspace = project.get("workspace") or ""
@@ -360,7 +374,13 @@ def left_off_for_project(project: dict, scanner: HistoryScanner | None, *,
     last_json = None
     if last is not None:
         last_json = _entry_json(last)
-        last_json["git"] = git_facts(workspace, last.at, last.branch) if workspace else None
+        # Session worktree: a session that worked in a worktree reports that
+        # worktree's git state, not the project folder's.
+        git_dir, branch = workspace, last.branch
+        wt = _session_worktree(workspace, last.session_id) if workspace else None
+        if wt is not None:
+            git_dir, branch = wt["path"], branch or wt.get("branch")
+        last_json["git"] = git_facts(git_dir, last.at, branch) if git_dir else None
     unfinished = []
     for e in picked["unfinished"]:
         item = _entry_json(e)

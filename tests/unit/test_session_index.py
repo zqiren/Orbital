@@ -468,7 +468,22 @@ def test_index_version_is_bumped_for_the_reply_fields():
     # "4" (spec 154 §5.3): bookkeeping rows never set last_user_at; ask_ids.
     # "5" (spec 180): routed_by.
     # "6" (spec 193): a pin to a retired slug reads as its successor.
-    assert si.INDEX_VERSION == "6"
+    # "7" (2026-12-03): worktree on a session that works in a git worktree.
+    assert si.INDEX_VERSION == "7"
+
+
+def test_worktree_rides_the_row_only_when_present(tmp_path):
+    plain = _derive(tmp_path, [{"role": "user", "content": "hello"}])
+    assert "worktree" not in plain
+    p = tmp_path / "wt.jsonl"
+    rows = [
+        {"role": "meta", "event": "session_start", "session_id": "wt",
+         "worktree": {"path": "/x/wt", "branch": "orbital/fix", "orbital": True, "base": "abc"}},
+        {"role": "user", "content": "fix it", "timestamp": "2026-12-03T00:00:00Z"},
+    ]
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    e = si.derive_disk_entry(str(p), "wt")
+    assert e["worktree"] == {"path": "/x/wt", "branch": "orbital/fix"}
 
 
 # ── Spec 154 §5.3: bookkeeping rows and ask_ids ──────────────────────────

@@ -192,7 +192,10 @@ export default function TaskCard({
   const [pickerOpen, setPickerOpen] = useState(false);
   // The name opens the picker while picking, and on a card with a session
   // (a move); in between (routed, not minted yet) and mid-move it only shows.
-  const slotLive = !!onPickProject && (picking || (!pending && !!row?.session_id && !item.moving));
+  // A session working in a git worktree stays in its repository's project:
+  // its card shows the project and offers no move (the daemon refuses one).
+  const pickable = !!onPickProject && (picking || !row?.worktree?.path);
+  const slotLive = pickable && (picking || (!pending && !!row?.session_id && !item.moving));
   function openPicker(open: boolean) {
     setPickerOpen(open);
     if (picking) onPickerOpen?.(item, open);
@@ -432,10 +435,10 @@ export default function TaskCard({
         <span className="wb-mk-in"><span className="wb-mk-gl"><Sparkles size={11} strokeWidth={2} aria-hidden="true" /></span></span>
       </span>
       <SlotName text={slotText} shim={picking} phone={phone} />
-      {onPickProject && <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>}
+      {pickable && <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>}
     </>
   ) : null;
-  const slot = slotInner === null ? null : onPickProject ? (
+  const slot = slotInner === null ? null : pickable ? (
     <button
       ref={slotRef}
       type="button"

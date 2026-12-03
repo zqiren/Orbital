@@ -174,6 +174,7 @@ class NativeSession:
     last_activity: str | None  # ISO-8601 UTC
     size_bytes: int
     rollout_path: str | None = None  # the file resume reopens: Codex rollout, pi session
+    cwd: str | None = None  # the folder it ran in (a linked worktree imports as its working folder)
 
     @property
     def session_id(self) -> str:
@@ -484,7 +485,7 @@ def _claude_native(fpath: str, want: str | None) -> NativeSession | None:
     return NativeSession(
         agent=AGENT_CLAUDE, native_id=native_id, path=fpath,
         title=meta.get("title"), last_activity=meta.get("last_activity"),
-        size_bytes=st.st_size,
+        size_bytes=st.st_size, cwd=cwd if isinstance(cwd, str) else None,
     )
 
 
@@ -708,6 +709,7 @@ def _codex_native_from_row(row: dict) -> NativeSession | None:
         agent=AGENT_CODEX, native_id=str(row["id"]), path=rollout,
         title=_derive_name(title), last_activity=last, size_bytes=size,
         rollout_path=rollout,
+        cwd=row.get("cwd") if isinstance(row.get("cwd"), str) else None,
     )
 
 
@@ -733,7 +735,8 @@ def _codex_member(native_id: str, home: str) -> NativeSession | None:
                     agent=AGENT_CODEX, native_id=native_id, path=fpath,
                     title=_derive_name(meta["first_user"]),
                     last_activity=meta.get("last_activity") or _iso_epoch(st.st_mtime),
-                    size_bytes=st.st_size, rollout_path=fpath)
+                    size_bytes=st.st_size, rollout_path=fpath,
+                    cwd=meta.get("cwd") if isinstance(meta.get("cwd"), str) else None)
     return None
 
 
@@ -763,6 +766,7 @@ def _history_native(agent: str, path: str | None, want: str | None = None) -> Na
         agent=agent, native_id=meta["native_id"], path=path, title=meta.get("title"),
         last_activity=meta.get("last_activity"), size_bytes=st.st_size,
         rollout_path=path if agent == AGENT_PI else None,
+        cwd=meta.get("cwd") if isinstance(meta.get("cwd"), str) else None,
     )
 
 
@@ -880,6 +884,7 @@ def _codex_sessions_from_rollouts(sessions_dir: str, workspace: str) -> list[Nat
                 title=_derive_name(meta["first_user"]),
                 last_activity=meta.get("last_activity") or _iso_epoch(st.st_mtime),
                 size_bytes=st.st_size, rollout_path=fpath,
+                cwd=meta.get("cwd") if isinstance(meta.get("cwd"), str) else None,
             ))
     return out
 
@@ -1260,10 +1265,20 @@ def materialize_session(workspace: str, native: NativeSession, *,
     session.pinned_target = native.agent
     if native.title:
         session.name = native.title
+    # Recorded in a linked worktree of this project's repo that still
+    # exists: that worktree is the session's working folder (not Orbital's,
+    # so deleting the session never removes it). Elsewhere: no key at all.
+    worktree = None
+    if native.cwd:
+        from agent_os.daemon_v2.worktrees import worktree_meta_for_cwd
+        worktree = worktree_meta_for_cwd(workspace, native.cwd)
+    if worktree:
+        session.worktree = worktree
     session._apply_meta_fields(
         pinned_target=native.agent,
         imported_from={"agent": native.agent, "native_id": native.native_id},
         **({"name": native.title} if native.title else {}),
+        **({"worktree": worktree} if worktree else {}),
     )
     try:
         for row in conv.rows:

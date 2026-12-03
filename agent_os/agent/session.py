@@ -389,6 +389,12 @@ class Session:
         # Spec 180: the last move into this project (``{"project_id", "at"}``)
         # on the session_start meta, else None. Display / bookkeeping only.
         self.moved_from: dict | None = None
+        # Session worktree (2026-12-03): ``{"path", "branch", "orbital",
+        # "base", "base_branch"}`` when this session works in a git worktree
+        # instead of the project folder (``path`` is its working folder),
+        # else None. Stamped once, when the first message creates the
+        # session; an older build ignores the key and works in the project.
+        self.worktree: dict | None = None
         # Spec 156 §5.4: handle -> ``{"from_session_id", "at_uuid"}`` from
         # ``event: sub_agent_fork`` meta rows (last row wins): the parent's
         # Claude Code session this fork's first spawn forks natively. Never a
@@ -525,6 +531,9 @@ class Session:
                                 session.routed_by = None
                             if isinstance(msg.get("moved_from"), dict):
                                 session.moved_from = dict(msg["moved_from"])
+                            if isinstance(msg.get("worktree"), dict) and isinstance(
+                                    msg["worktree"].get("path"), str):
+                                session.worktree = dict(msg["worktree"])
                         elif msg.get("event") == "sub_agent_thread":
                             # Resume identity rows: append-only, last row per
                             # handle wins (TASK-resume-persistence).
@@ -913,6 +922,14 @@ class Session:
         persists as an explicit null, like a cleared pin."""
         self.routed_by = routed_by if routed_by in ("model", "agent", "fallback") else None
         self._apply_meta_fields(routed_by=self.routed_by)
+
+    def set_worktree(self, worktree: dict | None) -> None:
+        """Stamp the session's working folder (a git worktree) on the
+        session_start meta. Only at creation: the choice is fixed once the
+        session has its first message."""
+        self.worktree = dict(worktree) if isinstance(worktree, dict) else None
+        if self.worktree is not None:
+            self._apply_meta_fields(worktree=self.worktree)
 
     def set_sub_agent_params(self, slug: str, params: dict[str, str]) -> None:
         """Spec 149: replace ``slug``'s conversation overrides (empty clears)
@@ -1510,6 +1527,9 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
     meta["pinned_target"] = target if isinstance(target, str) and target else None
     if isinstance(parent.get("sub_agent_params"), dict) and parent["sub_agent_params"]:
         meta["sub_agent_params"] = parent["sub_agent_params"]
+    # A fork goes on working where its parent worked (the same worktree).
+    if isinstance(parent.get("worktree"), dict):
+        meta["worktree"] = dict(parent["worktree"])
     meta["forked_from"] = {"session_id": parent_session_id, "at": at}
     lines = [json.dumps(meta, ensure_ascii=False) + "\n"]
     for row in cut.kept:
@@ -1673,12 +1693,13 @@ def image_blob_refs_in(text: str) -> list[tuple[str, str]]:
 
 
 def move_session_lines(text: str, *, moved_from: dict, move_row: dict | None,
-                       rewrite_transcript=None, session_uuid: str = "") -> list[str]:
+                       rewrite_transcript=None, session_uuid: str = "",
+                       keep_worktree: bool = False) -> list[str]:
     """The destination log of a move (spec 180 §5.4 step 4).
 
     * ``session_start`` copied whole (every key survives), minus
-      ``routed_by``, plus ``moved_from``; a legacy log without one gets a
-      minimal one;
+      ``routed_by`` and ``worktree`` (kept with ``keep_worktree``), plus
+      ``moved_from``; a legacy log without one gets a minimal one;
     * every conversation row and every other meta row VERBATIM (the stored
       line itself), except that a row naming a sub-agent transcript has its
       ``transcript_path`` mapped through ``rewrite_transcript``;
@@ -1705,7 +1726,12 @@ def move_session_lines(text: str, *, moved_from: dict, move_row: dict | None,
             event = row.get("event")
             if event == "session_start" and not saw_start:
                 saw_start = True
-                start = {k: v for k, v in row.items() if k != "routed_by"}
+                # ``worktree``: kept only when the new project is the same
+                # place in the worktree's repository (the move refuses any
+                # other worktree session). Dropped, the session works in its
+                # new project's folder; the worktree is never removed here.
+                dropped = ("routed_by",) if keep_worktree else ("routed_by", "worktree")
+                start = {k: v for k, v in row.items() if k not in dropped}
                 start["moved_from"] = dict(moved_from)
                 lines.append(json.dumps(start, ensure_ascii=False) + "\n")
                 continue

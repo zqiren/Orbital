@@ -592,6 +592,9 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "stop": stop,
             # Task sources: the source this session's task came from, or None.
             "source": _source_mark(row.get("session_id")),
+            # Session worktree: {path, branch} when it works in a git
+            # worktree (its card offers no move to another project).
+            "worktree": row.get("worktree") or None,
         })
     # Asks no session opened (shell, an external agent, pre-146): their own rows.
     for ask_id, a in open_asks.items():
@@ -603,7 +606,7 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "trigger_type": None, "routed_by": None, "last_user_at": None,
             "last_reply_at": None, "last_activity_at": None, "checked_reply_at": None,
             "ask": _feed_ask(project_id, a, tz, now), "result_line": None, "stop": None,
-            "source": None,
+            "source": None, "worktree": None,
         })
     return out
 
@@ -626,7 +629,10 @@ async def _project_sessions(project_id: str) -> list[dict]:
     same calls the session-list route makes."""
     if _agent_manager is None:
         return []
-    sessions = await asyncio.to_thread(_agent_manager.list_sessions, project_id)
+    # Session worktree: the live branch, as on the session-list route.
+    from agent_os.daemon_v2.worktrees import live_branches
+    sessions = await asyncio.to_thread(
+        lambda: live_branches(_agent_manager.list_sessions(project_id)))
     running = (_sub_agent_manager.running_session_ids(project_id)
                if _sub_agent_manager is not None else set())
     for entry in sessions:

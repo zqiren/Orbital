@@ -14,6 +14,7 @@ from ._path_utils import (
     OPEN_READS_PATH_SENTENCE,
     OPEN_READS_SENTENCE,
     open_reads_active,
+    remap_orbital,
     resolve_safe_read,
 )
 from .base import Tool, ToolResult
@@ -67,7 +68,11 @@ class ReadTool(Tool):
                  context_window: int | None = None,
                  open_reads: Callable[[], bool] | None = None,
                  cross_project: bool | None = None,
-                 memory_roots: Callable[[], list[str]] | None = None):
+                 memory_roots: Callable[[], list[str]] | None = None,
+                 memory_home: str | None = None):
+        # Session worktree: orbital/ paths read the project's copy (the
+        # caller's read roots include it); None = unchanged.
+        self._memory_home = memory_home
         # ``cross_project`` picks the LLM-facing text: the scratch (Quick
         # Tasks) wording that names other in-scope projects, or the normal
         # single-root wording. Defaults to "a root callable was given" so
@@ -157,7 +162,7 @@ class ReadTool(Tool):
 
     def execute(self, **arguments) -> ToolResult:
         try:
-            path = arguments.get("path", ".")
+            path = remap_orbital(self._workspace, self._memory_home, arguments.get("path", "."))
             offset = _coerce_int(arguments.get("offset"))
             limit = _coerce_int(arguments.get("limit"))
             roots = self._read_roots() if self._read_roots else [self._workspace]

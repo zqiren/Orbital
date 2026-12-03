@@ -88,13 +88,15 @@ class FakeSAM:
         return self._active.get(session_id, [])
 
 
-def cands(live, running=(), active=None):
+def cands(live, running=(), active=None, worktrees=None):
     """``live``: the live manager session(s) of the project — one id, a list
     (spec 155: several run at once), or None."""
     live_ids = [] if live is None else ([live] if isinstance(live, str) else list(live))
+    worktrees = worktrees or {}
     fake = SimpleNamespace(
         live_session_ids=lambda pid: live_ids,
         _sub_agent_manager=FakeSAM(running, active or {}),
+        session_worktree=lambda pid, sid: worktrees.get(sid),
     )
     return AgentManager.history_candidates(fake, "p1")
 
@@ -126,15 +128,20 @@ class TestCandidates:
         written the file."""
         assert cands(["S", "T"]) == [("S", ["orbital"]), ("T", ["orbital"])]
 
+    def test_worktree_session_is_never_credited(self):
+        """A session working in a git worktree cannot have written the
+        project folder's files, so it is not a candidate for them."""
+        got = cands(["S", "W"], worktrees={"W": {"path": "/wt", "branch": "orbital/x"}})
+        assert got == [("S", ["orbital"])]
+
 
 def test_session_ids_threaded_to_tools():
     """Both construction sites pass the session (agent_manager.py)."""
     src = open(os.path.join(os.path.dirname(__file__), "..", "..", "agent_os", "daemon_v2",
                             "agent_manager.py"), encoding="utf-8").read()
-    assert "WriteTool(workspace=config.workspace, session_id=session_id)" in src
-    assert "EditTool(workspace=config.workspace, session_id=session_id)" in src
-    assert "WriteTool(workspace=workspace, session_id=session_id," in src
-    assert "EditTool(workspace=workspace, session_id=session_id," in src
+    # Session worktree: both sites build in the session's working folder.
+    assert src.count("WriteTool(workspace=cwd, session_id=session_id") == 2
+    assert src.count("EditTool(workspace=cwd, session_id=session_id") == 2
 
 
 class TestSeedIsOrbitals:
