@@ -63,6 +63,9 @@ class HistorySession:
     stop: StopInfo | None = None     # None = the last turn ended in a real answer
     resume_path: str | None = None   # file the agent's resume needs (Codex rollout, pi session file)
     branch: str | None = None        # git branch the session ran on, when recorded
+    # abs path -> birth time (ISO-8601 UTC) of each file the session's commands
+    # made (``commands_made``): found after the read, by the scanner's own pass.
+    made: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

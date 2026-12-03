@@ -84,8 +84,32 @@ def get_scanner():
     global _scanner
     if _scanner is None:
         from agent_os.onboarding.history import HistoryScanner
-        _scanner = HistoryScanner(_data_dir, on_ready=_report_scan)
+        # The project page draws the files imported sessions' commands made
+        # (commands_made.py): found by the scanner's own pass, only for the
+        # sessions imported into a project (``_made_scope``).
+        _scanner = HistoryScanner(_data_dir, on_ready=_report_scan, commands_made=True,
+                                  made_scope=_made_scope)
     return _scanner
+
+
+def _made_scope() -> list[tuple[str, str]]:
+    """``[(agent, native id)]``: the native sessions imported into the
+    non-scratch projects (``session_import.imported_pairs``: run in a
+    project's folder and not Orbital's own, a group project's
+    ``imported_sessions``, or opened there). The scanner's commands' files
+    pass reads only these; the project page credits no other. Metadata
+    only, cached by the session import (warm: a few ms per project)."""
+    if _project_store is None:
+        return []
+    from agent_os.onboarding.session_import import imported_pairs
+    out: list[tuple[str, str]] = []
+    for p in _project_store.list_projects():
+        if not isinstance(p, dict) or p.get("is_scratch"):
+            continue
+        ws = p.get("workspace")
+        if isinstance(ws, str) and ws:
+            out.extend(imported_pairs(ws, members=p.get("imported_sessions") or None))
+    return out
 
 
 def _report_scan(scanner) -> None:

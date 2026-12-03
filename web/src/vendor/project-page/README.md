@@ -90,6 +90,12 @@ reaches (the framing check over a turn); `__canopy.leafNames()` lists a small pr
 `__canopy.info()` also tells the slow turn (`turn`: 0 standing still, 1 turning; `turnWanted`; `loop`: `frame`, `timer`
 or `none`). The turn's rule (bits.ts `turnWanted`): it turns while the window is in front and the pointer is not over
 the picture, slows to a stop over half a second under the pointer or with another window in front, and stands still
-with no frame or timer running then and while the page is hidden. On the orbit's
+with no frame or timer running then and while the page is hidden. "In front" is one rule for both pictures (bits.ts
+`inFront`, read through `watchFront`: the window's last focus or blur event, or `document.hasFocus()`; typing in a host's
+composer, a tooltip or the sheet keep it in front). The orbit's slow turn stands still behind another window too, easing
+to a stop as under the pointer (orbit/view.ts `driftPaused`), then placing nothing and scheduling no frame or timer; back
+in front it picks up from where it stood, with no rebuild. On the orbit's
 canvas, `__galaxy()` reports the drawn picture (build time, scale, view, names, marks, swarms, where a file or a point of
-a kind is) and has `setView(tilt, turn)` and `bench(n)` for screenshots and frame times.
+a kind is) and has `setView(tilt, turn)` and `bench(n)` for screenshots and frame times (`bench(n, true)`: a frame that
+keeps the points as placed, what a pointer move costs), and `placings()`, how often the points have been placed: a frame
+the pointer asks for does not place them (orbit/view.ts `placeDue`).

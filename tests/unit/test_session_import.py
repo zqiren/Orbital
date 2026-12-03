@@ -736,6 +736,33 @@ def test_codex_rollout_fallback_also_skips_threads_orbital_runs(ws, homes):
     assert [(s.agent, s.native_id) for s in found] == [("codex", CODEX_ID)]
 
 
+def test_imported_pairs_are_the_listed_the_members_and_the_opened_ones(ws, homes, tmp_path):
+    """2026-12-03: the commands' files pass reads only the sessions imported
+    into a project. Those are what the session list has: the user's own runs
+    in the folder (not Orbital's worker threads), a group's members wherever
+    they ran, and one already opened here (its ``imp_…`` file holds the
+    thread, so the listing leaves it out as Orbital's own)."""
+    claude_dir, codex_dir = homes
+    own = "019f0000-0000-7000-8000-00000000000c"
+    opened = "019f0000-0000-7000-8000-00000000000d"
+    member = "019f0000-0000-7000-8000-00000000000e"
+    stranger = "019f0000-0000-7000-8000-00000000000f"
+    elsewhere = str(tmp_path / "elsewhere")
+    os.makedirs(elsewhere)
+    for tid, cwd in ((CODEX_ID, ws), (own, ws), (opened, ws), (member, elsewhere), (stranger, elsewhere)):
+        write_codex_rollout(codex_dir, cwd, codex_rollout_rows(cwd, tid=tid), tid=tid)
+    _write_orbital_thread_rows(ws, [("codex", own)])
+    sessions = os.path.join(ws, "orbital", "sessions")
+    with open(os.path.join(sessions, si.imported_session_id("codex", opened) + ".jsonl"), "w",
+              encoding="utf-8") as fh:
+        fh.write(json.dumps({"role": "meta", "event": "sub_agent_thread", "handle": "codex",
+                             "thread": {"session_id": opened}}) + "\n")
+    pairs = si.imported_pairs(ws, members=[{"agent": "codex", "native_id": member}],
+                              claude_dir=claude_dir, codex_dir=codex_dir)
+    assert pairs == {("codex", CODEX_ID), ("codex", opened), ("codex", member)}
+    assert si.imported_pairs(str(tmp_path / "gone"), claude_dir=claude_dir, codex_dir=codex_dir) == set()
+
+
 def test_claude_sessions_orbital_itself_runs_are_not_listed(ws, homes):
     """A Claude transcript with a user entrypoint ("cli") that a project
     session names as a worker thread is Orbital's, not the user's. The SDK

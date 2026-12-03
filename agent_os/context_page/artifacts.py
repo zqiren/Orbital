@@ -4,14 +4,23 @@
 
 """What a project's agents made, for the context page.
 
-**What counts** is the Orbit plugin's rule (``src/orbital_plugin/core/
+**What counts** (2026-12-03, ``is_drawn``): every document an agent is
+recorded writing, exactly as the documents-only rule listed it, and the code,
+markup, config, data and scripts it wrote: code an agent wrote is the
+project's context as much as its pages. Never the agents' own notes
+(anything under ``orbital/`` or an agent's own folder, and the instruction
+files written for agents), nor a path that leaves the folder; and of what is
+not a document, never media, fonts, binaries or logs (``NOT_DRAWN``: the
+by-products that swamped real projects' pictures) nor what is obviously not
+work (anything under ``SKIP_FOLDERS`` or a hidden folder, and hidden files).
+
+**Documents** are the Orbit plugin's rule (``src/orbital_plugin/core/
 artifacts.py`` ``is_artifact``, copied; same owner, GPL-3.0-or-later): a file
-a session made or edited for a person to read — Markdown, HTML and
-documents (PDF, slides, sheets, word-processor files) and finished video
-(the app's addition; the plugin's rule has no video) — never the agents'
-own notes (anything under ``orbital/`` or an agent's own folder, and the
-instruction files written for agents). Code, images, data and logs are the
-work itself, not what was made.
+made for a person to read — Markdown, HTML and documents (PDF, slides,
+sheets, word-processor files) and finished video (the app's addition; the
+plugin's rule has no video). Each listed file says whether it is one (the
+page lists them first). A file no agent is recorded writing is listed only
+when it is a document (``found_files``).
 
 **Who made it** comes from what the app already records:
 
@@ -22,11 +31,15 @@ work itself, not what was made.
   session (``ambiguous``) or to nobody is not counted.
 * A session imported from another agent's history: the files its own write
   tools created or edited, as the app's history reader found them
-  (``HistorySession.edits`` / ``creates``).
+  (``HistorySession.edits`` / ``creates``), and the files its *commands*
+  made (a shell redirect, a script, a build writing a PDF:
+  ``HistorySession.made``), found once by the history scanner's own pass
+  (``onboarding/commands_made.py``, the plugin's ``made_by_commands`` rule
+  ported), never on a page load. The page credits such a file only when no
+  other session claims it (``page._native_written``).
 
-The plugin's second way (files a session's *commands* made, found by its
-search index) is not ported. Read-only: the history file is parsed here, the
-history store is never opened (its load may rebuild an index).
+Read-only: the history file is parsed here, the history store is never
+opened (its load may rebuild an index).
 """
 
 from __future__ import annotations
@@ -44,6 +57,36 @@ DOCUMENTS = (".pdf", ".pptx", ".ppt", ".key", ".xlsx", ".xls", ".numbers",
 # folder holds tens of thousands).
 VIDEOS = (".mp4", ".mov", ".webm", ".m4v")
 EXTENSIONS = PAGES + DOCUMENTS + VIDEOS
+# What an agent wrote that is NOT a document and is still not listed
+# (2026-12-03): images, audio, fonts, archives and binaries, and logs. A
+# film rig captures tens of thousands of frames while a session runs (the
+# file history credits every one to it: 33,818 files to one session on
+# Orbital-marketing, 4,362 of the 5,000 listed), a prototype keeps hundreds
+# of screenshots, a probe its logs: on real projects they set the picture
+# far more than the code did. They are by-products of the work, not the work
+# a person would recognise. Code, markup (``.svg`` included: an agent writes
+# it as text), config, data (``.json``, ``.csv``, ``.txt``, ``.yaml``,
+# ``.jsonl``, ...) and scripts stay listed. Never applied to a document
+# (``is_artifact``): finished video stays one, and the sets are disjoint
+# from ``EXTENSIONS``.
+IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif",
+          ".avif", ".ico", ".icns", ".psd", ".raw", ".dng", ".cr2", ".nef", ".arw")
+AUDIO = (".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".oga", ".opus", ".aif", ".aiff",
+         ".wma", ".caf", ".mid", ".midi")
+FONTS = (".ttf", ".otf", ".ttc", ".woff", ".woff2", ".eot")
+# Archives, installers, compiled code, databases, pickled data and model
+# weights: nothing a person reads as the work.
+BINARIES = (".zip", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".zst",
+            ".dmg", ".pkg", ".iso", ".msi", ".deb", ".rpm", ".apk", ".ipa", ".exe",
+            ".dll", ".so", ".dylib", ".o", ".a", ".lib", ".bin", ".wasm", ".node",
+            ".pyc", ".pyo", ".class", ".jar", ".whl",
+            ".db", ".sqlite", ".sqlite3", ".db-journal", ".db-wal", ".db-shm",
+            ".sqlite-journal", ".sqlite-wal", ".sqlite-shm",
+            ".pkl", ".pickle", ".npy", ".npz", ".pt", ".pth", ".onnx", ".safetensors", ".ckpt", ".h5")
+# A process's output captured to a file (``.out`` / ``.err``: its stdout and
+# stderr).
+LOGS = (".log", ".out", ".err")
+NOT_DRAWN = IMAGES + AUDIO + FONTS + BINARIES + LOGS
 # The instruction files written for agents, and the agents' own folders
 # (the plugin's shared ones plus each of its adapters' ``instruction_file``
 # and ``own_folders``).
@@ -56,7 +99,9 @@ WRITE_KINDS = frozenset({"create", "modify"})
 
 
 def is_artifact(rel: str) -> bool:
-    """Whether a file (workspace-relative, any separator) counts."""
+    """Whether a file (workspace-relative, any separator) is a document: what
+    the folder's own files are listed by, and an agent's file's ``document``
+    mark."""
     if not isinstance(rel, str) or not rel:
         return False
     name = os.path.basename(rel).lower()
@@ -64,6 +109,34 @@ def is_artifact(rel: str) -> bool:
         return False
     parts = rel.replace("\\", "/").split("/")[:-1]
     return not any(p.lower() in OWN_FOLDERS for p in parts)
+
+
+def is_drawn(rel) -> bool:
+    """Whether a file an agent is recorded writing is listed (and counted).
+
+    A path inside the folder (``confined``) only. A **document** is listed
+    exactly when the documents-only rule (v0.26.0) listed it:
+    ``is_artifact``, nothing more (a ``docs/build/`` page, a hidden
+    ``.notes.md`` and a page under ``node_modules`` included: that rule
+    never looked at folders an agent wrote into, and what it drew must not
+    disappear). **Anything else**: not an instruction file, not of a format
+    in ``NOT_DRAWN`` (media, fonts, binaries, logs), under none of the
+    agents' own folders (``OWN_FOLDERS``), none of ``SKIP_FOLDERS`` and no
+    hidden folder, and not itself hidden (the folder walk's own rule: what
+    Finder hides stays hidden here too)."""
+    rel = confined(rel)
+    if rel is None:
+        return False
+    if is_artifact(rel):
+        return True
+    parts = rel.split("/")
+    name = parts[-1].lower()
+    if name in INSTRUCTION_FILES or name.endswith(NOT_DRAWN):
+        return False
+    for p in parts[:-1]:
+        if p.startswith(".") or p.lower() in OWN_FOLDERS or p in SKIP_FOLDERS:
+            return False
+    return not parts[-1].startswith(".")
 
 
 def confined(rel) -> str | None:

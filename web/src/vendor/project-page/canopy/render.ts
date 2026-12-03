@@ -106,6 +106,8 @@ export interface Buf {
   lw: Float32Array[];
   lx: Float32Array; ly: Float32Array; lr: Float32Array; lz: Float32Array; lb: Uint8Array; lmask: Uint32Array; led: Float32Array[];
   fge: Float32Array[]; ftot: Float32Array; lsx: Float32Array; lsy: Float32Array; vis: Uint8Array;
+  /** the folder nodes as projected before growing in, at the projection's precision (a stalk or twig starts from there) */
+  fnx: Float64Array; fny: Float64Array;
   /** (one project) the spray twigs on screen, each one's depth band and width band */
   tx0: Float32Array; ty0: Float32Array; tx1: Float32Array; ty1: Float32Array; tb: Uint8Array; tw: Uint8Array;
   /** (one project) where each file's stalk ends on screen (its leaf's base), and its leaf: the way it points, half its
@@ -135,7 +137,7 @@ function bufs(sc: Scene, key: string): Buf {
     sc, f0x: f(), f0y: f(), f0z: f(), fqx: f(), fqy: f(), f1x: f(), f1y: f(), fw: new Uint8Array(nF), fb: new Uint8Array(nF),
     fsx: f(), fsy: f(), fz: f(), frr: f(), frb: new Uint8Array(nF), lw: Array.from({ length: nA }, f),
     lx: l(), ly: l(), lr: l(), lz: l(), lb: new Uint8Array(nL), lmask: new Uint32Array(nL), led: Array.from({ length: nA }, l),
-    fge: Array.from({ length: nA }, f), ftot: f(), lsx: l(), lsy: l(), vis: new Uint8Array(nL),
+    fge: Array.from({ length: nA }, f), ftot: f(), lsx: l(), lsy: l(), vis: new Uint8Array(nL), fnx: new Float64Array(nF), fny: new Float64Array(nF),
     tx0: t(), ty0: t(), tx1: t(), ty1: t(), tb: new Uint8Array(nT), tw: new Uint8Array(nT), lax: l(), lay: l(), lux: l(), luy: l(), lhl: l(), lhw: l(),
     P3: [0, 0, 0], labels: [], unitHits: [], callHits: [], subHits: [], leafHits: [], marks: [], rootHits: [], rootSegs: [], cardSlot: null, moving: false, box: null,
     proj: () => [0, 0, 0], k: 1, cx: 0, cy: 0, zx: 0, zy: 0, folder: 0,
@@ -275,9 +277,10 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
     const y2 = dy * cP - z1 * sP, z2 = dy * sP + z1 * cP;
     const s = C.D / Math.max(C.D * 0.2, C.D - z2);
     PX = C.sx + x1 * s * C.k; PY = C.sy - y2 * s * C.k; PS = s; PZ = (z2 + zOff) / C.R;
-    PXo.x = PX; PXo.y = PY; PXo.z = PZ; PXo.s = PS;
   };
   B.proj = (x, y, z) => { proj(x, y, z); B.P3[0] = PX; B.P3[1] = PY; B.P3[2] = PZ; return B.P3; };
+  /* the projection as a function returning [x, y, depth, scale] (the roots) */
+  const proj3: Proj3 = (x, y, z) => { proj(x, y, z); return [PX, PY, PZ, PS]; };
   B.k = C.k; B.cx = C.sx; B.cy = C.sy; B.folder = C.folder;
   const bandOf = (z: number) => (z < -0.28 ? 0 : z < 0.3 ? 1 : 2);
 
@@ -290,7 +293,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
     B.frr[i] = 0;
     proj(F.bx[i], F.by[i], F.bz[i]); B.f0x[i] = PX; B.f0y[i] = PY; B.f0z[i] = PZ;
     proj(F.qx[i], F.qy[i], F.qz[i]); B.fqx[i] = PX; B.fqy[i] = PY;
-    proj(F.x[i], F.y[i], F.z[i]); B.f1x[i] = PX; B.f1y[i] = PY; B.fsx[i] = PX; B.fsy[i] = PY; B.fz[i] = PZ;
+    proj(F.x[i], F.y[i], F.z[i]); B.f1x[i] = PX; B.f1y[i] = PY; B.fsx[i] = PX; B.fsy[i] = PY; B.fz[i] = PZ; B.fnx[i] = PX; B.fny[i] = PY;
     const gF = grow ? grow.folder[i] : 1;
     if (gF < 1) {
       // a new branch reaches out from where it starts
@@ -314,6 +317,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   const leafy = !!L.dx;
   // (one project) a small project's leaves a little larger, up to LEAF_SMALL, so a few files are leaves on a plant, not specks
   const leafK = C.leaf * u * Math.sqrt(Z) * (leafy ? clamp(Math.pow(60 / Math.max(nL, 1), 0.25), 1, LEAF_SMALL) : 1);
+  const lsx = L.sx, lsy = L.sy, lsz = L.sz, ldx = L.dx, ldy = L.dy, ldz = L.dz;
   for (let a = 0; a < NA; a++) B.lw[a].fill(0);
   for (let i = 0; i < nL; i++) {
     let mask = 0, tot = 0;
@@ -324,16 +328,16 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
     }
     B.lmask[i] = mask;
     proj(L.x[i], L.y[i], L.z[i]);
-    const par = L.par[i];
+    const par = L.par[i], x0 = PX, y0 = PY, s0 = PS;
     B.lx[i] = PX; B.ly[i] = PY; B.lz[i] = PZ; B.lb[i] = bandOf(PZ);
     B.lr[i] = (1.25 + 0.6 * Math.sqrt(tot)) * leafK * Math.min(1.3, PS);
     B.lsx[i] = B.fsx[par]; B.lsy[i] = B.fsy[par];
     if (leafy) {
       // (one project) the stalk starts at its spray's fork: that point's offset from the node, as the node has grown
-      const qx = PX, qy = PY; proj(L.sx![i], L.sy![i], L.sz![i]); const sx = PX, sy = PY; proj(F.x[par], F.y[par], F.z[par]);
+      proj(lsx![i], lsy![i], lsz![i]);
       const gF = grow ? grow.folder[par] : 1;
-      B.lsx[i] = B.fsx[par] + (sx - PX) * gF; B.lsy[i] = B.fsy[par] + (sy - PY) * gF;
-      PX = qx; PY = qy;
+      B.lsx[i] = B.fsx[par] + (PX - B.fnx[par]) * gF; B.lsy[i] = B.fsy[par] + (PY - B.fny[par]) * gF;
+      PX = x0; PY = y0;
     }
     const gL = grow ? grow.file[i] : 1;
     if (gL < 1) {
@@ -345,8 +349,8 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
       // (one project) the stalk ends here, and the leaf lies on along the stalk's way, as it turns with the tree: its length
       // foreshortened as it points toward or away from you, its width as wide whichever way (a leaf has a face)
       B.lax[i] = B.lx[i]; B.lay[i] = B.ly[i];
-      proj(L.x[i], L.y[i], L.z[i]); const x0 = PX, y0 = PY, s0 = PS, dl = 0.05;
-      proj(L.x[i] + L.dx![i] * dl, L.y[i] + L.dy![i] * dl, L.z[i] + L.dz![i] * dl);
+      const dl = 0.05;
+      proj(L.x[i] + ldx![i] * dl, L.y[i] + ldy![i] * dl, L.z[i] + ldz![i] * dl);
       let vx = PX - x0, vy = PY - y0; const v = Math.hypot(vx, vy), fore = clamp(v / Math.max(dl * C.k * s0, 1e-6), 0, 1);
       if (v < 1e-6) { vx = 0; vy = -1; } else { vx /= v; vy /= v; }
       // opening: it lengthens as it grows and unrolls to its width last
@@ -361,7 +365,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   const T = sc.T;
   if (T) for (let j = 0; j < T.n; j++) {
     const fo = T.fol[j], gF = grow ? grow.folder[fo] : 1;
-    proj(F.x[fo], F.y[fo], F.z[fo]); const nx = PX, ny = PY;
+    const nx = B.fnx[fo], ny = B.fny[fo];
     proj(T.x0[j], T.y0[j], T.z0[j]); B.tx0[j] = B.fsx[fo] + (PX - nx) * gF; B.ty0[j] = B.fsy[fo] + (PY - ny) * gF;
     proj(T.x1[j], T.y1[j], T.z1[j]); B.tx1[j] = B.fsx[fo] + (PX - nx) * gF; B.ty1[j] = B.fsy[fo] + (PY - ny) * gF; B.tb[j] = bandOf(PZ);
     const w = clamp(0.3 + 0.2 * Math.sqrt(T.lv[j]), TWB[0], TWB[TWB.length - 1]) * Math.sqrt(PS) * Math.min(1.5, Math.pow(Z, 0.35));
@@ -383,7 +387,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
   const veil = (a: number) => { ctx.fillStyle = rgba(P.bgc, a); ctx.fillRect(0, 0, frame.W, frame.H); };
   const thrA = 1 - C.folder;   // the agents' links belong to the whole picture; inside a folder the pointers say who did what
   if (anchors.length && thrA > 0.01) paintLinks(paint, all, 1, thrA);
-  if (sc.R) paintRoots(paint, proj3(proj), opts.rootGrow ?? 1, -1);
+  if (sc.R) paintRoots(paint, proj3, opts.rootGrow ?? 1, -1);
   paintTree(paint, all);
   const isF = (s: CamSpec | null | undefined): s is { kind: 'folder'; node: CNode } => s?.kind === 'folder';
   const lead = (mm: number, early: boolean) => (early ? 1 - Math.pow(1 - mm, 3) : mm * mm * mm);
@@ -407,7 +411,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
       ctx.globalAlpha = 1;
     }
     // a root under the pointer: it alone at full strength over a veil
-    if (sc.R && (opts.hoverRoot ?? -1) >= 0) { veil(P.lit * 0.7); paintRoots(paint, proj3(proj), opts.rootGrow ?? 1, opts.hoverRoot!); }
+    if (sc.R && (opts.hoverRoot ?? -1) >= 0) { veil(P.lit * 0.7); paintRoots(paint, proj3, opts.rootGrow ?? 1, opts.hoverRoot!); }
     // a folder under the pointer: its subtree lit, with the agents' links into it; the rest a little back
     if (opts.hoverUnit) {
       veil(P.lit * (C.folder > 0.5 ? 0.6 : 1));
@@ -452,7 +456,7 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
     if (lo.alpha > 0.01) B.unitHits = drawTreeLabels(ctx, sc, B, P, u, lo);
     if (sc.R && opts.words.root && lo.alpha > 0.01 && (opts.names !== false)) {
       B.rootHits = drawRootLabels(ctx, sc, P, u, { ...lo, avoid: [...lo.avoid, ...B.unitHits.map((h) => h.box), ...B.leafHits.map((h) => h.box)] },
-        opts.hoverRoot ?? -1, opts.rootGrow ?? 1, proj3(proj));
+        opts.hoverRoot ?? -1, opts.rootGrow ?? 1, proj3);
     }
     const layers: Array<[CNode, number]> = [];
     if (isF(sA) && m < 1) layers.push([sA.node, 1 - m]);
@@ -470,12 +474,6 @@ export function render(ctx: CanvasRenderingContext2D, sc: Scene, view: ViewState
 /* ------------------------------------------------------------------ the roots */
 
 type Proj3 = (x: number, y: number, z: number) => [number, number, number, number];
-/* the frame's projection as a function returning [x, y, depth, scale] */
-function proj3(proj: (x: number, y: number, z: number) => void): Proj3 {
-  return (x, y, z) => { proj(x, y, z); return [PXo.x, PXo.y, PXo.z, PXo.s]; };
-}
-/* the last projection (render's closure writes it here through `proj`) */
-const PXo = { x: 0, y: 0, z: 0, s: 1 };
 /** earth: a warm grey, quieter than the crown's wood */
 const EARTH = { light: [128, 112, 96] as RGB, dark: [168, 156, 140] as RGB };
 /* The roots, under the crown: thinner and fainter than its branches, the farther the fainter; a rootlet tinted at its tip by the
@@ -650,38 +648,42 @@ function paintNodes(S: Paint, rg: Range, band: number, A: number) {
   }
   ctx.fillStyle = rgba(P.branch, 0.9 * A); ctx.fill();
 }
-/* leaves in a range that pass a test: one agent = a dot in its colour; several = a ring split between them */
-function paintLeaves(S: Paint, rg: Range, test: (i: number) => boolean, A: number, k = 1) {
-  if (S.sc.L.dx) return paintLeafShapes(S, rg, test, A, k);
+/* leaves (`ix`: their indices, in order, all shown): one agent = a dot in its colour; several = a ring split between them */
+function paintLeaves(S: Paint, ix: Int32Array, A: number, k = 1) {
+  if (S.sc.L.dx) return paintLeafShapes(S, ix, A, k);
   const { ctx, B, P, u, zoomS } = S, NG = S.AG.length;
   {
     // the folder's own files (no agent): quiet, under the agents' work
     ctx.beginPath(); let any = false;
-    for (let i = rg.l0; i < rg.l1; i++) {
-      if (!B.vis[i] || B.lmask[i] !== 0 || !test(i)) continue;
+    for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+      if (B.lmask[i] !== 0) continue;
       const r = B.lr[i] * k * GROUND_K; ctx.moveTo(B.lx[i] + r, B.ly[i]); ctx.arc(B.lx[i], B.ly[i], r, 0, TAU); any = true;
     }
     if (any) { ctx.fillStyle = rgba(P.ground, P.groundA * A); ctx.fill(); }
   }
   for (let g = 0; g < NG; g++) {
     ctx.beginPath(); let any = false;
-    for (let i = rg.l0; i < rg.l1; i++) {
-      if (!B.vis[i] || B.lmask[i] !== (1 << g) || !test(i)) continue;
+    for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+      if (B.lmask[i] !== (1 << g)) continue;
       const r = B.lr[i] * k; ctx.moveTo(B.lx[i] + r, B.ly[i]); ctx.arc(B.lx[i], B.ly[i], r, 0, TAU); any = true;
     }
     if (any) { ctx.fillStyle = rgba(P.gcol[g], P.gleafA[g] * A); ctx.fill(); }
   }
   ctx.beginPath(); let anyS = false;
-  for (let i = rg.l0; i < rg.l1; i++) {
-    const m = B.lmask[i]; if (!B.vis[i] || !(m & (m - 1)) || !test(i)) continue;
+  for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+    const m = B.lmask[i]; if (!(m & (m - 1))) continue;
     const r = B.lr[i] * k * 1.25 + 0.6 * u; ctx.moveTo(B.lx[i] + r, B.ly[i]); ctx.arc(B.lx[i], B.ly[i], r, 0, TAU); anyS = true;
   }
   if (!anyS) return;
   ctx.fillStyle = P.bg; ctx.fill();
   for (let g = 0; g < NG; g++) {
     ctx.beginPath();
-    for (let i = rg.l0; i < rg.l1; i++) {
-      const m = B.lmask[i]; if (!B.vis[i] || !(m & (m - 1)) || !((m >> g) & 1) || !test(i)) continue;
+    for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+      const m = B.lmask[i]; if (!(m & (m - 1)) || !((m >> g) & 1)) continue;
       let tot = 0, before = 0; for (let h = 0; h < NG; h++) if ((m >> h) & 1) { if (h < g) before += B.led[h][i]; tot += B.led[h][i]; }
       const a0 = -Math.PI / 2 + before / tot * TAU, a1 = a0 + B.led[g][i] / tot * TAU;
       const r = B.lr[i] * k * 1.25; ctx.moveTo(B.lx[i] + r * Math.cos(a0), B.ly[i] + r * Math.sin(a0)); ctx.arc(B.lx[i], B.ly[i], r, a0, a1);
@@ -712,15 +714,16 @@ function leafOutline(B: Buf, i: number, k: number, out: number[]) {
     out.push(cx + ux * x * hl + nx * y * w, cy + uy * x * hl + ny * y * w);
   }
 }
-/* (one project) leaves in a range that pass a test: one agent's file a leaf in its colour, with a hint of a midrib; a file
+/* (one project) leaves (`ix`, as paintLeaves): one agent's file a leaf in its colour, with a hint of a midrib; a file
    several agents edited a leaf of the page with its edge split between them by their edits (as a dot's ring is) */
-function paintLeafShapes(S: Paint, rg: Range, test: (i: number) => boolean, A: number, k: number) {
+function paintLeafShapes(S: Paint, ix: Int32Array, A: number, k: number) {
   const { ctx, B, P, u, zoomS } = S, NG = S.AG.length;
   {
     // the folder's own files (no agent): a smaller stone leaf with no midrib, drawn under the agents' work
     const path = new Path2D(); let any = false;
-    for (let i = rg.l0; i < rg.l1; i++) {
-      if (!B.vis[i] || B.lmask[i] !== 0 || !test(i)) continue;
+    for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+      if (B.lmask[i] !== 0) continue;
       leafPath(path, B, i, k * GROUND_K); any = true;
     }
     if (any) { ctx.fillStyle = rgba(P.ground, P.groundA * A); ctx.fill(path); }
@@ -728,8 +731,9 @@ function paintLeafShapes(S: Paint, rg: Range, test: (i: number) => boolean, A: n
   const rib = new Path2D(); let anyRib = false;
   for (let g = 0; g < NG; g++) {
     const path = new Path2D(); let any = false;
-    for (let i = rg.l0; i < rg.l1; i++) {
-      if (!B.vis[i] || B.lmask[i] !== (1 << g) || !test(i)) continue;
+    for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+      if (B.lmask[i] !== (1 << g)) continue;
       leafPath(path, B, i, k); any = true;
       if (B.lhl[i] * k > 3.2 * u && B.lhw[i] > 1.1 * u) {
         const hl = B.lhl[i] * k; rib.moveTo(B.lx[i] - B.lux[i] * hl * 0.9, B.ly[i] - B.luy[i] * hl * 0.9); rib.lineTo(B.lx[i] + B.lux[i] * hl * 0.55, B.ly[i] + B.luy[i] * hl * 0.55); anyRib = true;
@@ -739,16 +743,18 @@ function paintLeafShapes(S: Paint, rg: Range, test: (i: number) => boolean, A: n
   }
   if (anyRib) { ctx.lineWidth = 0.5 * u; ctx.strokeStyle = rgba(P.bgc, 0.42 * A); ctx.stroke(rib); }
   const several = new Path2D(); let anyS = false;
-  for (let i = rg.l0; i < rg.l1; i++) {
-    const m = B.lmask[i]; if (!B.vis[i] || !(m & (m - 1)) || !test(i)) continue;
+  for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+    const m = B.lmask[i]; if (!(m & (m - 1))) continue;
     leafPath(several, B, i, k * 1.08, 0.5 * u); anyS = true;
   }
   if (!anyS) return;
   ctx.fillStyle = P.bg; ctx.fill(several);
   const pts: number[] = [];
   const parts = Array.from({ length: NG }, () => new Path2D());
-  for (let i = rg.l0; i < rg.l1; i++) {
-    const m = B.lmask[i]; if (!B.vis[i] || !(m & (m - 1)) || !test(i)) continue;
+  for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
+    const m = B.lmask[i]; if (!(m & (m - 1))) continue;
     leafOutline(B, i, k * 1.08, pts);
     const np = pts.length / 2, cum = [0];
     for (let q = 1; q < np; q++) cum.push(cum[q - 1] + Math.hypot(pts[2 * q] - pts[2 * q - 2], pts[2 * q + 1] - pts[2 * q - 1]));
@@ -771,16 +777,34 @@ function paintLeafShapes(S: Paint, rg: Range, test: (i: number) => boolean, A: n
   ctx.lineWidth = P.ring * u * Math.min(1.4, zoomS);
   for (let g = 0; g < NG; g++) { ctx.strokeStyle = rgba(P.gcol[g], A); ctx.stroke(parts[g]); }
 }
+/* index lists reused from frame to frame (one per use, grown as needed), so a frame allocates none */
+const IX: Int32Array[] = [new Int32Array(0), new Int32Array(0), new Int32Array(0), new Int32Array(0)];
+const ints = (k: number, n: number, zero = false) => {
+  if (IX[k].length < n) IX[k] = new Int32Array(Math.max(n, IX[k].length * 2));
+  const a = IX[k].subarray(0, n); if (zero) a.fill(0); return a;
+};
 /* branches, twigs and leaves of a range, far to near; then what is new since the last visit, a little fresher */
 function paintTree(S: Paint, rg: Range) {
   const { ctx, B, P, u, sc } = S;
   // (one project) a spray: every file's stalk from its fork to its leaf's base, and the twigs
   const T = sc.T, spray = !!T;
+  // the range's shown leaves by depth band, each in order: one pass, then each band's work only on its own
+  const nb = [0, 0, 0, 0], bix = ints(0, Math.max(0, rg.l1 - rg.l0));
+  for (let i = rg.l0; i < rg.l1; i++) if (B.vis[i]) nb[B.lb[i] + 1]++;
+  nb[2] += nb[1]; nb[3] += nb[2];
+  { const at = nb.slice(); for (let i = rg.l0; i < rg.l1; i++) if (B.vis[i]) bix[at[B.lb[i]]++] = i; }
+  // (one project) the range's twigs by depth band and width, each in order, the same way
+  const NT = 3 * TWB.length, tb = ints(1, NT + 1, true), tix = ints(2, T ? T.n : 0);
+  if (T) {
+    for (let j = 0; j < T.n; j++) { const fo = T.fol[j]; if (fo >= rg.f0 && fo < rg.f1) tb[B.tb[j] * TWB.length + B.tw[j] + 1]++; }
+    for (let q = 0; q < NT; q++) tb[q + 1] += tb[q];
+    const at = tb.slice(); for (let j = 0; j < T.n; j++) { const fo = T.fol[j]; if (fo >= rg.f0 && fo < rg.f1) tix[at[B.tb[j] * TWB.length + B.tw[j]]++] = j; }
+  }
   for (let band = 0; band < 3; band++) {
-    const A = P.band[band];
+    const A = P.band[band], ix = bix.subarray(nb[band], nb[band + 1]);
     ctx.beginPath(); ctx.lineWidth = spray ? TWB[0] * u : 0.55 * u;
-    for (let i = rg.l0; i < rg.l1; i++) {
-      if (!B.vis[i] || B.lb[i] !== band) continue;
+    for (let j = 0; j < ix.length; j++) {
+      const i = ix[j];
       ctx.moveTo(B.lsx[i], B.lsy[i]); if (spray) ctx.lineTo(B.lax[i], B.lay[i]); else ctx.lineTo(B.lx[i], B.ly[i]);
     }
     ctx.strokeStyle = rgba(P.branch, spray ? P.branchA * A * SPRAY_A : P.twigA * A); ctx.stroke();
@@ -795,13 +819,12 @@ function paintTree(S: Paint, rg: Range) {
     // the sprays' twigs, tapering from the limb to the stalks
     if (T) for (let b = 0; b < TWB.length; b++) {
       ctx.beginPath(); let any = false;
-      for (let j = 0; j < T.n; j++) {
-        const fo = T.fol[j]; if (B.tb[j] !== band || B.tw[j] !== b || fo < rg.f0 || fo >= rg.f1) continue;
-        ctx.moveTo(B.tx0[j], B.ty0[j]); ctx.lineTo(B.tx1[j], B.ty1[j]); any = true;
+      for (let q = tb[band * TWB.length + b], q1 = tb[band * TWB.length + b + 1]; q < q1; q++) {
+        const j = tix[q]; ctx.moveTo(B.tx0[j], B.ty0[j]); ctx.lineTo(B.tx1[j], B.ty1[j]); any = true;
       }
       if (any) { ctx.lineWidth = TWB[b] * u; ctx.strokeStyle = rgba(P.branch, P.branchA * A * (SPRAY_A + 0.06 * b)); ctx.stroke(); }
     }
-    paintLeaves(S, rg, (i) => B.lb[i] === band, A);
+    paintLeaves(S, ix, A);
     paintNodes(S, rg, band, 0.55 + 0.45 * A);   // nodes carry the facts: they step back less with depth
   }
   // new since the last visit: drawn at full strength whatever the depth, with a fine bud ring around it ((one project) a
@@ -813,7 +836,11 @@ function paintTree(S: Paint, rg: Range) {
     if (leafy) { leafPath(ctx, B, i, 1.1, 1.1 * u); any = true; continue; }
     const r = B.lr[i] * 1.25 + 2.6 * u; ctx.moveTo(B.lx[i] + r, B.ly[i]); ctx.arc(B.lx[i], B.ly[i], r, 0, TAU); any = true;
   }
-  if (any) { ctx.lineWidth = (leafy ? 0.6 : 0.75) * u; ctx.strokeStyle = rgba(P.fresh, P.freshA * (leafy ? 0.75 : 1)); ctx.stroke(); paintLeaves(S, rg, (i) => fresh[i] === 1, 1, 1.1); }
+  if (any) {
+    ctx.lineWidth = (leafy ? 0.6 : 0.75) * u; ctx.strokeStyle = rgba(P.fresh, P.freshA * (leafy ? 0.75 : 1)); ctx.stroke();
+    let n = 0; const fix = ints(3, rg.l1 - rg.l0); for (let i = rg.l0; i < rg.l1; i++) if (B.vis[i] && fresh[i] === 1) fix[n++] = i;
+    paintLeaves(S, fix.subarray(0, n), 1, 1.1);
+  }
 }
 
 /* digits in fixed cells, so a number does not jitter */

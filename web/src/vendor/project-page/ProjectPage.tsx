@@ -17,12 +17,12 @@
 //
 // Every number is the server's recorded figure or absent (model.ts).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode, type RefObject } from 'react';
 import type { MemoryKey, PageArtifact, ProjectPageData } from './data.ts';
 import type { PageTab, ProjectPageProps } from './host.ts';
 import {
   artifactsIn, cumulative, dayStart, edgeFade, firstDay, fmtN, fmtTok, growthOrder, agentMade, hasRoots, inside, isBlank, pictureAgents, pictures, readPicture, serverNow,
-  sessionAgents, sinceDay, sortedArtifacts, sparkPath, todayTokens, when, writePicture, type Picture,
+  sessionAgents, sheetGroups, sinceDay, sparkPath, todayTokens, when, writePicture, type Picture,
 } from './model.ts';
 import { inSlotOrder } from './agents.ts';
 import { translator, type Key, type Locale, type T } from './strings.ts';
@@ -292,7 +292,8 @@ function ArtifactSheet({ data, sheet, tab, onClearFolder, onClose, openFile, t, 
   const ref = useRef<HTMLDivElement>(null);
   const open = !!sheet && (sheet.kind === 'artifacts' || !!tab);
   const folder = sheet?.kind === 'artifacts' ? sheet.folder : null, own = sheet?.kind === 'artifacts' && !!sheet.own;
-  const arts = useMemo(() => sortedArtifacts(artifactsIn(data.artifacts, folder, own)), [data.artifacts, folder, own]);
+  const groups = useMemo(() => sheetGroups(artifactsIn(data.artifacts, folder, own)), [data.artifacts, folder, own]);
+  const n = groups.docs.length + groups.other.length;
 
   useEffect(() => {
     if (!open) return;
@@ -324,29 +325,43 @@ function ArtifactSheet({ data, sheet, tab, onClearFolder, onClose, openFile, t, 
           {folder && (
             <div className="cx-sheet-h" data-testid="context-sheet-folder">
               <code title={folder}>{folder}/</code>
-              <span className="cx-n">{fmtN(arts.length)}</span>
+              <span className="cx-n">{fmtN(n)}</span>
               <button type="button" aria-label={t('artifacts.all', { n: fmtN(data.artifacts.length) })} onClick={onClearFolder}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
               </button>
             </div>
           )}
           {/* A new opening or folder starts the list again at its top. */}
-          <SheetList key={`${open}:${folder ?? ''}`} arts={arts} openFile={openFile} t={t} Logo={Logo} />
+          <SheetList key={`${open}:${folder ?? ''}`} groups={groups} openFile={openFile} t={t} Logo={Logo} />
         </>
       )}
     </div>
   );
 }
 
-function SheetList({ arts, openFile, t, Logo }: { arts: PageArtifact[]; openFile: (rel: string) => void; t: T; Logo: Logo }) {
+/** The list: the documents, then the other files agents wrote; each group named only when there are both. */
+function SheetList({ groups, openFile, t, Logo }: {
+  groups: { docs: PageArtifact[]; other: PageArtifact[] }; openFile: (rel: string) => void; t: T; Logo: Logo;
+}) {
   const listRef = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(PAGE);
   useEdgeFade(listRef, `${shown}`);
+  const arts = useMemo(() => [...groups.docs, ...groups.other], [groups]);
+  const both = groups.docs.length > 0 && groups.other.length > 0;
+  const head = (key: 'docs' | 'other', n: number) => (
+    <div className="cx-sheet-g" data-testid={`context-group-${key}`}>{t(key === 'docs' ? 'artifacts.docs' : 'artifacts.other')}<span className="cx-n">{fmtN(n)}</span></div>
+  );
   return (
     <div className="cx-sheet-list" ref={listRef} data-testid="context-artifacts">
       {arts.length === 0 ? <div className="cx-empty">{t('artifacts.none')}</div> : (
         <>
-          {arts.slice(0, shown).map((a, i) => <ArtifactRow key={a.rel ?? `${a.name}:${i}`} a={a} openFile={openFile} t={t} Logo={Logo} />)}
+          {arts.slice(0, shown).map((a, i) => (
+            <Fragment key={a.rel ?? `${a.name}:${i}`}>
+              {both && i === 0 && head('docs', groups.docs.length)}
+              {both && i === groups.docs.length && head('other', groups.other.length)}
+              <ArtifactRow a={a} openFile={openFile} t={t} Logo={Logo} />
+            </Fragment>
+          ))}
           {shown < arts.length && <button type="button" className="cx-more" onClick={() => setShown(arts.length)}>{t('artifacts.all', { n: fmtN(arts.length) })}</button>}
         </>
       )}

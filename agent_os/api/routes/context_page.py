@@ -52,7 +52,15 @@ router = APIRouter(prefix="/api/v2/projects")
 # 2: ``tokens_fresh`` and each day's ``fresh`` (a v1 answer has neither).
 # 3: those two dropped again; the page's headline counts ``tokens``, cached
 #    re-reads included.
-STORE_VERSION = 3
+# 4: every file an agent wrote is listed whatever its format, each with its
+#    ``document`` mark (a v3 answer has neither the files nor the mark).
+# 5: the files imported sessions' commands made are listed and credited (a v4
+#    answer has them, if at all, as the folder's own documents).
+# 6: media, fonts, binaries and logs an agent wrote are neither listed nor
+#    counted; an agent's document is listed as the documents-only rule
+#    listed it (``SKIP_FOLDERS`` and hidden parts no longer drop it); under
+#    the cap every document comes before the agents' other files.
+STORE_VERSION = 6
 STORE_DIRNAME = "context-pages"
 
 _project_store = None

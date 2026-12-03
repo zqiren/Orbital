@@ -4,10 +4,11 @@
 """The context page lists at most 5,000 files (batch 1201, defect D3).
 
 A docs or site folder with tens of thousands of pages made the answer many
-megabytes, sent and stored on every open. Now: every file an agent wrote is
-kept, the folder's own files fill what is left of 5,000 newest first, and
-``artifacts_left_out`` says how many were not listed. A folder under the cap
-answers exactly what it did (no new key).
+megabytes, sent and stored on every open. Now: every document comes first
+(the agents', then the folder's own, each newest first), then the files
+agents wrote that are not documents (since 2026-12-03, they too are capped),
+5,000 in all, and ``artifacts_left_out`` says how many were not listed. A
+folder under the cap answers exactly what it did (no new key).
 
 Also here: the stored answer is written only when it changed, and a deleted
 project's stored answer is removed (defect D7).
@@ -83,14 +84,33 @@ def test_over_the_cap_keeps_the_agents_files_and_the_newest_of_the_folder_s(tmp_
     assert out["sessions"][0]["artifacts"] == 4
 
 
-def test_the_agents_files_are_all_kept_even_past_the_cap(tmp_path, monkeypatch):
+def test_the_cap_holds_even_for_the_agents_files(tmp_path, monkeypatch):
+    """Until 2026-12-03 every file an agent wrote was kept past the cap. With
+    code counted they alone pass it in a big repo: the cap now holds for the
+    whole answer, the newest of the agents' files kept (their documents
+    first: test_context_page_agent_written_1203.py), the figures whole."""
     monkeypatch.setattr(page, "MAX_ARTIFACTS", 5)
     found = {f"own/o{i}.md": _day(i) for i in range(4)}
-    versions = [_version(f"made/m{i}.md") for i in range(8)]
+    versions = [_version(f"made/m{i}.md", ts=_day(i)) for i in range(8)]
     out = _build(tmp_path, found=found, versions=versions)
     rels = [a["rel"] for a in out["artifacts"]]
-    assert sorted(rels) == sorted(f"made/m{i}.md" for i in range(8))
-    assert out["artifacts_left_out"] == 4
+    assert rels == [f"made/m{i}.md" for i in range(7, 2, -1)]
+    assert out["artifacts_left_out"] == 3 + 4
+    assert out["by_agent"]["orbital"]["artifacts"] == 8 and out["sessions"][0]["artifacts"] == 8
+
+
+def test_the_folder_s_own_documents_outrank_the_agents_other_files(tmp_path, monkeypatch):
+    """Orbital-marketing, 2026-12-03: 5,000 agent-written non-documents
+    filled the cap before the folder's own documents, and 664 documents the
+    documents-only rule drew (README.md among them) vanished."""
+    monkeypatch.setattr(page, "MAX_ARTIFACTS", 6)
+    found = {"README.md": _day(0), "drafts/a.md": _day(1), "drafts/b.md": _day(2)}
+    versions = [_version("made/m.md", ts=_day(3))] + [_version(f"src/c{i}.json", ts=_day(10 + i)) for i in range(9)]
+    out = _build(tmp_path, found=found, versions=versions)
+    rels = [a["rel"] for a in out["artifacts"]]
+    assert rels == ["src/c8.json", "src/c7.json", "made/m.md", "drafts/b.md", "drafts/a.md", "README.md"]
+    assert out["artifacts_left_out"] == 7
+    assert out["by_agent"]["orbital"]["artifacts"] == 10
 
 
 def test_the_capped_answer_has_the_shared_shape_plus_one_extra(tmp_path, monkeypatch):

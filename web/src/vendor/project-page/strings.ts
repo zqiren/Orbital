@@ -12,6 +12,8 @@ export const STRINGS = {
   'artifacts': { zh: '产出', en: 'Artifacts' },
   'artifacts.none': { zh: '没有产出', en: 'No artifacts' },
   'artifacts.all': { zh: '全部 · {n}', en: 'Show all · {n}' },
+  'artifacts.docs': { zh: '文档', en: 'Documents' },
+  'artifacts.other': { zh: '其他文件', en: 'Other files' },
   'learnings.one': { zh: '经验', en: 'learning' },
   'learnings.other': { zh: '经验', en: 'learnings' },
   'learnings.tip': { zh: '决策与经验的条目', en: 'Decisions and lessons recorded' },

@@ -60,6 +60,72 @@ const SP = 1, KGROW = 0.45 + 1.1 * SP, ST = 2.2 * Math.pow(SP, 1.25), CS = 1 - 0
 const MIXK = 0.35 + 0.65 * sstep(0, 0.6, SP), HZ = 0.9, WID = 0.075 * SP, TRAIL = 1 + 0.35 * SP, BULGE = 0.7 + 1.3 * SP;
 const D9 = 0.09;
 
+/** How long the slow turn waits between two frames at rest (ms): as long as the outermost point takes to move about 0.6 px
+ *  (sub-pixel on soft stars), at least a frame, at most a third of a second apart. `mv`: how much of the motion is on. */
+export function restWait(L: Pick<Layout, 'vs' | 'Rext'>, mv: number): number {
+  const speed = Math.max(1e-3, L.vs * L.Rext * DRIFT * Math.max(mv, 0.05));
+  return clamp(0.6 / speed, 1 / 60, 0.33) * 1000;
+}
+
+/** What the slow turn at rest depends on: the window in front (bits.ts inFront, the tree's rule too), the pointer over the
+ *  picture, a drag under way. */
+export interface DriftSees { front: boolean; over: boolean; dragging: boolean }
+/** The slow turn stands still under the pointer (so a point is easy to point at), while dragged, and with another window in
+ *  front, exactly as the tree does there (the page sits open for hours behind other windows). */
+export function driftPaused(s: DriftSees): boolean {
+  return !s.front || s.over || s.dragging;
+}
+/** How much of the motion is on one frame (`dt` s) later: it eases toward 0 while paused and toward 1 while not (0.6 s), and
+ *  is 0 once nearly there paused, so the loop stops. `dt` 0 (the first frame after standing): no change. */
+export function driftOn(mv: number, paused: boolean, dt: number): number {
+  const m = mv + ((paused ? 0 : 1) - mv) * (dt > 0 ? 1 - Math.exp(-dt / 0.6) : 0);
+  return m < 0.002 && paused ? 0 : m;
+}
+/** Whether the loop waits for another rest frame: while some motion is on, or while it eases back in. Standing still (paused
+ *  and eased out), or reduced motion: no frame and no timer, until an event wakes it. */
+export function restDue(mv: number, paused: boolean, motion: boolean): boolean {
+  return motion && (mv > 0 || !paused);
+}
+
+/** What the points are placed for: the view, the motion clock, the rise and what lights or dims them. Everything a frame
+ *  draws of the points (their places, halos and cores) follows from this alone. */
+export interface PlaceFor {
+  e: number; yaw: number; roll: number; tm: number; lift: number; still: boolean; snap: boolean;
+  chosen: GCluster | null; keep: number; lit: GCluster | null; litF: number; hoverMem: string | null;
+}
+/** What the points were last placed for, when (ms) and the rest wait in force then (restWait; Infinity standing still). */
+export interface Placed extends PlaceFor { at: number; wait: number }
+
+/** Whether a frame must place the points again (and splat their halos and draw their cores), or may show the last ones.
+ *  Any change of the view, the rise or the focus: yes. The motion clock alone: only once the slow turn at rest would have
+ *  drawn its next frame, so a frame drawn for something else (a strand fading in, a name sliding, the tooltip's ring)
+ *  moves the disc exactly as often as the turn at rest does. The pointer moving over the picture changes none of it. */
+export function placeDue(was: Placed | null, now: PlaceFor, at: number): boolean {
+  if (!was || !sameBut(was, now)) return true;
+  // the rest loop schedules its next frame wait - 16 ms on, then waits for a frame: anything from 25 ms early is that frame
+  return now.tm !== was.tm && at - was.at >= was.wait - 25;
+}
+
+/** the same placing in all but the motion clock (a swarm lit at 0 is none lit: placePoints dims nothing for it) */
+export function sameBut(a: PlaceFor, b: PlaceFor): boolean {
+  return a.e === b.e && a.yaw === b.yaw && a.roll === b.roll && a.lift === b.lift && a.still === b.still && a.snap === b.snap
+    && a.chosen === b.chosen && a.keep === b.keep && a.litF === b.litF && (a.litF === 0 || a.lit === b.lit) && a.hoverMem === b.hoverMem;
+}
+
+/** How many exact steps a lit fade is placed at: the frames between two steps mix them. */
+export const LIT_STEPS = 4;
+/** A swarm's name pointed at dims the rest of the picture over half a second (and back over 0.7 s): the only change of the
+ *  points that runs over many frames with nothing else moving. Between two of its LIT_STEPS steps (0, 1/4, 1/2, 3/4, 1)
+ *  a frame is those two steps placed exactly and mixed by how far it is between them (galaxy.ts), so a fade places the
+ *  points four times, not every frame. Exact at every step; between them within a few levels of 255 where the points
+ *  crowd (the crowding rule and the cores' clip at full strength are not linear), measured at most 13 on a handful of
+ *  pixels at 5,000 files. Returns the two steps and the mix (0: the first, 1: the second); null: no fade under way. */
+export function litEnds(p: PlaceFor): [PlaceFor, PlaceFor, number] | null {
+  if (!p.lit || !(p.litF > 0 && p.litF < 1)) return null;
+  const k = Math.min(LIT_STEPS - 1, Math.floor(p.litF * LIT_STEPS)), f0 = k / LIT_STEPS, f1 = (k + 1) / LIT_STEPS;
+  return [{ ...p, lit: f0 ? p.lit : null, litF: f0 }, { ...p, litF: f1 }, (p.litF - f0) * LIT_STEPS];
+}
+
 /** How far the whole picture rises (px, 0 or more) so the chosen swarm stays in reach while something covers the foot of
  *  the stage (the artifact sheet the choice raises, `cover` px tall): enough to bring the swarm (its heart at `heartY`
  *  with nothing risen, `spread` its stars' mean distance) clear of the cover, and never so far that it leaves by the top.

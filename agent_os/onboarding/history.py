@@ -8,7 +8,9 @@
   :mod:`~agent_os.onboarding.sources` reader in a worker thread, with an
   on-disk cache keyed by ``(path, mtime, size)`` so a re-read only parses what
   changed. :meth:`HistoryScanner.status` is what ``GET /onboarding/history``
-  returns and never blocks.
+  returns and never blocks. With ``commands_made`` (the app's scanner), each
+  session's files made by its commands (``commands_made.py``) are found by a
+  pass of its own once the scan is ready, kept in the same cache.
 * :func:`analyze` — the three grouping passes (folder, files touched, what
   leftovers share) over the scanned sessions. No model.
 * :func:`select_left_off` — the "Last time" card and the "Didn't finish"
@@ -32,6 +34,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from agent_os.onboarding import commands_made
 from agent_os.onboarding.history_paths import HistoryEnv, has_project_instructions, history_home
 from agent_os.onboarding.history_types import HistorySession, PrivateNote, StopInfo
 from agent_os.utils.subprocess_flags import win_no_window_flags
@@ -41,6 +44,12 @@ logger = logging.getLogger(__name__)
 CACHE_VERSION = 1
 CACHE_DIRNAME = "history"
 CACHE_FILENAME = "sessions-cache.json"
+
+# The commands' files pass (``HistoryScanner.find_made``): a session whose
+# file changed this recently is still running, and is looked at once it
+# settles; the found files are written to the cache this often.
+MADE_SETTLE_SECONDS = 120.0
+MADE_SAVE_SECONDS = 10.0
 
 # Pass 1: a folder with this many sessions is a project even without git or
 # an AGENTS.md / CLAUDE.md.
@@ -98,8 +107,22 @@ class HistoryScanner:
     result while it runs)."""
 
     def __init__(self, data_dir: str | None, *, home: str | None = None,
-                 sources=None, env: HistoryEnv | None = None, on_ready=None):
+                 sources=None, env: HistoryEnv | None = None, on_ready=None,
+                 commands_made: bool = False, made_scope=None):
         self._data_dir = data_dir
+        # Find each session's files made by its commands (``find_made``).
+        self._commands_made = commands_made
+        # ``() -> [(agent, native id)]``: the sessions imported into a
+        # project (``session_import.imported_pairs``), the only ones the
+        # project page credits (``context_page.page.project_context``). Only
+        # they are looked at. None: every session.
+        self._made_scope_fn = made_scope
+        # What the last pass found imported (``_made_scope``), for ``collect``
+        # to decide on without listing the projects; None: not known yet.
+        self._made_last_scope: frozenset | None = None
+        self._made_lock = threading.Lock()     # one commands' files pass at a time
+        self._made_thread: threading.Thread | None = None
+        self._made_again = False
         self._home = home
         self._sources = sources
         self._env = env
@@ -164,6 +187,12 @@ class HistoryScanner:
                     self._on_ready(self)
                 except Exception:
                     logger.warning("history scan: on_ready hook failed", exc_info=True)
+        if self._commands_made:
+            # After ready: the scan's answer never waits for it.
+            try:
+                self.find_made()
+            except Exception:
+                logger.exception("history: commands' files pass failed")
 
     def refresh(self) -> bool:
         """Re-read what changed since the last pass and re-analyze, once the
@@ -282,6 +311,7 @@ class HistoryScanner:
                 self._cache_loaded = True
             home = self.home()
             fresh: dict[str, dict] = {}
+            reparsed: set[str] = set()
             sessions: list[HistorySession] = []
             by_agent: dict[str, int] = {}
             changed = False
@@ -307,9 +337,15 @@ class HistoryScanner:
                             logger.warning("history: %s read failed for %s", agent, path,
                                            exc_info=True)
                             parsed = None
+                        old = (entry or {}).get("session") if entry and entry.get("agent") == agent else None
+                        if parsed and isinstance(old, dict) and isinstance(old.get("made"), dict):
+                            # what its commands made before still holds until
+                            # the pass looks again (no ``made_rule``: due)
+                            parsed.made = dict(old["made"])
                         entry = {"mtime_ns": st.st_mtime_ns, "size": st.st_size, "agent": agent,
                                  "session": session_to_dict(parsed) if parsed else None}
                         changed = True
+                        reparsed.add(path)
                     fresh[path] = entry
                     if entry.get("session"):
                         s = session_from_dict(entry["session"])
@@ -324,7 +360,139 @@ class HistoryScanner:
             with self._lock:
                 self._sessions = sessions
                 self._by_agent = by_agent
-            return sessions
+            due = False
+            # Not while the first scan runs (its own pass follows it); a
+            # scanner whose scan was never started has nothing to wait for.
+            # The projects are not listed here (seconds cold, and a page
+            # build waits on this read): a due session starts the pass when
+            # it is new or changed, when nothing is known yet, or when the
+            # last pass found it imported; the pass lists the projects.
+            if self._commands_made and (self._ready.is_set() or self._thread is None):
+                last = self._made_last_scope if self._made_scope_fn is not None else None
+                due = any(self._made_due(e) and (last is None or path in reparsed
+                                                 or self._in_scope(e["session"], last))
+                          for path, e in fresh.items())
+        if due:
+            self.find_made_later()
+        return sessions
+
+    # -- the files sessions' commands made (commands_made.py) -----------------
+
+    def _made_scope(self) -> frozenset | None:
+        """The imported sessions (``made_scope``) as ``(agent, native id)``
+        pairs, or None for every session."""
+        if self._made_scope_fn is None:
+            return None
+        try:
+            pairs = self._made_scope_fn() or ()
+            return frozenset((p[0], p[1]) for p in pairs if isinstance(p, (tuple, list)) and len(p) == 2)
+        except Exception:
+            logger.warning("history: imported sessions unavailable", exc_info=True)
+            return frozenset()
+
+    @staticmethod
+    def _in_scope(sd: dict, scope: frozenset | None) -> bool:
+        """Whether a cached session is one of ``scope`` (None: every one)."""
+        if scope is None:
+            return True
+        return isinstance(sd, dict) and (sd.get("agent"), sd.get("native_id")) in scope
+
+    @staticmethod
+    def _made_due(entry: dict) -> bool:
+        return bool(entry.get("session")) and entry.get("made_rule") != commands_made.MADE_RULE
+
+    def find_made_later(self) -> None:
+        """``find_made`` in a thread of its own (non-blocking; one at a time:
+        asked again while one runs, it runs once more after)."""
+        with self._lock:
+            if self._made_thread is not None and self._made_thread.is_alive():
+                self._made_again = True
+                return
+            self._made_thread = threading.Thread(target=self.find_made, name="history-made",
+                                                 daemon=True)
+            self._made_thread.start()
+
+    def find_made(self, *, settle: float | None = None) -> int:
+        """Find the files each due session's commands made
+        (``commands_made.of_session``: a session parsed since, or found by
+        another rule), newest first, and keep them in the cache with the
+        session; with ``made_scope``, only the sessions imported into a
+        project (the others are never read; they wait, due, in case one is
+        imported later). Blocking — the scan's thread runs it after ready, or
+        ``find_made_later``. A session whose file changed in the last
+        ``settle`` seconds (default ``MADE_SETTLE_SECONDS``) is left for
+        later: it is still running. Returns how many sessions were done."""
+        cm = commands_made
+        # One pass at a time: a call while one runs waits for it, then looks
+        # at what is still due (``find_made_later`` coalesces its own asks).
+        self._made_lock.acquire()
+        settle = MADE_SETTLE_SECONDS if settle is None else settle
+        done_total = 0
+        try:
+            while True:
+                with self._lock:
+                    self._made_again = False
+                # outside the read's lock: listing the projects is seconds cold
+                scope = self._made_scope()
+                self._made_last_scope = scope
+                with self._collect_lock:
+                    if not self._cache_loaded:
+                        self._cache = self._load_cache()
+                        self._cache_loaded = True
+                    todo = [(path, e["mtime_ns"], e["size"], e["session"])
+                            for path, e in self._cache.items()
+                            if self._made_due(e) and self._in_scope(e["session"], scope)]
+                now_ns = time.time_ns()
+                todo = [t for t in todo if now_ns - (t[1] or 0) >= settle * 1e9]
+                todo.sort(key=lambda t: (t[3].get("ended_at") or ""), reverse=True)
+                env, disk = self.env(), cm.Disk()
+                found: dict[str, tuple] = {}
+                began = saved = time.monotonic()
+                for i, (path, mtime_ns, size, sd) in enumerate(todo):
+                    s = session_from_dict(sd)
+                    try:
+                        made = cm.of_session(s, env, disk, paced=True) if s is not None else {}
+                    except Exception:
+                        logger.warning("history: commands' files failed for %s", path, exc_info=True)
+                        made = {}
+                    found[path] = (mtime_ns, size, made)
+                    if time.monotonic() - saved >= MADE_SAVE_SECONDS or i == len(todo) - 1:
+                        done_total += self._keep_made(found, cm.MADE_RULE)
+                        found = {}
+                        saved = time.monotonic()
+                if todo:
+                    logger.info("history: commands' files of %d sessions in %.2fs",
+                                len(todo), time.monotonic() - began)
+                with self._lock:
+                    again = self._made_again
+                if not again:
+                    return done_total
+        finally:
+            self._made_lock.release()
+
+    def _keep_made(self, found: dict[str, tuple], rule: str) -> int:
+        """Put what the pass found into the cache, for the sessions whose
+        file has not changed since; persist."""
+        n = 0
+        with self._collect_lock:
+            for path, (mtime_ns, size, made) in found.items():
+                e = self._cache.get(path)
+                if not e or not e.get("session") or e.get("mtime_ns") != mtime_ns or e.get("size") != size:
+                    continue
+                e["session"]["made"] = made
+                e["made_rule"] = rule
+                n += 1
+            if n:
+                self._save_cache()
+                sessions = []
+                for e in self._cache.values():
+                    if e.get("session"):
+                        s = session_from_dict(e["session"])
+                        if s is not None:
+                            sessions.append(s)
+                with self._lock:
+                    self._sessions = sessions
+        return n
 
     def _cache_path(self) -> str | None:
         if not self._data_dir:

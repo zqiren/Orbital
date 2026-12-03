@@ -30,7 +30,7 @@
 
 import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, type CNode, type Scene, type TreeIn } from './scene.ts';
 import { SLOT_ANG, type TreeAgent } from './agents.ts';
-import { TURN_FPS, turnDrawn, turnPhase, turnSpeed, turnWanted } from '../bits.ts';
+import { TURN_FPS, turnDrawn, turnPhase, turnSpeed, turnWanted, watchFront } from '../bits.ts';
 import { FONT, PAL, drawGlyph, fmtN, homeBox, label, render, roundRect, type Box, type Buf, type Cam, type CamSpec, type Fit, type Frame, type ViewState, type Words } from './render.ts';
 
 /** how long a new folder or file takes to grow in, ms */
@@ -147,8 +147,8 @@ export class Canopy {
   private visible = true;
   /** the pointer is over the picture; whether the device's pointer hovers at all (a touch screen: never over it) */
   private inside = false; private canHover = true;
-  /** the window's focus as its focus and blur events last said (with document.hasFocus(), see focused()) */
-  private winFocus = true;
+  /** whether the window is in front (bits.ts watchFront: its focus and blur events, with document.hasFocus()) */
+  private front: () => boolean;
   /** the slow turn's phase (bits.ts turnPhase): 0 standing still, 1 turning */
   private turnP: number;
   private disposed = false;
@@ -166,8 +166,10 @@ export class Canopy {
     this.o = o;
     this.LV = o.kind === 'all' ? { kind: 'all' } : { kind: 'tree' };
     this.spinV = o.motion ? 1 : 0;
-    this.winFocus = typeof document.hasFocus !== 'function' || document.hasFocus();
-    this.turnP = o.motion && this.winFocus ? 1 : 0;
+    // the window back in front starts the loop again (the blur needs nothing: the running loop sees it on its next frame)
+    const fw = watchFront(() => { if (this.turnWantedNow()) this.kick(); });
+    this.front = fw.front; this.cleanup.push(fw.dispose);
+    this.turnP = o.motion && this.front() ? 1 : 0;
     const { canvas, root } = o;
     const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Document | Window, ev: K, fn: (e: HTMLElementEventMap[K]) => void, opt?: AddEventListenerOptions) => {
       el.addEventListener(ev, fn as EventListener, opt); this.cleanup.push(() => el.removeEventListener(ev, fn as EventListener, opt));
@@ -240,8 +242,6 @@ export class Canopy {
     const enter = () => { this.inside = true; };
     on(root, 'pointerenter', enter); on(root, 'pointermove', enter);
     on(root, 'pointerleave', () => { this.inside = false; if (this.turnWantedNow()) this.kick(); });
-    on(window, 'focus', () => { this.winFocus = true; if (this.turnWantedNow()) this.kick(); });
-    on(window, 'blur', () => { this.winFocus = false; });
     const vis = () => { if (document.hidden) { this.stop(); this.turnP = 0; } else this.kick(); };
     document.addEventListener('visibilitychange', vis); this.cleanup.push(() => document.removeEventListener('visibilitychange', vis));
     const io = new IntersectionObserver((es) => { this.visible = es[es.length - 1].isIntersecting; if (this.visible) this.kick(); else { this.stop(); this.turnP = 0; } });
@@ -489,11 +489,8 @@ export class Canopy {
     if (busy) this.raf = requestAnimationFrame(this.tick);
     else if (drifting) this.timer = setTimeout(() => { this.timer = 0; this.raf = requestAnimationFrame(this.tick); }, 1000 / TURN_FPS - 4);
   };
-  /** the window has the focus: its last focus or blur event, or document.hasFocus() (either is enough, so a focus that
-   *  moved into a frame of the page, or an event the page missed, does not stop the tree) */
-  private focused() { return this.winFocus || typeof document.hasFocus !== 'function' || document.hasFocus(); }
   private turnWantedNow() {
-    return turnWanted({ focused: this.focused(), shown: !document.hidden && this.visible, over: this.inside, canHover: this.canHover });
+    return turnWanted({ focused: this.front(), shown: !document.hidden && this.visible, over: this.inside, canHover: this.canHover });
   }
 
   /* ---------------------------------------------------------------- moving between levels (one project) */
