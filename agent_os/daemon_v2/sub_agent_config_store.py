@@ -228,6 +228,47 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             default="auto",
         ),
     },
+    "opencode": {
+        # OpenCode's model ids are provider/model (opencode/big-pickle,
+        # opencode-go/deepseek-v4.1-flash, anthropic/...) and depend on what
+        # the user set up in OpenCode, so free-text. Never argv: OpenCode
+        # rejects --model anywhere on `opencode acp`'s command line. It goes
+        # only as the session's ``model`` option, which OpenCode advertises
+        # with every model it can serve (applied when the value is offered).
+        "model": _ParamSchema(
+            name="model",
+            allowed=None,
+            flag_template=None,
+            acp_config_option="model",
+        ),
+        # Orbital's own ACP permission policy (same contract as cursor), not
+        # an OpenCode flag.
+        "permission-mode": _ParamSchema(
+            name="permission-mode",
+            allowed=("auto", "ask"),
+            flag_template="--orbital-permission-mode {value}",
+            default="auto",
+        ),
+    },
+    "copilot-cli": {
+        # Copilot's model ids (auto, claude-sonnet-5, gpt-6-sol, ...) are
+        # gated by the user's Copilot plan, so free-text. Argv: Copilot
+        # advertises no model option over ACP; the transport appends
+        # ``--model`` after ``--acp``.
+        "model": _ParamSchema(
+            name="model",
+            allowed=None,
+            flag_template="--model {value}",
+        ),
+        # Orbital's own ACP permission policy (same contract as cursor), not
+        # a Copilot flag.
+        "permission-mode": _ParamSchema(
+            name="permission-mode",
+            allowed=("auto", "ask"),
+            flag_template="--orbital-permission-mode {value}",
+            default="auto",
+        ),
+    },
     "antigravity": {
         # Antigravity's model ids (gemini-3.8-flash, claude-sonnet-4-6, ...)
         # depend on the Google account's plan, so this stays free-text.

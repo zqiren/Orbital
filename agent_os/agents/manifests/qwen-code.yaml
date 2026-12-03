@@ -1,0 +1,115 @@
+# -----------------------------------------------------------------------
+# Qwen Code — Research Notes (probed 2026-12-03, v0.29.2 via npx)
+# -----------------------------------------------------------------------
+# Verification rung: HANDSHAKE ONLY (`npx -y @qwen-code/qwen-code@0.29.2
+#   --acp --experimental-skills`, signed out, scratch HOME). No live turn.
+# Launch per the official ACP registry: `qwen --acp --experimental-skills`.
+# ACP initialize (observed): protocol v1, loadSession=true,
+#   sessionCapabilities list/resume, image/audio/embedded-context prompts,
+#   http + sse MCP. One auth method, "openai" (needs OPENAI_API_KEY; a
+#   terminal flow `--auth-type=openai`). Under Node 24.13 stderr warns about
+#   memory use during shell safety checks and suggests Node 26.12.1.
+# Signed out: session/new fails -32000 "Authentication required: Use /auth to
+#   sign in or configure a model first."
+# Unverified (Orca): no login command; `/auth` inside `qwen` connects a
+#   provider; QWEN_HOME holds sessions; Orca's oldest supported release is
+#   0.16.0. Node floor: the package's engines field (>=22.0.0).
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired.
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "Qwen Code"
+slug: "qwen-code"
+description: "Alibaba's Qwen Code coding agent, driven over ACP"
+author: "qwen"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "qwen"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["--acp", "--experimental-skills"]
+
+setup:
+  dependencies:
+    - name: "Node.js"
+      check_command: "node --version"
+      min_version: "22.0.0"
+      install:
+        windows: "winget install OpenJS.NodeJS"
+        macos: "brew install node"
+  install_command: "npm install -g @qwen-code/qwen-code"
+  check_command: "qwen --version"
+  npm_package: "@qwen-code/qwen-code"
+  credentials:
+    - key: "qwen_auth"
+      label: "A provider set up in Qwen Code (run `qwen`, then /auth)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%APPDATA%\\npm\\qwen.cmd"
+      - "%PROGRAMFILES%\\nodejs\\qwen.cmd"
+    macos:
+      - "/opt/homebrew/bin/qwen"
+      - "/usr/local/bin/qwen"
+      - "$HOME/.npm-global/bin/qwen"
+      - "$HOME/.npm/bin/qwen"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/qwen"
+      - "$HOME/.volta/bin/qwen"
+      - "$HOME/Library/pnpm/qwen"
+      - "$HOME/.bun/bin/qwen"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/qwen"
+      - "$HOME/Library/Application Support/fnm/node-versions/*/installation/bin/qwen"
+      - "/opt/homebrew/opt/node@*/bin/qwen"
+      - "$HOME/.local/bin/qwen"
+    linux:
+      - "/usr/local/bin/qwen"
+      - "$HOME/.npm-global/bin/qwen"
+      - "$HOME/.npm/bin/qwen"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/qwen"
+      - "$HOME/.volta/bin/qwen"
+      - "$HOME/.local/share/pnpm/qwen"
+      - "$HOME/.bun/bin/qwen"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/qwen"
+      - "$HOME/.local/bin/qwen"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on Qwen models (or the provider Qwen Code is set up with)"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

@@ -1,0 +1,116 @@
+# -----------------------------------------------------------------------
+# Factory Droid — Research Notes (probed 2026-12-03, v1.25.0 via npx)
+# -----------------------------------------------------------------------
+# Verification rung: HANDSHAKE ONLY (`npx -y droid@1.25.0 exec --output-format
+#   acp-daemon`, signed out, scratch HOME). No live turn.
+# Launch per the official ACP registry: `droid exec --output-format
+#   acp-daemon`. (Orca launches `--output-format acp`; not compared here.)
+#   The registry also sets DROID_DISABLE_AUTO_UPDATE=true and
+#   FACTORY_DROID_AUTO_UPDATE_ENABLED=false; manifests carry no launch env, so
+#   Orbital does not set them.
+# ACP initialize (observed): protocol v1, loadSession=true,
+#   sessionCapabilities list/resume/close/fork, image + embedded-context
+#   prompts, http + sse MCP, auth logout/status. Auth methods
+#   "device-pairing" (browser pairing code) and "factory-api-key"
+#   (FACTORY_API_KEY env var).
+# Signed out: session/new fails -32000 "Authentication required" with a
+#   device pairing code in the message text.
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired.
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "Factory Droid"
+slug: "droid"
+description: "Factory's Droid coding agent, driven over ACP"
+author: "factory"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "droid"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["exec", "--output-format", "acp-daemon"]
+
+setup:
+  dependencies:
+    - name: "Node.js"
+      check_command: "node --version"
+      min_version: "20.0.0"
+      install:
+        windows: "winget install OpenJS.NodeJS"
+        macos: "brew install node"
+  install_command: "npm install -g droid"
+  check_command: "droid --version"
+  npm_package: "droid"
+  credentials:
+    - key: "droid_auth"
+      label: "Factory account (run `droid` and /login once, or set FACTORY_API_KEY)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%APPDATA%\\npm\\droid.cmd"
+      - "%PROGRAMFILES%\\nodejs\\droid.cmd"
+    macos:
+      - "/opt/homebrew/bin/droid"
+      - "/usr/local/bin/droid"
+      - "$HOME/.npm-global/bin/droid"
+      - "$HOME/.npm/bin/droid"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/droid"
+      - "$HOME/.volta/bin/droid"
+      - "$HOME/Library/pnpm/droid"
+      - "$HOME/.bun/bin/droid"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/droid"
+      - "$HOME/Library/Application Support/fnm/node-versions/*/installation/bin/droid"
+      - "/opt/homebrew/opt/node@*/bin/droid"
+      - "$HOME/.local/bin/droid"
+    linux:
+      - "/usr/local/bin/droid"
+      - "$HOME/.npm-global/bin/droid"
+      - "$HOME/.npm/bin/droid"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/droid"
+      - "$HOME/.volta/bin/droid"
+      - "$HOME/.local/share/pnpm/droid"
+      - "$HOME/.bun/bin/droid"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/droid"
+      - "$HOME/.local/bin/droid"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on the user's Factory account"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

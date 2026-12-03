@@ -87,6 +87,20 @@ describe('PinTargetSelect', () => {
   const trigger = () =>
     screen.getByRole('button', { name: 'Choose who this chat talks to' });
 
+  it('tags a beta agent "Beta" in the menu, and only that one', () => {
+    render(
+      <PinTargetSelect
+        agents={[...AGENTS, { slug: 'qwen-code', name: 'Qwen Code', beta: true }]}
+        value={null}
+        onChange={() => {}}
+      />,
+    );
+    fireEvent.click(trigger());
+    const qwen = screen.getByRole('option', { name: /Qwen Code/ });
+    expect(within(qwen).getByTestId('beta-badge')).toHaveTextContent('Beta');
+    expect(screen.getAllByTestId('beta-badge')).toHaveLength(1);
+  });
+
   it('renders nothing when no sub-agents are installed', () => {
     const { container } = render(
       <PinTargetSelect agents={[]} value={null} onChange={() => {}} />,

@@ -982,6 +982,9 @@ export interface QuotaSnapshot {
 export interface AgentAvailability {
   slug: string;
   name: string;
+  /** The manifest's `beta`: a partly verified integration, tagged "Beta"
+   *  where agents are chosen. Absent on an older daemon. */
+  beta?: boolean;
   installed?: boolean;
   ready?: boolean;
   missing_credentials?: string[];

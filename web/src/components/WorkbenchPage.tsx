@@ -96,7 +96,7 @@ export interface WorkbenchPageProps {
   setRoute: Dispatch<SetStateAction<Route>>;
   projects: Project[];
   /** Installed workers (App-level availability), built-in excluded. */
-  agents: Array<{ slug: string; name: string }>;
+  agents: Array<{ slug: string; name: string; beta?: boolean }>;
   phone?: boolean;
   /** Orbital's own model line in the agent picker. */
   managerModel?: string;

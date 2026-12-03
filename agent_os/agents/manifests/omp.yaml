@@ -1,0 +1,78 @@
+# -----------------------------------------------------------------------
+# oh-my-pi (omp) — Research Notes (documentation only, 2026-12-03)
+# -----------------------------------------------------------------------
+# Verification rung: DOCUMENTATION ONLY. Not installed on this Mac and not in
+#   the official ACP registry. Nothing below was observed.
+# Launch per Orca's launch registry: `omp acp`. (Orca also sets PI_NO_PTY=1
+#   and passes `--model`; neither adopted unverified.) Orca's oldest
+#   supported release is 17.0.5.
+# Install: no install command is declared — none was confirmed (site:
+#   https://omp.sh). Sign-in: `/login` inside `omp`; its state lives in
+#   ~/.omp/agent (PI_CODING_AGENT_DIR).
+# Sign-in: no status probe is wired, so the credential has no
+#   check_command and SetupEngine reports it as "unknown" ("Verify
+#   sign-in in ...") rather than claiming a login it cannot see; no
+#   setup_command either (no in-app Log in for an unverified flow).
+# Model: none wired.
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "oh-my-pi"
+slug: "omp"
+description: "The oh-my-pi (omp) coding agent, driven over ACP"
+author: "oh-my-pi"
+version: "1.0.0"
+# Batch 1203: shipped as a beta (the owner's call, "mark it as beta so
+# users have expectations"): the UI tags its name "Beta".
+beta: true
+
+runtime:
+  adapter: cli
+  command: "omp"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["acp"]
+
+setup:
+  check_command: "omp --version"
+  credentials:
+    - key: "omp_auth"
+      label: "A provider signed in inside omp (run `omp`, then /login)"
+      type: oauth_cli
+      required: true
+  auto_detect:
+    windows:
+      - "%USERPROFILE%\\.local\\bin\\omp.exe"
+    macos:
+      - "/opt/homebrew/bin/omp"
+      - "/usr/local/bin/omp"
+      - "$HOME/.local/bin/omp"
+      - "$HOME/.bun/bin/omp"
+    linux:
+      - "/usr/local/bin/omp"
+      - "$HOME/.local/bin/omp"
+      - "$HOME/.bun/bin/omp"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on any provider oh-my-pi is set up with"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

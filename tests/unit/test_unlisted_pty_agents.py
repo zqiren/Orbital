@@ -17,8 +17,11 @@ from agent_os.agents.setup_engine import SetupEngine
 
 MANIFESTS = os.path.join(os.path.dirname(__file__), "..", "..",
                          "agent_os", "agents", "manifests")
-# Spec 193 retired gemini-cli outright (Antigravity replaced it), so five remain.
-PTY_AGENTS = {"aider", "cline", "continue-cli", "copilot-cli", "goose"}
+# Spec 193 retired gemini-cli outright (Antigravity replaced it); GitHub
+# Copilot CLI, Cline and Goose moved to ACP (batch 1203, listed again), so two
+# remain.
+PTY_AGENTS = {"aider", "continue-cli"}
+MOVED_TO_ACP = {"cline", "copilot-cli", "goose"}
 
 
 def _bundled() -> AgentRegistry:
@@ -62,7 +65,8 @@ def test_check_all_skips_unlisted_but_check_agent_still_answers(tmp_path):
     engine.check_agent = check_agent
     slugs = {s.slug for s in engine.check_all()}
     assert slugs.isdisjoint(PTY_AGENTS)
-    assert {"claude-code", "codex"} <= slugs
+    assert {"claude-code", "codex", "copilot-cli", "opencode"} <= slugs
+    assert MOVED_TO_ACP <= slugs
     # The sweep no longer probes those CLIs at all.
     assert PTY_AGENTS.isdisjoint(probed)
     assert engine.check_agent("aider").slug == "aider"
@@ -77,3 +81,14 @@ def test_check_all_tolerates_manifests_without_the_field(tmp_path):
     engine = SetupEngine(registry, data_dir=str(tmp_path))
     engine.check_agent = lambda slug: SimpleNamespace(slug=slug, name=slug, installed=True)
     assert [s.slug for s in engine.check_all()] == ["a", "b"]
+
+
+def test_cline_copilot_and_goose_are_listed_acp_agents_now():
+    """They left the hidden PTY set for the acp-sdk transport; the slugs are
+    unchanged, so a pin or automation that names one still resolves."""
+    registry = _bundled()
+    for slug in MOVED_TO_ACP:
+        m = registry.get(slug)
+        assert m is not None and m.listed is True, slug
+        assert m.runtime.transport == "acp-sdk", slug
+        assert m.runtime.approval_patterns == [] and m.runtime.activity_patterns == [], slug

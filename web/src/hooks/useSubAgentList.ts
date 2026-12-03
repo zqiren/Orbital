@@ -11,6 +11,9 @@ import type { NotReady } from '../utils/agentIssue';
 export interface SubAgentListEntry {
   slug: string;
   name: string;
+  /** The manifest's `beta` (the tile tags the name "Beta"). Absent on an
+   *  older daemon. */
+  beta?: boolean;
   installed: boolean;
   credentials_configured: boolean;
   supports_login?: boolean;

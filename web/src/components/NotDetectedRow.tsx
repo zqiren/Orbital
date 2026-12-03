@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../config';
+import BetaBadge from './BetaBadge';
 import MessageAvatar from './MessageAvatar';
 import { useT } from '../i18n/useT';
 
@@ -27,6 +28,8 @@ interface Props {
    *  ask-the-agent line below reads "already installed?" — an agent that is
    *  not installed cannot answer (2026-11-25). */
   installCommand?: string | null;
+  /** The manifest's `beta`: the name is tagged "Beta". */
+  beta?: boolean;
 }
 
 /** The install command a not-detected entry's setup actions carry, if any. */
@@ -60,7 +63,7 @@ interface LocateTestResult {
  *  `overrideMissing`: the file the user chose earlier is gone (the agent
  *  updated itself, say). Same row, first line names the missing file. */
 export default function NotDetectedRow({
-  slug, name, overridePath, overrideMissing, onChanged, fallbackHint, desktopApp, installCommand,
+  slug, name, overridePath, overrideMissing, onChanged, fallbackHint, desktopApp, installCommand, beta = false,
 }: Props) {
   const t = useT();
   const [answer, setAnswer] = useState('');
@@ -167,6 +170,7 @@ export default function NotDetectedRow({
       <div className="flex items-center gap-2 flex-wrap">
         <MessageAvatar variant="agent" agentHandle={slug} />
         <span className="text-title font-medium text-primary">{name}</span>
+        {beta && <BetaBadge />}
         <code className="text-caption text-secondary font-mono">{slug}</code>
         <span className="px-2 py-0.5 rounded-full border text-micro bg-sidebar text-secondary border-muted">
           {t('subAgentCard.notDetected')}

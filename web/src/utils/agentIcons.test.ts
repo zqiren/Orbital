@@ -7,7 +7,7 @@ import { getAgentIcon, MAIN_AGENT_HANDLE } from './agentIcons';
 
 describe('getAgentIcon', () => {
   it('gives every known slug a distinct mark and monogram', () => {
-    const known = [MAIN_AGENT_HANDLE, 'claude-code', 'codebuddy', 'codex', 'cursor', 'dsh', 'gemini', 'grok', 'kimi', 'minimax', 'pi'];
+    const known = [MAIN_AGENT_HANDLE, 'claude-code', 'cline', 'codebuddy', 'codex', 'copilot', 'cursor', 'devin', 'dsh', 'gemini', 'goose', 'grok', 'kimi', 'kiro', 'minimax', 'opencode', 'pi', 'qwen'];
     const icons = known.map((slug) => getAgentIcon(slug));
 
     for (const icon of icons) {
@@ -109,5 +109,31 @@ describe('getAgentIcon', () => {
     expect(minimax.monogram).toBe('MM');
     expect(minimax.color).toBe('#E2167E');
     expect(minimax.src).toBe('/agents/minimax.svg');
+  });
+
+  it('resolves the opencode and copilot-cli slugs to their vendor marks', () => {
+    const opencode = getAgentIcon('opencode');
+    expect(opencode.monogram).toBe('OC');
+    expect(opencode.src).toBe('/agents/opencode.svg');
+    // `copilot-cli` lands on the `copilot` entry by prefix, like `gemini-cli`.
+    const copilot = getAgentIcon('copilot-cli');
+    expect(copilot.monogram).toBe('GC');
+    expect(copilot.src).toBe('/agents/copilot.svg');
+  });
+
+  it('resolves the batch-1203 beta agents to a mark or pinned letters', () => {
+    expect(getAgentIcon('qwen-code').src).toBe('/agents/qwen.svg');
+    expect(getAgentIcon('kiro').src).toBe('/agents/kiro.svg');
+    expect(getAgentIcon('cline').src).toBe('/agents/cline.svg');
+    expect(getAgentIcon('goose').src).toBe('/agents/goose.svg');
+    expect(getAgentIcon('devin').src).toBe('/agents/devin.svg');
+    // Grok Build's slug is `grok`: the existing xAI mark.
+    expect(getAgentIcon('grok').src).toBe('/agents/grok.svg');
+    // No vendor mark ships for these three: grey letters only.
+    for (const [slug, letters] of [['auggie', 'AU'], ['droid', 'DR'], ['omp', 'OM']]) {
+      const icon = getAgentIcon(slug);
+      expect(icon.src).toBeUndefined();
+      expect(icon.monogram).toBe(letters);
+    }
   });
 });

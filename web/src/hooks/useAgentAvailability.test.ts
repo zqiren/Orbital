@@ -37,6 +37,18 @@ describe('useInstalledAgents', () => {
     expect(result.current).toEqual([{ slug: 'claude-code', name: 'Claude Code' }]);
   });
 
+  it('carries beta into the pin menu rows only when the daemon says true', () => {
+    const { result } = renderHook(() => useInstalledAgents());
+    act(() => setAgentAvailability([
+      { ...claude, beta: false },
+      { slug: 'grok', name: 'Grok Build', installed: true, beta: true },
+    ]));
+    expect(result.current).toEqual([
+      { slug: 'claude-code', name: 'Claude Code' },
+      { slug: 'grok', name: 'Grok Build', beta: true },
+    ]);
+  });
+
   it('picks up an agent that appears on a later fetch, without a reload', async () => {
     // The report: Codex located in Settings never reached the pin menu.
     const { result } = renderHook(() => useInstalledAgents());

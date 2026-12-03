@@ -15,7 +15,9 @@ import { useSyncExternalStore } from 'react';
 import { api } from '../config';
 import type { AgentAvailability, QuotaSnapshot } from '../types';
 
-export interface InstalledAgent { slug: string; name: string }
+/** `beta`: the manifest marks the integration partly verified (the pin menu
+ *  tags the name "Beta"); present only when true. */
+export interface InstalledAgent { slug: string; name: string; beta?: boolean }
 
 let bySlug: Record<string, AgentAvailability> = {};
 // The pin menu's rows. Null until the first answer; a new array only when the
@@ -45,7 +47,9 @@ export function setAgentAvailability(list: AgentAvailability[]): void {
   bySlug = next;
   const installed = list
     .filter((a) => a.slug !== 'built-in' && a.installed)
-    .map((a) => ({ slug: a.slug, name: a.name }));
+    .map((a) => (a.beta === true
+      ? { slug: a.slug, name: a.name, beta: true }
+      : { slug: a.slug, name: a.name }));
   if (JSON.stringify(installed) !== JSON.stringify(installedAgents)) {
     installedAgents = installed;
   }

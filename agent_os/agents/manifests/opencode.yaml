@@ -1,0 +1,113 @@
+# -----------------------------------------------------------------------
+# OpenCode — Research Notes (probed 2026-12-03, v2.3.2 from npm @opencode/cli)
+# -----------------------------------------------------------------------
+# CLI command: opencode   (npm @opencode/cli is the 2.x line and ships a
+#   native binary, also named `opencode2`; the 1.x npm package `opencode-ai`
+#   was not probed). Official installer puts it in ~/.opencode/bin.
+# ACP: `opencode acp` speaks Agent Client Protocol over stdio and starts its
+#   own private server (`serve --stdio --port 0`), never the background
+#   service `opencode service` manages. Orbital's ACPSDKTransport drives it
+#   unchanged: protocol v1, loadSession=true plus sessionCapabilities
+#   resume/close/list/fork/delete (verified: a second spawn's session/resume
+#   with the recorded id answered from the first turn), image + embedded
+#   context prompts, http MCP (no sse). Advertises one auth method,
+#   "opencode-login" ("Run `opencode auth login` in the terminal").
+#   Tool calls report output as text content blocks (rawOutput carries only
+#   metadata such as {"exit": 0}); write/shell ran without a permission
+#   request under OpenCode's default permission config.
+# Session config options: model (every provider/model it can serve, e.g.
+#   opencode/big-pickle, opencode-go/deepseek-v4.1-flash), mode (build/plan),
+#   and for some models effort (low/medium/high/xhigh/max/default).
+# Model flag: none. `opencode --model X acp` prints the usage text and
+#   `opencode acp --model X` fails "Unrecognized flag: --model". So Orbital's
+#   model setting is never argv: it is delivered only as the session's
+#   `model` option (SCHEMA acp_config_option), applied when advertised.
+# Auth: none required. Signed out (empty data dir) session/new still opens on
+#   the free opencode/* models; `opencode auth login` adds providers (an
+#   OpenCode Go key, an Anthropic/OpenAI key, ...), and provider env keys are
+#   read too. A prompt on a provider without a working credential fails with
+#   -32000 "Authentication required: provider authentication required".
+# Auth probe: `opencode auth list --standalone --format json` lists stored
+#   integrations ([] signed out). Not wired as a credential check: nothing is
+#   required, and without --standalone it starts the background service.
+# Headless fallback: `opencode run` — not used, ACP is the maintained path.
+# -----------------------------------------------------------------------
+
+manifest_version: "1"
+name: "OpenCode"
+slug: "opencode"
+description: "The open-source OpenCode coding agent, driven over ACP"
+author: "opencode"
+version: "1.0.0"
+
+runtime:
+  adapter: cli
+  command: "opencode"
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["acp"]
+
+setup:
+  install_command: "npm install -g @opencode/cli"
+  check_command: "opencode --version"
+  auto_detect:
+    windows:
+      - "%APPDATA%\\npm\\opencode.cmd"
+      - "%PROGRAMFILES%\\nodejs\\opencode.cmd"
+    macos:
+      - "/opt/homebrew/bin/opencode"
+      - "/usr/local/bin/opencode"
+      - "$HOME/.opencode/bin/opencode"
+      - "$HOME/.npm-global/bin/opencode"
+      - "$HOME/.npm/bin/opencode"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/opencode"
+      - "$HOME/.volta/bin/opencode"
+      - "$HOME/Library/pnpm/opencode"
+      - "$HOME/.bun/bin/opencode"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/opencode"
+      - "$HOME/Library/Application Support/fnm/node-versions/*/installation/bin/opencode"
+      - "/opt/homebrew/opt/node@*/bin/opencode"
+      - "$HOME/.local/bin/opencode"
+    linux:
+      - "/usr/local/bin/opencode"
+      - "$HOME/.opencode/bin/opencode"
+      - "$HOME/.npm-global/bin/opencode"
+      - "$HOME/.npm/bin/opencode"
+      # Version managers (nvm, fnm, volta, pnpm, bun, node@XX kegs) install here
+      # and put their PATH line in ~/.zshrc. The daemon's PATH capture (spec 115
+      # D1) normally covers that; these globs are the second line of defence when
+      # it cannot run (hostile rc file). `*` picks the newest version.
+      - "$HOME/.nvm/versions/node/*/bin/opencode"
+      - "$HOME/.volta/bin/opencode"
+      - "$HOME/.local/share/pnpm/opencode"
+      - "$HOME/.bun/bin/opencode"
+      - "$HOME/.local/share/fnm/node-versions/*/installation/bin/opencode"
+      - "$HOME/.local/bin/opencode"
+
+capabilities:
+  skills:
+    - code_generation
+    - code_review
+    - debugging
+    - testing
+    - refactoring
+    - documentation
+  input_types: [text, files]
+  output_types: [text, files]
+  file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
+  routing_hint: "Use for coding tasks on any model OpenCode is set up with (its free models, OpenCode Go/Zen, or the user's own provider keys)"
+  needs_shell: true
+  needs_network: true
+
+permissions:
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
+  shell: true
+  workspace_access: read_write
+  autonomy_recommended: hands_off

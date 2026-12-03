@@ -1,61 +1,57 @@
 # -----------------------------------------------------------------------
-# GitHub Copilot CLI — Research Notes
+# GitHub Copilot CLI — Research Notes (probed 2026-12-03, v1.0.114 from npm)
 # -----------------------------------------------------------------------
-# CLI command: copilot
-# Verify installation: copilot --version
-# Prompt input: -p "prompt" for headless/non-interactive mode
-#   Interactive TUI by default
-# Output format: Rich TUI (default), non-interactive outputs to stdout
-#   VERIFY: JSON output format availability
-# Approval prompts: Previews every action before execution
-#   Supports hooks (preToolUse, postToolUse) for custom approval logic
-#   VERIFY: exact prompt patterns
-# Activity output: File edits, test execution, multi-step workflows
-#   Supports background delegation with & prefix
-#   Subagents and /fleet for parallel agent execution
-# Install: npm install -g @github/copilot
-#   Also: brew install gh (then gh extension install github/copilot-cli),
-#   or standalone binaries
-# Dependencies: Node.js >= 18 (for npm install)
-# Auth: OAuth device flow (/login command), or env vars:
-#   COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN for CI
-#   Falls back to gh CLI auth
-# GitHub: GA since Feb 2026, very actively maintained
-# Notes: Included with all GitHub Copilot plans;
-#   subagent and fleet capabilities are unique features
+# CLI command: copilot   (npm @github/copilot; its npm-loader.js starts the
+#   per-platform native binary as a child process)
+# Verify installation: copilot --version ("GitHub Copilot CLI 1.0.114.")
+# ACP: `copilot --acp` speaks Agent Client Protocol over stdio. Orbital's
+#   ACPSDKTransport drives it unchanged: protocol v1, loadSession=true (no
+#   sessionCapabilities.resume, so the transport resumes with session/load;
+#   verified: a second spawn's session/load replayed the history and the
+#   next prompt answered from the first turn), sessionCapabilities
+#   close/list, image + embedded-context prompts, http and sse MCP.
+#   Advertises one auth method, "copilot-login" (Run `copilot login`).
+#   Tool calls ask through session/request_permission with allow_once /
+#   allow_always / reject_once options; a shell result is a text block
+#   ending "<shellId: N completed with exit code N>".
+# Session config options: mode (agent/plan/autopilot, as ACP session-mode
+#   URLs) and allow_all (on/off). No model option, before or after a turn.
+# Model flag: `copilot --acp --model <id>` (the transport appends Orbital's
+#   --model after --acp; verified with `auto`). Ids are plan-gated: on this
+#   machine's plan only `auto` ran; claude-haiku-4.5, claude-haiku-5.5 and
+#   even the plan's own routed model (mai-code-2-flash) were refused. A
+#   refused model does NOT fail the prompt: the turn ends end_turn with the
+#   text "Error: Execution failed: Model \"X\" is not available." as its
+#   reply. `copilot help config` lists the catalogue under `model`.
+# Auth: `copilot login` (browser OAuth on a desktop, device code elsewhere;
+#   token in the system credential store), or COPILOT_GITHUB_TOKEN /
+#   GH_TOKEN / GITHUB_TOKEN, or the GitHub CLI's (gh) sign-in. Signed out
+#   (scratch COPILOT_HOME, no gh), ACP session/new fails with -32000
+#   "Authentication required", so a spawn fails fast.
+# Auth probe: none exists (no `login status`; ~/.copilot/config.json holds no
+#   account when gh's sign-in is used). The credential therefore has no
+#   check_command, which SetupEngine reports as "unknown" ("Verify sign-in in
+#   GitHub Copilot CLI") rather than claiming a login it cannot see.
+# Sessions land in the user's own ~/.copilot/session-state, like a terminal
+#   run's; ACP offers no session/delete.
+# Headless fallback: `copilot -p --output-format json` — not used, ACP is the
+#   maintained path and the only one with approval routing and resume.
 # -----------------------------------------------------------------------
 
 manifest_version: "1"
 name: "GitHub Copilot CLI"
 slug: "copilot-cli"
-description: "GitHub's AI coding agent for the terminal"
+description: "GitHub's Copilot coding agent, driven over ACP"
 author: "github"
 version: "1.0.0"
-# Spec 171 B2: off every list (no turn-end signal, no resume; issue #74).
-# Still registered, so an existing pin or automation keeps running it.
-listed: false
 
 runtime:
   adapter: cli
   command: "copilot"
-  transport: pty
-  mode: interactive
-  args: []
-  prompt_flag: "-p"
-  approval_patterns:
-    - regex: "\\(y/n\\)"
-      type: confirm
-    - regex: "\\(Y/n\\)"
-      type: confirm
-    # VERIFY: exact Copilot CLI approval patterns
-  activity_patterns:
-    - regex: "Reading (.+)"
-      label: "Read {1}"
-    - regex: "Writing (.+)"
-      label: "Write {1}"
-    - regex: "Running (.+)"
-      label: "Shell: {1}"
-    # VERIFY: exact Copilot CLI activity output patterns
+  transport: acp-sdk
+  mode: pipe
+  interactive: false
+  args: ["--acp"]
 
 setup:
   dependencies:
@@ -68,13 +64,10 @@ setup:
   install_command: "npm install -g @github/copilot"
   check_command: "copilot --version"
   credentials:
-    - key: "GITHUB_TOKEN"
-      label: "GitHub Token (Copilot subscription required)"
-      type: secret
+    - key: "copilot_auth"
+      label: "GitHub account with Copilot (sign in once with `copilot login`; a GitHub CLI sign-in also counts)"
+      type: oauth_cli
       required: true
-      env_var: "GITHUB_TOKEN"
-      # Also supports: COPILOT_GITHUB_TOKEN, GH_TOKEN
-      # Or OAuth device flow via /login command
   auto_detect:
     windows:
       - "%APPDATA%\\npm\\copilot.cmd"
@@ -117,17 +110,18 @@ capabilities:
     - debugging
     - testing
     - refactoring
+    - documentation
   input_types: [text, files]
   output_types: [text, files]
   file_extensions: [.py, .js, .ts, .jsx, .tsx, .rs, .go, .java, .rb, .c, .cpp, .h]
-  routing_hint: "Use for coding tasks: writing code, debugging, testing, refactoring"
+  routing_hint: "Use for coding tasks on the models in the user's GitHub Copilot plan"
   needs_shell: true
   needs_network: true
 
 permissions:
-  network_domains:
-    - "api.github.com"
-    - "copilot-proxy.githubusercontent.com"
+  # network_domains deliberately omitted: transport-backed sub-agents spawn
+  # outside the project sandbox/proxy, so an entry here would be a claim
+  # Orbital cannot enforce (see the dsh manifest for the full note).
   shell: true
   workspace_access: read_write
-  autonomy_recommended: check_in
+  autonomy_recommended: hands_off

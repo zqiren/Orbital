@@ -419,3 +419,148 @@ class TestMiniMaxCodeManifest:
         assert m.setup.dependencies[0].min_version == "22.19.0"
         assert "$HOME/.minimax-code/bin/mcode" in m.setup.auto_detect["macos"]
         assert m.permissions.network_domains == []
+
+
+class TestOpenCodeManifest:
+    """OpenCode 2.x rides the acp-sdk transport (`opencode acp`). Signed out it
+    still opens sessions on its free models, so no credential gates it."""
+
+    def _load(self):
+        from agent_os.agents.manifest import ManifestLoader
+        return ManifestLoader.load(os.path.join(_MANIFESTS_DIR, "opencode.yaml"))
+
+    def test_runtime_is_acp_over_stdio(self):
+        m = self._load()
+        assert m.slug == "opencode"
+        assert m.listed is True
+        assert m.runtime.adapter == "cli"
+        assert m.runtime.command == "opencode"
+        assert m.runtime.transport == "acp-sdk"
+        assert m.runtime.args == ["acp"]
+        assert m.runtime.interactive is False
+
+    def test_no_credential_gates_it(self):
+        assert self._load().setup.credentials == []
+
+    def test_install_and_detection(self):
+        m = self._load()
+        assert m.setup.install_command == "npm install -g @opencode/cli"
+        assert m.setup.check_command == "opencode --version"
+        # A native binary: Node is only npm's, so it is not a dependency.
+        assert m.setup.dependencies == []
+        assert "/opt/homebrew/bin/opencode" in m.setup.auto_detect["macos"]
+        assert "$HOME/.opencode/bin/opencode" in m.setup.auto_detect["macos"]
+        assert m.permissions.network_domains == []
+
+
+class TestCopilotCliManifest:
+    """GitHub Copilot CLI rides the acp-sdk transport (`copilot --acp`). Its
+    login has no status probe (the token is in the Keychain, or gh's), so the
+    credential carries no check_command (SetupEngine reports "unknown")."""
+
+    def _load(self):
+        from agent_os.agents.manifest import ManifestLoader
+        return ManifestLoader.load(os.path.join(_MANIFESTS_DIR, "copilot-cli.yaml"))
+
+    def test_runtime_is_acp_over_stdio_and_listed(self):
+        m = self._load()
+        assert m.slug == "copilot-cli"
+        assert m.listed is True
+        assert m.runtime.adapter == "cli"
+        assert m.runtime.command == "copilot"
+        assert m.runtime.transport == "acp-sdk"
+        assert m.runtime.args == ["--acp"]
+        assert m.runtime.interactive is False
+        # The terminal-scraping patterns of the PTY manifest are gone.
+        assert m.runtime.approval_patterns == []
+        assert m.runtime.activity_patterns == []
+
+    def test_oauth_credential_has_no_probe(self):
+        m = self._load()
+        (cred,) = m.setup.credentials
+        assert cred.type == "oauth_cli"
+        assert cred.required is True
+        assert cred.check_command == ""
+        assert cred.setup_command == ""
+
+    def test_install_and_detection(self):
+        m = self._load()
+        assert m.setup.install_command == "npm install -g @github/copilot"
+        assert m.setup.check_command == "copilot --version"
+        assert "/opt/homebrew/bin/copilot" in m.setup.auto_detect["macos"]
+        assert m.permissions.network_domains == []
+
+
+# Batch 1203: the nine integrations shipped as betas (the owner's call): each
+# rides the acp-sdk transport, is listed, and tags its name "Beta". The launch
+# lines are the official ACP registry's (Orca's for the two it lacks).
+BETA_ACP_AGENTS = {
+    "auggie": ("auggie", ["--acp"]),
+    "cline": ("cline", ["--acp"]),
+    "devin": ("devin", ["acp"]),
+    "droid": ("droid", ["exec", "--output-format", "acp-daemon"]),
+    "goose": ("goose", ["acp"]),
+    "grok": ("grok", ["agent", "stdio"]),
+    "kiro": ("kiro-cli", ["acp"]),
+    "omp": ("omp", ["acp"]),
+    "qwen-code": ("qwen", ["--acp", "--experimental-skills"]),
+}
+
+
+class TestBetaAcpAgents:
+
+    def _registry(self):
+        from agent_os.agents.registry import AgentRegistry
+        registry = AgentRegistry()
+        registry.load_directory(_MANIFESTS_DIR)
+        return registry
+
+    @pytest.mark.parametrize("slug", sorted(BETA_ACP_AGENTS))
+    def test_parses_as_a_listed_beta_acp_agent(self, slug):
+        from agent_os.agents.manifest import ManifestLoader
+        path = os.path.join(_MANIFESTS_DIR, f"{slug}.yaml")
+        m = ManifestLoader.load(path)
+        command, args = BETA_ACP_AGENTS[slug]
+        assert m.slug == slug
+        assert m.beta is True
+        assert m.listed is True
+        assert m.runtime.adapter == "cli"
+        assert m.runtime.transport == "acp-sdk"
+        assert m.runtime.interactive is False
+        assert m.runtime.command == command
+        assert m.runtime.args == args
+        assert m.setup.check_command.startswith(command + " ")
+        # Sign-in is never probed (no flow was verified), so SetupEngine says
+        # "unknown" instead of claiming a login it cannot see.
+        for cred in m.setup.credentials:
+            assert cred.type == "oauth_cli"
+            assert cred.check_command == ""
+            assert cred.setup_command == ""
+        assert m.permissions.network_domains == []
+
+    def test_exactly_the_nine_are_beta(self):
+        beta = {m.slug for m in self._registry().list_all() if m.beta}
+        assert beta == set(BETA_ACP_AGENTS)
+
+    def test_older_agents_and_opencode_and_copilot_are_not_beta(self):
+        registry = self._registry()
+        for slug in ("claude-code", "codex", "cursor", "pi", "dsh",
+                     "kimi-code", "minimax-code", "antigravity", "codebuddy",
+                     "opencode", "copilot-cli"):
+            m = registry.get(slug)
+            assert m is not None, slug
+            assert m.beta is False, slug
+
+    def test_beta_reads_only_a_literal_true(self):
+        from agent_os.agents.manifest import ManifestLoader
+        base = {"manifest_version": "1", "name": "X", "slug": "x",
+                "description": "", "author": "a", "version": "1.0.0",
+                "runtime": {"adapter": "cli", "command": "x"}}
+        assert ManifestLoader._build(base).beta is False
+        assert ManifestLoader._build({**base, "beta": True}).beta is True
+        assert ManifestLoader._build({**base, "beta": "yes"}).beta is False
+
+    def test_omp_declares_no_install_command(self):
+        # None was confirmed, so the card offers no Install button for it.
+        m = self._registry().get("omp")
+        assert not m.setup.install_command

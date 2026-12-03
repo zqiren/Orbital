@@ -74,6 +74,7 @@ import type { SkillCatalogEntry } from '../../lib/skill-catalog';
 import type { SendChoice, SendDeps } from './sendTask';
 import ProjectPicker from './ProjectPicker';
 import WeeklyUsageRing from '../WeeklyUsageRing';
+import BetaBadge from '../BetaBadge';
 import { thinkingLabel } from '../ComposerModelPicker';
 
 const LAST_PROJECT_KEY = 'orbital.wbLastProject';
@@ -105,7 +106,7 @@ export interface WorkbenchComposerProps {
   /** Text to put in the box (an example prompt was clicked); `n` changes
    *  each time, so the same example can be picked twice. */
   prefill?: { text: string; n: number } | null;
-  agents: Array<{ slug: string; name: string }>;
+  agents: Array<{ slug: string; name: string; beta?: boolean }>;
   /** Orbital's own model line (the default card's model). */
   managerModel?: string;
   /** Resolves when the send settled; false = the text came back,
@@ -647,7 +648,14 @@ export default function WorkbenchComposer({
               >
                 <AgentMark slug={a.slug} size={22} />
                 <span className="wb-tx">
-                  <span className="wb-n1">{a.name}</span>
+                  {'beta' in a && a.beta ? (
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="wb-n1">{a.name}</span>
+                      <BetaBadge />
+                    </span>
+                  ) : (
+                    <span className="wb-n1">{a.name}</span>
+                  )}
                   {line && <span className="wb-n2">{line}</span>}
                 </span>
                 {ck(agent === a.slug)}
