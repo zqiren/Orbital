@@ -441,3 +441,361 @@ class TestReadSessionSince:
     def test_schema_advertises_since(self):
         tool = ReadSessionTool(workspace="/tmp", list_sessions=lambda: [])
         assert "since" in tool.parameters["properties"]
+
+
+# ---------------------------------------------------------------------------
+# list_sessions `grep` (2026-12-03): one call searches the conversation of
+# every session in the project; read_session with the same grep opens one.
+# ---------------------------------------------------------------------------
+
+from agent_os.agent.tools.sessions_tool import session_tools  # noqa: E402
+
+
+def _write_log(workspace, stem, records):
+    sessions = workspace / "orbital" / "sessions"
+    sessions.mkdir(parents=True, exist_ok=True)
+    with (sessions / f"{stem}.jsonl").open("w", encoding="utf-8") as stream:
+        stream.write(json.dumps({"role": "meta", "event": "session_start",
+                                 "session_uuid": stem}) + "\n")
+        for record in records:
+            stream.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def _row(stem, when, name=None):
+    return {"session_id": stem, "session_uuid": stem, "name": name or stem,
+            "origin": "chat", "status": "idle", "last_activity_at": when}
+
+
+def _user(text, ts="2026-11-01T10:00:00+00:00", **extra):
+    return {"role": "user", "source": "user", "timestamp": ts, "content": text, **extra}
+
+
+def _reply(text, ts="2026-11-01T10:01:00+00:00"):
+    return {"role": "assistant", "source": "management", "timestamp": ts, "content": text}
+
+
+def _worker_reply(handle, reply, ts="2026-11-01T10:02:00+00:00"):
+    guidance = (" The user can already see this summary in chat as the sub-agent's "
+                "own message — do NOT repeat or re-summarize it.")
+    return {
+        "role": "system", "source": "daemon", "timestamp": ts,
+        "content": (f"[Sub-agent] {handle} completed. Summary: {reply}. "
+                    f"Transcript: /ws/orbital/sub_agents/{handle}/t.jsonl.{guidance}"),
+        "_meta": {"event": "sub_agent_terminal", "kind": "completed",
+                  "display_content": f"[Sub-agent] {handle} completed. Summary: {reply[:500]}.",
+                  "reply": reply},
+    }
+
+
+def _lister(rows):
+    return lambda: [dict(r) for r in rows]
+
+
+def _grep_tool(workspace, rows, current="current"):
+    tool, _read = session_tools(list_sessions=_lister(rows), workspace=str(workspace),
+                                current_session_id=current)
+    return tool
+
+
+class TestListSessionsGrep:
+    def test_finds_the_term_across_sessions_newest_first(self, tmp_path):
+        _write_log(tmp_path, "old", [_user("set up the Kafka consumer"), _reply("done")])
+        _write_log(tmp_path, "mid", [_user("unrelated chat"), _reply("ok")])
+        _write_log(tmp_path, "new", [_user("why is kafka lagging?"),
+                                      _reply("The KAFKA lag comes from the retry loop.")])
+        rows = [_row("old", "2026-11-01T10:00:00Z"), _row("mid", "2026-11-02T10:00:00Z"),
+                _row("new", "2026-11-03T10:00:00Z")]
+
+        result = _result(_grep_tool(tmp_path, rows), grep="Kafka")
+
+        assert [s["session_uuid"] for s in result["sessions"]] == ["new", "old"]
+        assert [s["match_count"] for s in result["sessions"]] == [2, 1]
+        # The existing list fields ride along.
+        for field in ("session_id", "session_uuid", "name", "origin", "status",
+                      "last_activity_at"):
+            assert field in result["sessions"][0]
+        assert "more" not in result
+
+    def test_chinese_term_matches(self, tmp_path):
+        _write_log(tmp_path, "cn", [_user("统计三家品牌在华东的门店数量"),
+                                     _reply("华东门店一共 412 家。")])
+        _write_log(tmp_path, "en", [_user("count the stores")])
+        rows = [_row("cn", "2026-11-01T10:00:00Z"), _row("en", "2026-11-02T10:00:00Z")]
+
+        result = _result(_grep_tool(tmp_path, rows), grep="华东")
+
+        [hit] = result["sessions"]
+        assert hit["session_uuid"] == "cn"
+        assert hit["match_count"] == 2
+        assert "华东门店一共" in hit["snippets"][-1]["text"]
+
+    def test_tool_output_tool_arguments_meta_and_bookkeeping_never_match(self, tmp_path):
+        term = "zebrafish"
+        _write_log(tmp_path, "noise", [
+            _user("hello"),
+            {"role": "assistant", "source": "management", "content": None,
+             "tool_calls": [{"id": "c1", "type": "function", "function": {
+                 "name": "grep", "arguments": json.dumps({"pattern": term})}}]},
+            {"role": "tool", "source": "management", "tool_call_id": "c1",
+             "content": f"src/{term}.py:1: import {term}"},
+            {"role": "meta", "event": "session_start", "name": term},
+            {"role": "system", "source": "daemon", "content": f"[Sub-agent] Message sent to codex: \"{term}\"."},
+            {"role": "user", "source": "daemon", "_kind": "memory_record",
+             "content": f"[Orbital memory] {term}"},
+            {"role": "assistant", "source": "management", "_kind": "memory_record",
+             "content": f"recorded {term}"},
+            {"role": "user", "source": "daemon", "_meta": {"event": "memory_task"},
+             "content": f"Tidy {term}"},
+        ])
+        rows = [_row("noise", "2026-11-01T10:00:00Z")]
+
+        result = _result(_grep_tool(tmp_path, rows), grep=term)
+
+        assert result["sessions"] == []
+        assert result["matched"] == 0
+
+    def test_a_workers_reply_matches_but_the_daemon_wrapper_does_not(self, tmp_path):
+        _write_log(tmp_path, "pinned", [
+            _user("Reply with exactly one word: GAMMA.", target="codex"),
+            _worker_reply("codex", "GAMMA"),
+        ])
+        rows = [_row("pinned", "2026-11-01T10:00:00Z")]
+        tool = _grep_tool(tmp_path, rows)
+
+        hit = _result(tool, grep="gamma")["sessions"][0]
+        assert hit["match_count"] == 2
+        assert [s["by"] for s in hit["snippets"]] == ["user", "codex"]
+        assert hit["snippets"][1]["text"] == "GAMMA"
+        # The wrapper's own words (transcript path, steering guidance) are not
+        # what anyone said.
+        assert _result(tool, grep="transcript")["matched"] == 0
+        assert _result(tool, grep="re-summarize")["matched"] == 0
+
+    def test_snippet_is_centred_on_the_hit_and_about_160_chars(self, tmp_path):
+        text = "a" * 400 + "NEEDLE" + "b" * 400
+        _write_log(tmp_path, "long", [_user(text)])
+        rows = [_row("long", "2026-11-01T10:00:00Z")]
+
+        [snippet] = _result(_grep_tool(tmp_path, rows), grep="needle")["sessions"][0]["snippets"]
+
+        body = snippet["text"].strip("…")
+        assert snippet["text"].startswith("…") and snippet["text"].endswith("…")
+        assert len(body) == 160
+        before, _, after = body.partition("NEEDLE")
+        assert abs(len(before) - len(after)) <= 1
+        assert snippet["by"] == "user"
+        assert snippet["timestamp"].startswith("2026-11-01T10:00")
+
+    def test_snippet_near_the_start_has_no_leading_ellipsis_and_keeps_code_points(self, tmp_path):
+        text = "开头 NEEDLE 😀" + "中" * 300
+        _write_log(tmp_path, "cjk", [_user(text)])
+        rows = [_row("cjk", "2026-11-01T10:00:00Z")]
+
+        [snippet] = _result(_grep_tool(tmp_path, rows), grep="needle")["sessions"][0]["snippets"]
+
+        assert snippet["text"].startswith("开头 NEEDLE 😀")
+        assert snippet["text"].endswith("…")
+        assert len(snippet["text"]) == 161
+        assert snippet["text"][:-1] in text
+
+    def test_whitespace_is_collapsed_in_snippets(self, tmp_path):
+        _write_log(tmp_path, "ws", [_user("line one\n\n   NEEDLE\tline two")])
+        rows = [_row("ws", "2026-11-01T10:00:00Z")]
+
+        [snippet] = _result(_grep_tool(tmp_path, rows), grep="needle")["sessions"][0]["snippets"]
+
+        assert snippet["text"] == "line one NEEDLE line two"
+
+    def test_at_most_two_snippets_the_newest(self, tmp_path):
+        _write_log(tmp_path, "many", [
+            _user(f"needle {i}", ts=f"2026-11-01T10:0{i}:00+00:00") for i in range(5)])
+        rows = [_row("many", "2026-11-01T10:05:00Z")]
+
+        hit = _result(_grep_tool(tmp_path, rows), grep="needle")["sessions"][0]
+
+        assert hit["match_count"] == 5
+        assert [s["text"] for s in hit["snippets"]] == ["needle 3", "needle 4"]
+
+    def test_default_limit_is_ten_and_the_overflow_is_spelled_out(self, tmp_path):
+        rows = []
+        for i in range(14):
+            stem = f"s{i:02d}"
+            _write_log(tmp_path, stem, [_user(f"needle in {stem}")])
+            rows.append(_row(stem, f"2026-11-{i + 1:02d}T10:00:00Z"))
+
+        result = _result(_grep_tool(tmp_path, rows), grep="needle")
+
+        assert result["returned"] == 10
+        assert result["matched"] == 14
+        assert [s["session_uuid"] for s in result["sessions"]][:2] == ["s13", "s12"]
+        assert result["more"] == "4 more sessions matched; narrow the term or add since"
+        # The overflow line is the last thing the model reads.
+        assert list(result)[-1] == "more"
+
+    def test_limit_is_clamped_to_twenty_with_grep(self, tmp_path):
+        rows = []
+        for i in range(25):
+            stem = f"s{i:02d}"
+            _write_log(tmp_path, stem, [_user("needle")])
+            rows.append(_row(stem, f"2026-11-{i + 1:02d}T10:00:00Z"))
+
+        result = _result(_grep_tool(tmp_path, rows), grep="needle", limit=100)
+
+        assert result["returned"] == 20
+        assert result["more"].startswith("5 more sessions matched")
+
+    def test_zero_matches_is_an_explicit_short_result(self, tmp_path):
+        _write_log(tmp_path, "a", [_user("hello")])
+        rows = [_row("a", "2026-11-01T10:00:00Z")]
+
+        content = _grep_tool(tmp_path, rows).execute(grep="nothing-like-this").content
+        result = json.loads(content)
+
+        assert result["sessions"] == [] and result["matched"] == 0
+        assert "nothing-like-this" in result["note"]
+        assert len(content) < 200
+
+    def test_since_and_grep_combine(self, tmp_path):
+        _write_log(tmp_path, "old", [_user("needle")])
+        _write_log(tmp_path, "new", [_user("needle")])
+        rows = [_row("old", "2026-10-01T10:00:00Z"), _row("new", "2026-11-20T10:00:00Z")]
+
+        result = _result(_grep_tool(tmp_path, rows), grep="needle",
+                         since="2026-11-01T00:00:00Z")
+
+        assert [s["session_uuid"] for s in result["sessions"]] == ["new"]
+
+    def test_the_calling_session_is_excluded_unless_asked(self, tmp_path):
+        _write_log(tmp_path, "current", [_user("needle here")])
+        _write_log(tmp_path, "other", [_user("needle there")])
+        rows = [_row("current", "2026-11-02T10:00:00Z"), _row("other", "2026-11-01T10:00:00Z")]
+        tool = _grep_tool(tmp_path, rows, current="current")
+
+        assert [s["session_uuid"] for s in _result(tool, grep="needle")["sessions"]] == ["other"]
+        assert [s["session_uuid"] for s in _result(tool, grep="needle", include_self=True)[
+            "sessions"]] == ["current", "other"]
+
+    def test_worst_case_size_stays_near_five_thousand_chars(self, tmp_path):
+        rows = []
+        for i in range(30):
+            stem = f"project-with-a-long-name_{i:08x}"
+            long = ("说明" * 300 + " needle " + "細節" * 300)
+            _write_log(tmp_path, stem, [_user(long), _reply(long), _user(long)])
+            rows.append(_row(stem, f"2026-11-{i % 28 + 1:02d}T10:00:00.123456+00:00",
+                             name="N" * 50))
+
+        content = _grep_tool(tmp_path, rows).execute(grep="needle", limit=20).content
+        result = json.loads(content)
+
+        assert len(content) <= 5_000
+        assert result["returned"] >= 5
+        assert result["more"].startswith(f"{30 - result['returned']} more sessions matched")
+        for session in result["sessions"]:
+            assert len(session["snippets"]) == 2
+
+    def test_a_session_whose_log_is_missing_is_skipped(self, tmp_path):
+        _write_log(tmp_path, "real", [_user("needle")])
+        rows = [_row("real", "2026-11-01T10:00:00Z"), _row("ghost", "2026-11-02T10:00:00Z"),
+                _row("../escape", "2026-11-03T10:00:00Z")]
+
+        result = _result(_grep_tool(tmp_path, rows), grep="needle")
+
+        assert [s["session_uuid"] for s in result["sessions"]] == ["real"]
+
+    @pytest.mark.parametrize("bad", ["", "   ", 7])
+    def test_an_empty_or_non_string_term_is_an_error(self, tmp_path, bad):
+        content = _grep_tool(tmp_path, []).execute(grep=bad).content
+        assert content.startswith("Error:")
+
+    def test_escaped_rows_still_match(self, tmp_path):
+        # A log written with ensure_ascii (\\u escapes) and a term with a quote.
+        sessions = tmp_path / "orbital" / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "esc.jsonl").write_text(
+            json.dumps(_user('华东 said "hi"'), ensure_ascii=True) + "\n", encoding="utf-8")
+        rows = [_row("esc", "2026-11-01T10:00:00Z")]
+        tool = _grep_tool(tmp_path, rows)
+
+        assert _result(tool, grep="华东")["matched"] == 1
+        assert _result(tool, grep='"hi"')["matched"] == 1
+
+    def test_descriptions_point_from_list_to_read(self):
+        list_tool, read_tool = session_tools(list_sessions=lambda: [], workspace="/tmp",
+                                             current_session_id=None)
+        assert "grep" in list_tool.parameters["properties"]
+        assert "read_session" in list_tool.description
+        assert "grep" in list_tool.description
+        assert "management-agent" not in list_tool.description
+        assert len(list_tool.description) < 500
+        assert len(read_tool.description) < 400
+
+
+class TestListSessionsFirstMessage:
+    def test_plain_rows_carry_the_first_user_message(self, tmp_path):
+        _write_log(tmp_path, "a", [
+            {"role": "system", "source": "management", "content": "pointers"},
+            {"role": "user", "source": "daemon", "_kind": "memory_record", "content": "[MEMORY]"},
+            _user("<attached_files>\n- report.pdf (12 KB)\n</attached_files>\n\n"
+                  "Summarise   the\nreport for the board"),
+            _user("second message"),
+        ])
+        rows = [_row("a", "2026-11-01T10:00:00Z", name="New chat")]
+
+        [row] = _result(_grep_tool(tmp_path, rows))["sessions"]
+
+        assert row["first_message"] == "Summarise the report for the board"
+
+    def test_first_message_is_cut_on_code_points(self, tmp_path):
+        _write_log(tmp_path, "cn", [_user("华" * 150)])
+        _write_log(tmp_path, "en", [_user("word " * 40)])
+        rows = [_row("cn", "2026-11-02T10:00:00Z"), _row("en", "2026-11-01T10:00:00Z")]
+
+        cn, en = _result(_grep_tool(tmp_path, rows))["sessions"]
+
+        assert cn["first_message"] == "华" * 100 + "…"
+        assert len(en["first_message"]) <= 101 and en["first_message"].endswith("…")
+
+    def test_no_log_or_no_user_message_reads_as_none(self, tmp_path):
+        _write_log(tmp_path, "agent-first", [_reply("Hi, I am Orbital")])
+        rows = [_row("agent-first", "2026-11-02T10:00:00Z"),
+                _row("imp_virtual", "2026-11-01T10:00:00Z")]
+
+        rows_out = _result(_grep_tool(tmp_path, rows))["sessions"]
+
+        assert [r["first_message"] for r in rows_out] == [None, None]
+
+    def test_grep_rows_leave_it_out(self, tmp_path):
+        _write_log(tmp_path, "a", [_user("needle")])
+        rows = [_row("a", "2026-11-01T10:00:00Z")]
+
+        [row] = _result(_grep_tool(tmp_path, rows), grep="needle")["sessions"]
+
+        assert "first_message" not in row
+
+
+class TestPinnedSessionsAreListedAndSearched:
+    """Fact (a): a session whose seat a worker holds is an ordinary session
+    log; the list includes it and grep finds the worker's reply."""
+
+    def test_pinned_session_on_disk_is_listed_and_its_worker_reply_found(self, tmp_path):
+        sessions = tmp_path / "orbital" / "sessions"
+        sessions.mkdir(parents=True)
+        stem = "pinned_0a1b2c3d"
+        with (sessions / f"{stem}.jsonl").open("w", encoding="utf-8") as stream:
+            stream.write(json.dumps({"role": "meta", "event": "session_start",
+                                     "session_uuid": stem, "origin": "chat",
+                                     "pinned_target": "claude-code"}) + "\n")
+            stream.write(json.dumps(_user("find the flaky test", target="claude-code")) + "\n")
+            stream.write(json.dumps(_worker_reply(
+                "claude-code", "The flaky test is test_retry_backoff.")) + "\n")
+
+        manager = _manager(tmp_path)
+        listed = manager.list_sessions("project-1")
+        assert [(r["session_uuid"], r["pinned_target"]) for r in listed] == [
+            (stem, "claude-code")]
+
+        tool, _read = session_tools(list_sessions=lambda: manager.list_sessions("project-1"),
+                                    workspace=str(tmp_path), current_session_id=None)
+        hit = _result(tool, grep="backoff")["sessions"][0]
+        assert hit["session_uuid"] == stem
+        assert hit["snippets"][0]["by"] == "claude-code"

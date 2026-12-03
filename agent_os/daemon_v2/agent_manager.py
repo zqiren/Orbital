@@ -1956,19 +1956,15 @@ class AgentManager:
         except ImportError:
             pass
         try:
-            from agent_os.agent.tools.sessions_tool import (
-                ListSessionsTool,
-                ReadSessionTool,
-            )
-            sessions_cb = lambda: self.list_sessions(project_id)
-            registry.register(ListSessionsTool(
-                list_sessions=sessions_cb,
-                current_session_id=session_id,
-            ))
-            registry.register(ReadSessionTool(
+            from agent_os.agent.tools.sessions_tool import session_tools
+            # The seat-holding worker gets the same two over the dispatch MCP
+            # endpoint (dispatch_tools), built by the same factory.
+            for tool in session_tools(
+                list_sessions=lambda: self.list_sessions(project_id),
                 workspace=config.workspace,
-                list_sessions=sessions_cb,
-            ))
+                current_session_id=session_id,
+            ):
+                registry.register(tool)
         except ImportError:
             pass
         try:
