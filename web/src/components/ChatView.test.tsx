@@ -44,6 +44,10 @@ let chatResponseGate: Promise<void> | null = null;
 // to drive ChatView's transform-once history rendering (FE-1/FE-2/FE-3).
 let chatInitialResponse: { data: unknown[]; total: number } = { data: [], total: 0 };
 let chatOlderResponse: { data: unknown[]; total: number } = { data: [], total: 0 };
+// When set, answers every /chat history fetch instead of the two fixed
+// responses above, so a test can serve a real limit/offset window over a
+// stored-row list (the history-window tests).
+let chatResponder: ((path: string) => { data: unknown[]; total: number }) | null = null;
 
 // Legacy run-status `current_holder_session_id`. Spec 155: ChatView no longer
 // reads it (sessions run in parallel; agentStatus is the viewed session's own),
@@ -173,6 +177,7 @@ vi.mock('../config', () => ({
     // "Load earlier" page; otherwise it's the initial page.
     if (path.includes('/chat?limit=')) {
       if (chatResponseGate) await chatResponseGate;
+      if (chatResponder) return chatResponder(path);
       if (path.includes('offset=')) return chatOlderResponse;
       return chatInitialResponse;
     }
@@ -456,6 +461,7 @@ beforeEach(() => {
   __clearSkillCatalogCacheForTests();
   chatInitialResponse = { data: [], total: 0 };
   chatOlderResponse = { data: [], total: 0 };
+  chatResponder = null;
   queueState = 'idle';
   stopQueueMock.mockClear();
   resetWs();
@@ -7921,5 +7927,270 @@ describe('ChatView: the context page send opens its session with the bubble', ()
     // agentStatus on the page is the project's; the new session cannot queue.
     await sendFromLanding({ agentStatus: 'running' });
     expect(container.querySelector('[data-testid="user-message"]')?.textContent).toContain('Fix the hero copy');
+  });
+});
+
+// 2026-12-04: one long manager turn (≈296 stored rows) used to push the
+// session's earlier chat off screen behind "Load earlier", because the
+// running→idle refresh fetched only `max(loadedOffset, 100)` rows. These tests
+// serve a real limit/offset window over a stored-row list, like the daemon.
+describe('Chat history window: a refresh never shrinks the view', () => {
+  /** Stored rows of the viewed session, oldest first. */
+  let stored: Array<Record<string, unknown>>;
+
+  function tsAt(i: number) {
+    return new Date(Date.UTC(2026, 11, 4, 9, 0, 0) + i * 1000).toISOString();
+  }
+  function userRow(i: number, content: string) {
+    return { role: 'user', content, source: 'user', timestamp: tsAt(i) };
+  }
+  function replyRow(i: number, content: string) {
+    return { role: 'assistant', content, source: 'management', timestamp: tsAt(i) };
+  }
+  /** A manager turn's tool steps: call + result pairs, which fold into a capsule. */
+  function toolSteps(start: number, pairs: number) {
+    const rows: Array<Record<string, unknown>> = [];
+    for (let p = 0; p < pairs; p++) {
+      const id = `step${start + p}`;
+      rows.push({
+        role: 'assistant', content: null, source: 'management', timestamp: tsAt(start + 2 * p),
+        tool_calls: [tc(id, 'read', `{"path":"f${p}.txt"}`)],
+      });
+      rows.push({
+        role: 'tool', content: `result ${p}`, source: 'management', timestamp: tsAt(start + 2 * p + 1),
+        tool_call_id: id,
+      });
+    }
+    return rows;
+  }
+
+  /** The daemon's `/chat?limit&offset` window: newest `limit` rows ending `offset` from the end. */
+  function serve(path: string) {
+    const q = new URLSearchParams(path.split('?')[1] ?? '');
+    const limit = Number(q.get('limit') ?? 0);
+    const offset = Number(q.get('offset') ?? 0);
+    const total = stored.length;
+    const end = total - offset;
+    const start = Math.max(0, end - limit);
+    return { data: end > 0 ? stored.slice(start, end) : [], total };
+  }
+
+  function loadEarlierButton() {
+    return Array.from(container.querySelectorAll('button')).find((b) =>
+      (b.textContent ?? '').toLowerCase().includes('load earlier'),
+    ) as HTMLButtonElement | undefined;
+  }
+
+  function historyCalls() {
+    return apiWithTotalCalls.filter((p) => p.includes('/chat?limit='));
+  }
+
+  beforeEach(() => {
+    stored = [];
+    chatResponder = serve;
+  });
+
+  it('keeps the first message on screen after a turn writes ~296 rows', async () => {
+    // A worker task in a new session: 12 rows, all on screen.
+    stored.push(userRow(0, 'FIRST-TASK for the worker'));
+    for (let i = 1; i < 12; i++) stored.push(replyRow(i, `worker-msg-${i}`));
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    expect(container.textContent ?? '').toContain('FIRST-TASK');
+    expect(loadEarlierButton()).toBeUndefined();
+
+    // One manager turn: a user row, 148 tool steps (296 rows), a reply.
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    stored.push(userRow(12, 'MANAGER-ASK'));
+    stored.push(...toolSteps(13, 148));
+    stored.push(replyRow(400, 'MANAGER-REPLY'));
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('MANAGER-REPLY');
+    expect(text).toContain('FIRST-TASK');
+    expect(text).toContain('worker-msg-11');
+    expect(loadEarlierButton()).toBeUndefined();
+  });
+
+  it('keeps the earliest loaded row after a long turn when older history remains', async () => {
+    // 150 stored rows: the first page shows rows 50..149, 50 more behind the button.
+    for (let i = 0; i < 150; i++) stored.push(userRow(i, `hist-${i}-end`));
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    expect(container.textContent ?? '').toContain('hist-50-end');
+    expect(container.textContent ?? '').not.toContain('hist-49-end');
+    expect(loadEarlierButton()?.textContent).toContain('50 more');
+
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    stored.push(...toolSteps(150, 100)); // 200 rows
+    stored.push(replyRow(400, 'LONG-TURN-REPLY'));
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+
+    const text = container.textContent ?? '';
+    expect(text).toContain('LONG-TURN-REPLY');
+    expect(text).toContain('hist-50-end');
+    expect(text).not.toContain('hist-49-end');
+    // Still exactly the 50 older rows behind the button.
+    expect(loadEarlierButton()?.textContent).toContain('50 more');
+
+    // And the next page joins the seam with no gap and no duplicate.
+    await act(async () => {
+      loadEarlierButton()!.click();
+      await Promise.resolve();
+    });
+    await flushEffects();
+    const after = container.textContent ?? '';
+    for (const i of [0, 25, 49, 50, 51]) {
+      expect(after.split(`hist-${i}-end`).length - 1).toBe(1);
+    }
+    expect(loadEarlierButton()).toBeUndefined();
+  });
+
+  it('"Load earlier" after live rows arrived joins the seam without duplicates', async () => {
+    for (let i = 0; i < 150; i++) stored.push(userRow(i, `seam-${i}-end`));
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    // Ten rows land on disk (streamed live, no refresh yet).
+    for (let i = 150; i < 160; i++) stored.push(replyRow(i, `live-${i}-end`));
+
+    await act(async () => {
+      loadEarlierButton()!.click();
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    const text = container.textContent ?? '';
+    for (const i of [0, 49, 50, 55, 59, 60, 149]) {
+      expect(text.split(`seam-${i}-end`).length - 1).toBe(1);
+    }
+    expect(loadEarlierButton()).toBeUndefined();
+  });
+
+  it('a switch back to a cached session that grew keeps its loaded range', async () => {
+    for (let i = 0; i < 12; i++) stored.push(userRow(i, `cache-${i}-end`));
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    expect(container.textContent ?? '').toContain('cache-0-end');
+
+    // Away to another session; s1 grows by a long turn meanwhile.
+    chatResponder = (path) => (path.includes('session_id=s1') ? serve(path) : { data: [], total: 0 });
+    await renderChat({ agentStatus: 'idle', sessionId: 's2' });
+    await flushEffects();
+    stored.push(...toolSteps(12, 148));
+    stored.push(replyRow(400, 'AWAY-REPLY'));
+
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    const text = container.textContent ?? '';
+    expect(text).toContain('AWAY-REPLY');
+    expect(text).toContain('cache-0-end');
+    expect(loadEarlierButton()).toBeUndefined();
+    // The window was asked for in full, not as the newest 100 rows only.
+    expect(historyCalls().some((p) => p.includes('session_id=s1') && p.includes('limit=309'))).toBe(true);
+  });
+});
+
+describe('Chat history window: scrolling to the top loads older messages', () => {
+  let stored: Array<Record<string, unknown>>;
+  let rafSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    stored = [];
+    for (let i = 0; i < 250; i++) {
+      stored.push({ role: 'user', content: `top-${i}-end`, source: 'user', timestamp: new Date(Date.UTC(2026, 11, 4) + i * 1000).toISOString() });
+    }
+    chatResponder = (path) => {
+      const q = new URLSearchParams(path.split('?')[1] ?? '');
+      const limit = Number(q.get('limit') ?? 0);
+      const offset = Number(q.get('offset') ?? 0);
+      const end = stored.length - offset;
+      return { data: end > 0 ? stored.slice(Math.max(0, end - limit), end) : [], total: stored.length };
+    };
+    rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      cb(0);
+      return 0;
+    });
+  });
+
+  afterEach(() => {
+    rafSpy.mockRestore();
+  });
+
+  /** Writable geometry for the chat scroller (jsdom has no layout). */
+  function stubGeometry(el: HTMLElement, geo: { height: number; client: number; top: number }) {
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => geo.height });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => geo.client });
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => geo.top,
+      set: (v: number) => { geo.top = v; },
+    });
+  }
+
+  function scroller(): HTMLElement {
+    return container.querySelector('div.overflow-y-auto') as HTMLElement;
+  }
+
+  async function scrollTo(el: HTMLElement, geo: { top: number }, top: number) {
+    geo.top = top;
+    await act(async () => {
+      el.dispatchEvent(new Event('scroll', { bubbles: true }));
+    });
+    await flushEffects();
+  }
+
+  function olderCalls() {
+    return apiWithTotalCalls.filter((p) => p.includes('/chat?limit=') && p.includes('offset='));
+  }
+
+  it('reaching the top by scrolling up loads one older page', async () => {
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    expect(container.textContent ?? '').not.toContain('top-149-end');
+    const el = scroller();
+    const geo = { height: 5000, client: 500, top: 4500 };
+    stubGeometry(el, geo);
+    // Past the mount pin's settle window, like a real reader.
+    await act(async () => { await new Promise((r) => setTimeout(r, 160)); });
+
+    await scrollTo(el, geo, 2000);
+    expect(olderCalls()).toHaveLength(0);
+    await scrollTo(el, geo, 40);
+    expect(olderCalls()).toHaveLength(1);
+    expect(container.textContent ?? '').toContain('top-149-end');
+    expect(container.textContent ?? '').toContain('top-50-end');
+    expect(container.textContent ?? '').not.toContain('top-49-end');
+
+    // Still at the top: another scroll event there does not chain-load.
+    await scrollTo(el, geo, 10);
+    expect(olderCalls()).toHaveLength(1);
+
+    // Leave the top and come back: one more page.
+    await scrollTo(el, geo, 1500);
+    await scrollTo(el, geo, 0);
+    expect(olderCalls()).toHaveLength(2);
+    expect(container.textContent ?? '').toContain('top-0-end');
+  });
+
+  it('a scroll that lands at the top without the reader moving up does not load', async () => {
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    const el = scroller();
+    const geo = { height: 5000, client: 500, top: 0 };
+    stubGeometry(el, geo);
+    await act(async () => { await new Promise((r) => setTimeout(r, 160)); });
+    // First event at the top (e.g. the first paint before the pin): no move up.
+    await scrollTo(el, geo, 0);
+    expect(olderCalls()).toHaveLength(0);
+    // Content swapped under the view (height changed) clamps scrollTop up: not the reader.
+    await scrollTo(el, geo, 3000);
+    geo.height = 600;
+    await scrollTo(el, geo, 100);
+    expect(olderCalls()).toHaveLength(0);
   });
 });

@@ -20,6 +20,8 @@ import { projectAgents, useAgentAvailability } from '../hooks/useAgentAvailabili
 import { summarizeQuota, switchTarget } from '../utils/quotaDisplay';
 import UsageLimitRow from './UsageLimitRow';
 import { useAutoScroll } from '../hooks/useAutoScroll';
+import { useLoadOnTopReach } from '../hooks/useLoadOnTopReach';
+import { earliestHeldIndex, fetchPageBefore, fetchTailFrom } from '../utils/chatHistoryWindow';
 import {
   transformChatHistory,
   truncateResult,
@@ -2128,33 +2130,55 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Mirrored from `loadedOffset` state on every render.
   const loadedOffsetRef = useRef(loadedOffset);
   loadedOffsetRef.current = loadedOffset;
+  // Same, for the total the window was last measured against: with
+  // `loadedOffset` it names the earliest stored row on screen.
+  const totalMessagesRef = useRef(totalMessages);
+  totalMessagesRef.current = totalMessages;
 
   /**
-   * FE-A1: refresh the latest N raw messages from the backend after a
-   * running→idle transition so the just-finished turn's persisted lines
-   * (assistant w/ tool_calls, tool results, [Sub-agent] lifecycle markers)
-   * land in `rawMessages` before the memo re-runs. Without this, the seed
-   * effect overwrites `items` with stale historyItems and the live overlay
-   * from WS handlers is wiped.
+   * FE-A1: refresh the raw history from the backend after a running→idle
+   * transition so the just-finished turn's persisted lines (assistant w/
+   * tool_calls, tool results, [Sub-agent] lifecycle markers) land in
+   * `rawMessages` before the memo re-runs. Without this, the seed effect
+   * overwrites `items` with stale historyItems and the live overlay from WS
+   * handlers is wiped.
    *
-   * Uses `limit=max(loadedOffset, CHAT_PAGE_SIZE)` so any pages the user
-   * loaded via "Load earlier" stay covered. Scoped to the session captured
-   * at call time — if the user switches sessions mid-fetch, the response is
-   * dropped.
+   * The refetch never shrinks the view (2026-12-04): it covers from the same
+   * earliest stored row that is on screen now to the new end, however many
+   * rows the turn wrote (`fetchTailFrom`). Sizing it by `loadedOffset` alone
+   * returned just the newest 100 rows after a long turn, and the session's
+   * earlier chat vanished behind "Load earlier". Scoped to the session
+   * captured at call time — if the user switches sessions mid-fetch, the
+   * response is dropped.
    */
   const refreshRawMessages = useCallback(() => {
     const sid = sessionIdRef.current;
     if (sid === undefined) return;
-    const targetLimit = Math.max(loadedOffsetRef.current, CHAT_PAGE_SIZE);
-    const url = `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${targetLimit}&session_id=${encodeURIComponent(sid)}`;
-    apiWithTotal<ChatMessageType[]>(url)
-      .then(({ data, total }) => {
+    const earliest = earliestHeldIndex(totalMessagesRef.current, loadedOffsetRef.current);
+    const base = `/api/v2/agents/${encodeURIComponent(projectId)}/chat`;
+    fetchTailFrom(
+      (limit) => apiWithTotal<ChatMessageType[]>(`${base}?limit=${limit}&session_id=${encodeURIComponent(sid)}`),
+      earliest,
+      totalMessagesRef.current,
+      CHAT_PAGE_SIZE,
+    )
+      .then(({ data, total, loadedOffset: nextOffset }) => {
         // Guard against session switch during the in-flight fetch.
         if (sessionIdRef.current !== sid) return;
+        // An older page landed meanwhile ("Load earlier" or the top of the
+        // scroll): this answer starts later than the view now does, so
+        // applying it would drop that page. Read again from the new start.
+        if (earliestHeldIndex(totalMessagesRef.current, loadedOffsetRef.current) < earliest) {
+          refreshRawMessagesRef.current();
+          return;
+        }
         setRawMessages(data);
         setTotalMessages(total);
-        const nextOffset = Math.min(targetLimit, data.length || targetLimit);
         setLoadedOffset(nextOffset);
+        // Commit the window to the refs now, so a refresh fired before the
+        // next render measures from this answer, not the one before it.
+        totalMessagesRef.current = total;
+        loadedOffsetRef.current = nextOffset;
         // Bug #58 (hygiene): keep chatHistoryCache in step with the catch-up.
         // The cache used to be written ONLY by the session-load effect, so
         // every completed turn left the entry a little further behind — this
@@ -2173,6 +2197,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         // best-effort refresh; the seed remains the prior history
       });
   }, [projectId]);
+  const refreshRawMessagesRef = useRef(refreshRawMessages);
+  refreshRawMessagesRef.current = refreshRawMessages;
 
   // Auto-follow arbiter (backlog #44). scrollToBottom now follows the bottom
   // only while the user is pinned there; when they scroll up to read earlier
@@ -2680,14 +2706,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       setStream(null);
       setApprovals(new Map());
       try {
-        // Refetch enough to cover any "Load earlier" pages the user had
-        // already opened (same idiom as the catch-up refetch above).
-        const targetLimit = cached
-          ? Math.max(cached.loadedOffset, CHAT_PAGE_SIZE)
-          : CHAT_PAGE_SIZE;
-        const chatResult = await apiWithTotal<ChatMessageType[]>(
-          `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${targetLimit}${sessionParam}`,
-          { signal: controller.signal },
+        // On a cache hit, refetch from the same earliest stored row the
+        // cached window held, to the session's end now — rows may have
+        // landed while the user was away (same rule as the catch-up refetch
+        // above: a refetch never shrinks the view). On a miss there is no
+        // earliest row to keep (MAX_SAFE_INTEGER), so it is one page.
+        const chatResult = await fetchTailFrom(
+          (limit) => apiWithTotal<ChatMessageType[]>(
+            `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${limit}${sessionParam}`,
+            { signal: controller.signal },
+          ),
+          cached ? earliestHeldIndex(cached.total, cached.loadedOffset) : Number.MAX_SAFE_INTEGER,
+          cached ? cached.total : 0,
+          CHAT_PAGE_SIZE,
         ).catch((err) => {
           // Abort = the user switched away; not a failure worth logging.
           if ((err as Error)?.name !== 'AbortError') {
@@ -2698,7 +2729,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         if (cancelled) return;
 
         if (chatResult) {
-          const { data: messages, total } = chatResult;
+          const { data: messages, total, loadedOffset: targetLimit } = chatResult;
           // Spec 185 R1: this fetch answers a session open, so it is
           // authoritative over the cached page painted above. A worker's
           // status can arrive between that paint and this answer (the hook
@@ -3002,10 +3033,28 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const el = scrollRef.current;
     const prevHeight = el?.scrollHeight ?? 0;
     const sessionParam = `&session_id=${encodeURIComponent(sessionId)}`;
+    const sid = sessionId;
     try {
-      const { data: messages } = await apiWithTotal<ChatMessageType[]>(
-        `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${CHAT_PAGE_SIZE}&offset=${loadedOffset}${sessionParam}`,
+      // The page just before the earliest stored row on screen. The offset
+      // counts from the session's end, which has moved if rows landed live
+      // since the last fetch; `fetchPageBefore` re-reads at the corrected
+      // offset so the seam has no duplicate and no gap.
+      const earliest = earliestHeldIndex(totalMessages, loadedOffset);
+      const { data: messages, total, loadedOffset: nextOffset } = await fetchPageBefore(
+        (offset, limit) => apiWithTotal<ChatMessageType[]>(
+          `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${limit}&offset=${offset}${sessionParam}`,
+        ),
+        earliest,
+        totalMessages,
+        CHAT_PAGE_SIZE,
       );
+      if (sessionIdRef.current !== sid) return;
+      // Re-measured against the answer's total: same earliest-row arithmetic
+      // as the refresh, so the "N more" count and the next page stay right.
+      setTotalMessages(total);
+      setLoadedOffset(nextOffset);
+      totalMessagesRef.current = total;
+      loadedOffsetRef.current = nextOffset;
       if (messages.length === 0) return;
       // FE-1: prepend the older RAW messages to the accumulated history. The
       // transform-once memo re-runs on the FULL concatenated list, so a
@@ -3016,15 +3065,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // synchronously after the prepended DOM has committed.
       pendingPrependPrevHeightRef.current = prevHeight;
       setRawMessages(prev => [...messages, ...prev]);
-      setLoadedOffset(prev => prev + CHAT_PAGE_SIZE);
       // Bug #48 (fix C): remember the deeper pagination so a switch-back
-      // revalidates the full loaded range, not just the first page.
+      // revalidates the full loaded range, not just the first page. The
+      // entry's own messages stay as they were (the revalidate refetches the
+      // whole range); its total moves with the offset so the pair still names
+      // the earliest row now on screen.
       const cacheKey = `${projectId}:${sessionId}`;
       const entry = chatHistoryCache.get(cacheKey);
       if (entry) {
         chatHistoryCache.set(cacheKey, {
           ...entry,
-          loadedOffset: entry.loadedOffset + CHAT_PAGE_SIZE,
+          total,
+          loadedOffset: nextOffset,
         });
       }
     } catch (err) {
@@ -3033,6 +3085,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       setLoadingMore(false);
     }
   }
+
+  // Scrolling up to the top loads the next older page, once per reach of the
+  // top (the "Load earlier" button stays as the fallback). Only once this
+  // session's history is in, so a session switch's settle cannot fire it.
+  const handleTopReach = useLoadOnTopReach(
+    scrollRef,
+    !loading && hasMore && !loadingMore && sessionId !== undefined && historyFor === sessionId,
+    () => { void loadOlderMessages(); },
+  );
+  const handleChatScroll = useCallback(() => {
+    handleScroll();
+    handleTopReach();
+  }, [handleScroll, handleTopReach]);
 
   // Per-session composer draft (§4). Live mirror of inputText for synchronous
   // reads in the swap effect. Set during render (not in an effect) so the swap
@@ -5017,7 +5082,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       )}
       <div
         ref={scrollRef}
-        onScroll={handleScroll}
+        onScroll={handleChatScroll}
         data-chat-state={!loading && (items.length > 0 || stream) ? 'open' : undefined}
         className={`flex-1 overflow-y-auto px-7 py-5 max-md:pb-20 flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
       >
