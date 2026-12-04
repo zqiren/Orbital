@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from agent_os.agents.desktop_apps import parse_desktop_apps
+from agent_os.agents.desktop_apps import parse_companion_apps, parse_desktop_apps
 
 
 class ManifestError(Exception):
@@ -132,6 +132,10 @@ class ManifestSetup:
     # Vendor desktop apps that bundle this agent's CLI, found by identity
     # (bundle id / uninstall registry) — see agents/desktop_apps.py.
     desktop_apps: list = field(default_factory=list)
+    # Vendor desktop apps with NO agent CLI inside (Kimi Code, MiniMax Code).
+    # Found the same way, but only as a signal: the card says the app was
+    # found and offers the CLI install; the agent is never "installed" by it.
+    companion_apps: list = field(default_factory=list)
 
 
 @dataclass
@@ -323,6 +327,7 @@ class ManifestLoader:
             update_label=setup_data.get("update_label"),
             npm_package=setup_data.get("npm_package"),
             desktop_apps=parse_desktop_apps(setup_data.get("desktop_apps")),
+            companion_apps=parse_companion_apps(setup_data.get("companion_apps")),
         )
 
         # Capabilities

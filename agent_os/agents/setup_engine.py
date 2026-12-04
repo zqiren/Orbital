@@ -274,6 +274,11 @@ class SetupEngine:
         # "label"/"app_path"/"app_version" for a desktop app}. The card says
         # which copy Orbital drives.
         self._resolved_sources: dict[str, dict] = {}
+        # A companion app (setup.companion_apps) found while the agent's CLI
+        # is missing: {"label", "app_path", "app_version"}, keyed by slug and
+        # rewritten by every check_agent. Never a source — the card only says
+        # the app was found and offers the CLI install.
+        self._companion_hits: dict[str, dict] = {}
         # ACP handshake verdicts keyed by the binary's identity (path, mtime,
         # size, app version): re-run only when the binary changes, so a
         # 60 s status sweep never re-spawns every agent.
@@ -487,6 +492,14 @@ class SetupEngine:
         # Build setup actions
         actions = self._build_actions(manifest, installed, missing_deps, missing_creds,
                                       update_needed=update_needed)
+
+        # The vendor's desktop app without its CLI: looked for only while the
+        # CLI is missing, and never part of ``installed``.
+        companion = None if installed else self._find_companion(manifest)
+        if companion is None:
+            self._companion_hits.pop(manifest.slug, None)
+        else:
+            self._companion_hits[manifest.slug] = companion
 
         return AgentSetupStatus(
             slug=manifest.slug,
@@ -1246,6 +1259,27 @@ class SetupEngine:
                 continue
             return hit.executable
         return None
+
+    def _find_companion(self, manifest: AgentManifest) -> dict | None:
+        """The first installed companion app of ``manifest``, or None."""
+        apps = getattr(manifest.setup, "companion_apps", None) or []
+        if not apps:
+            return None
+        from agent_os.agents.desktop_apps import find_companion_app
+
+        current_os = detect_os()
+        for app in apps:
+            hit = find_companion_app(app, current_os)
+            if hit is not None:
+                return {"label": hit.label, "app_path": hit.app_path,
+                        "app_version": hit.version}
+        return None
+
+    def companion_app(self, slug: str) -> dict | None:
+        """The companion app the last check of ``slug`` found while its CLI
+        was missing, or None (CLI present, no app, or never checked)."""
+        hit = self._companion_hits.get(slug)
+        return dict(hit) if hit else None
 
     def resolved_source(self, slug: str) -> dict | None:
         """Where the pinned binary for ``slug`` came from, or None."""

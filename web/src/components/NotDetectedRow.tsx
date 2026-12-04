@@ -22,6 +22,12 @@ interface Props {
   /** The vendor app that ships this agent (DSH Desktop): the row leads with
    *  its download link, because installing the app is all it takes. */
   desktopApp?: { label: string; download_url?: string | null } | null;
+  /** The vendor's desktop app is installed but holds no CLI Orbital can
+   *  drive (Kimi Code, MiniMax Code): the row leads with "app found" and the
+   *  command that installs the CLI. Sign-in is shared, so that is all. */
+  companionApp?: { label: string } | null;
+  /** The manifest's install command, shown with the companion line. */
+  installCommand?: string | null;
 }
 
 interface LocateTestResult {
@@ -48,11 +54,13 @@ interface LocateTestResult {
  *  updated itself, say). Same row, first line names the missing file. */
 export default function NotDetectedRow({
   slug, name, overridePath, overrideMissing, onChanged, fallbackHint, desktopApp,
+  companionApp, installCommand,
 }: Props) {
   const t = useT();
   const [answer, setAnswer] = useState('');
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [commandCopied, setCommandCopied] = useState(false);
   const [promptText, setPromptText] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [testedAnswer, setTestedAnswer] = useState<string | null>(null);
@@ -60,10 +68,24 @@ export default function NotDetectedRow({
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const commandTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => () => {
     if (copiedTimer.current) clearTimeout(copiedTimer.current);
+    if (commandTimer.current) clearTimeout(commandTimer.current);
   }, []);
+
+  const handleCopyCommand = async () => {
+    if (!installCommand) return;
+    try {
+      await navigator.clipboard.writeText(installCommand);
+      setCommandCopied(true);
+      if (commandTimer.current) clearTimeout(commandTimer.current);
+      commandTimer.current = setTimeout(() => setCommandCopied(false), 2000);
+    } catch {
+      // No clipboard: the command stays on screen, selectable by hand.
+    }
+  };
 
   const fetchPrompt = useCallback(async (): Promise<string> => {
     if (promptText) return promptText;
@@ -154,6 +176,36 @@ export default function NotDetectedRow({
         >
           {t('subAgentCard.locate.gone', { path: overridePath })}
         </p>
+      )}
+
+      {companionApp && (
+        <div
+          data-testid={`sub-agent-companion-${slug}`}
+          className="flex flex-col gap-1.5 mt-2"
+        >
+          <p className="text-xs text-primary">
+            {t('subAgentCard.companion.found', { app: companionApp.label })}
+          </p>
+          {installCommand && (
+            <div className="flex items-start gap-2">
+              {/* The manifest's shell command — never translated. */}
+              <code
+                data-testid={`sub-agent-companion-command-${slug}`}
+                className="flex-1 min-w-0 text-[11px] font-mono text-primary bg-sidebar border border-border rounded px-2 py-1 break-all select-all"
+              >
+                {installCommand}
+              </code>
+              <button
+                type="button"
+                onClick={handleCopyCommand}
+                data-testid={`sub-agent-companion-copy-${slug}`}
+                className="shrink-0 text-xs bg-accent text-white rounded px-3 py-1 hover:bg-accent/90 transition-all duration-150"
+              >
+                {commandCopied ? t('subAgentCard.locate.copied') : t('subAgentCard.locate.copy')}
+              </button>
+            </div>
+          )}
+        </div>
       )}
 
       {desktopApp?.download_url && (

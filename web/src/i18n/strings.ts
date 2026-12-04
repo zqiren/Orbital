@@ -1418,6 +1418,7 @@ export const STRINGS = {
   "subAgentBar.working": { en: "Working", zh: "工作中" },
   "subAgentCard.apiKeyHint": { en: "Paste your API key. It will be handed to {slug} via stdin and stored wherever {slug} keeps its own credentials.", zh: "粘贴你的 API 密钥。它将通过stdin传递给 {slug}，并存储在 {slug} 自身保存密钥的位置。" },
   "subAgentCard.cancel": { en: "Cancel", zh: "取消" },
+  "subAgentCard.companion.found": { en: "{app} app found. Install the command-line part to use it here.", zh: "已找到 {app} 应用，安装命令行组件后即可在这里使用。" },
   "subAgentCard.cred.baseUrlHint": { en: "Leave blank for DeepSeek's own endpoint. Otherwise it must speak the Anthropic Messages API, like https://api.deepseek.com/anthropic. The international and China endpoints are region-locked and not interchangeable.", zh: "留空即使用 DeepSeek 官方接入点。如要填写，必须是兼容 Anthropic Messages API 的地址，例如 https://api.deepseek.com/anthropic。DeepSeek 国际版与中国版接入点按区域锁定，不可互换。" },
   "subAgentCard.cred.heading": { en: "API credentials", zh: "API 凭据" },
   "subAgentCard.cred.note": { en: "This agent has no credential store of its own, so Orbital keeps these in your OS keychain. A saved key is never shown again.", zh: "该子Agent没有自己的凭据存储，因此 Orbital 会将其保存在系统钥匙串中。已保存的密钥不会再次显示。" },

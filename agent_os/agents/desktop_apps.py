@@ -18,6 +18,11 @@ unrelated app that happens to share a name is not. (A product that hardcoded
 ``InstallLocation`` is the identity, with the installer's default directories
 as the fallback.
 
+A *companion* app (``setup.companion_apps``) is found the same way but has
+no CLI inside (Kimi Code, MiniMax Code: the agent is compiled into the app).
+It never makes the agent installed; it only tells the card that the user has
+the product and is missing the command-line part.
+
 Every OS access goes through a seam (``mdfind``, ``read_plist``,
 ``registry_entries``, ``is_executable``) so both platforms' rules are testable
 from either host.
@@ -78,6 +83,27 @@ class DesktopAppHit:
     version: str | None  # the app's own version, when it states one
 
 
+@dataclass
+class CompanionApp:
+    """A vendor desktop app with no agent CLI inside (``setup.companion_apps``).
+
+    Its presence is a signal, never a source: the agent stays "not installed"
+    until its CLI is found, and the card says the app was found. Platforms
+    reuse :class:`DesktopAppPlatform` for the identity fields; ``executable``
+    is ignored.
+    """
+    label: str                              # "Kimi Code"
+    platforms: dict[str, DesktopAppPlatform] = field(default_factory=dict)
+
+
+@dataclass
+class CompanionAppHit:
+    """A companion app that was found."""
+    label: str
+    app_path: str        # the .app bundle / install directory
+    version: str | None  # the app's own version, when it states one
+
+
 def parse_desktop_apps(raw) -> list[DesktopApp]:
     """``setup.desktop_apps`` from a manifest dict; malformed entries skipped."""
     apps: list[DesktopApp] = []
@@ -103,6 +129,35 @@ def parse_desktop_apps(raw) -> list[DesktopApp]:
             platforms=platforms,
             download_urls=dict(entry.get("download_urls") or {}),
         ))
+    return apps
+
+
+def parse_companion_apps(raw) -> list[CompanionApp]:
+    """``setup.companion_apps`` from a manifest dict; malformed entries skipped.
+
+    A platform counts only when it names something to find the app by (a
+    bundle id or app name on macOS, an uninstall DisplayName or install dir
+    on Windows).
+    """
+    apps: list[CompanionApp] = []
+    for entry in raw or []:
+        if not isinstance(entry, dict) or not entry.get("label"):
+            continue
+        platforms: dict[str, DesktopAppPlatform] = {}
+        for os_name in ("macos", "windows", "linux"):
+            spec = entry.get(os_name)
+            if not isinstance(spec, dict):
+                continue
+            platform_spec = DesktopAppPlatform(
+                bundle_ids=list(spec.get("bundle_ids") or []),
+                app_names=list(spec.get("app_names") or []),
+                display_names=list(spec.get("display_names") or []),
+                install_dirs=list(spec.get("install_dirs") or []),
+            )
+            if (platform_spec.bundle_ids or platform_spec.app_names
+                    or platform_spec.display_names or platform_spec.install_dirs):
+                platforms[os_name] = platform_spec
+        apps.append(CompanionApp(label=entry["label"], platforms=platforms))
     return apps
 
 
@@ -160,11 +215,12 @@ def _macos_rank(path: str, home: str) -> int:
     return 5
 
 
-def find_macos(spec: DesktopAppPlatform, label: str, *, home: str,
-               mdfind: Callable[[str], list[str]] = _default_mdfind,
-               read_plist: Callable[[str], dict | None] = _default_read_plist,
-               is_executable: Callable[[str], bool] = _default_is_executable,
-               ) -> DesktopAppHit | None:
+def _macos_bundles(spec: DesktopAppPlatform, *, home: str,
+                   mdfind: Callable[[str], list[str]],
+                   read_plist: Callable[[str], dict | None],
+                   ) -> Iterable[tuple[str, dict]]:
+    """``(app_path, Info.plist)`` for every installed bundle that carries one
+    of the declared ids, installed copies first."""
     candidates: list[str] = []
     for bundle_id in spec.bundle_ids:
         candidates.extend(p for p in mdfind(bundle_id) if p.endswith(".app"))
@@ -187,12 +243,26 @@ def find_macos(spec: DesktopAppPlatform, label: str, *, home: str,
             continue
         if spec.bundle_ids and info.get("CFBundleIdentifier") not in spec.bundle_ids:
             continue
+        yield app_path, info
+
+
+def _plist_version(info: dict) -> str | None:
+    version = info.get("CFBundleShortVersionString")
+    return str(version) if version else None
+
+
+def find_macos(spec: DesktopAppPlatform, label: str, *, home: str,
+               mdfind: Callable[[str], list[str]] = _default_mdfind,
+               read_plist: Callable[[str], dict | None] = _default_read_plist,
+               is_executable: Callable[[str], bool] = _default_is_executable,
+               ) -> DesktopAppHit | None:
+    for app_path, info in _macos_bundles(spec, home=home, mdfind=mdfind,
+                                         read_plist=read_plist):
         executable = posixpath.join(app_path, spec.executable)
         if not is_executable(executable):
             continue
-        version = info.get("CFBundleShortVersionString")
         return DesktopAppHit(label=label, app_path=app_path, executable=executable,
-                             version=str(version) if version else None)
+                             version=_plist_version(info))
     return None
 
 
@@ -262,10 +332,11 @@ def _expand_windows(path: str, env: dict[str, str]) -> str | None:
     return None if missing else expanded
 
 
-def find_windows(spec: DesktopAppPlatform, label: str, *, env: dict[str, str],
-                 registry_entries: Callable[[], Iterable[dict]] = _default_registry_entries,
-                 is_file: Callable[[str], bool] = os.path.isfile,
-                 ) -> DesktopAppHit | None:
+def _windows_install_dirs(spec: DesktopAppPlatform, *, env: dict[str, str],
+                          registry_entries: Callable[[], Iterable[dict]],
+                          ) -> list[tuple[str, str | None]]:
+    """``(install_dir, version)`` candidates: the uninstall registry's
+    ``InstallLocation`` for a matching DisplayName, then the default dirs."""
     candidates: list[tuple[str, str | None]] = []
     prefixes = [n.lower() for n in spec.display_names]
     if prefixes:
@@ -279,7 +350,15 @@ def find_windows(spec: DesktopAppPlatform, label: str, *, env: dict[str, str],
         expanded = _expand_windows(raw, env)
         if expanded:
             candidates.append((expanded, None))
-    for install_dir, version in candidates:
+    return candidates
+
+
+def find_windows(spec: DesktopAppPlatform, label: str, *, env: dict[str, str],
+                 registry_entries: Callable[[], Iterable[dict]] = _default_registry_entries,
+                 is_file: Callable[[str], bool] = os.path.isfile,
+                 ) -> DesktopAppHit | None:
+    for install_dir, version in _windows_install_dirs(
+            spec, env=env, registry_entries=registry_entries):
         executable = _join_windows(install_dir, spec.executable)
         if is_file(executable):
             return DesktopAppHit(label=label, app_path=install_dir,
@@ -316,6 +395,41 @@ def find_desktop_app(app: DesktopApp, os_name: str, *,
                                    if k in ("registry_entries", "is_file")})
     except Exception:  # noqa: BLE001 — discovery must never fail the status sweep
         logger.warning("desktop app lookup failed for %s", app.label, exc_info=True)
+    return None
+
+
+def find_companion_app(app: CompanionApp, os_name: str, *,
+                       home: str | None = None,
+                       env: dict[str, str] | None = None,
+                       mdfind: Callable[[str], list[str]] = _default_mdfind,
+                       read_plist: Callable[[str], dict | None] = _default_read_plist,
+                       registry_entries: Callable[[], Iterable[dict]] = _default_registry_entries,
+                       is_dir: Callable[[str], bool] = os.path.isdir,
+                       ) -> CompanionAppHit | None:
+    """The first installed copy of a companion app on ``os_name``, or None.
+
+    Same identity rules as :func:`find_desktop_app`; the app itself is the
+    hit, since there is no CLI inside to look for.
+    """
+    spec = app.platforms.get(os_name)
+    if spec is None:
+        return None
+    try:
+        if os_name == "macos":
+            for app_path, info in _macos_bundles(
+                    spec, home=home if home is not None else os.path.expanduser("~"),
+                    mdfind=mdfind, read_plist=read_plist):
+                return CompanionAppHit(label=app.label, app_path=app_path,
+                                       version=_plist_version(info))
+        elif os_name == "windows":
+            for install_dir, version in _windows_install_dirs(
+                    spec, env=env if env is not None else dict(os.environ),
+                    registry_entries=registry_entries):
+                if is_dir(install_dir):
+                    return CompanionAppHit(label=app.label, app_path=install_dir,
+                                           version=version)
+    except Exception:  # noqa: BLE001 — discovery must never fail the status sweep
+        logger.warning("companion app lookup failed for %s", app.label, exc_info=True)
     return None
 
 

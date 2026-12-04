@@ -874,6 +874,22 @@ def _desktop_app_entry(manifest) -> dict | None:
     return None
 
 
+def _companion_app_entry(s) -> dict | None:
+    """``{"label", "app_path", "app_version"}`` when the vendor's desktop app
+    is installed but the agent's CLI is not (``setup.companion_apps``), else
+    None. The app has no CLI inside, so it never makes the agent installed."""
+    if s.installed or _setup_engine is None:
+        return None
+    lookup = getattr(_setup_engine, "companion_app", None)
+    if lookup is None:
+        return None
+    try:
+        return lookup(s.slug)
+    except Exception:
+        logger.warning("companion app lookup failed for %s", s.slug, exc_info=True)
+        return None
+
+
 def _credential_configured(cred, missing: list[str]) -> bool:
     """Whether one declared credential currently resolves to a value.
 
@@ -986,6 +1002,10 @@ def _build_sub_agent_status_entry(s) -> dict:
         # link for this OS/arch — what "Install" points at when Orbital
         # cannot install the agent itself.
         "desktop_app": _desktop_app_entry(manifest),
+        # The vendor's desktop app is installed but holds no CLI Orbital can
+        # drive (Kimi Code, MiniMax Code): the card says the app was found
+        # and leads with the CLI install. None once the CLI is found.
+        "companion_app": _companion_app_entry(s),
         # False means the agent's turns are silent until the final answer, so
         # the UI can say that instead of showing activity it cannot back up.
         "emits_tool_activity": (

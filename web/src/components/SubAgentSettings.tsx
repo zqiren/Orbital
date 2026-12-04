@@ -83,6 +83,14 @@ interface DesktopAppInfo {
   download_url?: string | null;
 }
 
+/** The vendor's desktop app, installed, with no CLI inside that Orbital can
+ *  drive (Kimi Code, MiniMax Code). Only while the agent's CLI is missing. */
+interface CompanionAppInfo {
+  label: string;
+  app_path?: string | null;
+  app_version?: string | null;
+}
+
 interface SubAgentEntry {
   slug: string;
   name: string;
@@ -130,6 +138,7 @@ interface SubAgentEntry {
   source?: SourceInfo | null;
   handshake?: HandshakeInfo | null;
   desktop_app?: DesktopAppInfo | null;
+  companion_app?: CompanionAppInfo | null;
 }
 
 type CredentialState = 'configured' | 'missing' | 'unknown';
@@ -478,6 +487,8 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
                     overrideMissing={entry.override_missing}
                     onChanged={load}
                     desktopApp={entry.desktop_app}
+                    companionApp={entry.companion_app}
+                    installCommand={entry.setup_actions.find(a => a.action === 'install_agent')?.command}
                     fallbackHint={entry.desktop_app
                       ? t('subAgentCard.desktop.locateHint', { app: entry.desktop_app.label })
                       : undefined}
