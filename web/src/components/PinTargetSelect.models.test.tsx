@@ -23,7 +23,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../config', () => ({ api: apiMock }));
 
-import PinTargetSelect, { type PinModels } from './PinTargetSelect';
+import PinTargetSelect, { MODEL_SEARCH_THRESHOLD, type PinModels } from './PinTargetSelect';
 import { __resetAgentAvailability } from '../hooks/useAgentAvailability';
 import {
   modelLineText,
@@ -345,5 +345,107 @@ describe('PinTargetSelect model line in Chinese', () => {
     expect(within(card).getByText('本项目的新会话都用它。默认值在设置中修改。')).toBeTruthy();
     expect(within(card).getByText('思考强度')).toBeTruthy();
     localStorage.removeItem('orbital.locale');
+  });
+});
+
+// Batch 1122: Pi lists every model its key serves (~380 with OpenRouter).
+describe('PinTargetSelect long model list', () => {
+  const PI_AGENTS = [...AGENTS, { slug: 'pi', name: 'Pi' }];
+  const many = (n: number) => Array.from({ length: n }, (_, i) => ({
+    value: `openrouter/vendor-${i}/model-${i}`, label: `Vendor ${i}: Model ${i}`,
+  }));
+  const pi = (over: Partial<WorkerModelInfo> = {}): WorkerModelInfo => ({
+    slug: 'pi',
+    models: [
+      ...many(20),
+      { value: 'openrouter/qwen/qwen-4-coder', label: 'Qwen: Qwen 4 Coder' },
+      { value: 'openrouter/inclusionai/ling-3.2-flash:free', label: 'inclusionAI: Ling 3.2 Flash (free)' },
+    ],
+    levels: null,
+    settingsModel: 'openrouter/inclusionai/ling-3.2-flash:free',
+    settingsEffort: null,
+    model: null,
+    effort: null,
+    ...over,
+  });
+  const openPi = (info: WorkerModelInfo) => {
+    const m = models({ workers: { 'claude-code': CLAUDE, codex: CODEX, 'minimax-code': MINIMAX, pi: info } });
+    renderMenu(m, { agents: PI_AGENTS, value: 'pi' });
+    fireEvent.click(line('pi'));
+    return { card: screen.getByTestId('pin-model-card'), m };
+  };
+  const rows = (card: HTMLElement) => within(card).getAllByRole('radio').map((r) => r.textContent);
+
+  it(`shows a search field only above ${MODEL_SEARCH_THRESHOLD} models`, () => {
+    renderMenu(models());
+    fireEvent.click(line('claude-code'));
+    expect(within(screen.getByTestId('pin-model-card')).queryByTestId('pin-model-search')).toBeNull();
+    cleanup();
+    act(() => __resetAgentAvailability());
+    const { card } = openPi(pi({ models: many(MODEL_SEARCH_THRESHOLD) }));
+    expect(within(card).queryByTestId('pin-model-search')).toBeNull();
+    cleanup();
+    act(() => __resetAgentAvailability());
+    const again = openPi(pi({ models: many(MODEL_SEARCH_THRESHOLD + 1) }));
+    expect(within(again.card).getByTestId('pin-model-search')).toBeTruthy();
+    expect(within(again.card).getByPlaceholderText('Search models')).toBeTruthy();
+  });
+
+  it('filters by label and by value, case-insensitive; Default stays', () => {
+    const { card } = openPi(pi());
+    const search = within(card).getByTestId('pin-model-search');
+    fireEvent.change(search, { target: { value: 'QWEN 4' } });
+    expect(rows(card)).toEqual([expect.stringMatching(/^Default/), 'Qwen: Qwen 4 Coder']);
+    fireEvent.change(search, { target: { value: 'vendor-7/' } });
+    expect(rows(card)).toEqual([expect.stringMatching(/^Default/), 'Vendor 7: Model 7']);
+    fireEvent.change(search, { target: { value: 'no such model' } });
+    expect(rows(card)).toEqual([expect.stringMatching(/^Default/)]);
+    fireEvent.change(search, { target: { value: '' } });
+    expect(rows(card)).toHaveLength(1 + 22);
+  });
+
+  it('keeps the selected model first while a query filters it out', () => {
+    const { card, m } = openPi(pi({ model: 'openrouter/vendor-3/model-3' }));
+    fireEvent.change(within(card).getByTestId('pin-model-search'), { target: { value: 'qwen' } });
+    expect(rows(card)).toEqual([
+      expect.stringMatching(/^Default/), 'Vendor 3: Model 3', 'Qwen: Qwen 4 Coder']);
+    const selected = within(card).getByTestId('pin-model-opt-openrouter/vendor-3/model-3');
+    expect(selected.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(within(card).getByTestId('pin-model-opt-openrouter/qwen/qwen-4-coder'));
+    expect(m.onWorkerChange).toHaveBeenCalledWith('pi', { model: 'openrouter/qwen/qwen-4-coder' });
+  });
+
+  it('does not filter mid-composition (IME), only when it ends', () => {
+    const { card } = openPi(pi());
+    const search = within(card).getByTestId('pin-model-search') as HTMLInputElement;
+    fireEvent.compositionStart(search);
+    fireEvent.change(search, { target: { value: 'qw' } });
+    expect(search.value).toBe('qw');
+    expect(rows(card)).toHaveLength(1 + 22);
+    fireEvent.change(search, { target: { value: 'qwen' } });
+    expect(rows(card)).toHaveLength(1 + 22);
+    fireEvent.compositionEnd(search, { data: 'qwen' });
+    expect(rows(card)).toEqual([expect.stringMatching(/^Default/), 'Qwen: Qwen 4 Coder']);
+  });
+
+  it('Esc clears the query first, then returns the card to usage', () => {
+    const { card } = openPi(pi());
+    const search = within(card).getByTestId('pin-model-search') as HTMLInputElement;
+    fireEvent.change(search, { target: { value: 'qwen' } });
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(search.value).toBe('');
+    expect(rows(card)).toHaveLength(1 + 22);
+    expect(screen.getByTestId('pin-model-card')).toBeTruthy();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.queryByTestId('pin-model-card')).toBeNull();
+    expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('the Default row keeps a long default name on one line, full name on hover', () => {
+    const { card } = openPi(pi());
+    const value = within(card).getByTestId('pin-model-default-value');
+    expect(value.className).toContain('truncate');
+    expect(value.getAttribute('title')).toBe('(inclusionAI: Ling 3.2 Flash (free))');
+    expect(value.querySelector('wbr')).toBeNull();
   });
 });

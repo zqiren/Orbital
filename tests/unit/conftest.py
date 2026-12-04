@@ -54,3 +54,23 @@ def _no_sub_agent_warm_up():
     ``test_settings_sub_agents_136.py`` calls the route-level hook directly."""
     with patch("agent_os.api.app.start_sub_agent_status"):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_worker_model_probes(monkeypatch):
+    """Batch 1122: a Settings read asks pi (and dsh) for its model list.
+    Unit tests must not start the developer's real pi / dsh; tests of those
+    lists patch the same seams themselves (through ``monkeypatch`` too, so
+    the undo order stays right). The ACP model-list memory starts empty in
+    every test: a store an earlier test's ``configure`` installed must not
+    carry one test's lists into the next."""
+    from agent_os.agents import acp_model_lists
+    from agent_os.api.routes import settings as settings_routes
+
+    async def _none(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(settings_routes, "_pi_live_models", _none)
+    monkeypatch.setattr(settings_routes, "_acp_live_options", _none)
+    monkeypatch.setattr(acp_model_lists, "_store", None)
+    yield
