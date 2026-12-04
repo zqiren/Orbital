@@ -87,6 +87,14 @@ interface DesktopAppInfo {
   download_url?: string | null;
 }
 
+/** The vendor's desktop app, installed, with no CLI inside that Orbital can
+ *  drive (Kimi Code, MiniMax Code). Only while the agent's CLI is missing. */
+interface CompanionAppInfo {
+  label: string;
+  app_path?: string | null;
+  app_version?: string | null;
+}
+
 interface SubAgentEntry {
   slug: string;
   name: string;
@@ -143,6 +151,7 @@ interface SubAgentEntry {
   /** Why it is not ready, when not (utils/agentIssue). Absent on an older
    *  daemon. */
   not_ready?: NotReady | null;
+  companion_app?: CompanionAppInfo | null;
 }
 
 /** Reasons the card already says in its own place (the sign-in pill, the
@@ -506,6 +515,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
                     onChanged={load}
                     installCommand={installCommandOf(entry.setup_actions)}
                     desktopApp={entry.desktop_app}
+                    companionApp={entry.companion_app}
                     fallbackHint={entry.desktop_app
                       ? t('subAgentCard.desktop.locateHint', { app: entry.desktop_app.label })
                       : undefined}

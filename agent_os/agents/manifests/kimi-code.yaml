@@ -65,6 +65,17 @@ setup:
       check_value: "kimi"
       setup_command: "kimi login"
       setup_label: "Log in to Kimi"
+  # The Kimi Code desktop app holds no CLI Orbital can spawn (the agent is compiled into the app's app.asar),
+  # so it is a companion, not a desktop_apps source: when it is installed and
+  # the CLI is not, the card says the app was found and leads with the CLI
+  # install. The two share their sign-in, so the CLI starts signed in.
+  # macOS ids read off an installed copy 2026-11-19. Windows is left out:
+  # its installer's uninstall DisplayName / install dir are unverified.
+  companion_apps:
+    - label: "Kimi Code"
+      macos:
+        bundle_ids: ["com.kimi.code.desktop"]
+        app_names: ["Kimi Code.app"]
   auto_detect:
     windows:
       - "%APPDATA%\\npm\\kimi.cmd"

@@ -1769,6 +1769,63 @@ describe('SubAgentSettings — desktop app sources', () => {
       '已保存在 DeepSeek Harness 中');
     expect(screen.getByTestId('sub-agent-locate-change-dsh')).toHaveTextContent('更改位置');
   });
+
+  /** Kimi Code as the daemon reports it with the desktop app installed and
+   *  the npm CLI missing: bring-your-own, so the locate row, never "installed". */
+  const KIMI_INSTALL = 'npm install -g @moonshot-ai/kimi-code';
+  function kimiMissing(overrides: Record<string, unknown> = {}): Entry {
+    return makeEntry({
+      slug: 'kimi-code', name: 'Kimi Code', installed: false, binary_path: null,
+      version: null, ready: false, credentials_configured: false,
+      missing_credentials: ['kimi_auth'],
+      install: { supported: false, state: 'not_installed', platforms: [] },
+      setup_actions: [{ action: 'install_agent', label: 'Install Kimi Code',
+                        command: KIMI_INSTALL, blocking: true }],
+      ...({
+        companion_app: { label: 'Kimi Code', app_path: '/Applications/Kimi Code.app',
+                         app_version: '1.0.4' },
+        ...overrides,
+      } as Partial<Entry>),
+    });
+  }
+
+  it('a found companion app leads the row with one line and the CLI install command', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    mockEntries([kimiMissing()]);
+    render(<SubAgentSettings />);
+    const row = await screen.findByTestId('sub-agent-not-detected-kimi-code');
+    const block = within(row).getByTestId('sub-agent-companion-kimi-code');
+    expect(block).toHaveTextContent(
+      'Kimi Code app found. Install the command-line part to use it here.');
+    expect(within(block).getByTestId('sub-agent-companion-command-kimi-code'))
+      .toHaveTextContent(KIMI_INSTALL);
+    fireEvent.click(within(block).getByTestId('sub-agent-companion-copy-kimi-code'));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(KIMI_INSTALL));
+    expect(await within(block).findByText('Copied')).toBeInTheDocument();
+    // Still not installed, and the locate fallback stays below.
+    expect(row).toHaveTextContent('Not detected');
+    expect(within(row).getByTestId('sub-agent-locate-answer-kimi-code')).toBeInTheDocument();
+    // No download link: the app is already there.
+    expect(within(row).queryByTestId('sub-agent-desktop-install-kimi-code')).not.toBeInTheDocument();
+  });
+
+  it('without the app the row is the plain locate card', async () => {
+    mockEntries([kimiMissing({ companion_app: null })]);
+    render(<SubAgentSettings />);
+    const row = await screen.findByTestId('sub-agent-not-detected-kimi-code');
+    expect(within(row).queryByTestId('sub-agent-companion-kimi-code')).not.toBeInTheDocument();
+    expect(row).not.toHaveTextContent('app found');
+  });
+
+  it('renders the companion line in Simplified Chinese', async () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    mockEntries([kimiMissing()]);
+    render(<LocaleProvider><SubAgentSettings /></LocaleProvider>);
+    expect(await screen.findByTestId('sub-agent-companion-kimi-code')).toHaveTextContent(
+      '已找到 Kimi Code 应用，安装命令行组件后即可在这里使用。');
+    expect(screen.getByTestId('sub-agent-companion-copy-kimi-code')).toHaveTextContent('复制');
+  });
 });
 
 // Spec 136 A.2: Settings shows the last sweep at once; when the daemon's
