@@ -189,6 +189,8 @@ class ACPSDKTransport(AgentTransport):
         self._agent_name = agent_name
 
         self._workspace = ""
+        # The binary started, for the model-list memory (acp_model_lists).
+        self._command: str | None = None
         self._session_id: str | None = None
         self._resume_outcome: tuple[str, str | None] = ("fresh", None)
         self._agent_capabilities: Any = None
@@ -292,6 +294,7 @@ class ACPSDKTransport(AgentTransport):
             self._desired_config["model"] = argv_model
 
         self._workspace = os.path.abspath(workspace)
+        self._command = command
         merged_env = dict(os.environ)
         merged_env.pop("CLAUDECODE", None)
         if env:
@@ -410,6 +413,7 @@ class ACPSDKTransport(AgentTransport):
         self._remember_session_configuration(session_response)
         await self._apply_desired_configuration(session_response)
         await self._wait_for_session_updates()
+        self._publish_model_options()
         event_data = {
             "session_id": self._session_id,
             "resume_status": self._resume_outcome[0],
@@ -482,6 +486,18 @@ class ACPSDKTransport(AgentTransport):
                 config_id=config_id, session_id=self._session_id, value=value
             )
             self._remember_session_configuration(result)
+
+    def _publish_model_options(self) -> None:
+        """Hand the models this real session advertises to the model-list
+        memory, which serves the picker (batch 1122). Never raises."""
+        if "model" not in self._session_config_options:
+            return
+        try:
+            from agent_os.agents import acp_model_lists
+            acp_model_lists.publish(self._command,
+                                    list(self._session_config_options.values()))
+        except Exception:  # noqa: BLE001 — display data
+            logger.debug("ACPSDKTransport: model list publish failed", exc_info=True)
 
     def _effective_config_value(self, config_id: str) -> str | bool | None:
         option = self._session_config_options.get(config_id) or {}
@@ -675,6 +691,8 @@ class ACPSDKTransport(AgentTransport):
                         self._session_config_options[option.id] = option.model_dump(
                             by_alias=True, exclude_none=True
                         )
+                    if self._session_id is not None:
+                        self._publish_model_options()
                 return
             if isinstance(update, AgentMessageChunk):
                 # ACP agent-message chunks are deltas. ProcessManager's `message`
@@ -782,6 +800,7 @@ class ACPSDKTransport(AgentTransport):
                 self._session_config_options[option.id] = option.model_dump(
                     by_alias=True, exclude_none=True
                 )
+            self._publish_model_options()
             return TransportEvent(
                 "status", {"kind": "config_options", "options": dumped}, ""
             )

@@ -942,6 +942,7 @@ export const STRINGS = {
   "pinAgent.model.default": { en: "Default", zh: "默认" },
   "pinAgent.model.defaultValue": { en: "({value})", zh: "（{value}）" },
   "pinAgent.model.other": { en: "Other model id", zh: "其他模型 ID" },
+  "pinAgent.model.search": { en: "Search models", zh: "搜索模型" },
   "pinAgent.model.saveFailed": { en: "Couldn’t save that. Try again.", zh: "没能保存，请重试。" },
   "pinAgent.model.scope.manager": { en: "Applies to this project.", zh: "仅对本项目生效。" },
   "pinAgent.model.scope.worker": { en: "Used by new sessions in this project. Change the default in Settings.", zh: "本项目的新会话都用它。默认值在设置中修改。" },

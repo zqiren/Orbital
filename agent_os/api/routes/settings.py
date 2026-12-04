@@ -135,6 +135,8 @@ def configure(settings_store, credential_store=None, setup_engine=None,
     # the app it serves.
     _installer = SubAgentInstaller(setup_engine=setup_engine,
                                    ws_manager=ws_manager)
+    # Batch 1122: the model lists ACP agents advertise in real sessions.
+    _install_acp_model_lists(setup_engine)
 
 
 class UpdateSettingsRequest(BaseModel):
@@ -1080,6 +1082,43 @@ async def _claude_live_models(binary: str | None = None) -> list[dict] | None:
         binary or await _detected_binary("claude-code") or "claude")
 
 
+async def _pi_live_models(binary: str | None = None) -> list[dict] | None:
+    """Indirection over the cached pi model-list probe (monkeypatch seam for
+    route tests): ``[{"value": "provider/id", "label"}]`` of the models a
+    dispatch can run, or None (free-text model entry)."""
+    from agent_os.agent.transports.pi_models import get_pi_models_cached, probe_inputs
+    if _setup_engine is None:
+        return None
+    inputs = await asyncio.to_thread(probe_inputs, _setup_engine, "pi")
+    if inputs is None:
+        return None
+    return await get_pi_models_cached(inputs)
+
+
+async def _augment_pi_live_models(entries: list[dict]) -> list[dict]:
+    """Pi's model dropdown is pi's own ``get_available_models`` answer in the
+    environment a dispatch gets. No answer keeps the free-text field; a
+    saved value the list does not offer stays visible."""
+    for entry in entries:
+        if entry.get("slug") != "pi" or not entry.get("installed"):
+            continue
+        model_schema = (entry.get("param_schema") or {}).get("model")
+        if model_schema is None:
+            continue
+        models = await _pi_live_models(entry.get("binary_path"))
+        if not models:
+            continue
+        allowed = [m["value"] for m in models]
+        labels = {m["value"]: m["label"] for m in models}
+        saved = (entry.get("config") or {}).get("model")
+        if saved and saved not in allowed:
+            allowed.append(saved)
+            labels[saved] = saved
+        model_schema["allowed"] = allowed
+        model_schema["labels"] = labels
+    return entries
+
+
 async def _augment_claude_live_models(entries: list[dict]) -> list[dict]:
     """Replace the claude-code model whitelist with the CLI's LIVE account
     list (initialize → models[]), so a new model generation shows up without
@@ -1153,7 +1192,9 @@ async def _augment_live_models(entries: list[dict], *,
     and announce themselves when their list changes what the page shows."""
     augmenters = (("codex", _augment_codex_live_models),
                   ("claude-code", _augment_claude_live_models),
-                  ("acp", _augment_acp_live_models))
+                  ("pi", _augment_pi_live_models),
+                  ("acp", _augment_acp_live_models),
+                  ("acp-seen", _augment_acp_seen_models))
     original = copy.deepcopy(entries)
     jobs = []
     for name, augment in augmenters:
@@ -1205,6 +1246,8 @@ def _serve_last_live(name: str, entries: list[dict]) -> None:
                 if isinstance(labels, dict) and entry.get("slug") == "claude-code":
                     from agent_os.daemon_v2.sub_agent_config_store import claude_model_label
                     labels.setdefault(saved, claude_model_label(saved))
+                elif isinstance(labels, dict):
+                    labels.setdefault(saved, saved)
         entry["param_schema"] = schema
 
 
@@ -1309,9 +1352,17 @@ def _refresh_agents_in_background(slugs: list[str]) -> None:
     threading.Thread(target=_run, name="sub-agent-reprobe", daemon=True).start()
 
 
+def _is_acp_agent(slug: str) -> bool:
+    manifest = _registry_manifest(slug)
+    return bool(manifest is not None
+                and getattr(manifest.runtime, "transport", "") == "acp-sdk")
+
+
 def _offers_live_acp_models(slug: str) -> bool:
     """An ACP agent configured through a rendered file (dsh): its model
-    setting is ``provider/model`` and its own ``session/new`` lists them."""
+    setting is ``provider/model`` and its own ``session/new`` lists them.
+    The only ACP agent Orbital starts just to read its list: the probe runs
+    against a scratch store, so no session lands in the user's."""
     manifest = _registry_manifest(slug)
     return bool(manifest is not None
                 and getattr(manifest.runtime, "transport", "") == "acp-sdk"
@@ -1321,11 +1372,27 @@ def _offers_live_acp_models(slug: str) -> bool:
 async def _acp_live_options(slug: str) -> dict | None:
     """Indirection over the cached live probe (monkeypatch seam for route
     tests): ``{"models": [{"value": "provider/model", "label"}],
-    "efforts": [{"value", "label"}]}`` or None."""
+    "efforts": [{"value", "label"}]}`` or None. dsh only."""
     from agent_os.agents.acp_models import live_options
     if _setup_engine is None:
         return None
     return await asyncio.to_thread(live_options, _setup_engine, slug)
+
+
+def _apply_acp_options(entry: dict, live: dict) -> None:
+    """Model: what the agent offers. Effort: what it offers for the model it
+    runs. A saved value no longer offered stays visible either way."""
+    schema = entry.get("param_schema") or {}
+    for param, choices in (("model", live.get("models")), ("effort", live.get("efforts"))):
+        param_schema = schema.get(param)
+        if param_schema is None or not choices:
+            continue
+        allowed = [c["value"] for c in choices]
+        saved = (entry.get("config") or {}).get(param)
+        if saved and saved not in allowed:
+            allowed.append(saved)
+        param_schema["allowed"] = allowed
+        param_schema["labels"] = {c["value"]: c["label"] for c in choices}
 
 
 async def _augment_acp_live_models(entries: list[dict]) -> list[dict]:
@@ -1336,24 +1403,56 @@ async def _augment_acp_live_models(entries: list[dict]) -> list[dict]:
     for entry in entries:
         if not entry.get("installed") or not _offers_live_acp_models(entry.get("slug", "")):
             continue
-        schema = entry.get("param_schema") or {}
         live = await _acp_live_options(entry["slug"])
-        if not live:
-            continue
-        # Model: every provider/model dsh can serve. Effort: what dsh offers
-        # for the model it runs — "low" is not shown for a route that has
-        # none. A saved value no longer offered stays visible either way.
-        for param, choices in (("model", live.get("models")), ("effort", live.get("efforts"))):
-            param_schema = schema.get(param)
-            if param_schema is None or not choices:
-                continue
-            allowed = [c["value"] for c in choices]
-            saved = (entry.get("config") or {}).get(param)
-            if saved and saved not in allowed:
-                allowed.append(saved)
-            param_schema["allowed"] = allowed
-            param_schema["labels"] = {c["value"]: c["label"] for c in choices}
+        if live:
+            _apply_acp_options(entry, live)
     return entries
+
+
+async def _augment_acp_seen_models(entries: list[dict]) -> list[dict]:
+    """Every other ACP agent (Cursor, Kimi Code, MiniMax Code, …): the list
+    its last real session advertised (``acp_model_lists``). Never a process,
+    never a session; nothing seen yet keeps the free-text field."""
+    from agent_os.agents import acp_model_lists
+    for entry in entries:
+        slug = entry.get("slug", "")
+        if (not entry.get("installed") or not _is_acp_agent(slug)
+                or _offers_live_acp_models(slug)):
+            continue
+        seen = acp_model_lists.lookup(slug, entry.get("binary_path"))
+        if seen:
+            _apply_acp_options(entry, seen)
+    return entries
+
+
+def _acp_slug_for_binary(binary: str) -> str | None:
+    """The acp-sdk agent whose resolved binary is ``binary`` (the transport
+    knows only what it started). Cached paths only: never a version check."""
+    from agent_os.agents.acp_model_lists import binary_key
+    engine = _setup_engine
+    registry = getattr(engine, "_registry", None)
+    resolved = getattr(engine, "_resolved_paths", None)
+    if registry is None or not isinstance(resolved, dict):
+        return None
+    target = binary_key(binary)
+    for manifest in registry.list_all():
+        if getattr(manifest.runtime, "transport", "") != "acp-sdk":
+            continue
+        path = resolved.get(manifest.slug)
+        if isinstance(path, str) and path and binary_key(path) == target:
+            return manifest.slug
+    return None
+
+
+def _install_acp_model_lists(setup_engine) -> None:
+    from agent_os.agents import acp_model_lists
+    data_dir = getattr(setup_engine, "data_dir", None)
+    if not isinstance(data_dir, str) or not data_dir:
+        acp_model_lists.install(None)
+        return
+    acp_model_lists.install(acp_model_lists.ACPModelListStore(
+        os.path.join(data_dir, acp_model_lists.FILE_NAME),
+        resolve_slug=_acp_slug_for_binary))
 
 
 async def _augment_codex_live_models(entries: list[dict]) -> list[dict]:
@@ -1661,6 +1760,8 @@ async def refresh_sub_agent_status():
     clear_claude_models_cache()
     from agent_os.agents.acp_models import clear_acp_models_cache
     clear_acp_models_cache()
+    from agent_os.agent.transports.pi_models import clear_pi_models_cache
+    clear_pi_models_cache()
     # The user asked for current state: a fresh sweep, waiting for the
     # handshakes (they run in parallel, so this costs the slowest one)
     # instead of reporting them pending the way the routine sweep does.

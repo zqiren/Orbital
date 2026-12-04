@@ -139,6 +139,83 @@ function breakable(text: string): ReactNode {
   ));
 }
 
+/** Above this many listed models the panel gets a search field (Pi with an
+ *  OpenRouter key lists ~380; Codex, Claude, Kimi list a handful). */
+export const MODEL_SEARCH_THRESHOLD = 12;
+
+/** Case-insensitive substring match on label and value; the selected model
+ *  stays first while a query filters, even when it does not match. */
+export function filterModels(
+  listed: { value: string; label: string }[],
+  query: string,
+  selected: string | null,
+): { value: string; label: string }[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return listed;
+  const hits = listed.filter((m) =>
+    m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q));
+  const sel = selected === null ? undefined : listed.find((m) => m.value === selected);
+  return sel ? [sel, ...hits.filter((m) => m !== sel)] : hits;
+}
+
+/** The long list's search field. The filter follows the field only outside
+ *  an IME composition (zh pinyin), and Esc clears a query before it reaches
+ *  the menu's own Esc (panel back to usage, then close). */
+function ModelSearch({ onQuery, t }: { onQuery: (q: string) => void; t: T }) {
+  const [text, setText] = useState('');
+  const composing = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // Desktop: typing goes straight into the field. A phone keeps its
+    // keyboard down until the field is tapped.
+    if (typeof window.matchMedia === 'function'
+      && window.matchMedia('(min-width: 768px)').matches) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+    // The side card sits bottom-aligned with the menu: as a query shortens
+    // the list it would shrink and pull the field down under the typing.
+    // Hold the height it opened with.
+    const card = inputRef.current?.closest<HTMLElement>('[data-model-card]');
+    if (!card) return;
+    card.style.minHeight = `${card.offsetHeight}px`;
+    return () => { card.style.minHeight = ''; };
+  }, []);
+  return (
+    <div className="sticky top-0 z-10 bg-[var(--float-layer)] px-2 py-1">
+      <input
+        ref={inputRef}
+        type="search"
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) onQuery(e.target.value);
+        }}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={(e) => {
+          composing.current = false;
+          onQuery(e.currentTarget.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Escape' || composing.current || e.nativeEvent.isComposing) return;
+          if (text !== '') {
+            e.stopPropagation();
+            setText('');
+            onQuery('');
+          }
+        }}
+        placeholder={t('pinAgent.model.search')}
+        aria-label={t('pinAgent.model.search')}
+        spellCheck={false}
+        autoComplete="off"
+        data-testid="pin-model-search"
+        className="w-full min-w-0 rounded-md border border-border bg-card px-2 py-1 text-body text-primary
+                   placeholder:text-muted focus:border-accent focus:outline-none max-md:text-base
+                   [&::-webkit-search-cancel-button]:hidden"
+      />
+    </div>
+  );
+}
+
 function WorkerPanel({ info, onModel, onEffort, error, t }: {
   info: WorkerModelInfo;
   onModel: (patch: ParamsPatch) => void;
@@ -147,7 +224,9 @@ function WorkerPanel({ info, onModel, onEffort, error, t }: {
   t: T;
 }) {
   const settingsLabel = info.settingsModel ? labelFor(info, info.settingsModel) : null;
+  const defaultSuffix = settingsLabel ? t('pinAgent.model.defaultValue', { value: settingsLabel }) : null;
   const level = info.effort ?? info.settingsEffort;
+  const [query, setQuery] = useState('');
   const provider = WORKER_PROVIDER[info.slug];
   const mark = provider ? <ProviderLogo id={provider} size={16} /> : undefined;
   // A pick the list no longer offers still shows, checked.
@@ -156,9 +235,12 @@ function WorkerPanel({ info, onModel, onEffort, error, t }: {
       ? [...info.models, { value: info.model, label: info.model }]
       : info.models)
     : null;
+  const searchable = listed !== null && listed.length > MODEL_SEARCH_THRESHOLD;
+  const shown = listed && searchable ? filterModels(listed, query, info.model) : listed;
   return (
     <div className="flex flex-col gap-1" data-testid={`pin-model-panel-${info.slug}`}>
       <Section label={t('pinAgent.model.section.model')}>
+        {searchable && <ModelSearch onQuery={setQuery} t={t} />}
         <div role="radiogroup" aria-label={t('pinAgent.model.section.model')}>
           <Option
             checked={info.model === null}
@@ -167,14 +249,20 @@ function WorkerPanel({ info, onModel, onEffort, error, t }: {
             lead={mark}
           >
             <span className="shrink-0">{t('pinAgent.model.default')}</span>
-            {settingsLabel && (
-              <span className={`${VALUE_TEXT} text-secondary`}>
-                {breakable(t('pinAgent.model.defaultValue', { value: settingsLabel }))}
+            {defaultSuffix && (
+              // One line: a long default name ends in an ellipsis; the full
+              // name is on hover.
+              <span
+                className="min-w-0 truncate text-secondary"
+                title={defaultSuffix}
+                data-testid="pin-model-default-value"
+              >
+                {defaultSuffix}
               </span>
             )}
           </Option>
-          {listed
-            ? listed.map((m) => (
+          {shown
+            ? shown.map((m) => (
                 <Option
                   key={m.value}
                   checked={info.model === m.value}
@@ -398,6 +486,7 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
           role="dialog"
           aria-label={t('pinAgent.model.aria', { agent: agentName })}
           data-testid="composer-model-menu"
+          data-model-card
           title={t(manager ? 'pinAgent.model.scope.manager' : 'pinAgent.model.scope.worker')}
           className="surface-float-pop absolute bottom-full right-0 z-50 mb-2 flex w-[280px] max-w-[calc(100vw-2rem)]
                      max-h-[calc(100dvh-7rem)] flex-col overflow-y-auto p-1 text-left"
