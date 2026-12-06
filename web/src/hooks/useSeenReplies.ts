@@ -17,6 +17,14 @@
  * leave at once. The effective checked time is the later of the row's and the
  * mark. A failed POST drops the mark again.
  *
+ * Mark as unread (#207): a flag in the same store (`POST
+ * /api/v2/workbench/unread`), carried on each row as `marked_unread`. A check
+ * clears it (`markChecked(..., unmark = true)`, which POSTs even when the
+ * reply time is already checked here). The flag is held locally too, for
+ * FLAG_HOLD_MS — long enough for the refetch the daemon's broadcast causes —
+ * after which the row's own value stands again (another device may have
+ * changed it since).
+ *
  * Retired (spec 154): the per-device map in
  * `localStorage['orbital:seenReplies:<pid>']`. It is no longer read or
  * written, and it is left in place, so a downgrade finds its old state.
@@ -37,6 +45,17 @@ type Marks = ReadonlyMap<string, string>;
 let marks: Marks = new Map();
 const listeners = new Set<() => void>();
 
+/** A local marked-unread flag: its value and when it was set (ms). */
+export interface UnreadFlag {
+  value: boolean;
+  at: number;
+}
+export type UnreadFlags = ReadonlyMap<string, UnreadFlag>;
+let flags: UnreadFlags = new Map();
+
+/** How long a local flag outranks the row's own `marked_unread`. */
+export const FLAG_HOLD_MS = 15_000;
+
 function markKey(projectId: string, key: string): string {
   return `${projectId}\u0000${key}`;
 }
@@ -52,6 +71,64 @@ function subscribe(fn: () => void): () => void {
 
 function snapshot(): Marks {
   return marks;
+}
+
+function flagSnapshot(): UnreadFlags {
+  return flags;
+}
+
+function setFlag(k: string, flag: UnreadFlag | undefined): void {
+  const next = new Map(flags);
+  if (flag === undefined) next.delete(k);
+  else next.set(k, flag);
+  flags = next;
+}
+
+/**
+ * Pure: is this session marked unread, given the local flags and the row's
+ * own `marked_unread`? A local flag younger than FLAG_HOLD_MS wins.
+ */
+export function resolveMarkedUnread(
+  local: UnreadFlags,
+  projectId: string,
+  key: string,
+  serverValue: boolean | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  const flag = local.get(markKey(projectId, key));
+  if (flag && now - flag.at < FLAG_HOLD_MS) return flag.value;
+  return !!serverValue;
+}
+
+/** The effective marked-unread state of one session. */
+export function effectiveMarkedUnread(
+  projectId: string,
+  key: string,
+  serverValue: boolean | null | undefined,
+): boolean {
+  return resolveMarkedUnread(flags, projectId, key, serverValue);
+}
+
+/**
+ * Mark as unread (#207): the flag now, the daemon write behind it. Resolves
+ * true when the daemon took it; on failure the flag is dropped again.
+ */
+export async function markUnread(projectId: string, key: string): Promise<boolean> {
+  const k = markKey(projectId, key);
+  const prev = flags.get(k);
+  setFlag(k, { value: true, at: Date.now() });
+  emit();
+  try {
+    await api('/api/v2/workbench/unread', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: projectId, session_id: key }),
+    });
+    return true;
+  } catch {
+    setFlag(k, prev);
+    emit();
+    return false;
+  }
 }
 
 /** The optimistic mark for one session, if any. */
@@ -72,19 +149,42 @@ export function effectiveChecked(
  * Record that the user checked `replyAt` in this session: an optimistic
  * mark now, the daemon write behind it. Resolves true when the daemon took
  * it; on failure the mark is dropped (the row badges again).
+ *
+ * `unmark` (#207): the session is marked unread, and this check clears that
+ * too. It always writes (the reply time may already be checked here), and
+ * `replyAt` may be null (nothing answered in the session yet).
  */
-export async function markChecked(projectId: string, key: string, replyAt: string): Promise<boolean> {
+export async function markChecked(
+  projectId: string,
+  key: string,
+  replyAt: string | null,
+  unmark: boolean = false,
+): Promise<boolean> {
   const k = markKey(projectId, key);
   const prev = marks.get(k);
-  if (prev === replyAt) return true;
-  const next = new Map(marks);
-  next.set(k, laterOf(prev, replyAt) ?? replyAt);
-  marks = next;
+  const prevFlag = flags.get(k);
+  const timeKnown = replyAt === null || prev === replyAt;
+  if (!unmark && timeKnown) return true;
+  // The column and the chat both check on open: the second unmark of the
+  // same reply is already in flight (or done).
+  if (unmark && timeKnown && prevFlag?.value === false && Date.now() - prevFlag.at < FLAG_HOLD_MS) {
+    return true;
+  }
+  if (replyAt !== null && prev !== replyAt) {
+    const next = new Map(marks);
+    next.set(k, laterOf(prev, replyAt) ?? replyAt);
+    marks = next;
+  }
+  if (unmark) setFlag(k, { value: false, at: Date.now() });
   emit();
   try {
     await api('/api/v2/workbench/checked', {
       method: 'POST',
-      body: JSON.stringify({ project_id: projectId, session_id: key, reply_at: replyAt }),
+      body: JSON.stringify({
+        project_id: projectId,
+        session_id: key,
+        ...(replyAt !== null ? { reply_at: replyAt } : {}),
+      }),
     });
     return true;
   } catch {
@@ -92,6 +192,7 @@ export async function markChecked(projectId: string, key: string, replyAt: strin
     if (prev === undefined) back.delete(k);
     else back.set(k, prev);
     marks = back;
+    if (unmark) setFlag(k, prevFlag);
     emit();
     return false;
   }
@@ -102,9 +203,15 @@ export function useCheckedMarks(): Marks {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
+/** Re-render on every local marked-unread flag (#207). */
+export function useUnreadFlags(): UnreadFlags {
+  return useSyncExternalStore(subscribe, flagSnapshot, flagSnapshot);
+}
+
 /** Test seam. */
 export function __resetCheckedMarks(): void {
   marks = new Map();
+  flags = new Map();
   emit();
 }
 
@@ -113,9 +220,12 @@ export function useSeenReplies(
   sessions: readonly SessionListEntry[],
 ): {
   seenAt: (key: string) => string | undefined;
-  markSeen: (key: string, replyAt: string) => void;
+  markSeen: (key: string, replyAt: string | null, unmark?: boolean) => void;
+  /** #207: is this row marked unread (its own flag, or a local one)? */
+  isMarked: (s: SessionListEntry) => boolean;
 } {
   const current = useCheckedMarks();
+  const localFlags = useUnreadFlags();
   const seenAt = useCallback(
     (key: string) => {
       if (!projectId) return undefined;
@@ -126,11 +236,16 @@ export function useSeenReplies(
     [projectId, sessions, current],
   );
   const markSeen = useCallback(
-    (key: string, replyAt: string) => {
+    (key: string, replyAt: string | null, unmark = false) => {
       if (!projectId) return;
-      void markChecked(projectId, key, replyAt);
+      void markChecked(projectId, key, replyAt, unmark);
     },
     [projectId],
   );
-  return { seenAt, markSeen };
+  const isMarked = useCallback(
+    (s: SessionListEntry) =>
+      !!projectId && resolveMarkedUnread(localFlags, projectId, seenKey(s), s.marked_unread),
+    [projectId, localFlags],
+  );
+  return { seenAt, markSeen, isMarked };
 }

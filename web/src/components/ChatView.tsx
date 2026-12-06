@@ -75,7 +75,7 @@ import WeeklyUsageRing from './WeeklyUsageRing';
 import { useConversationModels } from '../hooks/useConversationModels';
 import { resolveCard } from '../hooks/useCredentialCards';
 import { useSessions } from '../hooks/useSessions';
-import { effectiveChecked, markChecked } from '../hooks/useSeenReplies';
+import { effectiveChecked, markChecked, resolveMarkedUnread, useUnreadFlags } from '../hooks/useSeenReplies';
 import { seenKey } from '../utils/sessionUnread';
 import ContextStrip from './ContextStrip';
 import AccessLevelSelect from './AccessLevelSelect';
@@ -1454,16 +1454,32 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 154 §5.1: viewing a session checks its reply, on every device. The
   // project column's session list does the same on desktop; this covers the
   // phone, which has no session list (markChecked dedupes the two).
+  // #207: a session marked unread is checked (and unmarked) only on the run
+  // that first finds it opened in this view; marked while it is open, it
+  // stays unread until the user leaves and opens it again.
+  const unreadFlags = useUnreadFlags();
+  const openedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!sessionId || !checksOnView) return;
+    if (!sessionId || !checksOnView) {
+      openedRef.current = null;
+      return;
+    }
     const row = pinSessions.find((s) => s.session_id === sessionId);
-    if (!row?.last_reply_at) return;
+    if (!row) return;
+    const opened = `${projectId}\u0000${sessionId}`;
+    const justOpened = openedRef.current !== opened;
+    openedRef.current = opened;
     const key = seenKey(row);
+    if (resolveMarkedUnread(unreadFlags, projectId, key, row.marked_unread)) {
+      if (justOpened) void markChecked(projectId, key, row.last_reply_at ?? null, true);
+      return;
+    }
+    if (!row.last_reply_at) return;
     const checked = effectiveChecked(projectId, key, row.checked_reply_at);
     if (!checked || Date.parse(row.last_reply_at) > Date.parse(checked)) {
       void markChecked(projectId, key, row.last_reply_at);
     }
-  }, [projectId, sessionId, pinSessions, checksOnView]);
+  }, [projectId, sessionId, pinSessions, checksOnView, unreadFlags]);
   // Keyed by the viewed session; `sessionId: undefined` is the project with no
   // session minted yet (the choice is the project's sticky pin then).
   const [localPin, setLocalPin] = useState<{ sessionId: string | undefined; slug: string | null } | null>(null);

@@ -51,7 +51,14 @@
  * not checked on any device, carries a dot (`hasUnseenReply` = the one
  * `isUnchecked` predicate, with its 14-day window). The row being viewed
  * never shows it — its reply is checked the moment the list learns of it —
- * and the user's own newer message clears it without a write. An automation
+ * and the user's own newer message clears it without a write.
+ *
+ * Mark as unread (#207): the row menu puts the dot back (a flag in the
+ * daemon's checked store, so every device sees it). A marked row shows the
+ * dot even while it is the one being viewed. The flag clears through the
+ * same check, but only when the session is OPENED (selected after being
+ * elsewhere): marking the viewed session keeps it unread until the user
+ * leaves and comes back, and replies landing meanwhile are not checked. An automation
  * group's header shows how many of its runs that are not rendered wait on the
  * user (a number) (spec 150, folded into 154; spec 201).
  *
@@ -73,12 +80,12 @@
  *                       route and persists.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, Plus } from 'lucide-react';
 import { useSessions } from '../hooks/useSessions';
-import { useSeenReplies } from '../hooks/useSeenReplies';
-import { hasUnseenReply, seenKey } from '../utils/sessionUnread';
-import { isWaiting } from '../utils/waitingOnYou';
+import { markUnread, useSeenReplies } from '../hooks/useSeenReplies';
+import { seenKey } from '../utils/sessionUnread';
+import { isUnchecked, isWaiting } from '../utils/waitingOnYou';
 import type { Project, SessionListEntry } from '../types';
 import { SessionListItem } from './SessionListItem';
 import { formatRelativeTime } from '../utils/relativeTime';
@@ -190,17 +197,42 @@ export function SessionSidebar({
   // Spec 108: the per-device "which reply have I shown" map. The row being
   // viewed is marked seen whenever the list carries a newer reply for it, so
   // a reply that lands while the user is looking never badges later.
-  const { seenAt, markSeen } = useSeenReplies(projectId, sessions);
+  // #207: a session marked unread is checked (and unmarked) only on the run
+  // that first finds it opened; while it stays the viewed one it is left
+  // alone, so marking the viewed session holds until it is left and reopened.
+  const { seenAt, markSeen, isMarked } = useSeenReplies(projectId, sessions);
+  const openedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!selectedSessionId) return;
+    if (!selectedSessionId) {
+      openedRef.current = null;
+      return;
+    }
     const row = sessions.find((s) => s.session_id === selectedSessionId);
-    if (!row?.last_reply_at) return;
+    if (!row) return;
+    const opened = `${projectId}\u0000${selectedSessionId}`;
+    const justOpened = openedRef.current !== opened;
+    openedRef.current = opened;
     const key = seenKey(row);
+    if (isMarked(row)) {
+      if (justOpened) markSeen(key, row.last_reply_at ?? null, true);
+      return;
+    }
+    if (!row.last_reply_at) return;
     const seen = seenAt(key);
     if (seen === undefined || Date.parse(row.last_reply_at) > Date.parse(seen)) {
       markSeen(key, row.last_reply_at);
     }
-  }, [selectedSessionId, sessions, seenAt, markSeen]);
+  }, [projectId, selectedSessionId, sessions, seenAt, markSeen, isMarked]);
+
+  /** The row as the unread predicate reads it: checked time and flag applied. */
+  const effective = useCallback(
+    (s: SessionListEntry): SessionListEntry => ({
+      ...s,
+      checked_reply_at: seenAt(seenKey(s)) ?? null,
+      marked_unread: isMarked(s),
+    }),
+    [seenAt, isMarked],
+  );
 
   // One unified list of ALL sessions: pinned rows first (spec 067), then
   // last-activity descending (most recent first) WITHIN each group. Null/
@@ -352,6 +384,15 @@ export function SessionSidebar({
     [deleteSession, onSessionDeleted, sortedSessions],
   );
 
+  const handleMarkUnread = useCallback(
+    (sessionId: string) => {
+      const row = sessions.find((s) => s.session_id === sessionId);
+      if (!row || !projectId) return;
+      void markUnread(projectId, seenKey(row));
+    },
+    [sessions, projectId],
+  );
+
   const handleMove = useCallback(
     async (sessionId: string, toProjectId: string) => {
       try {
@@ -369,6 +410,7 @@ export function SessionSidebar({
   function renderRow(session: SessionListEntry, inGroup = false) {
     const current = selectedSessionId === session.session_id;
     const selected = current && !pageOpen;
+    const row = effective(session);
     return (
       <SessionListItem
         key={session.session_uuid ?? session.session_id}
@@ -378,12 +420,13 @@ export function SessionSidebar({
         wasHere={current && pageOpen}
         // The viewed row is never unread (its marker is written by the
         // effect above, one commit later — this keeps the dot from flashing
-        // in between).
-        unread={!current && hasUnseenReply(session, seenAt(seenKey(session)))}
+        // in between), unless the user marked it unread (#207).
+        unread={(!current || !!row.marked_unread) && isUnchecked(row)}
         onSelect={handleSelect}
         onRename={handleRename}
         onPin={handlePin}
         onDelete={handleDelete}
+        onMarkUnread={handleMarkUnread}
         onMove={projects ? handleMove : undefined}
         moveProjects={projects}
         projectId={projectId}
@@ -417,7 +460,7 @@ export function SessionSidebar({
     // viewed run is always rendered, so it never counts.
     const shown = new Set(visibleRuns);
     const waitingRuns = group.runs.filter(
-      (r) => !shown.has(r) && isWaiting({ ...r, checked_reply_at: seenAt(seenKey(r)) ?? null }),
+      (r) => !shown.has(r) && isWaiting(effective(r)),
     ).length;
     const waitingLabel = t(
       waitingRuns === 1 ? 'sidebar.project.waiting.one' : 'sidebar.project.waiting.other',
@@ -681,8 +724,8 @@ export interface SessionRailProps {
  * its chevron at the vertical centre, where the open column's edge handle
  * is (round 3), and a single dot says that some other session waits on the
  * user, by the same `isWaiting` predicate the automation groups count with —
- * no count, no second definition. The session being viewed never lights it,
- * as its row never shows unread. The rail carries no hover tips
+ * no count, no second definition. The session being viewed lights it only
+ * when the user marked it unread (#207), as its row. The rail carries no hover tips
  * (2026-11-18): it is named by aria-label only.
  *
  * 2026-11-30: the rail carries only its chevron (and the dot, a signal, not
@@ -698,12 +741,13 @@ export function SessionRail({
 }: SessionRailProps) {
   const t = useT();
   const { sessions } = useSessions(projectId);
-  const { seenAt } = useSeenReplies(projectId, sessions);
-  const waiting = sessions.some(
-    (s) =>
-      s.session_id !== selectedSessionId &&
-      isWaiting({ ...s, checked_reply_at: seenAt(seenKey(s)) ?? null }),
-  );
+  const { seenAt, isMarked } = useSeenReplies(projectId, sessions);
+  const waiting = sessions.some((s) => {
+    const marked = isMarked(s);
+    // The viewed session lights it only when marked unread (#207), as its row.
+    return (s.session_id !== selectedSessionId || marked) &&
+      isWaiting({ ...s, checked_reply_at: seenAt(seenKey(s)) ?? null, marked_unread: marked });
+  });
   return (
     <div className="relative h-full w-full">
       {/* The whole rail expands. Its chevron sits at the rail's vertical

@@ -1564,3 +1564,112 @@ describe('session column collapsed state — storage', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// #207 — Mark as unread: a flag in the daemon's checked store. The dot comes
+// back (on the viewed row too), and it clears through the same check-on-open
+// that records a reply as checked — but only when the session is OPENED, so
+// marking the session being viewed does not clear at once.
+// ---------------------------------------------------------------------------
+
+describe('SessionSidebar — mark as unread (#207)', () => {
+  const BASE = Date.now() - 60 * 60 * 1000;
+  const at = (secs: number) => new Date(BASE + secs * 1000).toISOString();
+  function checkedRow(id: string, marked = false) {
+    return makeSession({
+      session_id: id, session_uuid: id, name: id, last_activity_at: at(10),
+      last_user_at: at(0), last_reply_at: at(10), checked_reply_at: at(10), marked_unread: marked,
+    });
+  }
+  function dotIn(id: string) {
+    return within(screen.getByTestId(`session-list-item-${id}`)).queryByTestId('session-unread-dot');
+  }
+  function posts(path: string) {
+    return apiMock.mock.calls
+      .filter((c) => c[0] === path)
+      .map((c) => JSON.parse(((c[1] as { body: string }).body)));
+  }
+  function markFromMenu(id: string) {
+    const row = screen.getByTestId(`session-list-item-${id}`);
+    fireEvent.click(within(row).getByTestId('session-three-dot-trigger'));
+    fireEvent.click(within(row).getByTestId('session-action-mark-unread'));
+  }
+
+  it('marking a read row puts its dot back and writes the flag to the daemon', async () => {
+    resetMocks();
+    mockSessions = [checkedRow('a'), checkedRow('b')];
+    render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(dotIn('b')).toBeNull();
+    markFromMenu('b');
+    expect(dotIn('b')).not.toBeNull();
+    await waitFor(() =>
+      expect(posts('/api/v2/workbench/unread')).toEqual([{ project_id: 'proj-1', session_id: 'b' }]),
+    );
+    // Showing as unread now: the menu no longer offers it.
+    const row = screen.getByTestId('session-list-item-b');
+    fireEvent.click(within(row).getByTestId('session-three-dot-trigger'));
+    expect(within(row).queryByTestId('session-action-mark-unread')).toBeNull();
+  });
+
+  it('a row the daemon carries as marked shows the dot; opening it clears the flag', async () => {
+    resetMocks();
+    mockSessions = [checkedRow('a'), checkedRow('b', true)];
+    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(dotIn('b')).not.toBeNull();
+    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="b" />);
+    expect(dotIn('b')).toBeNull();
+    await waitFor(() =>
+      expect(posts('/api/v2/workbench/checked')).toEqual([
+        { project_id: 'proj-1', session_id: 'b', reply_at: at(10) },
+      ]),
+    );
+  });
+
+  it('marking the session being viewed keeps it unread until it is left and opened again', async () => {
+    resetMocks();
+    mockSessions = [checkedRow('a'), checkedRow('b')];
+    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    markFromMenu('a');
+    expect(dotIn('a')).not.toBeNull();
+    // The refetch carries the daemon's flag; the view stays on "a".
+    mockSessions = [checkedRow('a', true), checkedRow('b')];
+    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    await waitFor(() => expect(posts('/api/v2/workbench/unread')).toHaveLength(1));
+    expect(dotIn('a')).not.toBeNull();
+    expect(posts('/api/v2/workbench/checked')).toEqual([]);
+    // A new reply landing while it is viewed does not clear it either.
+    mockSessions = [{ ...checkedRow('a', true), last_reply_at: at(40), last_activity_at: at(40) }, checkedRow('b')];
+    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(dotIn('a')).not.toBeNull();
+    expect(posts('/api/v2/workbench/checked')).toEqual([]);
+    // Left, then opened again: cleared.
+    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="b" />);
+    expect(dotIn('a')).not.toBeNull();
+    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(dotIn('a')).toBeNull();
+    await waitFor(() =>
+      expect(posts('/api/v2/workbench/checked')).toEqual([
+        { project_id: 'proj-1', session_id: 'a', reply_at: at(40) },
+      ]),
+    );
+  });
+
+  it('a marked session with no reply yet is cleared with no reply time', async () => {
+    resetMocks();
+    mockSessions = [checkedRow('a'), makeSession({ session_id: 'n', session_uuid: 'n', name: 'n', marked_unread: true })];
+    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(dotIn('n')).not.toBeNull();
+    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="n" />);
+    expect(dotIn('n')).toBeNull();
+    await waitFor(() =>
+      expect(posts('/api/v2/workbench/checked')).toEqual([{ project_id: 'proj-1', session_id: 'n' }]),
+    );
+  });
+
+  it('the folded rail lights for a marked session, the viewed one included', () => {
+    resetMocks();
+    mockSessions = [checkedRow('a', true), checkedRow('b')];
+    render(<SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />);
+    expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
+  });
+});

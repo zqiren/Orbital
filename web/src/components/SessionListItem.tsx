@@ -23,7 +23,9 @@
  *     sessions carry no mark, so the mark alone identifies the row; "Imported"
  *     lives in the accessible label and the mark's tooltip, never as a text
  *     chip (at 260 px a chip left the name ~55 px).
- *   - Hover-revealed three-dot menu with Rename + Delete (real handlers).
+ *   - Hover-revealed three-dot menu: Pin, Rename, Mark as unread (#207: only
+ *     on a row not already showing as unread, so it never does nothing),
+ *     Move, Delete.
  *
  * Inline rename: double-click the name (or pick Rename from the menu) → editable
  * input → Enter or blur saves via onRename; Escape cancels.
@@ -72,6 +74,11 @@ export interface SessionListItemProps {
   /** Delete this session. Receives the sessionId. */
   onDelete?: (sessionId: string) => void | Promise<void>;
   /**
+   * #207: put the unread dot back on this session. Offered only while the
+   * row is not showing as unread. Absent: not in the menu.
+   */
+  onMarkUnread?: (sessionId: string) => void;
+  /**
    * Spec 180: move this session to another project. Resolves when it moved
    * (the row is gone from this list by then); rejects to put the row back.
    * Absent: no 移动到项目… in the menu.
@@ -110,6 +117,7 @@ function SessionListItemBase({
   onRename,
   onPin,
   onDelete,
+  onMarkUnread,
   onMove,
   moveProjects,
   projectId = null,
@@ -439,6 +447,21 @@ function SessionListItemBase({
               >
                 {t('sessionItem.rename')}
               </button>
+              {onMarkUnread && !unread && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="session-action-mark-unread"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    onMarkUnread(session.session_id);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
+                >
+                  {t('sessionItem.markUnread')}
+                </button>
+              )}
               {onMove && moveProjects && moveProjects.length > 1 && (
                 <button
                   type="button"

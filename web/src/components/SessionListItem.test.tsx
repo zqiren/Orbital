@@ -5,7 +5,7 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionListItem } from './SessionListItem';
 import { getStatusDisplay, rowDisplayStatus } from './sessionStatus';
@@ -905,5 +905,45 @@ describe('SessionListItem — move to project (spec 180)', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByTestId('session-move-picker')).toBeNull();
     expect(onMove).not.toHaveBeenCalled();
+  });
+});
+
+// #207: Mark as unread sits between Rename and Delete, and is offered only
+// on a row that is not already showing as unread.
+describe('SessionListItem — mark as unread', () => {
+  function openMenu() {
+    fireEvent.click(screen.getByTestId('session-three-dot-trigger'));
+  }
+
+  it('offers Mark as unread between Rename and Delete; a click marks and closes the menu', () => {
+    const onMarkUnread = vi.fn();
+    render(
+      <SessionListItem session={makeSession()} selected={false} onSelect={vi.fn()}
+        onRename={vi.fn()} onDelete={vi.fn()} onMarkUnread={onMarkUnread} />,
+    );
+    openMenu();
+    const items = screen.getAllByRole('menuitem').map((el) => el.getAttribute('data-testid'));
+    const at = items.indexOf('session-action-mark-unread');
+    expect(at).toBeGreaterThan(items.indexOf('session-action-rename'));
+    expect(at).toBeLessThan(items.indexOf('session-action-delete'));
+    expect(screen.getByTestId('session-action-mark-unread')).toHaveTextContent('Mark as unread');
+    fireEvent.click(screen.getByTestId('session-action-mark-unread'));
+    expect(onMarkUnread).toHaveBeenCalledWith('sess-test');
+    expect(screen.queryByTestId('session-three-dot-dropdown')).toBeNull();
+  });
+
+  it('is not offered on a row already showing as unread', () => {
+    render(
+      <SessionListItem session={makeSession()} selected={false} onSelect={vi.fn()}
+        unread onMarkUnread={vi.fn()} />,
+    );
+    openMenu();
+    expect(screen.queryByTestId('session-action-mark-unread')).toBeNull();
+  });
+
+  it('is not offered without a handler', () => {
+    render(<SessionListItem session={makeSession()} selected={false} onSelect={vi.fn()} />);
+    openMenu();
+    expect(screen.queryByTestId('session-action-mark-unread')).toBeNull();
   });
 });

@@ -23,13 +23,15 @@
  * soon as the daemon answered (same time, so the same place), until the feed
  * carries it there; while the move runs it is drawn where it was, resting.
  *
- * Pure: the store, the optimistic checked marks and "now" are inputs, so the
- * strip dot, the project counts and the page agree by construction.
+ * Pure: the store, the optimistic checked marks, the local marked-unread
+ * flags (#207) and "now" are inputs, so the strip dot, the project counts and
+ * the page agree by construction.
  */
 
 import type { WorkbenchFeedRow } from '../../types';
 import { isRunning, isUnchecked, isWaiting, laterOf, needsAction } from '../../utils/waitingOnYou';
 import { sessionKeyOf, type FeedState, type PendingTask } from '../../hooks/useWorkbenchFeed';
+import { resolveMarkedUnread, type UnreadFlags } from '../../hooks/useSeenReplies';
 
 export type CardDot = 'need' | 'new' | 'run';
 
@@ -65,6 +67,11 @@ function markFor(marks: Marks, row: WorkbenchFeedRow): string | undefined {
   return key ? marks.get(`${row.project_id}\u0000${key}`) : undefined;
 }
 
+function markedFor(flags: UnreadFlags, row: WorkbenchFeedRow, now: number): boolean {
+  const key = row.session_uuid ?? row.session_id;
+  return key ? resolveMarkedUnread(flags, row.project_id, key, row.marked_unread, now) : false;
+}
+
 function cardTime(row: WorkbenchFeedRow, running: boolean): string | null {
   if (row.ask) return row.last_reply_at ?? row.ask.created ?? null;
   if (running) return row.last_user_at ?? row.last_activity_at ?? null;
@@ -83,7 +90,14 @@ function itemKey(row: WorkbenchFeedRow): string {
     : `${row.project_id}\u0000ask:${row.ask?.id ?? ''}`;
 }
 
-export function buildFeedGroups(feed: FeedState, marks: Marks, now: number = Date.now()): FeedGroups {
+const NO_FLAGS: UnreadFlags = new Map();
+
+export function buildFeedGroups(
+  feed: FeedState,
+  marks: Marks,
+  now: number = Date.now(),
+  flags: UnreadFlags = NO_FLAGS,
+): FeedGroups {
   const waiting: FeedItem[] = [];
   const running: FeedItem[] = [];
   const seen = new Set<string>();
@@ -104,6 +118,7 @@ export function buildFeedGroups(feed: FeedState, marks: Marks, now: number = Dat
     const row: WorkbenchFeedRow = {
       ...raw,
       checked_reply_at: laterOf(raw.checked_reply_at, markFor(marks, raw)),
+      marked_unread: markedFor(flags, raw, now),
       ask: raw.ask && feed.closedAsks.has(`${raw.project_id}\u0000${raw.ask.id}`) ? null : raw.ask,
     };
     if (!row.session_id && !row.ask) continue; // a session-less ask, closed from its card

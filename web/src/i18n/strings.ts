@@ -1112,6 +1112,7 @@ export const STRINGS = {
   "sessionItem.kind.memory": { en: "Memory", zh: "记忆" },
   "sessionItem.kind.queue": { en: "Queue task", zh: "队列任务" },
   "sessionItem.kind.schedule": { en: "Scheduled", zh: "定时任务" },
+  "sessionItem.markUnread": { zh: "标为未读", en: "Mark as unread" },
   "sessionItem.moveTo": { zh: "移动到项目…", en: "Move to project…" },
   "sessionItem.optionsAria": { en: "Options for session {label}", zh: "会话 {label} 的选项" },
   "sessionItem.pin": { en: "Pin to top", zh: "置顶" },

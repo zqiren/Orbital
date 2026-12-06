@@ -399,6 +399,13 @@ const project: Project = {
 let container: HTMLDivElement;
 let root: Root;
 
+// The previous test's view must not keep running into this one (it would
+// react to the shared checked-state store being reset below).
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+});
+
 beforeEach(() => {
   apiCalls.length = 0;
   apiWithTotalCalls.length = 0;
@@ -7850,4 +7857,57 @@ describe('ChatView: the context page send opens its session with the bubble', ()
     await sendFromLanding({ agentStatus: 'running' });
     expect(container.querySelector('[data-testid="user-message"]')?.textContent).toContain('Fix the hero copy');
   });
+});
+
+// #207 — Mark as unread. Opening a marked session clears the flag through the
+// same check-on-open (POST /workbench/checked); marking the session that is
+// being viewed does not get cleared by this view until it is left and opened
+// again (the phone has no session list, so this view is the one that checks).
+describe('ChatView: a session marked unread', () => {
+  const ROW = {
+    session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null,
+    pinned_target: null, last_user_at: '2026-11-04T08:00:00Z', last_reply_at: '2026-11-04T08:05:00Z',
+    checked_reply_at: '2026-11-04T08:05:00Z',
+  };
+  const checkedPosts = () => apiCalls.filter((p) => p === '/api/v2/workbench/checked');
+
+  beforeEach(async () => {
+    const { __resetCheckedMarks } = await import('../hooks/useSeenReplies');
+    __resetCheckedMarks();
+  });
+
+  it('opening it clears the mark', async () => {
+    sessionsListResponse = [{ ...ROW, marked_unread: true }];
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(checkedPosts().length).toBe(1);
+    const { effectiveMarkedUnread } = await import('../hooks/useSeenReplies');
+    expect(effectiveMarkedUnread('p1', 's1', true)).toBe(false);
+  });
+
+  it('marked while it is open, it stays unread until left and opened again', async () => {
+    // Its own project: the session-list cache is per project and module-wide.
+    const view = (sessionId: string) => act(async () => {
+      root.render(
+        <ChatView projectId="p-open" project={project} agentStatus={'idle' as never} agents={[]} sessionId={sessionId} />,
+      );
+    });
+    sessionsListResponse = [ROW, { ...ROW, session_id: 's2', session_uuid: 's2' }];
+    await view('s1');
+    await flushEffects();
+    expect(checkedPosts().length).toBe(0);
+    const { markUnread, effectiveMarkedUnread } = await import('../hooks/useSeenReplies');
+    await act(async () => { await markUnread('p-open', 's1'); });
+    await flushEffects();
+    expect(checkedPosts().length).toBe(0);
+    expect(effectiveMarkedUnread('p-open', 's1', false)).toBe(true);
+    await view('s2');
+    await flushEffects();
+    expect(checkedPosts().length).toBe(0);
+    await view('s1');
+    await flushEffects();
+    expect(checkedPosts().length).toBe(1);
+    expect(effectiveMarkedUnread('p-open', 's1', false)).toBe(false);
+  });
+
 });

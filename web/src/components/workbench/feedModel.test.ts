@@ -134,3 +134,28 @@ describe('buildFeedGroups — items: one list by recency (2026-11-05)', () => {
     expect(items.map((i) => [i.row?.session_id, i.dot])).toEqual([['old', 'run'], ['newer', 'new']]);
   });
 });
+
+// #207: mark as unread.
+describe('marked unread', () => {
+  const checked = { checked_reply_at: '2026-11-05T09:30:00Z' };
+  it('a row the daemon carries as marked is waiting and counts as unread', () => {
+    const groups = buildFeedGroups(feed([row({ session_id: 'a', ...checked, marked_unread: true })]), new Map(), NOW);
+    expect(groups.waiting.map((i) => i.row?.session_id)).toEqual(['a']);
+    expect(groups.waiting[0].dot).toBe('new');
+    expect(unreadCounts(groups, NOW)).toEqual({ p1: 1 });
+  });
+  it('the local flags apply at once: opened (false) leaves, marked (true) stays', () => {
+    const rows = [
+      row({ session_id: 'a', ...checked, marked_unread: true }),
+      row({ session_id: 'b', ...checked, marked_unread: false }),
+    ];
+    const flags = new Map([
+      ['p1\u0000a', { value: false, at: NOW }],
+      ['p1\u0000b', { value: true, at: NOW }],
+    ]);
+    const groups = buildFeedGroups(feed(rows), new Map(), NOW, flags);
+    expect(groups.waiting.map((i) => i.row?.session_id)).toEqual(['b']);
+    expect(groups.waiting[0].row?.marked_unread).toBe(true);
+    expect(unreadCounts(groups, NOW)).toEqual({ p1: 1 });
+  });
+});
