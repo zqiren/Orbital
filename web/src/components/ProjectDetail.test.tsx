@@ -929,9 +929,8 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
 
   // 2026-11-29: Quick Tasks is "sessions with no project" on desktop: its
   // column reads 工作台 (no project name, gear or automations line).
-  // 2026-11-30: and it has no New session row; the Workbench composer is the
-  // one way to start one. 工作台 is the way back to it.
-  it('Quick Tasks: the column reads 工作台, has no New session, and 工作台 goes back to the Workbench', () => {
+  // 工作台 is the way back to it.
+  it('Quick Tasks: the column reads 工作台, and 工作台 goes back to the Workbench', () => {
     mintMock.newSession.mockClear();
     const setRoute = vi.fn();
     render(
@@ -942,11 +941,37 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(within(column).getByTestId('home-column-name')).toHaveTextContent('Workbench');
     expect(within(column).queryByText('Quick Tasks')).toBeNull();
     expect(within(column).queryByRole('button', { name: /settings/i })).toBeNull();
-    expect(within(column).queryByTestId('session-new-row')).toBeNull();
-    expect(within(column).queryByRole('button', { name: 'New session' })).toBeNull();
     fireEvent.click(within(column).getByTestId('home-column-name'));
     expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
     expect(mintMock.newSession).not.toHaveBeenCalled();
+  });
+
+  // #208 (reverses 2026-11-30): a session with no project has the same New
+  // session row a project's column has. Quick Tasks has no context page, so
+  // the row mints a blank session there and opens it (the phone's path).
+  it('Quick Tasks: New session mints a blank session with no project and opens it', async () => {
+    mintMock.newSession.mockClear();
+    const setRoute = vi.fn();
+    render(
+      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
+        route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={setRoute} />,
+    );
+    const column = screen.getByTestId('project-column');
+    expect(within(column).getByTestId('session-new-row')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(column).getByTestId('session-new-button'));
+    });
+    expect(mintMock.newSession).toHaveBeenCalledWith('proj-42');
+    const updater = setRoute.mock.calls.at(-1)![0] as (prev: Route) => Route;
+    expect(updater({ ...baseRoute, sessionId: 'sess-xyz' })).toMatchObject({ sessionId: 'sess-new', page: undefined });
+  });
+
+  it('Quick Tasks without a key (keyless) keeps the New session row, as a project does', () => {
+    render(
+      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true, manager_ready: false }}
+        agentStatus="idle" route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />,
+    );
+    expect(within(screen.getByTestId('project-column')).getByTestId('session-new-row')).toBeInTheDocument();
   });
 
   it('the project name opens the context page; it never carries the selection', () => {

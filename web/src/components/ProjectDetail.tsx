@@ -306,8 +306,8 @@ export default function ProjectDetail({
 
   // The project context page (2026-11-29) is where a desktop project starts
   // a new session: its composer mints the session on the first send. The
-  // phone keeps minting one here, as before (Quick Tasks too: on desktop its
-  // column has no New session, the Workbench composer starts one).
+  // phone keeps minting one here, as before, and so does Quick Tasks (it has
+  // no context page; #208 gave its column the New session row back).
   const landingHome = !phone && !project.is_scratch;
   const onLanding = landingHome && route.sessionId === undefined && page === undefined;
 
@@ -632,9 +632,7 @@ export default function ProjectDetail({
             selectedSessionId={route.sessionId}
             pageOpen={page !== undefined}
             onSessionSelect={handleSelectSession}
-            // A session with no project starts from the Workbench composer,
-            // so its column has no New session row (2026-11-30).
-            onNewSession={project.is_scratch ? undefined : handleNewSession}
+            onNewSession={handleNewSession}
             onSessionDeleted={handleSessionDeleted}
             projects={projects}
             onSessionMoved={sessionNav.sessionMoved}

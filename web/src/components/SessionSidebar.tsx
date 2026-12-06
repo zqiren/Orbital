@@ -39,8 +39,8 @@
  * First row (item 157): "+ 新建会话", styled like a session row on a white
  *   tint (--card / --elevated), sticky at the top while the list scrolls. The
  *   bottom button is gone. Calls onNewSession (no implementation here); no
- *   onNewSession, no row (sessions with no project start from the Workbench
- *   composer, 2026-11-30).
+ *   onNewSession, no row. Every column passes one, the Workbench's column of
+ *   sessions with no project included (#208 reversed its 2026-11-30 removal).
  *
  * ALL sessions are listed regardless of origin. A collapsed automation group
  * still shows its active runs and the selected one, so nothing live or open

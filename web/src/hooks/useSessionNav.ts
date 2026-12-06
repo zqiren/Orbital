@@ -50,12 +50,44 @@ export interface SessionNav {
   sessionMoved: (sessionId: string, toProjectId: string) => void;
 }
 
+/**
+ * The mint half of "+ new session": a genuinely BLANK session on the backend,
+ * marked fresh (spec 107 FE-1) and persisted as the project's active one.
+ * Resolves its id, or null when the mint failed (logged). The caller opens
+ * it: `useSessionNav.newSession` inside the project; the Workbench's column
+ * of sessions with no project (#208) through its own open-a-session handler.
+ */
+export function useMintBlankSession(projectId: string): () => Promise<string | null> {
+  const { setActiveSessionId } = useSession(projectId);
+  const { newSession: mintSession } = useAgent();
+  return useCallback(async () => {
+    try {
+      const result = await mintSession(projectId);
+      const newId = result.session_id;
+      if (!newId) {
+        console.error('newSession returned no session_id', result);
+        return null;
+      }
+      // Spec 107 FE-1: tell ChatView's load effect this id was minted here
+      // and has no history yet — BEFORE the route flips, so the effect skips
+      // the /chat fetch (and its skeleton) for a session that cannot exist
+      // on disk until the first message.
+      markFreshSession(projectId, newId);
+      setActiveSessionId(newId);
+      return newId;
+    } catch (err) {
+      console.error('Failed to create a new session', err);
+      return null;
+    }
+  }, [mintSession, projectId, setActiveSessionId]);
+}
+
 export function useSessionNav(
   projectId: string,
   setRoute: Dispatch<SetStateAction<Route>>,
 ): SessionNav {
   const { setActiveSessionId } = useSession(projectId);
-  const { newSession: mintSession } = useAgent();
+  const mintBlankSession = useMintBlankSession(projectId);
 
   const goTo = useCallback(
     (sessionId: string | undefined) => {
@@ -77,24 +109,9 @@ export function useSessionNav(
   );
 
   const newSession = useCallback(async () => {
-    try {
-      const result = await mintSession(projectId);
-      const newId = result.session_id;
-      if (!newId) {
-        console.error('newSession returned no session_id', result);
-        return;
-      }
-      // Spec 107 FE-1: tell ChatView's load effect this id was minted here
-      // and has no history yet — BEFORE the route flips, so the effect skips
-      // the /chat fetch (and its skeleton) for a session that cannot exist
-      // on disk until the first message.
-      markFreshSession(projectId, newId);
-      goTo(newId);
-      setActiveSessionId(newId);
-    } catch (err) {
-      console.error('Failed to create a new session', err);
-    }
-  }, [mintSession, projectId, goTo, setActiveSessionId]);
+    const newId = await mintBlankSession();
+    if (newId) goTo(newId);
+  }, [mintBlankSession, goTo]);
 
   const sessionDeleted = useCallback(
     (deletedId: string, remaining: SessionListEntry[], viewedId: string | undefined) => {
