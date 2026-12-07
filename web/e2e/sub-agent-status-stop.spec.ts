@@ -217,4 +217,62 @@ test.describe('sub-agent badge + stop @ 375x667', () => {
     await expect(page.getByTestId('sub-agent-badge-claude-code')).toHaveText('Idle');
     await expect(page.getByTestId('sub-agent-stop-claude-code')).toHaveCount(0);
   });
+
+  // #206: chips scroll sideways in an inner row; the outer line owns the
+  // 16px fade below it and is not a scroll container. (On one element,
+  // `overflow-x: auto` made `overflow-y` compute to `auto`: a short vertical
+  // scrollbar, and the fade clipped inside the line.)
+  test('many chips scroll sideways without a vertical scroll; the fade hangs below unclipped', async ({ page }) => {
+    test.skip(!!skipReason, skipReason);
+
+    const names = ['Claude Code', 'Codex', 'Antigravity', 'Gemini CLI', 'Kimi Code', 'MiniMax Code',
+      'OpenCode', 'Pi', 'CodeBuddy', 'Qwen Code', 'Cursor Agent', 'Goose'];
+    await page.route('**/api/v2/agents/*/sub-agents/status*', (route) =>
+      route.fulfill({
+        contentType: 'application/json',
+        body: JSON.stringify({
+          session_id: 'badge-sess',
+          agents: names.map((display_name, i) => ({
+            handle: `agent-${i}`, display_name,
+            status: i % 3 === 2 ? 'idle' : 'running', background_commands: [],
+          })),
+        }),
+      }),
+    );
+    await openProject(page);
+    await expect(page.getByTestId(`sub-agent-chip-agent-${names.length - 1}`)).toBeAttached();
+
+    const m = await page.getByTestId('sub-agent-status-bar').evaluate((outer) => {
+      const row = outer.querySelector('[data-testid^="sub-agent-chip-"]')!.parentElement!;
+      const cs = getComputedStyle(outer);
+      const fade = getComputedStyle(outer, '::after');
+      outer.scrollTop = 16;
+      row.scrollLeft = 100;
+      return {
+        split: row !== outer && row.parentElement === outer,
+        rowOverflowX: getComputedStyle(row).overflowX,
+        rowOverflowY: getComputedStyle(row).overflowY,
+        rowScrollWidth: row.scrollWidth,
+        rowClientWidth: row.clientWidth,
+        rowScrolledLeft: row.scrollLeft,
+        outerOverflowY: cs.overflowY,
+        outerScrollTop: outer.scrollTop,
+        outerClientHeight: outer.clientHeight,
+        // An overflow-visible box still counts what hangs out of it.
+        outerOverhang: outer.scrollHeight - outer.clientHeight,
+        fadeHeight: fade.height,
+        fadeTop: fade.top,
+      };
+    });
+    expect(m.split).toBe(true);
+    expect(m.rowScrollWidth).toBeGreaterThan(m.rowClientWidth);
+    expect(m.rowOverflowX).toBe('auto');
+    expect(m.rowOverflowY).toBe('hidden');
+    expect(m.rowScrolledLeft).toBeGreaterThan(0);
+    expect(m.outerOverflowY).toBe('visible');
+    expect(m.outerScrollTop).toBe(0);
+    expect(m.fadeHeight).toBe('16px');
+    expect(m.fadeTop).toBe(`${m.outerClientHeight}px`);
+    expect(m.outerOverhang).toBe(16);
+  });
 });

@@ -116,6 +116,32 @@ describe('SubAgentStatusBar — three-state badge', () => {
   });
 });
 
+// #206: `overflow-x: auto` forces `overflow-y` to compute to `auto`, so a
+// line that both scrolled its chips and owned the 16px `top: 100%` fade got
+// a short vertical scrollbar and clipped its own fade. The outer line owns
+// the fade and never scrolls; an inner row scrolls the chips sideways only.
+describe('SubAgentStatusBar — fade owner vs chip scroller (#206)', () => {
+  it('the outer line owns the fade and does not scroll; the inner row scrolls the chips on x only', () => {
+    const agents = [
+      { handle: 'claude-code', display_name: 'Claude Code', status: 'running', background_commands: [] },
+      { handle: 'codex', display_name: 'Codex', status: 'idle', background_commands: [] },
+    ];
+    render(<SubAgentStatusBar projectId="p1" sessionId="s1"
+      live={{ agents, refresh: vi.fn(async () => {}) } as unknown as Parameters<typeof SubAgentStatusBar>[0]['live']} />);
+    const outer = screen.getByTestId('sub-agent-status-bar');
+    expect(outer).toHaveClass('sub-agent-line', 'relative', 'z-10', 'shrink-0', 'bg-card', 'text-caption');
+    expect(outer.className).not.toMatch(/\boverflow-/);
+    expect(outer.className).not.toMatch(/(^|\s)(md:)?p[xytb]?-/);
+
+    const row = screen.getByTestId('sub-agent-chip-claude-code').parentElement!;
+    expect(row).not.toBe(outer);
+    expect(row.parentElement).toBe(outer);
+    expect(row).toHaveClass('flex', 'items-center', 'gap-2', 'overflow-x-auto', 'overflow-y-hidden',
+      'px-4', 'pt-2', 'pb-2.5', 'md:px-7', 'md:pt-0.5');
+    expect(screen.getByTestId('sub-agent-chip-codex').parentElement).toBe(row);
+  });
+});
+
 describe('SubAgentStatusBar — needs you (awaiting approval)', () => {
   const live = (agents: unknown[]) =>
     ({ agents, refresh: vi.fn(async () => {}) }) as unknown as Parameters<typeof SubAgentStatusBar>[0]['live'];
