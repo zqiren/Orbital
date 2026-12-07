@@ -124,69 +124,76 @@ export default function SubAgentStatusBar({ projectId, sessionId, live }: Props)
   // the session title as flat tiles, and the messages scroll under a fade
   // below this line instead of the heading's (`.sub-agent-line` in
   // index.css). Same horizontal inset as the title and the messages.
+  // #206: two layers. The outer line owns the fade (`top: 100%`, below it)
+  // and never scrolls; the inner row scrolls the chips sideways. On one
+  // element, `overflow-x: auto` made `overflow-y` compute to `auto`, so the
+  // fade became 16px of vertical overflow (a short scrollbar) and was
+  // clipped inside the line.
   return (
     <div
       data-testid="sub-agent-status-bar"
-      className="sub-agent-line relative z-10 shrink-0 flex items-center gap-2 overflow-x-auto px-4 pt-2 pb-2.5 md:px-7 md:pt-0.5 bg-card text-caption"
+      className="sub-agent-line relative z-10 shrink-0 bg-card text-caption"
     >
-      {agents.map((a) => {
-        const state = chipState(a);
-        return (
-        <div
-          key={a.handle}
-          data-testid={`sub-agent-chip-${a.handle}`}
-          className="flex items-center gap-1.5 shrink-0 rounded-md bg-background dark:bg-elevated pl-2 pr-1 py-0.5 text-primary"
-        >
-          <span className="max-w-[96px] truncate">{a.display_name}</span>
-          <span
-            data-testid={`sub-agent-badge-${a.handle}`}
-            data-status={a.status}
-            data-state={state}
-            className={`inline-flex items-center gap-1.5 text-micro leading-4 ${
-              state === 'needs-you' ? 'text-warning' : 'text-secondary'}`}
+      <div className="flex items-center gap-2 overflow-x-auto overflow-y-hidden px-4 pt-2 pb-2.5 md:px-7 md:pt-0.5">
+        {agents.map((a) => {
+          const state = chipState(a);
+          return (
+          <div
+            key={a.handle}
+            data-testid={`sub-agent-chip-${a.handle}`}
+            className="flex items-center gap-1.5 shrink-0 rounded-md bg-background dark:bg-elevated pl-2 pr-1 py-0.5 text-primary"
           >
-            {/* The dot sits in a 12px box so the ring grows inside room of
-                its own, clear of the name and the word; the box is under
-                the badge's 16px line, so the chip keeps its height. */}
-            <span aria-hidden="true" className="relative grid place-items-center w-3 h-3 shrink-0">
-              {state === 'running' && (
-                <span
-                  data-testid={`sub-agent-ring-${a.handle}`}
-                  className="absolute inset-[2.5px] rounded-full border-[1.5px] border-success-text
-                             motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40"
-                />
-              )}
-              <span
-                data-testid={`sub-agent-dot-${a.handle}`}
-                aria-hidden="true"
-                className={`relative w-[7px] h-[7px] rounded-full ${DOT_CLASS[state]}`}
-              />
-            </span>
-            {t(BADGE_LABEL_KEY[state])}
-          </span>
-          {state !== 'idle' && (
-            <button
-              data-testid={`sub-agent-stop-${a.handle}`}
-              title={t('subAgentBar.stopTitle', { name: a.display_name })}
-              aria-label={t('subAgentBar.stopTitle', { name: a.display_name })}
-              disabled={stopping === a.handle}
-              onClick={() => setConfirming(a)}
-              className="grid place-items-center h-5 w-5 rounded text-micro text-secondary hover:text-error-text hover:bg-error-surface disabled:opacity-40"
+            <span className="max-w-[96px] truncate">{a.display_name}</span>
+            <span
+              data-testid={`sub-agent-badge-${a.handle}`}
+              data-status={a.status}
+              data-state={state}
+              className={`inline-flex items-center gap-1.5 text-micro leading-4 ${
+                state === 'needs-you' ? 'text-warning' : 'text-secondary'}`}
             >
-              ■
-            </button>
-          )}
-        </div>
-        );
-      })}
+              {/* The dot sits in a 12px box so the ring grows inside room of
+                  its own, clear of the name and the word; the box is under
+                  the badge's 16px line, so the chip keeps its height. */}
+              <span aria-hidden="true" className="relative grid place-items-center w-3 h-3 shrink-0">
+                {state === 'running' && (
+                  <span
+                    data-testid={`sub-agent-ring-${a.handle}`}
+                    className="absolute inset-[2.5px] rounded-full border-[1.5px] border-success-text
+                               motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40"
+                  />
+                )}
+                <span
+                  data-testid={`sub-agent-dot-${a.handle}`}
+                  aria-hidden="true"
+                  className={`relative w-[7px] h-[7px] rounded-full ${DOT_CLASS[state]}`}
+                />
+              </span>
+              {t(BADGE_LABEL_KEY[state])}
+            </span>
+            {state !== 'idle' && (
+              <button
+                data-testid={`sub-agent-stop-${a.handle}`}
+                title={t('subAgentBar.stopTitle', { name: a.display_name })}
+                aria-label={t('subAgentBar.stopTitle', { name: a.display_name })}
+                disabled={stopping === a.handle}
+                onClick={() => setConfirming(a)}
+                className="grid place-items-center h-5 w-5 rounded text-micro text-secondary hover:text-error-text hover:bg-error-surface disabled:opacity-40"
+              >
+                ■
+              </button>
+            )}
+          </div>
+          );
+        })}
 
-      {lastStop && (
-        <span data-testid="sub-agent-stop-result" className="text-secondary shrink-0">
-          {t('subAgentBar.stopped', { handle: lastStop.handle })}
-          {lastStop.background_terminated.length > 0 &&
-            t('subAgentBar.bgTerminated', { n: lastStop.background_terminated.length })}
-        </span>
-      )}
+        {lastStop && (
+          <span data-testid="sub-agent-stop-result" className="text-secondary shrink-0">
+            {t('subAgentBar.stopped', { handle: lastStop.handle })}
+            {lastStop.background_terminated.length > 0 &&
+              t('subAgentBar.bgTerminated', { n: lastStop.background_terminated.length })}
+          </span>
+        )}
+      </div>
 
       {/* Spec 169 C: portalled to <body>, as CardList's dialogs are. Inside
           the chip line it sat under the line's overflow box and z-10
