@@ -26,6 +26,40 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _count_subagent_turn(handle: str, cause, self_turn: bool, usage) -> None:
+    """Spec 207: one telemetry count per sub-agent reply that ended.
+
+    Every structured transport's ``turn_complete`` crosses ``consume()``, so
+    this one call covers Claude Code, Codex, ACP and Pi. ``stopped`` is the
+    user stopping the worker, not a reply, and is not counted. A missing or
+    unknown cause is counted the way ``consume()`` routes it (an error, or a
+    success for a self-initiated turn). Only the handle (bucketed to an
+    allowlisted slug at rollup), the cause and the agent's own token counts
+    are recorded. NEVER raises: telemetry must not touch the turn's routing.
+    """
+    try:
+        if cause == "stopped":
+            return
+        if cause not in ("success", "error", "interrupted"):
+            cause = "success" if self_turn and cause is None else "error"
+        fields: dict = {"agent": handle, "cause": cause}
+        if isinstance(usage, dict):
+            tokens_in, tokens_out = usage.get("in"), usage.get("out")
+            if all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
+                   for v in (tokens_in, tokens_out)):
+                fields["usage"] = {"in": tokens_in, "out": tokens_out}
+        from agent_os import telemetry
+
+        telemetry.emit("subagent_turn", fields)
+        if cause == "success":
+            # Same meaning as the ledger's latch: a turn happened, inside a
+            # session. Lets an install that only uses ACP/Pi agents activate.
+            telemetry.latch("first_turn")
+            telemetry.latch("first_session")
+    except Exception:  # noqa: BLE001 — telemetry never affects the product
+        logger.debug("subagent_turn telemetry failed for %s", handle, exc_info=True)
+
+
 class ProcessManager:
     """Consumes adapter output streams. Writes to sub-agent transcripts (v5)."""
 
@@ -289,6 +323,8 @@ class ProcessManager:
                         # Transports that do not stamp origin (codex, ACP,
                         # Pi) read as dispatch boundaries, unchanged.
                         self_turn = meta.get("origin") == "self"
+                        _count_subagent_turn(
+                            handle, cause, self_turn, meta.get("usage"))
                         # A transport's notes about the worker's environment
                         # (a sandbox the user must fix in the CLI's own
                         # config) travel on the turn's result, whatever its
