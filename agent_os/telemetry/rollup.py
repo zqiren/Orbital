@@ -78,6 +78,15 @@ def _subagent_bucket(agent: object) -> str:
     return "other"
 
 
+def _tokens(value: object) -> int:
+    """A token count from a spool row: a non-negative int, else 0. Capped far
+    above any real turn (one long agentic turn can pass a million) so a broken
+    row cannot swamp the day."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, min(value, 1_000_000_000))
+
+
 def _reason_bucket(reason: object, allowed: tuple[str, ...]) -> str:
     """A reason is an enum, never text: anything outside ``allowed`` — an
     old-format row with no reason, or a value a future build invents — is
@@ -150,6 +159,16 @@ def build_ping(
         # dispatch refused for a missing login (A6) or an old CLI (116 D5).
         "subagent_failed_by_reason": {},
         "subagent_by_agent": {},
+        # Spec 207: sub-agent replies that ended, on any structured transport
+        # (Claude Code, Codex, ACP, Pi). ``turns`` stays the management loop's
+        # (total = turns + subagent_turns). Failed = error or interrupted; a
+        # user stop is not counted. Tokens are the agent's own report (ACP,
+        # Pi), never estimated; Claude Code / Codex tokens stay in
+        # ``tokens_by_provider``.
+        "subagent_turns": 0,
+        "subagent_turns_failed": 0,
+        "subagent_turns_by_agent": {},
+        "subagent_tokens_by_agent": {},
         # Spec 113 (2026-10-18 revision): the last 20 failure events of the
         # day with their structured diagnostics — enums and numbers only, see
         # ``diagnostics.sanitize_failure_row`` — so a user's problem can be
@@ -227,6 +246,21 @@ def build_ping(
                 reason = _reason_bucket(row.get("reason"), SUBAGENT_FAILURE_REASONS)
                 _bump(counters["subagent_failed_by_reason"], reason)
                 _bump(by_agent["failed_by_reason"], reason)
+        elif event == "subagent_turn":
+            cause = row.get("cause")
+            ok = cause == "success"
+            if ok or cause in ("error", "interrupted"):
+                slug = _subagent_bucket(row.get("agent"))
+                counters["subagent_turns" if ok else "subagent_turns_failed"] += 1
+                per_agent = counters["subagent_turns_by_agent"].setdefault(
+                    slug, {"ok": 0, "failed": 0})
+                per_agent["ok" if ok else "failed"] += 1
+                usage = row.get("usage")
+                if isinstance(usage, dict):
+                    tokens = counters["subagent_tokens_by_agent"].setdefault(
+                        slug, {"in": 0, "out": 0})
+                    tokens["in"] += _tokens(usage.get("in"))
+                    tokens["out"] += _tokens(usage.get("out"))
         elif event == "wizard_step_reached":
             if row.get("step") in WIZARD_STEPS:
                 counters["wizard_step_reached"][row["step"]] += 1

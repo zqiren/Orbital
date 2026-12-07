@@ -67,6 +67,14 @@ machine. The exact outbound JSON is also inspectable in-app, verbatim, under
       "claude-code": { "dispatched": 3, "failed": 1, "failed_by_reason": { "update_needed": 1 } },
       "codex": { "dispatched": 1, "failed": 0, "failed_by_reason": {} }
     },
+    "subagent_turns": 5,
+    "subagent_turns_failed": 1,
+    "subagent_turns_by_agent": {
+      "claude-code": { "ok": 2, "failed": 1 },
+      "dsh": { "ok": 2, "failed": 0 },
+      "pi": { "ok": 1, "failed": 0 }
+    },
+    "subagent_tokens_by_agent": { "pi": { "in": 4836, "out": 246 } },
     "recent_failures": [
       {
         "ts": "2026-08-07T09:12:03+00:00",
@@ -120,7 +128,7 @@ machine. The exact outbound JSON is also inspectable in-app, verbatim, under
 | `os` | enum | `darwin` \| `windows` \| `linux`. |
 | `date` | ISO date | The UTC day this aggregate covers. |
 | `first_seen` | ISO date | When this install id was minted. |
-| `milestones` | booleans | Lifetime activation flags: API key set, first project, first session, first turn. Since spec 138 also: `key_skipped` (the setup wizard's Orbital-agent key step was skipped), `first_import` (projects were first imported from the user's agent history), `first_leftoff_open` (a "Last time" / "Didn't finish" card was first opened), `first_imported_send` (a first message was sent in a conversation that came from another agent's history). |
+| `milestones` | booleans | Lifetime activation flags: API key set, first project, first session, first turn (a reply from the management agent or, in builds that send `subagent_turns`, a successful reply from any sub-agent on a structured protocol, including the agents on ACP and Pi). Since spec 138 also: `key_skipped` (the setup wizard's Orbital-agent key step was skipped), `first_import` (projects were first imported from the user's agent history), `first_leftoff_open` (a "Last time" / "Didn't finish" card was first opened), `first_imported_send` (a first message was sent in a conversation that came from another agent's history). |
 | `counters.app_starts` | int | Daemon starts that day. |
 | `counters.projects_created` | int | Projects created (the auto-created scratch workspace is not counted). |
 | `counters.sessions` | int | Chat sessions created. |
@@ -140,6 +148,10 @@ machine. The exact outbound JSON is also inspectable in-app, verbatim, under
 | `counters.subagent_failed` | int | Sub-agent work that failed: a sub-agent that could not be started, or a task that ended in an error. A deliberate stop is not a failure. Because a failed start is never dispatched, this is not a subset of `subagent_dispatches`. |
 | `counters.subagent_failed_by_reason` | map | `subagent_failed` split by a fixed enum: `spawn` (the process never started), `runtime_error` (the task errored), `adapter_broken` (Orbital's own transport failed), `not_authenticated` (refused before dispatch: the CLI is installed but not signed in / has no key), `update_needed` (refused before dispatch: the CLI is older than the version Orbital needs), `unknown` (rows from before the enum). |
 | `counters.subagent_by_agent` | map | Per sub-agent: `{agent: {dispatched, failed, failed_by_reason}}`, with `failed_by_reason` the same enum as above. Keys are built-in sub-agent names only (`claude-code`, `codex`, `gemini-cli`, …), `native` for Orbital's own fanout workers, and `other` for any name that is not built in — so no free text leaves the machine. |
+| `counters.subagent_turns` | int | Sub-agent replies that finished successfully, on every sub-agent Orbital talks to over a structured protocol (Claude Code, Codex, and the agents on ACP or Pi). Counted when the reply ends, so a dispatch the agent never answered is not counted. Not included in `turns`, which stays the management agent's own: the total is `turns + subagent_turns`. |
+| `counters.subagent_turns_failed` | int | Sub-agent replies that ended in an error or were interrupted. A reply the user stopped is not counted at all. |
+| `counters.subagent_turns_by_agent` | map | The same two counts per sub-agent: `{agent: {ok, failed}}`. Keys follow the `subagent_by_agent` allowlist (built-in names, `native`, `other`). |
+| `counters.subagent_tokens_by_agent` | map | Input/output tokens of sub-agent replies, per sub-agent: `{agent: {in, out}}`, only as the agent itself reported them (today the agents on ACP that report usage, and Pi); never estimated, and absent for an agent that reported none. Claude Code and Codex tokens are counted in `tokens_by_provider` instead, not here. Same allowlisted keys; counts only. |
 | `counters.recent_failures` | list | The day's last 20 `login_failed` / `login_unverified` / `update_failed` / `subagent_failed` events with structured diagnostics, so a failing install can be understood without asking for logs. Every field is an enum or a number: `ts` (ISO time), `event`, `agent` (allowlisted as above), `reason` (the enums above), `exit_code` (int or null), `cli_version` (the dotted version number read from `--version`, or null), `install_kind` (`npm` / `native` / `unknown`, judged from where the binary was found), `duration_ms`, `error_class` (an exception class name from a fixed set, `other`, or null), `stderr_category` (`unknown_command` / `not_logged_in` / `network` / `timeout` / `batch_refused` / `other` — the CLI's output mapped through fixed patterns; the text itself never leaves). |
 
 | `counters.wizard_step_reached` | map | Setup-wizard steps reached that day: `agents`, `projects`, `key`, `accounts`, `done` (a fixed enum; one count per arrival). |

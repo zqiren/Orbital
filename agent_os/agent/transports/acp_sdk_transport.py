@@ -571,18 +571,17 @@ class ACPSDKTransport(AgentTransport):
                 text = "".join(self._turn_text_parts).strip()
                 self._turn_message_emitted = True
                 await self._event_queue.put(self._refusal_event(refusal, text))
-                await self._event_queue.put(
-                    TransportEvent(
-                        "turn_complete",
-                        {
-                            "cause": "error",
-                            "stop_reason": stop_reason,
-                            "reason": refusal,
-                            "session_id": self._session_id,
-                            "model": self._effective_config_value("model") or self._model,
-                        },
-                    )
-                )
+                boundary = {
+                    "cause": "error",
+                    "stop_reason": stop_reason,
+                    "reason": refusal,
+                    "session_id": self._session_id,
+                    "model": self._effective_config_value("model") or self._model,
+                }
+                usage = _turn_usage(getattr(response, "usage", None))
+                if usage is not None:
+                    boundary["usage"] = usage
+                await self._event_queue.put(TransportEvent("turn_complete", boundary))
                 return
             await self._emit_accumulated_message()
             if stop_reason == "cancelled":
@@ -591,17 +590,16 @@ class ACPSDKTransport(AgentTransport):
                 cause = "error"
             else:
                 cause = "success"
-            await self._event_queue.put(
-                TransportEvent(
-                    "turn_complete",
-                    {
-                        "cause": cause,
-                        "stop_reason": stop_reason,
-                        "session_id": self._session_id,
-                        "model": self._effective_config_value("model") or self._model,
-                    },
-                )
-            )
+            boundary = {
+                "cause": cause,
+                "stop_reason": stop_reason,
+                "session_id": self._session_id,
+                "model": self._effective_config_value("model") or self._model,
+            }
+            usage = _turn_usage(getattr(response, "usage", None))
+            if usage is not None:
+                boundary["usage"] = usage
+            await self._event_queue.put(TransportEvent("turn_complete", boundary))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1163,6 +1161,48 @@ def _compile_refusal_patterns(
 
 def _content_text(content: Any) -> str:
     return content.text if isinstance(content, TextContentBlock) else ""
+
+
+def _turn_usage(usage: Any) -> dict[str, int] | None:
+    """Spec 207: the turn's tokens as ``{"in", "out"}`` when the agent
+    reported them on ``PromptResponse.usage`` (UNSTABLE in ACP, optional), or
+    None. Never an estimate, never raises.
+
+    Everything that entered the context counts as "in", like the ledger. ACP
+    does not say whether ``input_tokens`` already includes the cached part
+    (Anthropic-shaped agents report it apart, OpenAI/Gemini-shaped ones
+    inside), so the cache fields are added only when the agent's own
+    ``total_tokens`` shows the fields are disjoint; otherwise ``input_tokens``
+    alone is "in" and nothing is counted twice. "out" is ``output_tokens``.
+    """
+    try:
+        if usage is None:
+            return None
+
+        def field(name: str) -> int:
+            value = getattr(usage, name, None)
+            if isinstance(value, bool) or not isinstance(value, int):
+                return 0
+            return max(0, value)
+
+        input_tokens = getattr(usage, "input_tokens", None)
+        output_tokens = getattr(usage, "output_tokens", None)
+        if not any(isinstance(v, int) and not isinstance(v, bool)
+                   for v in (input_tokens, output_tokens)):
+            return None
+        tokens_in, tokens_out = field("input_tokens"), field("output_tokens")
+        cached = field("cached_read_tokens") + field("cached_write_tokens")
+        total = getattr(usage, "total_tokens", None)
+        # Thought tokens join the check (not the count): when in doubt the
+        # cache is left out, so a report can only undercount, never double.
+        disjoint = (not isinstance(total, int) or isinstance(total, bool)
+                    or tokens_in + cached + tokens_out
+                    + field("thought_tokens") <= total)
+        if disjoint:
+            tokens_in += cached
+        return {"in": tokens_in, "out": tokens_out}
+    except Exception:  # noqa: BLE001 — a usage report must never fail a turn
+        return None
 
 
 def _tool_call_output(update: Any) -> str | None:

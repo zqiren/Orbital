@@ -235,6 +235,9 @@ class PiRPCTransport(AgentTransport):
         self._text_parts: dict[int, str] = {}
         self._texts_emitted: set[int] = set()
         self._final_texts: list[str] = []
+        # Spec 207: the turn's tokens summed over its assistant messages
+        # ({"in", "out"}), None until one reports usage.
+        self._turn_usage: dict[str, int] | None = None
         # Steering (2026-11-26): texts sent with ``steer`` that pi has not
         # yet shown the model (its user ``message_start`` is the moment).
         self._steers_waiting: list[str] = []
@@ -257,16 +260,51 @@ class PiRPCTransport(AgentTransport):
         self._text_parts = {}
         self._texts_emitted = set()
         self._final_texts = []
+        self._turn_usage = None
 
     def _turn_meta(self, cause: str) -> dict:
         # ProcessManager persists session_id + model + rollout_path for
         # cause in ("success", "error", "interrupted").
-        return {
+        meta = {
             "cause": cause,
             "session_id": self._session_id,
             "model": self._model,
             "rollout_path": self._session_file,
         }
+        if self._turn_usage is not None:
+            # Spec 207: pi's own token report, counted by telemetry only.
+            meta["usage"] = dict(self._turn_usage)
+        return meta
+
+    def _add_usage(self, usage) -> None:
+        """Add one assistant message's ``usage`` to the turn's total.
+
+        pi's ``Usage`` [docs/message-types.md, and real session records from
+        pi 1.5.0]: ``input`` / ``cacheRead`` / ``cacheWrite`` are disjoint
+        (``totalTokens`` is their sum with ``output``), and ``reasoning`` is
+        already inside ``output``. Everything that entered the context is
+        "in", like the ledger. Anything else is ignored; never raises.
+        """
+        try:
+            if not isinstance(usage, dict):
+                return
+
+            def field(name: str) -> int | None:
+                value = usage.get(name)
+                if isinstance(value, bool) or not isinstance(value, int):
+                    return None
+                return max(0, value)
+
+            parts = {name: field(name)
+                     for name in ("input", "output", "cacheRead", "cacheWrite")}
+            if all(v is None for v in parts.values()):
+                return
+            total = self._turn_usage or {"in": 0, "out": 0}
+            total["in"] += sum(parts[n] or 0 for n in ("input", "cacheRead", "cacheWrite"))
+            total["out"] += parts["output"] or 0
+            self._turn_usage = total
+        except Exception:  # noqa: BLE001 — a usage report never fails a turn
+            logger.debug("PiRPCTransport: ignoring unreadable usage", exc_info=True)
 
     async def _put_message(self, text: str) -> None:
         self._final_texts.append(text)
@@ -367,6 +405,7 @@ class PiRPCTransport(AgentTransport):
     async def _on_message_end(self, message: dict) -> None:
         if message.get("role") != "assistant":
             return
+        self._add_usage(message.get("usage"))
         # message_end is authoritative: emit any text block that never saw
         # its text_end, and never repeat one that did.
         content = message.get("content")
