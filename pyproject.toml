@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-os"
-version = "0.26.0"
+version = "0.27.0"
 requires-python = ">=3.11"
 dependencies = [
     "openai>=2.31",
