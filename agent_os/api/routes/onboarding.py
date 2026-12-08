@@ -15,6 +15,9 @@ spec 138).
   no process, no model call, nothing written into the folder until the user
   first works there (:mod:`agent_os.onboarding.deferred_seed`); the project
   gets its goals at the end of its first run (spec 167).
+* ``POST /onboarding/agent-setup`` and ``…/agent-setup/import`` — the
+  install command run by the user's agent: what it found (for the agent to
+  ask the user once), then the answer, through the import above.
 * ``GET /projects/{id}/left-off`` — the "Last time" / "Didn't finish" cards.
 * ``POST /telemetry/event`` — the allowlisted onboarding events the web UI
   reports (counters and enums only).
@@ -394,6 +397,276 @@ async def import_projects(body: ImportBody):
         telemetry.emit("projects_imported", {"folder": n_folder, "group": n_group})
         telemetry.latch("first_import")
     return {"created": created, "skipped": skipped}
+
+
+# --------------------------------------------------------------------------
+# The install command, run by the user's own agent (``--project <dir>``)
+# --------------------------------------------------------------------------
+#
+# The pasted line installs Orbital and starts it with its window held back
+# (agent_os/desktop/open_project.py), then asks ``POST /agent-setup`` what
+# to tell the agent: the agents here, the projects Welcome would bring in by
+# default (numbered), and the follow-up line. The agent asks the user once
+# and runs that line, which posts the answer to ``POST /agent-setup/import``:
+# the same import Welcome's Start fires, then the window comes forward on the
+# agent's folder. Already past Welcome: the folder is opened at once, no
+# question. Pure parts (the list, its numbers, the words) in
+# agent_os/onboarding/agent_setup.py.
+
+# One report's longest wait for the scan. The script asks again (printing a
+# progress line) and finally with ``final``, so it never waits forever.
+_AGENT_SETUP_MAX_WAIT_S = 30.0
+_AGENT_SETUP_POLL_S = 2.0
+
+
+class AgentSetupBody(BaseModel):
+    workspace: str
+    shell: str = "sh"            # how the follow-up lines are written: sh | powershell
+    script_url: str | None = None
+    wait: float = 0.0            # seconds this report may wait for the scan
+    final: bool = True           # report what is there even if the scan is not done
+
+
+class AgentImportBody(BaseModel):
+    choice: str = "all"          # all | none | except:2,5 | only:1,3
+    agent: str | None = None
+    workspace: str | None = None
+
+
+def _refused_folder(path: str) -> str | None:
+    """Why ``path`` is not made a project, or None. Decidable only: not an
+    absolute path to an existing folder, the filesystem root, or the home
+    folder (the folder of everything, never one project)."""
+    from agent_os.onboarding.import_scanner import path_key
+    if not path or not os.path.isabs(path):
+        return "not an absolute path"
+    if not os.path.isdir(path):
+        return "no such folder"
+    real = os.path.realpath(path)
+    if os.path.dirname(real) == real:
+        return "the filesystem root"
+    if path_key(real) == path_key(os.path.realpath(os.path.expanduser("~"))):
+        return "the home folder"
+    return None
+
+
+def _has_key(settings_store) -> bool:
+    card = settings_store.default_card()
+    return card is not None and bool(settings_store.key_for(card.id))
+
+
+def _welcome_done(settings_store) -> bool:
+    """The SPA's first-run gate, closed (web/src/utils/firstRun.ts
+    ``needsSetupWizard``: no key and not skipped shows Welcome)."""
+    if settings_store is None:
+        return False
+    return _has_key(settings_store) or bool(settings_store.get().setup_api_key_skipped)
+
+
+def _mark_first_run_done(settings_store) -> None:
+    """What the Welcome page's Start writes when there is no key
+    (``setup_api_key_skipped``). Writes only while the gate is open: a key,
+    or Welcome done, leaves the settings file as it is."""
+    if settings_store is None or _welcome_done(settings_store):
+        return
+
+    def skip(current):
+        if current.setup_api_key_skipped:
+            return False
+        current.setup_api_key_skipped = True
+
+    settings_store.mutate(skip)
+
+
+def _project_for(workspace: str) -> dict | None:
+    from agent_os.onboarding.import_scanner import path_key
+    want = path_key(workspace)
+    return next((p for p in _existing_projects()
+                 if not p.get("is_scratch") and p.get("workspace")
+                 and path_key(p["workspace"]) == want), None)
+
+
+async def _agents_here() -> list[dict]:
+    """The Welcome agents band's list (GET /settings/sub-agents)."""
+    from agent_os.api.routes import settings as settings_routes
+    if settings_routes._setup_engine is None:
+        return []
+    try:
+        return await asyncio.to_thread(settings_routes._status_entries, True)
+    except Exception:
+        logger.exception("agent setup: could not list the agents")
+        return []
+
+
+async def _importable_within(wait: float) -> dict:
+    """``importable_projects()`` once it says ready, or at ``wait``."""
+    deadline = time.monotonic() + max(0.0, min(float(wait), _AGENT_SETUP_MAX_WAIT_S))
+    while True:
+        data = await importable_projects()
+        if data.get("status") == "ready" or time.monotonic() >= deadline:
+            return data
+        await asyncio.sleep(_AGENT_SETUP_POLL_S)
+
+
+async def _show(project_id: str | None) -> bool:
+    from agent_os.desktop import open_project
+    if not project_id:
+        return False
+    return await asyncio.to_thread(open_project.show_project, project_id)
+
+
+@router.post("/agent-setup")
+async def agent_setup(body: AgentSetupBody):
+    """What the install command prints for the agent that ran it."""
+    from agent_os.api.routes import agents_v2
+    from agent_os.onboarding import agent_setup as setup
+
+    if _project_store is None:
+        raise HTTPException(status_code=503, detail="project store unavailable")
+    reason = _refused_folder(body.workspace)
+    if reason:
+        raise HTTPException(status_code=400, detail=f"not made a project: {reason}")
+    workspace = os.path.normpath(body.workspace)
+    shell = body.shell if body.shell in setup.DEFAULT_URLS else "sh"
+
+    # Already past Welcome: no question. The folder becomes a project (or is
+    # found) and the window comes forward on it.
+    if await asyncio.to_thread(_welcome_done, agents_v2._settings_store):
+        existing = _project_for(workspace)
+        if existing is not None:
+            project, created = existing, False
+        else:
+            before = {p.get("project_id") for p in _existing_projects()}
+            scanner = get_scanner()
+            scanner.start()
+            project = await _create_imported(workspace, _folder_members(scanner.analysis(), workspace))
+            created = project.get("project_id") not in before
+        pid = project.get("project_id")
+        shown = await _show(pid)
+        return {"state": "opened", "project_id": pid, "created": created, "shown": shown,
+                "text": setup.opened_text(workspace, created)}
+
+    data = await _importable_within(body.wait)
+    still = data.get("status") != "ready"
+    if still and not body.final:
+        return {"state": "scanning", "text": setup.scanning_text()}
+    rows, more, _group = setup.default_rows(data, workspace)
+    offer = await asyncio.to_thread(setup.load_offer, _data_dir) or {}
+    listed, stored = setup.number_rows(offer.get("rows") or [], rows)
+    await asyncio.to_thread(setup.save_offer, _data_dir, workspace, stored, listed)
+    agents = await _agents_here()
+    text = setup.report_text(agents=agents, workspace=workspace, rows=listed, more=more,
+                             still_scanning=still, shell=shell, url=body.script_url)
+    return {"state": "ask" if listed else "nothing_to_ask", "projects": len(listed) + 1,
+            "more": more, "agents_ready": setup.ready_slugs(agents), "text": text}
+
+
+@router.post("/agent-setup/import")
+async def agent_setup_import(body: AgentImportBody):
+    """The user's answer: bring the chosen projects in exactly as Welcome's
+    Start does, the agent's folder always, past Welcome, and show it."""
+    from agent_os.api.routes import agents_v2
+    from agent_os.onboarding import agent_setup as setup
+    from agent_os.onboarding.import_scanner import path_key
+
+    if _project_store is None:
+        raise HTTPException(status_code=503, detail="project store unavailable")
+    offer = await asyncio.to_thread(setup.load_offer, _data_dir)
+    workspace = body.workspace or (offer or {}).get("workspace")
+    if not workspace:
+        raise HTTPException(status_code=400, detail="no folder: run the install line with --project first")
+    reason = _refused_folder(workspace)
+    if reason:
+        raise HTTPException(status_code=400, detail=f"not made a project: {reason}")
+    workspace = os.path.normpath(workspace)
+    try:
+        kind, numbers = setup.parse_choice(body.choice)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # The numbers mean the list the user was shown; with none shown yet, the
+    # default list as it is now.
+    data = await importable_projects()
+    rows_now, _more, ws_group = setup.default_rows(data, workspace)
+    if offer and offer.get("listed"):
+        shown_ns = set(offer["listed"])
+        rows = [r for r in offer["rows"] if r.get("n") in shown_ns
+                and path_key(r.get("path") or "") != path_key(workspace)]
+    else:
+        rows, stored = setup.number_rows((offer or {}).get("rows") or [], rows_now)
+        await asyncio.to_thread(setup.save_offer, _data_dir, workspace, stored, rows)
+    chosen, unknown = setup.choose(rows, kind, numbers)
+
+    before = {p.get("project_id") for p in _existing_projects()}
+    # The agent's folder first: as its group when one points at it (its
+    # conversations come in with it), else as a folder.
+    folders = [] if ws_group else [workspace]
+    groups = [ImportGroupBody(id=ws_group["group_id"], workspace=workspace)] if ws_group else []
+    for r in chosen:
+        if r.get("kind") == "group" and r.get("group_id"):
+            groups.append(ImportGroupBody(id=r["group_id"], workspace=r["path"]))
+        else:
+            folders.append(r["path"])
+    result = await import_projects(ImportBody(folders=folders, groups=groups))
+    # A group the scan no longer has (its id follows its conversations):
+    # its folder comes in as a folder.
+    group_paths = {path_key(g.workspace or "") for g in groups}
+    retry = [s["path"] for s in result["skipped"]
+             if s.get("reason") == "invalid" and path_key(s.get("path") or "") in group_paths
+             and os.path.isdir(s.get("path") or "")]
+    if retry:
+        again = await import_projects(ImportBody(folders=retry))
+        result = {"created": result["created"] + again["created"],
+                  "skipped": [s for s in result["skipped"] if s.get("path") not in retry]
+                  + again["skipped"]}
+
+    project = _project_for(workspace)
+    if project is None:
+        mapped = next((s.get("project_id") for s in result["skipped"]
+                       if path_key(s.get("path") or "") == path_key(workspace) and s.get("project_id")),
+                      None)
+        project = _project_store.get_project(mapped) if mapped else None
+    pid = (project or {}).get("project_id")
+    created_here = bool(pid) and pid not in before
+
+    agents = await _agents_here()
+    manager = agents_v2._agent_manager
+    asked = body.agent if body.agent and setup.SLUG.match(body.agent) else None
+    pinned = False
+    if created_here and asked and manager is not None:
+        reachable = await asyncio.to_thread(manager.available_worker_slugs, pid)
+        if asked in reachable and asked in setup.ready_slugs(agents):
+            manager.set_default_pinned_target(pid, asked)
+            pinned = True
+        else:
+            logger.info("agent setup: %r is not a ready agent here; the default answers", asked)
+    try:
+        await asyncio.to_thread(_mark_first_run_done, agents_v2._settings_store)
+    except Exception:
+        logger.exception("agent setup: could not mark the first run done")
+
+    answering, ready_manager = None, False
+    if pid and manager is not None:
+        try:
+            ready_manager = await asyncio.to_thread(manager.manager_ready, pid)
+            answering = await asyncio.to_thread(manager.effective_pinned_target, pid,
+                                                ready=ready_manager)
+        except Exception:
+            logger.exception("agent setup: could not tell who answers in %s", pid)
+    names = {e.get("slug"): e.get("name") for e in agents}
+    already = sum(1 for s in result["skipped"]
+                  if s.get("reason") in ("already_imported", "worktree_of_project"))
+    shown = await _show(pid)
+    text = setup.import_text(
+        workspace=workspace, created=len(result["created"]), already=already, unknown=unknown,
+        answering=answering, answering_name=names.get(answering), asked_agent=body.agent or None,
+        pinned=pinned, manager_ready=ready_manager, folder_was_project=bool(pid) and not created_here)
+    if not pid:
+        text = (f"Orbital could not add {workspace} as a project. "
+                "The user can add it in Orbital with New Project.")
+    return {"project_id": pid, "created": result["created"], "skipped": result["skipped"],
+            "agent": asked if pinned else None, "answering": answering, "shown": shown,
+            "text": text}
 
 
 # --------------------------------------------------------------------------
