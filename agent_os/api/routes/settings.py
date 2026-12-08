@@ -369,6 +369,18 @@ async def create_card(req: CreateCardRequest):
     return {"card": await _masked(card.id), "test": test}
 
 
+def _is_automatic_card_name(card) -> bool:
+    """Whether ``card.name`` is one Orbital wrote: empty, the provider's name,
+    or "<Provider> · <any model>". The last form also covers a card whose
+    model was changed before the name followed it, so the next change repairs
+    it."""
+    from agent_os.daemon_v2.settings_store import provider_display_name
+
+    name = (card.name or "").strip()
+    display = provider_display_name(card.provider)
+    return not name or name == display or name.startswith(f"{display} · ")
+
+
 @router.put("/settings/cards/{card_id}")
 async def update_card(card_id: str, req: UpdateCardRequest):
     """Patch a card. Re-tests only when the CREDENTIAL changed.
@@ -415,6 +427,13 @@ async def update_card(card_id: str, req: UpdateCardRequest):
         test = await _store_only_if_passed(
             candidate,
             new_key if new_key is not None else _settings_store.key_for(card_id))
+    # The automatic name ("<Provider> · <model>") follows the model: the model
+    # picker in a project shows the card's name, so a name left on the old
+    # model reads as "the change did not apply". A name the user typed is kept.
+    if "name" not in fields and (provider != card.provider or model != card.model) \
+            and _is_automatic_card_name(card):
+        from agent_os.daemon_v2.settings_store import default_card_name
+        fields["name"] = default_card_name(provider, model)
     try:
         _settings_store.update_card(card_id, **fields)
     except (RuntimeError, ValueError) as exc:
