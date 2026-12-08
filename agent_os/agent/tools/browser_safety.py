@@ -5,9 +5,12 @@
 """Browser safety module: URL validation, SSRF prevention, untrusted content wrapping, secret masking."""
 
 import ipaddress
+import ntpath
+import os
 import re
 import socket
-from urllib.parse import urlparse
+from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 SECRET_PATTERN = re.compile(r"<secret:([a-zA-Z0-9_.]+)>")
 
@@ -49,8 +52,115 @@ def _extract_host_ip(hostname: str) -> str | None:
         return None
 
 
-def validate_url_pre_navigation(url: str) -> str | None:
-    """Validate a URL before navigation. Returns None if allowed, or an error string if blocked."""
+# ---------------------------------------------------------------------------
+# Local files in the project folder (2026-12-08)
+# ---------------------------------------------------------------------------
+# navigate / fetch / tab_new may open a file the agent wrote in the project
+# folder, given as a file:// URL, an absolute path, or a path relative to the
+# folder. The file must exist, be a regular file, and its realpath must sit
+# inside realpath(workspace) (same containment pattern as upload_file).
+
+_WIN_DRIVE_PATH = re.compile(r"^[A-Za-z]:[\\/]")
+_WIN_DRIVE_URL_PATH = re.compile(r"^/[A-Za-z]:(/|$)")
+_WIN_DRIVE_NETLOC = re.compile(r"^[A-Za-z]:$")
+
+
+def _file_url_to_path(url: str, flavor=os.path) -> tuple[str | None, str | None]:
+    """Turn a ``file:`` URL into a filesystem path for ``flavor`` (os.path,
+    or ntpath/posixpath in tests). Returns (path, error)."""
+    windows = flavor is ntpath
+    parsed = urlparse(url)
+    host = parsed.netloc
+    path = unquote(parsed.path, encoding="utf-8", errors="strict")
+    if windows and _WIN_DRIVE_NETLOC.match(host):
+        # file://D:/dir/x.html — the drive landed in the netloc.
+        path, host = "/" + host + path, ""
+    if host.lower() not in ("", "localhost"):
+        return None, (f"Cannot navigate to {url}: only files inside the project "
+                      "folder can be opened, not files on another host.")
+    if windows:
+        if path.startswith("//"):
+            return None, (f"Cannot navigate to {url}: only files inside the project "
+                          "folder can be opened, not network shares.")
+        if _WIN_DRIVE_URL_PATH.match(path):
+            path = path[1:]
+        path = path.replace("/", "\\")
+    return path, None
+
+
+def resolve_workspace_file_url(url: str, workspace: str | None) -> tuple[str | None, str | None]:
+    """Decide whether ``url`` names a local file and, if so, whether it may be opened.
+
+    Returns ``(file_url, error)``:
+    - ``(None, None)``: not a local-file target; the http/https rules apply.
+    - ``(None, error)``: a local file that may not be opened.
+    - ``(file_url, None)``: open this ``file://`` URL (from ``Path.as_uri()``).
+    """
+    if not workspace or not isinstance(url, str):
+        return None, None
+    target = url.strip()
+    if not target:
+        return None, None
+    windows = os.name == "nt"
+    suffix = ""  # query and fragment of a file: URL, kept
+
+    try:
+        if (windows and _WIN_DRIVE_PATH.match(target)) or os.path.isabs(target):
+            # Checked before the scheme: urlparse("D:\\x.html").scheme == "d".
+            if windows and target[:2] in ("\\\\", "//"):
+                return None, (f"Cannot navigate to {url}: only files inside the project "
+                              "folder can be opened, not network shares.")
+            path = target
+        else:
+            parsed = urlparse(target)
+            if parsed.scheme.lower() == "file":
+                path, error = _file_url_to_path(target)
+                if error:
+                    return None, error
+                if parsed.query:
+                    suffix += "?" + parsed.query
+                if parsed.fragment:
+                    suffix += "#" + parsed.fragment
+            elif not parsed.scheme:
+                path = os.path.join(workspace, target)
+                if not os.path.lexists(path):
+                    return None, None  # e.g. "example.com": answered as today
+            else:
+                return None, None
+    except (ValueError, UnicodeDecodeError):
+        return None, f"Cannot navigate to {url}: not a valid file path."
+
+    try:
+        resolved = os.path.realpath(path)
+        workspace_real = os.path.realpath(workspace)
+    except (OSError, ValueError):
+        return None, f"Cannot navigate to {url}: not a valid file path."
+    r, w = os.path.normcase(resolved), os.path.normcase(workspace_real)
+    inside = r.startswith(w.rstrip(os.sep) + os.sep) and r != w
+    if not inside:
+        return None, (f"Cannot navigate to {url}: only files inside the project "
+                      f"folder ({workspace}) can be opened.")
+    if not os.path.exists(resolved):
+        return None, (f"Cannot navigate to {url}: no such file in the project folder. "
+                      "Only files inside the project folder can be opened.")
+    if not os.path.isfile(resolved):
+        return None, (f"Cannot navigate to {url}: not a file. Only files inside the "
+                      "project folder can be opened.")
+    return Path(resolved).as_uri() + suffix, None
+
+
+def validate_url_pre_navigation(url: str, workspace: str | None = None) -> str | None:
+    """Validate a URL before navigation. Returns None if allowed, or an error string if blocked.
+
+    With ``workspace``, a file inside the project folder is also allowed
+    (see ``resolve_workspace_file_url``); with ``None`` only http/https.
+    """
+    if workspace:
+        file_url, error = resolve_workspace_file_url(url, workspace)
+        if error:
+            return error
+        if file_url:
+            return None
     try:
         parsed = urlparse(url)
     except Exception:
@@ -90,12 +200,24 @@ def validate_url_pre_navigation(url: str) -> str | None:
     return None
 
 
-def validate_url_post_navigation(final_url: str) -> str | None:
-    """Validate the final URL after redirects. Returns None if allowed, or an error string if blocked."""
+def validate_url_post_navigation(final_url: str, workspace: str | None = None) -> str | None:
+    """Validate the final URL after redirects. Returns None if allowed, or an error string if blocked.
+
+    With ``workspace``, a final ``file:`` URL is allowed only when it is a
+    file inside the project folder. Callers pass ``workspace`` only when the
+    navigation itself started at a project file, so an http page that ends on
+    a ``file:`` URL is refused.
+    """
     try:
         parsed = urlparse(final_url)
     except Exception:
         return f"Navigation was redirected to a blocked address ({final_url}). The target site may have an open redirect vulnerability."
+
+    if workspace and parsed.scheme.lower() == "file":
+        file_url, error = resolve_workspace_file_url(final_url, workspace)
+        if file_url and not error:
+            return None
+        return f"Navigation was redirected to a blocked address ({final_url}). Only files inside the project folder can be opened."
 
     if not parsed.scheme or not parsed.netloc:
         return f"Navigation was redirected to a blocked address ({final_url}). The target site may have an open redirect vulnerability."

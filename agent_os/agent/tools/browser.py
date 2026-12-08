@@ -22,6 +22,7 @@ from urllib.parse import quote_plus as _url_encode
 from .base import Tool, ToolResult
 from .browser_refs import serialize_snapshot, resolve_ref, RefMap, SnapshotStats
 from .browser_safety import (
+    resolve_workspace_file_url,
     validate_url_pre_navigation,
     validate_url_post_navigation,
     wrap_untrusted_content,
@@ -30,6 +31,24 @@ from .browser_safety import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _pre_navigation_check(url: str, workspace: str | None) -> tuple[str | None, str | None, bool]:
+    """The check navigate, fetch and tab_new run before opening ``url``.
+
+    Returns ``(url_to_open, error, is_local_file)``. A file inside the project
+    folder resolves to its ``file://`` URL; anything else goes through the
+    http/https rules unchanged. Blocking (DNS, file stats): run it in a thread.
+    """
+    file_url, error = resolve_workspace_file_url(url, workspace)
+    if error:
+        return None, error, True
+    if file_url:
+        return file_url, None, True
+    error = validate_url_pre_navigation(url)
+    if error:
+        return None, error, False
+    return url, None, False
 
 
 async def _get_ax_tree(page) -> dict | None:
@@ -311,7 +330,8 @@ class BrowserTool(Tool):
                 ],
             },
             "url": {"type": "string",
-                    "description": "navigate, fetch: the URL. tab_new: optional URL to open."},
+                    "description": "navigate, fetch: the URL, or a file in the project folder. "
+                                   "tab_new: optional URL to open."},
             "query": {"type": "string", "description": "search: the search terms."},
             "ref": {"type": "string",
                     "description": "click, type, hover, select, upload_file, scroll: element ref "
@@ -639,16 +659,20 @@ class BrowserTool(Tool):
     async def _action_navigate(self, args: dict) -> ToolResult:
         url = args.get("url", "")
         # getaddrinfo blocks; off the event loop (spec 171 A1).
-        error = await asyncio.to_thread(validate_url_pre_navigation, url)
+        target, error, local = await asyncio.to_thread(
+            _pre_navigation_check, url, self._workspace)
         if error:
             return ToolResult(content=error)
 
         page = await self._bm.get_page(self._scope)
-        await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        await page.goto(target, wait_until="domcontentloaded", timeout=30000)
         await self._wait_for_stable(page, timeout_ms=10000)
 
         final_url = page.url
-        error = await asyncio.to_thread(validate_url_post_navigation, final_url)
+        # A final file: URL passes only when the navigation began at a
+        # project file and still ends inside the project folder.
+        error = await asyncio.to_thread(
+            validate_url_post_navigation, final_url, self._workspace if local else None)
         if error:
             await page.goto("about:blank")
             return ToolResult(content=error)
@@ -1166,7 +1190,8 @@ class BrowserTool(Tool):
             return ToolResult(content="Error: url is required for fetch action.")
 
         # getaddrinfo blocks; off the event loop (spec 171 A1, 3 of 6 hang dumps).
-        error = await asyncio.to_thread(validate_url_pre_navigation, url)
+        target, error, _local = await asyncio.to_thread(
+            _pre_navigation_check, url, self._workspace)
         if error:
             return ToolResult(content=f"Error: URL blocked: {error}")
 
@@ -1184,7 +1209,7 @@ class BrowserTool(Tool):
         try:
             fetch_page = original_page if in_place else await original_page.context.new_page()
 
-            await fetch_page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            await fetch_page.goto(target, wait_until="domcontentloaded", timeout=30000)
             try:
                 await fetch_page.wait_for_load_state("networkidle", timeout=10000)
             except Exception:
@@ -1295,6 +1320,12 @@ class BrowserTool(Tool):
 
     async def _action_tab_new(self, args: dict) -> ToolResult:
         url = args.get("url")
+        if url:
+            # Same check as navigate (BrowserManager.new_tab opens any URL).
+            url, error, _local = await asyncio.to_thread(
+                _pre_navigation_check, url, self._workspace)
+            if error:
+                return ToolResult(content=error)
         page = await self._bm.new_tab(self._scope, url)
         tab_id = str(id(page))
         page_url = page.url
