@@ -2,6 +2,9 @@
 while every orbital/ path goes to the project folder."""
 import json
 import os
+import sys
+
+import pytest
 
 from agent_os.agent.tools._path_utils import remap_orbital
 from agent_os.agent.tools.edit import EditTool
@@ -74,6 +77,8 @@ def test_read_orbital_path_reads_the_project_copy(tmp_path):
     assert "worktree code" in tool.execute(path="code.py").content
 
 
+@pytest.mark.skipif(sys.platform == "win32",
+                    reason="runs the POSIX shell path (os_type='macos' + pwd)")
 def test_shell_runs_in_the_working_folder(tmp_path):
     proj, wt = _dirs(tmp_path)
     tool = ShellTool(workspace=proj, os_type="macos", cwd=wt)

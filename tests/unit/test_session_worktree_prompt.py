@@ -57,8 +57,11 @@ def test_no_starting_branch_omits_the_clause():
     assert "started from" not in tail and "branch" not in line
 
 
-def test_worker_brief_names_the_starting_branch_only(tmp_path):
+def test_worker_brief_names_the_starting_branch_only(tmp_path, monkeypatch):
+    from agent_os.agent import sub_agent_prompt
     from agent_os.agent.sub_agent_prompt import render_sub_agent_prompt
+    # Windows folds the brief onto one line; the sentence is read line by line here.
+    monkeypatch.setattr(sub_agent_prompt, "_single_line_prompt", lambda *a, **k: False)
     ws = str(tmp_path / "proj")
     kw = dict(workspace=ws, namespace=None, agent_slug="codex", enabled_sub_agents=["codex"])
     started = render_sub_agent_prompt(**kw, working_dir="/wt/fix", base_branch="main")

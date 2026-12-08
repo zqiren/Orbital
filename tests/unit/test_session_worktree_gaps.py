@@ -117,7 +117,7 @@ def test_upload_lands_in_the_sessions_worktree(files_client, monkeypatch):
     r = client.post("/api/v2/projects/p/files/upload", params={"session_id": "W"},
                     files={"file": ("a.txt", b"hello", "text/plain")})
     assert r.status_code == 200, r.text
-    assert r.json()["path"] == os.path.join("uploads", "a.txt")
+    assert r.json()["path"] == "uploads/a.txt"
     assert (wt / "uploads" / "a.txt").read_bytes() == b"hello"
     assert not (proj / "uploads").exists()
     # The agent is told where the file is: the queue runs its items in the
@@ -134,7 +134,7 @@ def test_upload_without_a_worktree_session_is_unchanged(files_client, monkeypatc
         r = client.post("/api/v2/projects/p/files/upload", params=params,
                         files={"file": ("a.txt", b"hello", "text/plain")})
         assert r.status_code == 200, r.text
-        assert notify.await_args.args[1] == os.path.join("uploads", "a.txt")
+        assert notify.await_args.args[1] == "uploads/a.txt"
     assert (proj / "uploads" / "a.txt").read_bytes() == b"hello"
     assert not (wt / "uploads").exists()
 

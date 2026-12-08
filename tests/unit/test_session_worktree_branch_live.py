@@ -101,6 +101,9 @@ def test_unreadable_head_falls_back_to_the_saved_name(tmp_path):
     from agent_os.daemon_v2.worktrees import current_branch
     meta = _new_worktree(tmp_path, _repo(tmp_path / "repo"))
     gitfile = Path(meta["path"], ".git")
+    # Replace, not overwrite: git on Windows marks ``.git`` hidden, and opening
+    # a hidden file for writing is refused there.
+    gitfile.unlink()
     gitfile.write_text("gitdir: /nowhere/at/all\n", encoding="utf-8")
     assert current_branch(meta) == "orbital/fix-the-login"
 

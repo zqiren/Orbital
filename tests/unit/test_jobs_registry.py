@@ -306,7 +306,10 @@ async def test_output_log_rotates_keeping_the_tail(registry, tmp_path, monkeypat
                  "i=0; while [ $i -lt 400 ]; do echo row$i; i=$((i+1)); done; "
                  "sleep 0.5; echo after-rotation; sleep 30")
     deadline = time.monotonic() + 5
-    while job.log_size() < 2500 and time.monotonic() < deadline:
+    # Wait for the last row itself: a byte count short of the full 2690 lets
+    # rotation run while the shell is still printing (seen on a slow runner).
+    while (b"row399\n" not in open(job.log_path, "rb").read()
+           and time.monotonic() < deadline):
         await asyncio.sleep(0.05)
     registry._maybe_rotate(job)
     kept = open(job.log_path + ".1", "rb").read()

@@ -37,6 +37,12 @@ from agent_os.onboarding import agent_setup as setup
 from tests.unit.keyless_harness import agent_status, build_client, default_statuses
 
 
+def _slashes(text: str) -> str:
+    """The report prints paths with the OS separator (``~\\code\\site`` on
+    Windows); the expectations below are written with ``/``."""
+    return text.replace("\\", "/")
+
+
 # ---------------------------------------------------------------------------
 # The list, its numbers, the answer
 # ---------------------------------------------------------------------------
@@ -158,8 +164,8 @@ def test_the_report_is_plain_and_asks_once():
     assert "Ready: Claude Code (claude-code), Codex (codex)" in text
     assert "Signed out: Cursor (cursor)" in text
     assert "Gemini" not in text  # not installed: not reported
-    assert "Always brought in: site (~/code/site)" in text
-    assert "  1. api (~/code/api)" in text and "  2. notes (~/notes)" in text
+    assert "Always brought in: site (~/code/site)" in _slashes(text)
+    assert "  1. api (~/code/api)" in _slashes(text) and "  2. notes (~/notes)" in _slashes(text)
     assert "3 more" in text and "Import projects..." in text
     assert "bring all 3 projects into Orbital" in text
     assert "--import all" in text and "--import except:1,2" in text and "--import only:1,2" in text
@@ -308,10 +314,10 @@ def test_the_report_lists_and_numbers_without_changing_anything(fresh, home):
     body = r.json()
     assert body["state"] == "ask" and body["projects"] == 4 and body["more"] == 1
     text = body["text"]
-    assert "Always brought in: site (~/code/site)" in text
-    assert "  1. api (~/code/api)" in text
-    assert "  2. notes (~/code/notes)" in text
-    assert "  3. decks (~/code/decks)" in text
+    assert "Always brought in: site (~/code/site)" in _slashes(text)
+    assert "  1. api (~/code/api)" in _slashes(text)
+    assert "  2. notes (~/code/notes)" in _slashes(text)
+    assert "  3. decks (~/code/decks)" in _slashes(text)
     assert "tiny" not in text
     assert "Ready: claude-code (claude-code), codex (codex)" in text
     assert body["agents_ready"] == ["claude-code", "codex"]
@@ -361,7 +367,7 @@ def test_all_brings_in_the_list_and_the_folder_past_welcome(fresh, home):
     # The window comes forward on the agent's folder.
     assert deps["shown"] == [site["project_id"]]
     assert "Brought 4 projects into Orbital." in body["text"]
-    assert "Orbital is open on site (~/code/site). codex answers there." in body["text"]
+    assert "Orbital is open on site (~/code/site). codex answers there." in _slashes(body["text"])
 
 
 @pytest.mark.parametrize("choice,expected", [
@@ -493,7 +499,7 @@ def test_already_set_up_opens_the_folder_at_once(tmp_path, home, monkeypatch):
     before = deps["settings_store"].get()
     body = _report(tc, ws).json()
     assert body["state"] == "opened" and body["created"] is True
-    assert body["text"] == ("Orbital is already set up. It added site (~/code/site) "
+    assert _slashes(body["text"]) == ("Orbital is already set up. It added site (~/code/site) "
                             "as a project and opened it.")
     assert deps["shown"] == [body["project_id"]]
     assert sorted(os.listdir(ws)) == ["README.md"]
@@ -536,7 +542,7 @@ def test_end_to_end_over_the_real_scan(tmp_path, home, monkeypatch):
     tc, deps = _client(tmp_path, monkeypatch, real_scan=True)
     body = _report(tc, ws, wait=20).json()
     assert body["state"] == "ask", body
-    assert "  1. api (~/code/api)" in body["text"]
+    assert "  1. api (~/code/api)" in _slashes(body["text"])
     assert "site" not in body["text"].split("Always brought in:")[1].split("\n", 1)[1]
     body = _answer(tc, "all", agent="claude-code").json()
     assert sorted(Path(c["workspace"]).name for c in body["created"]) == ["api", "site"]
