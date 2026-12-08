@@ -53,7 +53,7 @@ import {
   dismissBackgroundImport, importIndicator, retryBackgroundImport, useBackgroundImport,
 } from './utils/backgroundImport';
 import { useSourcesSync } from './components/sources/sourcesStore';
-import { useCheckedMarks } from './hooks/useSeenReplies';
+import { useCheckedMarks, useUnreadFlags } from './hooks/useSeenReplies';
 import { useHomeShortcut } from './hooks/useHomeShortcut';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
@@ -365,7 +365,11 @@ export default function App() {
   useSourcesSync(setupComplete === true);
   const feed = useWorkbenchFeed();
   const checkedMarks = useCheckedMarks();
-  const feedGroups = useMemo(() => buildFeedGroups(feed, checkedMarks), [feed, checkedMarks]);
+  const unreadFlags = useUnreadFlags();
+  const feedGroups = useMemo(
+    () => buildFeedGroups(feed, checkedMarks, Date.now(), unreadFlags),
+    [feed, checkedMarks, unreadFlags],
+  );
   const projectUnreadCounts = useMemo(() => unreadCounts(feedGroups), [feedGroups]);
   const anythingWaiting = feedGroups.waiting.length > 0;
 

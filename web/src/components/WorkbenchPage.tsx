@@ -59,7 +59,7 @@ import type { Route } from '../route';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import { useAgent } from '../hooks/useAgent';
-import { markChecked, useCheckedMarks } from '../hooks/useSeenReplies';
+import { markChecked, useCheckedMarks, useUnreadFlags } from '../hooks/useSeenReplies';
 import {
   activityText, clearRoutedMark, hideClosedAsk, holdCard, moveSession, refreshFeed,
   settleReply, useWorkbenchFeed,
@@ -125,6 +125,7 @@ export default function WorkbenchPage({
   const availability = useAgentAvailability();
   const [prefill, setPrefill] = useState<{ text: string; n: number } | null>(null);
   const marks = useCheckedMarks();
+  const unreadFlags = useUnreadFlags();
   const { newSession, injectMessage } = useAgent();
   const [openError, setOpenError] = useState<string | null>(null);
   // Batch 1123: the send was refused because the project's agent is signed out.
@@ -140,7 +141,10 @@ export default function WorkbenchPage({
     void recoverDraft();
   }, []);
 
-  const groups = useMemo(() => buildFeedGroups(feed, marks), [feed, marks]);
+  const groups = useMemo(
+    () => buildFeedGroups(feed, marks, Date.now(), unreadFlags),
+    [feed, marks, unreadFlags],
+  );
   const items = groups.items;
   // Spec 180: a card is keyed by its session (ids are unique across
   // projects and survive a move), so a moved card stays mounted and swaps its
@@ -294,7 +298,10 @@ export default function WorkbenchPage({
       }).catch(() => void refreshFeed());
     }
     const key = row.session_uuid ?? row.session_id;
-    if (key && row.last_reply_at) void markChecked(row.project_id, key, row.last_reply_at);
+    // A card marked unread (#207) is unmarked by ✓ too, reply or not.
+    if (key && (row.last_reply_at || row.marked_unread)) {
+      void markChecked(row.project_id, key, row.last_reply_at ?? null, !!row.marked_unread);
+    }
   }
 
   // Spec 180 §5.2 / §5.5: a project picked on a card. While 自动 picks it is

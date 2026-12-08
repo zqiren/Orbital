@@ -21,7 +21,8 @@ vi.mock('../config', () => ({
 }));
 
 import {
-  __resetCheckedMarks, effectiveChecked, markChecked, seenRepliesStorageKey, useSeenReplies,
+  __resetCheckedMarks, effectiveChecked, effectiveMarkedUnread, markChecked, markUnread,
+  resolveMarkedUnread, seenRepliesStorageKey, useSeenReplies,
 } from './useSeenReplies';
 import type { SessionListEntry } from '../types';
 
@@ -86,5 +87,81 @@ describe('useSeenReplies — daemon-backed', () => {
     expect(effectiveChecked('proj-1', 'a', '2026-10-01T00:00:10Z')).toBe('2026-10-01T00:00:20Z');
     expect(effectiveChecked('proj-1', 'a', '2026-10-01T00:00:30Z')).toBe('2026-10-01T00:00:30Z');
     await waitFor(() => expect(apiFn).toHaveBeenCalledTimes(1));
+  });
+});
+
+// #207: mark as unread — a flag in the daemon's checked store, held
+// optimistically here until the refetch carries it.
+describe('mark as unread', () => {
+  it('markUnread POSTs the flag and holds it at once', async () => {
+    const p = markUnread('proj-1', 'a');
+    expect(effectiveMarkedUnread('proj-1', 'a', false)).toBe(true);
+    expect(await p).toBe(true);
+    expect(apiFn).toHaveBeenCalledWith('/api/v2/workbench/unread', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: 'proj-1', session_id: 'a' }),
+    });
+  });
+
+  it('a failed POST drops the optimistic flag', async () => {
+    apiFn = vi.fn().mockRejectedValue(new Error('offline'));
+    expect(await markUnread('proj-1', 'a')).toBe(false);
+    expect(effectiveMarkedUnread('proj-1', 'a', false)).toBe(false);
+  });
+
+  it('without a local flag the daemon value stands', () => {
+    expect(effectiveMarkedUnread('proj-1', 'a', true)).toBe(true);
+    expect(effectiveMarkedUnread('proj-1', 'a', undefined)).toBe(false);
+  });
+
+  it('a check that unmarks POSTs even when the reply was already checked here, and clears the flag', async () => {
+    await markChecked('proj-1', 'a', '2026-10-01T00:00:10Z');
+    apiFn.mockClear();
+    // Deduped as before when nothing is marked.
+    await markChecked('proj-1', 'a', '2026-10-01T00:00:10Z');
+    expect(apiFn).not.toHaveBeenCalled();
+    await markChecked('proj-1', 'a', '2026-10-01T00:00:10Z', true);
+    expect(apiFn).toHaveBeenCalledWith('/api/v2/workbench/checked', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: 'proj-1', session_id: 'a', reply_at: '2026-10-01T00:00:10Z' }),
+    });
+    expect(effectiveMarkedUnread('proj-1', 'a', true)).toBe(false);
+  });
+
+  it('a second unmark of the same reply (the column and the chat both open it) writes once', async () => {
+    await markChecked('proj-1', 'a', '2026-10-01T00:00:10Z', true);
+    await markChecked('proj-1', 'a', '2026-10-01T00:00:10Z', true);
+    expect(apiFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('a session with no reply yet is unmarked with no reply time', async () => {
+    await markChecked('proj-1', 'n', null, true);
+    expect(apiFn).toHaveBeenCalledWith('/api/v2/workbench/checked', {
+      method: 'POST',
+      body: JSON.stringify({ project_id: 'proj-1', session_id: 'n' }),
+    });
+    expect(effectiveMarkedUnread('proj-1', 'n', true)).toBe(false);
+  });
+
+  it('a failed unmarking check puts the flag back', async () => {
+    await markUnread('proj-1', 'a');
+    apiFn = vi.fn().mockRejectedValue(new Error('offline'));
+    expect(await markChecked('proj-1', 'a', null, true)).toBe(false);
+    expect(effectiveMarkedUnread('proj-1', 'a', false)).toBe(true);
+  });
+
+  it('the local flag yields to the daemon once it is old (the refetch has landed by then)', () => {
+    const flags = new Map([['proj-1\u0000a', { value: true, at: 1_000 }]]);
+    expect(resolveMarkedUnread(flags, 'proj-1', 'a', false, 1_000 + 1_000)).toBe(true);
+    expect(resolveMarkedUnread(flags, 'proj-1', 'a', false, 1_000 + 60_000)).toBe(false);
+  });
+
+  it('useSeenReplies.isMarked reads the row flag and the local one', async () => {
+    const list = [{ ...entry('a', '2026-10-01T00:00:10Z'), marked_unread: true }, entry('b', null)];
+    const { result } = renderHook(() => useSeenReplies('proj-1', list));
+    expect(result.current.isMarked(list[0])).toBe(true);
+    expect(result.current.isMarked(list[1])).toBe(false);
+    await act(async () => { await markUnread('proj-1', 'b'); });
+    expect(result.current.isMarked(list[1])).toBe(true);
   });
 });

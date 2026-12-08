@@ -80,3 +80,24 @@ describe('laterOf', () => {
     expect(laterOf('2026-11-01T00:00:00Z', '2026-11-02T00:00:00Z')).toBe('2026-11-02T00:00:00Z');
   });
 });
+
+// #207: a session the user marked unread counts as unchecked on every
+// surface (the daemon's is_unchecked is the same rule).
+describe('isUnchecked — marked unread', () => {
+  it('a resting marked row is unchecked whatever its times', () => {
+    const checked = row({ checked_reply_at: '2026-11-04T08:05:00Z', marked_unread: true });
+    expect(isUnchecked(checked, NOW)).toBe(true);
+    expect(isUnchecked(row({ last_reply_at: null, marked_unread: true }), NOW)).toBe(true);
+    const old = new Date(NOW - (WINDOW_DAYS + 5) * 86_400_000).toISOString();
+    expect(isUnchecked(row({ last_reply_at: old, last_user_at: old, marked_unread: true }), NOW)).toBe(true);
+    expect(isUnchecked(row({ last_user_at: '2026-11-04T09:00:00Z', marked_unread: true }), NOW)).toBe(true);
+    expect(isWaiting(checked, NOW)).toBe(true);
+  });
+  it('a marked row that is running is not unchecked until it rests', () => {
+    expect(isUnchecked(row({ status: 'running', marked_unread: true }), NOW)).toBe(false);
+    expect(isUnchecked(row({ worker_running: true, marked_unread: true }), NOW)).toBe(false);
+  });
+  it('unmarked rows follow the reply rule as before', () => {
+    expect(isUnchecked(row({ checked_reply_at: '2026-11-04T08:05:00Z', marked_unread: false }), NOW)).toBe(false);
+  });
+});

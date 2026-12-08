@@ -682,6 +682,11 @@ export interface SessionListEntry {
    * its own optimistic marks).
    */
   checked_reply_at?: string | null;
+  /**
+   * #207: the user marked this session unread; it counts as unread until it
+   * is checked again (opened, or ✓). Absent on an older daemon = not marked.
+   */
+  marked_unread?: boolean;
   /** Ids of the asks this session opened, oldest first (spec 154 §5.3);
    * absent when it opened none. */
   ask_ids?: string[];
@@ -1882,6 +1887,8 @@ export interface WorkbenchFeedRow {
   last_reply_at: string | null;
   last_activity_at?: string | null;
   checked_reply_at: string | null;
+  /** #207: marked unread by the user (absent on an older daemon). */
+  marked_unread?: boolean;
   ask: WorkbenchFeedAsk | null;
   /** First line of the last reply (finished rows only). */
   result_line: string | null;

@@ -452,12 +452,13 @@ _LIVE_STATUSES = frozenset({"running", "waiting", "queued"})
 
 
 def annotate_checked(project_id: str, rows: list[dict]) -> list[dict]:
-    """Add ``checked_reply_at`` to session-list rows from the daemon's
-    checked store, seeding the project once on its first read. Additive:
-    without a store every row reads ``None``."""
+    """Add ``checked_reply_at`` and ``marked_unread`` (#207) to session-list
+    rows from the daemon's checked store, seeding the project once on its
+    first read. Additive: without a store every row reads ``None`` / False."""
     if _checked_store is None:
         for row in rows:
             row.setdefault("checked_reply_at", None)
+            row.setdefault("marked_unread", False)
         return rows
     try:
         return _checked_store.annotate(project_id, rows)
@@ -465,6 +466,7 @@ def annotate_checked(project_id: str, rows: list[dict]) -> list[dict]:
         logger.warning("checked store: annotate failed for %s", project_id, exc_info=True)
         for row in rows:
             row.setdefault("checked_reply_at", None)
+            row.setdefault("marked_unread", False)
         return rows
 
 
@@ -484,9 +486,14 @@ def _is_live(row: dict) -> bool:
 
 def is_unchecked(row: dict, now: datetime) -> bool:
     """The agent spoke last, the row is resting, the reply is newer than the
-    one the user checked, and it landed inside the window (spec 154 §5.1)."""
+    one the user checked, and it landed inside the window (spec 154 §5.1).
+    A resting session the user marked unread (#207) is unchecked whatever
+    its times. The client's ``isUnchecked`` (web/src/utils/waitingOnYou.ts)
+    is the same rule."""
     if _is_live(row) or row.get("status") == "pending_approval":
         return False
+    if row.get("marked_unread"):
+        return True
     reply = _parse_ts(row.get("last_reply_at"))
     if reply is None or reply < now - timedelta(days=FEED_WINDOW_DAYS):
         return False
@@ -587,6 +594,7 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "last_reply_at": row.get("last_reply_at"),
             "last_activity_at": row.get("last_activity_at"),
             "checked_reply_at": row.get("checked_reply_at"),
+            "marked_unread": bool(row.get("marked_unread")),
             "ask": ask,
             "result_line": result_line,
             "stop": stop,
@@ -605,6 +613,7 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "name": None, "agent": None, "status": "idle", "worker_running": False,
             "trigger_type": None, "routed_by": None, "last_user_at": None,
             "last_reply_at": None, "last_activity_at": None, "checked_reply_at": None,
+            "marked_unread": False,
             "ask": _feed_ask(project_id, a, tz, now), "result_line": None, "stop": None,
             "source": None, "worktree": None,
         })
@@ -703,18 +712,20 @@ async def get_feed(recent: int = Query(RECENT_DEFAULT, ge=0, le=RECENT_MAX)):
 class CheckedRequest(BaseModel):
     project_id: str
     session_id: str
-    reply_at: str
+    # None (#207): a session marked unread before anything answered in it.
+    reply_at: str | None = None
 
 
 @router.post("/checked")
 async def post_checked(req: CheckedRequest):
     """The user checked this session's reply (✓ on a card, or viewing the
-    session). Keeps the later time; broadcasts ``workbench.changed`` so the
-    other device's cards, strip dot and counts update."""
+    session). Keeps the later time and clears a marked-unread flag (#207);
+    broadcasts ``workbench.changed`` so the other device's cards, strip dot
+    and counts update."""
     project = _require_project(req.project_id)
     if _checked_store is None:
         raise HTTPException(status_code=503, detail="Checked state not available")
-    if _parse_ts(req.reply_at) is None:
+    if req.reply_at is not None and _parse_ts(req.reply_at) is None:
         raise HTTPException(status_code=400, detail="reply_at must be an ISO-8601 time")
     if _checked_store.project(req.project_id) is None:
         # Seed first: a write to an unseeded project must not turn its whole
@@ -726,6 +737,26 @@ async def post_checked(req: CheckedRequest):
         _announce_change(project)
     stored = (_checked_store.project(req.project_id) or {}).get(req.session_id)
     return {"status": "ok", "checked_reply_at": stored, "changed": changed}
+
+
+class UnreadRequest(BaseModel):
+    project_id: str
+    session_id: str
+
+
+@router.post("/unread")
+async def post_unread(req: UnreadRequest):
+    """Mark as unread (#207): the session shows as waiting on the user again,
+    on every device, until it is checked (viewed, or ✓). A flag, not a
+    rewind of the checked time. Broadcasts ``workbench.changed``."""
+    project = _require_project(req.project_id)
+    if _checked_store is None:
+        raise HTTPException(status_code=503, detail="Checked state not available")
+    changed = await asyncio.to_thread(
+        _checked_store.mark_unread, req.project_id, req.session_id)
+    if changed:
+        _announce_change(project)
+    return {"status": "ok", "marked_unread": True, "changed": changed}
 
 
 # ── Routing (spec 154 §5.4) ─────────────────────────────────────────────

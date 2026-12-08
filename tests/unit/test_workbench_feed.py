@@ -258,7 +258,82 @@ async def test_checked_rejects_bad_input(tmp_path, world):
 def test_annotate_without_store_is_additive():
     wb.configure(FakeStore([]), FakeManager({}), None, now_fn=lambda: NOW)
     rows = wb.annotate_checked("p", [{"session_id": "a"}])
-    assert rows == [{"session_id": "a", "checked_reply_at": None}]
+    assert rows == [{"session_id": "a", "checked_reply_at": None, "marked_unread": False}]
+
+
+# -- #207: mark as unread ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_unread_puts_a_checked_session_back_on_the_feed(tmp_path, world):
+    projects, sessions = world
+    client, store, ws = _client(tmp_path, projects, sessions)
+    rows = await _feed(client)  # first read seeds history as checked
+    assert ("proj_a", "s_done") not in rows
+    r = await client.post("/api/v2/workbench/unread", json={
+        "project_id": "proj_a", "session_id": "s_done"})
+    assert r.status_code == 200 and r.json() == {"status": "ok", "marked_unread": True, "changed": True}
+    assert ws.events == [("proj_a", {"type": "workbench.changed", "project_id": "proj_a"})]
+    row = (await _feed(client))[("proj_a", "s_done")]
+    assert row["marked_unread"] is True
+    # The checked time was not rewound.
+    assert row["checked_reply_at"] == T_REPLY
+    # Marking again changes nothing and does not broadcast.
+    r = await client.post("/api/v2/workbench/unread", json={
+        "project_id": "proj_a", "session_id": "s_done"})
+    assert r.json()["changed"] is False and len(ws.events) == 1
+
+
+@pytest.mark.asyncio
+async def test_unread_works_past_the_window_and_before_any_reply(tmp_path, world):
+    projects, sessions = world
+    client, _, _ = _client(tmp_path, projects, sessions)
+    await _feed(client)
+    for sid in ("s_old", "s_idle_none", "s_user_last"):
+        r = await client.post("/api/v2/workbench/unread", json={"project_id": "proj_a", "session_id": sid})
+        assert r.status_code == 200
+    rows = await _feed(client)
+    for sid in ("s_old", "s_idle_none", "s_user_last"):
+        assert rows[("proj_a", sid)]["marked_unread"] is True
+
+
+def test_a_marked_session_is_unchecked_only_while_resting():
+    row = {"status": "idle", "last_reply_at": None, "marked_unread": True}
+    assert wb.is_unchecked(row, NOW) is True
+    assert wb.is_unchecked(dict(row, status="running"), NOW) is False
+    assert wb.is_unchecked(dict(row, worker_running=True), NOW) is False
+    assert wb.is_unchecked(dict(row, status="pending_approval"), NOW) is False
+    assert wb.is_unchecked(dict(row, marked_unread=False), NOW) is False
+
+
+@pytest.mark.asyncio
+async def test_checked_clears_the_mark_with_or_without_a_reply_time(tmp_path, world):
+    projects, sessions = world
+    client, store, ws = _client(tmp_path, projects, sessions)
+    await _feed(client)
+    await client.post("/api/v2/workbench/unread", json={"project_id": "proj_a", "session_id": "s_done"})
+    await client.post("/api/v2/workbench/unread", json={"project_id": "proj_a", "session_id": "s_idle_none"})
+    # The same reply time as already checked: the time does not move, but
+    # the check clears the mark, so it counts as a change and broadcasts.
+    r = await client.post("/api/v2/workbench/checked", json={
+        "project_id": "proj_a", "session_id": "s_done", "reply_at": T_REPLY})
+    assert r.status_code == 200 and r.json()["changed"] is True
+    # A session nothing answered yet is checked with no reply time.
+    r = await client.post("/api/v2/workbench/checked", json={
+        "project_id": "proj_a", "session_id": "s_idle_none"})
+    assert r.status_code == 200 and r.json()["changed"] is True
+    assert len(ws.events) == 4
+    rows = await _feed(client)
+    assert ("proj_a", "s_done") not in rows and ("proj_a", "s_idle_none") not in rows
+    assert store.marked("proj_a") == set()
+
+
+@pytest.mark.asyncio
+async def test_unread_rejects_an_unknown_project(tmp_path, world):
+    projects, sessions = world
+    client, _, _ = _client(tmp_path, projects, sessions)
+    r = await client.post("/api/v2/workbench/unread", json={"project_id": "nope", "session_id": "s"})
+    assert r.status_code == 404
 
 
 def test_reply_line_rules():

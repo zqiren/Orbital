@@ -31,6 +31,8 @@ export interface WaitingRow {
   last_user_at?: string | null;
   last_reply_at?: string | null;
   checked_reply_at?: string | null;
+  /** #207: the user marked the session unread (daemon flag + local hold). */
+  marked_unread?: boolean;
   ask?: WorkbenchFeedAsk | null;
   stop?: WorkbenchFeedStop | null;
 }
@@ -50,8 +52,13 @@ export function isRunning(row: Pick<WaitingRow, 'status' | 'worker_running'>): b
  * the device's seen map and the 14-day window: the agent spoke last, the row
  * is resting, the reply is newer than the one the user checked, and it landed
  * within the window.
+ *
+ * #207: a resting session the user marked unread is unchecked whatever its
+ * times (no reply yet, or older than the window). The daemon's
+ * `is_unchecked` (agent_os/api/routes/workbench.py) is the same rule.
  */
 export function isUnchecked(row: WaitingRow, now: number = Date.now()): boolean {
+  if (row.marked_unread) return !!getStatusDisplay(rowDisplayStatus(row)).resting;
   const reply = ts(row.last_reply_at);
   if (Number.isNaN(reply)) return false; // nothing answered yet, or an older daemon
   const user = ts(row.last_user_at);

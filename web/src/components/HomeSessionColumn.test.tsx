@@ -5,8 +5,14 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import type { Project } from '../types';
+import { consumeFreshSession } from '../utils/freshSession';
+
+const mintMock = vi.hoisted(() => ({ newSession: vi.fn(async () => ({ status: 'ok', session_id: 'sess-new' })) }));
+vi.mock('../hooks/useAgent', () => ({
+  useAgent: () => ({ newSession: mintMock.newSession }),
+}));
 
 let lastSidebar: Record<string, unknown> = {};
 let lastRail: Record<string, unknown> = {};
@@ -71,19 +77,56 @@ describe('HomeSessionColumn', () => {
     expect(screen.getByTestId('session-rail')).toBeInTheDocument();
   });
 
-  // The Workbench composer is the one way to start a session with no project.
-  it('opened, a row opens that session, and there is no New session', () => {
+  it('opened, a row opens that session', () => {
     const onOpenSession = vi.fn();
     renderColumn(onOpenSession);
     fireEvent.click(screen.getByTestId('session-rail-expand'));
     (lastSidebar.onSessionSelect as (id: string) => void)('s1');
     expect(onOpenSession).toHaveBeenCalledWith('s1');
-    expect(lastSidebar.onNewSession).toBeUndefined();
     expect(lastSidebar.overview).toBeUndefined();
   });
 
+  // #208 (reverses 2026-11-30): the same New session row a project's column
+  // has, doing what that row does in Quick Tasks: mint a blank session with
+  // no project and open it the way any of its sessions opens.
+  it('opened, New session mints a blank session with no project and opens it', async () => {
+    mintMock.newSession.mockClear();
+    const onOpenSession = vi.fn();
+    renderColumn(onOpenSession);
+    fireEvent.click(screen.getByTestId('session-rail-expand'));
+    expect(lastSidebar.onNewSession).toBeTypeOf('function');
+    await act(async () => {
+      (lastSidebar.onNewSession as () => void)();
+    });
+    expect(mintMock.newSession).toHaveBeenCalledWith('qt');
+    expect(onOpenSession).toHaveBeenCalledWith('sess-new');
+    // Minted here: the chat skips the history fetch for it (spec 107).
+    expect(consumeFreshSession('qt', 'sess-new')).toBe(true);
+    expect(localStorage.getItem('orbital:lastSession:qt')).toBe('sess-new');
+  });
+
+  it('keyless (no manager key), the row is there as in a keyless project', () => {
+    render(<HomeSessionColumn scratch={{ ...scratch, manager_ready: false }} onHome={vi.fn()} onOpenSession={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('session-rail-expand'));
+    expect(lastSidebar.onNewSession).toBeTypeOf('function');
+  });
+
+  it('a failed mint opens nothing', async () => {
+    mintMock.newSession.mockRejectedValueOnce(new Error('offline'));
+    const onOpenSession = vi.fn();
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderColumn(onOpenSession);
+    fireEvent.click(screen.getByTestId('session-rail-expand'));
+    await act(async () => {
+      (lastSidebar.onNewSession as () => void)();
+    });
+    expect(onOpenSession).not.toHaveBeenCalled();
+    err.mockRestore();
+  });
+
   // 2026-11-30: the same hairline against the project list as a project's
-  // column, open and folded; the folded rail carries only its chevron.
+  // column, open and folded; the folded rail carries only its chevron, as a
+  // project's rail does (#208 mirrors it: no New session on either rail).
   it('draws the edge hairline folded and open, and the rail gets no New session', () => {
     renderColumn();
     const rail = screen.getByTestId('session-rail');

@@ -27,6 +27,21 @@ Rules:
   * A corrupt or unreadable file reads as absent (every project re-seeds, so
     nothing floods) and is replaced on the next write.
 
+Marked unread (#207): the user can put the dot back on a session. That is a
+flag, not a rewind of the checked time, so it also works on a session with
+no reply yet or one older than the window:
+
+    {data_dir}/checked.json = {project_id: {...}, "marked_unread": {project_id: [session_key, ...]}}
+
+  * A marked session reads as unchecked until the user checks it again
+    (``mark``, with or without a reply time, clears the flag).
+  * Flags are never pruned by the window, and marking never seeds a project.
+  * The key appears only while something is marked, so a file with no marks
+    is exactly the old shape. ``marked_unread`` can never be a project id
+    (ids are ``proj_…``). A v0.26.0 daemon reads it as a project whose
+    entries are not strings, keeps ``{}`` and so drops the flags; every
+    project's checked times load as before.
+
 App state, not a project asset: it is not under the user's ``orbital/``. A
 v0.20.0 daemon never reads this file (downgrade-safe); its own per-device
 localStorage map is left in place by the new client.
@@ -44,6 +59,8 @@ from typing import Callable, Iterable
 logger = logging.getLogger(__name__)
 
 CHECKED_FILENAME = "checked.json"
+# The top-level key of the marked-unread flags (#207); never a project id.
+MARKED_KEY = "marked_unread"
 WINDOW_DAYS = 14
 # A session in one of these states is producing its reply now; the seed
 # leaves it unchecked (a run's end-of-run record step keeps it ``running``
@@ -79,6 +96,7 @@ class CheckedStore:
         self._now = now_fn or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
         self._data: dict[str, dict[str, str]] | None = None  # lazy-loaded mirror
+        self._marked: dict[str, set[str]] = {}  # loaded with ``_data``
 
     @classmethod
     def in_dir(cls, data_dir: str, **kw) -> "CheckedStore":
@@ -90,12 +108,21 @@ class CheckedStore:
         if self._data is not None:
             return self._data
         data: dict[str, dict[str, str]] = {}
+        marked: dict[str, set[str]] = {}
         try:
             with open(self.path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
             if not isinstance(raw, dict):
                 raise ValueError("not an object")
             for pid, entries in raw.items():
+                if pid == MARKED_KEY:
+                    if isinstance(entries, dict):
+                        for mpid, keys in entries.items():
+                            if isinstance(mpid, str) and isinstance(keys, list):
+                                found = {k for k in keys if isinstance(k, str) and k}
+                                if found:
+                                    marked[mpid] = found
+                    continue
                 if isinstance(pid, str) and isinstance(entries, dict):
                     data[pid] = {k: v for k, v in entries.items()
                                  if isinstance(k, str) and isinstance(v, str)}
@@ -105,15 +132,21 @@ class CheckedStore:
             logger.warning("checked store %s unreadable; every project re-seeds",
                            self.path, exc_info=True)
             data = {}
+            marked = {}
         self._data = data
+        self._marked = marked
         return data
 
     def _save(self, data: dict[str, dict[str, str]]) -> None:
         tmp = self.path + ".tmp"
+        out: dict = dict(data)
+        marked = {pid: sorted(keys) for pid, keys in self._marked.items() if keys}
+        if marked:
+            out[MARKED_KEY] = marked
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(data, fh, ensure_ascii=False, sort_keys=True)
+                json.dump(out, fh, ensure_ascii=False, sort_keys=True)
             os.replace(tmp, self.path)
         except OSError:
             # The mirror still answers for this daemon lifetime.
@@ -154,13 +187,42 @@ class CheckedStore:
             self._save(data)
             return dict(seeded)
 
-    def mark(self, project_id: str, key: str, reply_at: str) -> bool:
-        """Record that the user checked ``reply_at`` in this session. Keeps
-        the later time; returns whether the stored value changed."""
-        if _parse(reply_at) is None:
+    def marked(self, project_id: str) -> set[str]:
+        """The session keys the user marked unread in this project (#207)."""
+        with self._lock:
+            self._load()
+            return set(self._marked.get(project_id, ()))
+
+    def mark_unread(self, project_id: str, key: str) -> bool:
+        """Put the unread dot back on this session (#207): a flag, kept until
+        the next check. Never seeds the project. Returns whether it changed."""
+        with self._lock:
+            data = self._load()
+            keys = self._marked.setdefault(project_id, set())
+            if key in keys:
+                return False
+            keys.add(key)
+            self._save(data)
+            return True
+
+    def mark(self, project_id: str, key: str, reply_at: str | None) -> bool:
+        """Record that the user checked this session: ``reply_at`` (when
+        given; the later time is kept), and any marked-unread flag clears.
+        Returns whether anything stored changed."""
+        if reply_at is not None and _parse(reply_at) is None:
             raise ValueError("reply_at must be an ISO-8601 time")
         with self._lock:
             data = self._load()
+            keys = self._marked.get(project_id)
+            unmarked = bool(keys) and key in keys
+            if unmarked:
+                keys.discard(key)
+                if not keys:
+                    del self._marked[project_id]
+            if reply_at is None:
+                if unmarked:
+                    self._save(data)
+                return unmarked
             entries = self._pruned(data.get(project_id) or {})
             prev = entries.get(key)
             prev_at = _parse(prev)
@@ -169,14 +231,16 @@ class CheckedStore:
                 entries[key] = reply_at
             data[project_id] = entries
             self._save(data)
-            return changed
+            return changed or unmarked
 
     def annotate(self, project_id: str, rows: list[dict]) -> list[dict]:
-        """Add ``checked_reply_at`` to each row (seeding the project first
-        when it has no entry). One dict lookup per row; mutates and returns
-        ``rows``."""
+        """Add ``checked_reply_at`` and ``marked_unread`` to each row
+        (seeding the project first when it has no entry). One dict lookup
+        per row; mutates and returns ``rows``."""
         entries = self.seed_if_absent(project_id, rows)
+        marked = self.marked(project_id)
         for row in rows:
             key = session_key(row)
             row["checked_reply_at"] = entries.get(key) if key else None
+            row["marked_unread"] = bool(key) and key in marked
         return rows

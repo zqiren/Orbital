@@ -116,3 +116,104 @@ def test_seed_skips_a_session_that_is_live_at_seed_time(tmp_path, live):
     assert st.seed_if_absent("p", rows) == {"hist": RECENT}
     annotated = st.annotate("p", [dict(r, status="idle", worker_running=False) for r in rows])
     assert [r["checked_reply_at"] for r in annotated] == [RECENT, None]
+
+
+# -- #207: mark as unread ----------------------------------------------------
+
+
+def test_mark_unread_is_a_flag_annotated_on_the_row(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    assert st.mark_unread("p", "a") is True
+    assert st.mark_unread("p", "a") is False  # already marked
+    rows = st.annotate("p", [{"session_id": "a", "last_reply_at": RECENT},
+                             {"session_id": "b", "last_reply_at": RECENT}])
+    assert [r["marked_unread"] for r in rows] == [True, False]
+    # Not a rewind: the checked time is untouched.
+    assert rows[0]["checked_reply_at"] == RECENT
+
+
+def test_mark_unread_works_without_a_reply_and_outside_the_window(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [])
+    st.mark_unread("p", "never_answered")
+    st.mark_unread("p", "old")
+    rows = st.annotate("p", [{"session_id": "never_answered", "last_reply_at": None},
+                             {"session_id": "old", "last_reply_at": OLD}])
+    assert [r["marked_unread"] for r in rows] == [True, True]
+    # A later write that prunes old checked times keeps the flag.
+    st.mark("p", "x", LATER)
+    assert _store(tmp_path).marked("p") == {"never_answered", "old"}
+
+
+def test_a_check_clears_the_flag(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.mark_unread("p", "a")
+    # The same reply checked again: the time does not move, the flag clears.
+    assert st.mark("p", "a", RECENT) is True
+    assert st.marked("p") == set()
+    st.mark_unread("p", "a")
+    # A check with no reply time (a session nothing answered) clears it too.
+    assert st.mark("p", "a", None) is True
+    assert st.marked("p") == set()
+    assert st.mark("p", "a", None) is False
+    assert st.project("p") == {"a": RECENT}
+
+
+def test_marking_does_not_seed_or_flood_an_unseeded_project(tmp_path):
+    st = _store(tmp_path)
+    st.mark_unread("p", "a")
+    assert st.project("p") is None  # the first read still seeds history as checked
+    rows = st.annotate("p", [{"session_id": "a", "last_reply_at": RECENT},
+                             {"session_id": "b", "last_reply_at": RECENT}])
+    assert [r["checked_reply_at"] for r in rows] == [RECENT, RECENT]
+    assert [r["marked_unread"] for r in rows] == [True, False]
+
+
+def test_marks_persist_and_old_entries_keep_their_shape(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.mark_unread("p", "a")
+    on_disk = json.loads((tmp_path / "checked.json").read_text())
+    # Every project entry is still {session_key: reply_at}; the flags live
+    # under their own key, which no project id can take (ids are proj_…).
+    assert on_disk["p"] == {"a": RECENT}
+    assert on_disk["marked_unread"] == {"p": ["a"]}
+    assert _store(tmp_path).marked("p") == {"a"}
+    # No marks left: the file is exactly the old shape again.
+    st.mark("p", "a", RECENT)
+    assert json.loads((tmp_path / "checked.json").read_text()) == {"p": {"a": RECENT}}
+
+
+def test_an_old_file_loads_with_nothing_marked(tmp_path):
+    (tmp_path / "checked.json").write_text(json.dumps({"p": {"a": RECENT}}))
+    st = _store(tmp_path)
+    assert st.marked("p") == set()
+    assert st.project("p") == {"a": RECENT}
+    rows = st.annotate("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    assert rows[0]["marked_unread"] is False
+
+
+def test_a_file_an_old_daemon_rewrote_loads(tmp_path):
+    """A v0.26.0 daemon reads ``marked_unread`` as a project whose entries
+    are not strings, keeps ``{}`` and writes that back: the marks are gone,
+    nothing else breaks."""
+    (tmp_path / "checked.json").write_text(json.dumps({"p": {"a": RECENT}, "marked_unread": {}}))
+    st = _store(tmp_path)
+    assert st.marked("p") == set()
+    assert st.project("marked_unread") is None
+    assert st.project("p") == {"a": RECENT}
+
+
+def test_the_old_loader_reads_a_file_with_marks(tmp_path):
+    """Downgrade: v0.26.0's loader (the same filter as ``_load`` before #207)
+    keeps every project's checked times and drops the flags."""
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.mark_unread("p", "a")
+    raw = json.loads((tmp_path / "checked.json").read_text())
+    old = {pid: {k: v for k, v in entries.items() if isinstance(k, str) and isinstance(v, str)}
+           for pid, entries in raw.items() if isinstance(pid, str) and isinstance(entries, dict)}
+    assert old["p"] == {"a": RECENT}
+    assert old["marked_unread"] == {}
