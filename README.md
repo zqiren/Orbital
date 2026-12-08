@@ -54,6 +54,21 @@ After every round of work Orbital records what changed into plain files in the p
 
 <p align="center"><img src="docs/screenshots/project-orbit-folder.png" alt="The Orbit view with one folder chosen: its stars stay lit and a list of the folder's files slides up, each with the agents that wrote it" width="100%"></p>
 
+## Interoperable context, on your own computer
+
+The [Interoperable Context letter](https://interoperable-context.org/letter) (Notion, OpenAI, Microsoft and Nvidia, December 2026) says people should be able to choose new AI tools without losing the context they have built. Orbital already does this for the agents on your computer, with plain files in the project folder:
+
+| Context | In Orbital |
+|---|---|
+| Instructions | `orbital/instructions/`, plus an `AGENTS.md` at the project root for agents you open outside Orbital |
+| Skills | `SKILL.md` folders from the project and from `~/.claude/skills`, `~/.codex/skills` and `~/.agents/skills`, in one list you can hand to any agent |
+| A shared knowledge base | `PROJECT_STATE.md`, `DECISIONS.md`, `LESSONS.md` and `INDEX.md`, updated after every round of work |
+| Documents and artifacts | Saved in the project folder and indexed, one line per path |
+| Tools | A connector you sign in to once is served to your agents through one MCP server |
+| Memory and conversation history, which the letter leaves out | Every session is kept in full in `orbital/sessions/`. Switch agents in mid-conversation and the next one gets a recap plus the paths of the full logs |
+
+More at [orbital.top/en/interoperable-context](https://orbital.top/en/interoperable-context/). Orbital is an independent project, not affiliated with the working group.
+
 ## Start in three steps
 
 1. **Download and open.** macOS (Apple Silicon, 13 or later, signed and notarized) or Windows 10/11.

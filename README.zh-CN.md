@@ -54,6 +54,23 @@ Orbital 运行的是你电脑上已经装好、已经登录的 agent，用的是
 
 <p align="center"><img src="docs/screenshots/zh/project-orbit-folder.png" alt="轨道视图里选中了一个文件夹：它的星保持点亮，下方升起这个文件夹的文件列表，每个文件标着写过它的 agent" width="100%"></p>
 
+## 换 agent 不丢上下文，现在就可以
+
+12 月初，Notion、OpenAI、Microsoft 和 Nvidia 联名发了一封 [Interoperable Context 公开信](https://interoperable-context.org/letter)，大意是：上下文是用户自己的，换一个 AI 工具不该从头再来，四家要一起为此定标准。
+
+在你自己的电脑上，这件事 Orbital 已经在做了。信里没管的记忆和对话记录，也一样带得走：
+
+| 你想带走的 | 在 Orbital 里 |
+|---|---|
+| 给 agent 的要求 | 写在项目的 `orbital/instructions/` 里，谁来干活都先看。根目录还有一份 `AGENTS.md`，不经过 Orbital 直接打开项目的 agent 也找得到 |
+| 技能 | 项目里的，加上你电脑上 Claude Code、Codex 已经装好的，汇成一张清单，哪个 agent 都能用 |
+| 项目的来龙去脉 | 现状、决策、踩过的坑、文件索引，四个文件，每轮干完活自动更新 |
+| 做出来的东西 | 都在项目文件夹里，索引里一行一个路径 |
+| 工具 | 连接器登录一次，你的 agent 都能用 |
+| 记忆和对话记录（信里没管） | 每次对话原样留在 `orbital/sessions/`。聊到一半换 agent，新来的会拿到前情摘要，要细节自己去翻完整记录 |
+
+照着公开信一条条对的版本在 [orbital.top/interoperable-context](https://orbital.top/interoperable-context/)。Orbital 是独立项目，和这个工作组没有关系。
+
 ## 三步开始
 
 1. **下载，打开。** macOS（Apple Silicon，13 及以上，已签名并通过公证）或 Windows 10/11。
