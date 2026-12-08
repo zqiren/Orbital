@@ -38,10 +38,6 @@ a = Analysis(
         # whatever the on-demand installer stages.
         (os.path.join(project_root, 'agent_os', 'agents', 'assets'), 'agent_os/agents/assets'),
         (os.path.join(project_root, 'agent_os', 'config'), 'agent_os/config'),
-        # install.sh --project looks for this file (Contents/Resources/agent_os/
-        # desktop/) before it starts the app held back for the agent
-        # (open_project.py).
-        (os.path.join(project_root, 'agent_os', 'desktop', 'AGENT_SETUP'), 'agent_os/desktop'),
         # Bundled ripgrep — both macOS archs; runtime picks via platform.machine().
         # Must use datas= (not binaries=) so PyInstaller does not rewrite the binary.
         (os.path.join(project_root, 'agent_os', 'vendor', 'rg', 'macos-arm64', 'rg'), 'agent_os/vendor/rg/macos-arm64'),

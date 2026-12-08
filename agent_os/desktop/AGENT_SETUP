@@ -1,6 +1,0 @@
-1
-This build of Orbital starts with its window held back when the install
-command leaves ~/orbital/agent-setup.json (agent_os/desktop/open_project.py),
-and answers POST /api/v2/onboarding/agent-setup. The install scripts
-(install.sh / install.ps1 with --project) look for this file in the installed
-app before they rely on either. Shipped by agentos-macos.spec and agentos.spec.

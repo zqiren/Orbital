@@ -37,9 +37,6 @@ a = Analysis(
         # whatever the on-demand installer stages.
         (os.path.join(project_root, 'agent_os', 'agents', 'assets'), 'agent_os/agents/assets'),
         (os.path.join(project_root, 'agent_os', 'config'), 'agent_os/config'),
-        # install.ps1 (ORBITAL_PROJECT) looks for this file (bin\_internal\
-        # agent_os\desktop\) before it starts the app held back for the agent.
-        (os.path.join(project_root, 'agent_os', 'desktop', 'AGENT_SETUP'), 'agent_os/desktop'),
         (os.path.join(project_root, 'agent_os', 'vendor', 'rg', 'rg.exe'), 'agent_os/vendor/rg'),
     ] + ([(_patchright_driver_dir, 'patchright/driver')] if _patchright_driver_dir else [])
       + _httptools_datas,
