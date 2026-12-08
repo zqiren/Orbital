@@ -37,6 +37,7 @@ from agent_os.daemon_v2.dispatch_tools import (
     DispatchContext,
     no_dispatch_note,
     seat_note,
+    session_search_note,
 )
 from agent_os.daemon_v2.sub_agent_visibility import resolve_visible_sub_agent_slugs
 from agent_os.daemon_v2.models import (
@@ -267,6 +268,9 @@ class SubAgentManager:
         # the dispatch tool.
         self._dispatch_tokens: dict[str, DispatchContext] = {}
         self._dispatch_url: str | None = None
+        # Whether that endpoint also serves the seat-holder list_sessions /
+        # read_session (set by ``attach_dispatch_server``).
+        self._serves_session_tools = False
         # Connectors shared with workers: the ConnectorManager (set by
         # ``attach_dispatch_server``; None = no worker gets connectors) and
         # the writes waiting on the user, request id -> {key, future, ...}.
@@ -3031,7 +3035,8 @@ class SubAgentManager:
             # entry path — pinned, @mention, manager dispatch — gets the same
             # block.
             preamble = await self._build_recap(
-                adapter, project_id, session_id, handle, message=prompt.message)
+                adapter, project_id, session_id, handle, message=prompt.message,
+                session_search=self._offers_session_search(adapter, prompt.initiator))
             skills_note = await self._worker_skills_note(
                 adapter, project_id, session_id, handle)
             if skills_note:
@@ -3137,8 +3142,25 @@ class SubAgentManager:
         sent[key] = digest
         return note
 
+    def _offers_session_search(self, adapter, initiator: str | None) -> bool:
+        """Whether this turn's worker can call ``list_sessions`` /
+        ``read_session`` over the Orbital MCP endpoint, by the endpoint's own
+        rules: the endpoint serves them (``_serves_session_tools``), the
+        adapter holds a live seat token (a failed mount, a pipe/PTY transport
+        or a worker spawned below the seat has none, or a connectors-only
+        one), and this turn is the top of its session (``_holds_seat_now``:
+        a worker pinned earlier and now dispatched by Orbital is refused)."""
+        if (not getattr(self, "_serves_session_tools", False)
+                or initiator not in TOP_INITIATORS):
+            return False
+        token = getattr(adapter, "_dispatch_token", None)
+        tokens = getattr(self, "_dispatch_tokens", None) or {}
+        dctx = tokens.get(token) if isinstance(token, str) else None
+        return dctx is not None and dctx.can_dispatch
+
     async def _build_recap(self, adapter, project_id: str, session_id: str,
-                           handle: str, *, message: str | None = None) -> str:
+                           handle: str, *, message: str | None = None,
+                           session_search: bool = False) -> str:
         """The "Conversation so far" block for this dispatch, or "".
 
         A FRESH spawn's first dispatch gets the whole session (its thread is
@@ -3196,7 +3218,7 @@ class SubAgentManager:
         try:
             block += await asyncio.to_thread(
                 self._source_logs_block, project_id, session, messages,
-                handle, bool(fresh), message)
+                handle, bool(fresh), message, session_search)
         except Exception:
             logger.warning(
                 "source-log path block failed for %s/%s — dispatching "
@@ -3206,7 +3228,8 @@ class SubAgentManager:
 
     def _source_logs_block(self, project_id: str, session, messages: list[dict],
                            handle: str, fresh: bool,
-                           message: str | None = None) -> str:
+                           message: str | None = None,
+                           session_search: bool = False) -> str:
         """The spec 128 path block for one dispatch, or "".
 
         Sources are THIS chat's persisted thread records (every record, so
@@ -3217,6 +3240,10 @@ class SubAgentManager:
         The memory record turn (spec 112 A6) is bookkeeping, not a
         handover: its dispatched text is the persisted ``_kind``-tagged
         user row, and it gets no block.
+
+        ``session_search``: the worker can search the project's other
+        sessions on this turn (``_offers_session_search``); the block then
+        says its logs are this chat's and ends with the search line.
         """
         from agent_os.daemon_v2.recap import format_source_logs, source_log_entries
 
@@ -3246,7 +3273,8 @@ class SubAgentManager:
             native_path_for=lambda h, record: self._native_log_path(
                 project_id, h, record, chat_log_path=chat_log_path),
         )
-        return format_source_logs(entries)
+        return format_source_logs(
+            entries, session_search=session_search_note() if session_search else None)
 
     def _native_log_path(self, project_id: str, handle: str, record: dict,
                          *, chat_log_path: str | None = None) -> str | None:

@@ -172,6 +172,21 @@ STALE_LINK_TEXT = ("Error: this link to Orbital is no longer valid (the agent wa
                    "restarted). Tell the user.")
 
 
+def session_search_note() -> str:
+    """The line that tells a seat-holder to search the project's other
+    sessions. It rides the "Previous session logs" block of every dispatch
+    whose worker can call the session tools on that turn
+    (``SubAgentManager._offers_session_search``), as the block's last bullet:
+    the logs above it are this chat's, this one is for every other session.
+    Static text, so it never varies between turns."""
+    return ("- Other sessions in this project: when you need something from an "
+            "earlier conversation that the project notes do not answer (a past "
+            "decision, something the user said before, earlier work on the same "
+            f"topic), search them with the `{SESSION_TOOL_NAMES[0]}` tool of the "
+            f"`{SERVER_NAME}` MCP server and a `grep` term, not by reading their log "
+            f"files, then open the match with `{SESSION_TOOL_NAMES[1]}`.")
+
+
 def _holds_seat_now(sub_agent_manager, ctx: DispatchContext) -> bool:
     """Spec 195: the tool is fixed when the worker spawns and lives as long
     as the adapter, so a worker pinned earlier keeps it after Orbital takes
@@ -421,6 +436,10 @@ def attach_dispatch_server(app, sub_agent_manager, connector_manager=None,
     if connector_manager is not None:
         sub_agent_manager._connector_manager = connector_manager
     server = DispatchServer(sub_agent_manager, agent_manager=agent_manager)
+    # Whether the seat-holder's list_sessions / read_session exist at all
+    # (``DispatchServer._serves_sessions``); a dispatch mentions them only
+    # when they do.
+    sub_agent_manager._serves_session_tools = agent_manager is not None
     app.router.routes.append(server.route)
     app.on_event("startup")(server.start)
     app.on_event("shutdown")(server.stop)
