@@ -161,6 +161,16 @@ _BOOTSTRAP_TRUNCATE = 20_000
 # Section separator
 _SEP = "\n\n---\n\n"
 
+# The memory section's last "Sources and archives" bullet, for a registry
+# with the session tools (sessions_tool.py). The pinned worker's equivalent
+# is dispatch_tools.session_search_note.
+_SESSION_SEARCH_BULLET = (
+    "- Earlier conversations: when you need something from one that these files do\n"
+    "  not answer (a past decision, something the user said before, earlier work on\n"
+    "  the same topic), search the project's other sessions with `list_sessions` and\n"
+    "  a `grep` term, then open the match with `read_session`.\n"
+)
+
 
 # ---------------------------------------------------------------------------
 # PromptBuilder
@@ -693,7 +703,13 @@ class PromptBuilder:
             "  what it holds. To recall something, read the contents table at the top of\n"
             "  the archive, then grep it for `id:<id>` and read only that entry (read with\n"
             "  offset/limit around the match). For a topic, grep the archive for it.\n"
-            "  Never read an archive file whole.\n\n"
+            "  Never read an archive file whole.\n"
+            # 1206: agents almost never searched past sessions (6 of 333 logs
+            # in one project). Static text; only for a registry that has the
+            # tools (fanout workers share this section and do not).
+            + (_SESSION_SEARCH_BULLET
+               if "list_sessions" in (context.tool_names or ()) else "")
+            + "\n"
             "Deliverables the user will keep (reports, code, exports, docs) go in the workspace\n"
             "where they fit (docs/, src/, output/, or wherever the user already organizes files).\n"
             "DO NOT place user-facing deliverables under orbital/: it is system state, wiped on\n"

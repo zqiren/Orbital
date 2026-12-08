@@ -358,6 +358,15 @@ def build_recap(messages: list[dict], handle: str, *, fresh: bool,
 
 SOURCE_LOGS_HEADER = (
     "Previous session logs — read only when you need earlier details:\n")
+# The same block for a worker that can search the project's other sessions
+# on this turn (``format_source_logs(session_search=…)``): "Previous session
+# logs" alone reads as "logs of earlier sessions" and sent workers grepping
+# this chat's JSONL for other conversations. The logs are this chat's; the
+# search line closes the list. Keeps the "Previous session logs" prefix that
+# onboarding/text_clean and session_import recognise.
+SOURCE_LOGS_HEADER_THIS_CHAT = (
+    "Previous session logs of this chat — read only when you need earlier "
+    "details:\n")
 
 _UNAVAILABLE = "unavailable"
 
@@ -472,7 +481,8 @@ def source_log_entries(
     return entries
 
 
-def format_source_logs(entries: list[tuple[str, str | None]]) -> str:
+def format_source_logs(entries: list[tuple[str, str | None]], *,
+                       session_search: str | None = None) -> str:
     """Render the path block, or "" when there is nothing to point at.
 
     Paths are JSON-encoded so a quote or newline in a filename cannot break
@@ -480,14 +490,21 @@ def format_source_logs(entries: list[tuple[str, str | None]]) -> str:
     forward slashes first: JSON would otherwise double every backslash
     (``"D:\\\\proj\\\\orbital\\\\sessions\\\\x.jsonl"``), which is not a path
     an agent can open verbatim, while ``D:/proj/orbital/sessions/x.jsonl``
-    is accepted by every Windows file API and reads cleanly."""
+    is accepted by every Windows file API and reads cleanly.
+
+    ``session_search`` (``dispatch_tools.session_search_note``) is given only
+    for a worker that can call the session tools on this turn: the header
+    then says the logs are this chat's and the line closes the list. It is
+    one "- " bullet, so text_clean still strips the whole block."""
     if not entries:
         return ""
-    lines = [SOURCE_LOGS_HEADER]
+    lines = [SOURCE_LOGS_HEADER_THIS_CHAT if session_search else SOURCE_LOGS_HEADER]
     for label, path in entries:
         value = (json.dumps(_portable_path(path), ensure_ascii=False)
                  if path else _UNAVAILABLE)
         lines.append(f"- {label}: {value}")
+    if session_search:
+        lines.append(session_search)
     return "\n".join(lines) + "\n\n"
 
 
