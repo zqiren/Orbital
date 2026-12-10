@@ -276,9 +276,12 @@ async def test_no_valid_token_reads_nothing(seat_server, token):
     am.list_sessions.assert_not_called()
 
 
-def test_claude_code_runs_them_without_a_prompt_under_check_in():
-    from agent_os.agent.prompt_builder import Autonomy
-    from agent_os.agent.transports.tool_risk import should_auto_approve
-    for name in ("mcp__orbital__list_sessions", "mcp__orbital__read_session"):
-        assert should_auto_approve(name, Autonomy.CHECK_IN) is True
-        assert should_auto_approve(name, Autonomy.SUPERVISED) is False
+def test_the_seat_holder_runs_them_without_a_prompt_in_any_mode():
+    """2026-12-09: Orbital's own tools are Claude Code allow rules (its own
+    permission system, every mode) and one rule in the ACP transport; Codex
+    approves the orbital server natively (default_tools_approval_mode)."""
+    from agent_os.agents.permission_modes import ORBITAL_SERVER_RULE, ORBITAL_TOOL_NAMES
+    assert ORBITAL_SERVER_RULE == "mcp__orbital"   # Claude Code: the whole server
+    assert set(ORBITAL_TOOL_NAMES) == {"mcp__orbital__dispatch",
+                                       "mcp__orbital__list_sessions",
+                                       "mcp__orbital__read_session"}

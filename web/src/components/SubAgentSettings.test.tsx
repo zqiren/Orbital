@@ -381,7 +381,6 @@ describe('SubAgentSettings', () => {
         credential_state: 'unknown',
         param_schema: {
           model: { allowed: null, default: null },
-          'permission-mode': { allowed: ['auto', 'ask'], default: 'auto' },
         },
         credentials: [
           { key: 'minimax_auth', label: 'MiniMax account', type: 'oauth_cli', required: true, configured: true, has_setup_command: false },
@@ -408,7 +407,6 @@ describe('SubAgentSettings', () => {
         supports_login: true,
         param_schema: {
           model: { allowed: null, default: null },
-          'permission-mode': { allowed: ['auto', 'ask'], default: 'auto' },
         },
       }),
     ]);
@@ -445,7 +443,6 @@ describe('SubAgentSettings', () => {
   it('shows the OpenCode and Copilot model hints', async () => {
     const schema = {
       model: { allowed: null, default: null },
-      'permission-mode': { allowed: ['auto', 'ask'], default: 'auto' },
     };
     api.mockResolvedValueOnce([
       makeEntry({ slug: 'opencode', name: 'OpenCode', param_schema: schema }),
@@ -459,29 +456,24 @@ describe('SubAgentSettings', () => {
     expect(screen.getByTestId('sub-agent-model-hint-copilot-cli')).toHaveTextContent(/copilot help config/);
   });
 
-  it('makes Cursor auto permission policy legible without a persisted override', async () => {
+  it('shows no permission row for an agent whose mode lives in the composer', async () => {
+    // 2026-12-09: workers run on their own permission modes, picked in the
+    // composer pill; Orbital's auto/ask switch and Claude Code's never-applied
+    // row are gone from Settings.
     api.mockResolvedValueOnce([
       makeEntry({
         slug: 'cursor',
         name: 'Cursor',
         config: {},
-        param_schema: {
-          model: { allowed: null, default: null },
-          'permission-mode': {
-            allowed: ['auto', 'ask'],
-            default: 'auto',
-          },
-        },
+        param_schema: { model: { allowed: null, default: null } },
       }),
     ]);
 
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('Cursor')).toBeInTheDocument());
-    expect(screen.getByRole('combobox')).toHaveValue('auto');
-    expect(screen.getByRole('option', { name: 'Auto (default)' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: 'Ask via permission card' })).toBeInTheDocument();
-    expect(screen.getByText(/routes Cursor permission requests/)).toBeInTheDocument();
+    expect(screen.queryByText('Permission mode')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
   });
 
   it('renders Cursor settings in Simplified Chinese without translating model IDs', async () => {
@@ -493,10 +485,6 @@ describe('SubAgentSettings', () => {
         config: { model: 'cursor-grok-4.5-low' },
         param_schema: {
           model: { allowed: null, default: null },
-          'permission-mode': {
-            allowed: ['auto', 'ask'],
-            default: 'auto',
-          },
         },
       }),
     ]);
@@ -509,9 +497,6 @@ describe('SubAgentSettings', () => {
 
     await waitFor(() => expect(screen.getByText('Cursor')).toBeInTheDocument());
     expect(screen.getByDisplayValue('cursor-grok-4.5-low')).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: '自动执行（默认）' })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: '通过权限卡询问' })).toBeInTheDocument();
-    expect(screen.getByText(/转到 Orbital 权限卡/)).toBeInTheDocument();
   });
 
   it('keeps a stale saved model visible in the dropdown', async () => {

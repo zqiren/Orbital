@@ -138,55 +138,52 @@ class TestDshSchema:
 
 class TestCodeBuddySchema:
     """CodeBuddy is an ACP sub-agent like cursor: model is free-text (the
-    catalogue is account- and region-dependent) and permission-mode is
-    Orbital's own ACP policy flag, which the transport strips from argv."""
+    catalogue is account- and region-dependent) and its permission
+    mode is CodeBuddy's own (no Orbital switch since 2026-12-09)."""
 
     def test_model_is_free_text_and_argv_delivered(self):
         assert SCHEMA["codebuddy"]["model"].allowed is None
         assert SCHEMA["codebuddy"]["model"].flag_template == "--model {value}"
 
-    def test_permission_mode_is_the_acp_policy(self):
-        schema = SCHEMA["codebuddy"]["permission-mode"]
-        assert schema.allowed == ("auto", "ask")
-        assert schema.default == "auto"
-        assert schema.flag_template == "--orbital-permission-mode {value}"
+    def test_no_orbital_permission_switch(self):
+        # 2026-12-09: the agent's own mode is its ACP option; Orbital's
+        # auto/ask switch is gone.
+        assert "permission-mode" not in SCHEMA["codebuddy"]
 
     def test_defaults_without_a_store(self):
-        assert resolve_params("codebuddy") == {"permission-mode": "auto"}
+        assert resolve_params("codebuddy") == {}
 
 
 class TestKimiCodeSchema:
-    """Kimi Code: free-text model alias plus Orbital's ACP permission policy."""
+    """Kimi Code: free-text model alias; its permission mode is its own ACP option."""
 
     def test_model_is_free_text_and_argv_delivered(self):
         assert SCHEMA["kimi-code"]["model"].allowed is None
         assert SCHEMA["kimi-code"]["model"].flag_template == "--model {value}"
 
-    def test_permission_mode_is_the_acp_policy(self):
-        schema = SCHEMA["kimi-code"]["permission-mode"]
-        assert schema.allowed == ("auto", "ask")
-        assert schema.default == "auto"
-        assert schema.flag_template == "--orbital-permission-mode {value}"
+    def test_no_orbital_permission_switch(self):
+        # 2026-12-09: the agent's own mode is its ACP option; Orbital's
+        # auto/ask switch is gone.
+        assert "permission-mode" not in SCHEMA["kimi-code"]
 
     def test_defaults_without_a_store(self):
-        assert resolve_params("kimi-code") == {"permission-mode": "auto"}
+        assert resolve_params("kimi-code") == {}
 
 
 class TestMiniMaxCodeSchema:
-    """MiniMax Code: free-text internal model id plus the ACP permission policy."""
+    """MiniMax Code: free-text internal model id; its permission mode is its own ACP option."""
 
     def test_model_is_free_text_and_argv_delivered(self):
         assert SCHEMA["minimax-code"]["model"].allowed is None
         assert SCHEMA["minimax-code"]["model"].flag_template == "--model {value}"
 
-    def test_permission_mode_is_the_acp_policy(self):
-        schema = SCHEMA["minimax-code"]["permission-mode"]
-        assert schema.allowed == ("auto", "ask")
-        assert schema.default == "auto"
-        assert schema.flag_template == "--orbital-permission-mode {value}"
+    def test_no_orbital_permission_switch(self):
+        # 2026-12-09: the agent's own mode is its ACP option; Orbital's
+        # auto/ask switch is gone.
+        assert "permission-mode" not in SCHEMA["minimax-code"]
 
     def test_defaults_without_a_store(self):
-        assert resolve_params("minimax-code") == {"permission-mode": "auto"}
+        assert resolve_params("minimax-code") == {}
 
 
 class TestOpenCodeSchema:
@@ -201,19 +198,17 @@ class TestOpenCodeSchema:
         assert schema.flag_template is None
         assert schema.acp_config_option == "model"
         store.set("opencode", {"model": "opencode/deepseek-v4.1-flash-free"})
-        assert store.build_extra_args("opencode") == [
-            "--orbital-permission-mode", "auto"]
+        assert store.build_extra_args("opencode") == []
         assert store.build_acp_config_options("opencode") == {
             "model": "opencode/deepseek-v4.1-flash-free"}
 
-    def test_permission_mode_is_the_acp_policy(self):
-        schema = SCHEMA["opencode"]["permission-mode"]
-        assert schema.allowed == ("auto", "ask")
-        assert schema.default == "auto"
-        assert schema.flag_template == "--orbital-permission-mode {value}"
+    def test_no_orbital_permission_switch(self):
+        # 2026-12-09: the agent's own mode is its ACP option; Orbital's
+        # auto/ask switch is gone.
+        assert "permission-mode" not in SCHEMA["opencode"]
 
     def test_defaults_without_a_store(self, store):
-        assert resolve_params("opencode") == {"permission-mode": "auto"}
+        assert resolve_params("opencode") == {}
         assert store.build_acp_config_options("opencode") == {}
 
 
@@ -229,14 +224,13 @@ class TestCopilotCliSchema:
         assert argv[argv.index("--model") + 1] == "auto"
         assert store.build_acp_config_options("copilot-cli") == {}
 
-    def test_permission_mode_is_the_acp_policy(self):
-        schema = SCHEMA["copilot-cli"]["permission-mode"]
-        assert schema.allowed == ("auto", "ask")
-        assert schema.default == "auto"
-        assert schema.flag_template == "--orbital-permission-mode {value}"
+    def test_no_orbital_permission_switch(self):
+        # 2026-12-09: the agent's own mode is its ACP option; Orbital's
+        # auto/ask switch is gone.
+        assert "permission-mode" not in SCHEMA["copilot-cli"]
 
     def test_defaults_without_a_store(self):
-        assert resolve_params("copilot-cli") == {"permission-mode": "auto"}
+        assert resolve_params("copilot-cli") == {}
 
 
 @pytest.mark.parametrize("slug", ["auggie", "cline", "devin", "droid", "goose",

@@ -63,6 +63,10 @@ runtime:
       reason: region_unavailable
     - regex: '(?s).{0,200}\bnot (?:eligible for Antigravity|currently available in your location)\b.{0,200}'
       reason: region_unavailable
+  # The agent's own permission mode: session/new 2026-12-09: Default / Accept edits / Plan. No never-ask mode, so Orbital answers its permission requests "allow once" itself (rule 5).
+  permission_modes:
+    option: mode
+    factory: default
 
 setup:
   install_command:

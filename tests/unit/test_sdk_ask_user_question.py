@@ -20,7 +20,6 @@ import asyncio
 import pytest
 from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
-from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.transports.sdk_transport import SDKTransport
 
 QUESTIONS = {"questions": [
@@ -42,10 +41,13 @@ async def _ask(transport, tool_input=QUESTIONS):
     return task, event
 
 
-@pytest.mark.parametrize("autonomy", [Autonomy.HANDS_OFF, Autonomy.CHECK_IN,
-                                      Autonomy.SUPERVISED, None])
-async def test_the_question_becomes_a_form_under_every_permission_mode(autonomy):
-    transport = SDKTransport(autonomy=autonomy)
+@pytest.mark.parametrize("mode", ["bypassPermissions", "auto", "acceptEdits", "plan",
+                                  "default", None])
+async def test_the_question_becomes_a_form_under_every_permission_mode(mode):
+    # Claude Code itself calls can_use_tool for AskUserQuestion even under
+    # Bypass Permissions (live 2026-12-09); the transport always shows it.
+    transport = SDKTransport(permission_mode=mode)
+    transport.permission_mode = mode
     task, event = await _ask(transport)
     assert event.event_type == "interaction_required"
     assert transport._pending_approvals == {}
@@ -69,7 +71,7 @@ async def test_the_question_becomes_a_form_under_every_permission_mode(autonomy)
 
 
 async def test_answers_go_back_keyed_by_question_text():
-    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF)
+    transport = SDKTransport(permission_mode="bypassPermissions")
     task, event = await _ask(transport)
     await transport.respond_to_interaction(event.data["interaction_id"], answers={
         "q0": "Summary", "q1": ["Introduction", "Conclusion"]})
@@ -126,8 +128,12 @@ async def test_stop_releases_an_open_question():
     assert transport._pending_interactions == {}
 
 
-async def test_other_tools_are_decided_as_before():
-    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF)
-    result = await transport._handle_permission("Bash", {"command": "ls"}, None)
-    assert isinstance(result, PermissionResultAllow)
-    assert transport._event_queue.empty()
+async def test_other_tools_the_mode_asks_for_reach_the_card():
+    # Orbital never answers a permission for the user (2026-12-09): what
+    # Claude Code's own mode asks is a permission card.
+    transport = SDKTransport(permission_mode="default")
+    task = asyncio.create_task(transport._handle_permission("Bash", {"command": "ls"}, None))
+    event = await asyncio.wait_for(transport._event_queue.get(), timeout=2)
+    assert event.event_type == "permission_request"
+    await transport.respond_to_permission(event.data["request_id"], True)
+    assert isinstance(await task, PermissionResultAllow)

@@ -127,18 +127,21 @@ class TestManifest:
         from agent_os.daemon_v2.sub_agent_config_store import SCHEMA, resolve_params
         assert SCHEMA["antigravity"]["model"].allowed is None
         assert SCHEMA["antigravity"]["model"].flag_template == "--model {value}"
-        mode = SCHEMA["antigravity"]["permission-mode"]
-        assert mode.allowed == ("auto", "ask")
-        assert mode.default == "auto"
-        assert mode.flag_template == "--orbital-permission-mode {value}"
-        assert resolve_params("antigravity") == {"permission-mode": "auto"}
+        # 2026-12-09: no Orbital auto/ask switch; Antigravity's own mode is
+        # its ACP ``mode`` option; with no never-ask mode on its list the
+        # pill adds Orbital's "Allow all" (test_allow_all_entry.py).
+        assert "permission-mode" not in SCHEMA["antigravity"]
+        assert resolve_params("antigravity") == {}
+        from agent_os.agents.permission_modes import spec_of
+        spec = spec_of(_bundled().get("antigravity"))
+        assert spec.option == "mode" and spec.unattended is None
 
     def test_model_flag_lands_before_the_acp_subcommand(self):
         from agent_os.agent.transports.acp_sdk_transport import ACPSDKTransport
-        args, mode, model = ACPSDKTransport._extract_internal_args(
+        args, model = ACPSDKTransport._extract_internal_args(
             ["acp", "--model", "gemini-3.8-flash", "--orbital-permission-mode", "ask"])
         assert args == ["--model", "gemini-3.8-flash", "acp"]
-        assert (mode, model) == ("ask", "gemini-3.8-flash")
+        assert model == "gemini-3.8-flash"
 
 
 # ---------------------------------------------------------------------------

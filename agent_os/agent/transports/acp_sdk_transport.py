@@ -64,6 +64,16 @@ from acp.schema import (
 )
 
 from agent_os.agent.transports.base import AgentTransport, TransportEvent
+from agent_os.agents.permission_modes import (
+    ALLOW_ALL,
+    ASK,
+    EMPTY as _NO_MODES,
+    ORBITAL_TOOL_NAMES,
+    ModeSpec,
+    acp_mode_option,
+    acp_modes,
+    has_never_ask,
+)
 from agent_os.agent.transports.plan_row import plan_row_event, plan_status
 from agent_os.agent.transports.user_form import (
     form_from_json_schema,
@@ -76,7 +86,23 @@ from agent_os.agent.transports.user_form import (
 logger = logging.getLogger(__name__)
 
 SUPPORTED_ACP_SDK_VERSION = "0.11.0"
-_VALID_PERMISSION_MODES = {"auto", "ask"}
+
+# A tool of Orbital's own MCP server as an ACP agent names it in a permission
+# request: the raw name (``mcp__orbital__<tool>``), or "<server>/<tool>" /
+# "<server>: <tool>" in the title. The server's tools are dispatch, the two
+# session reads and the connectors Orbital serves (``<connector>__<tool>``,
+# connector_sharing): the whole server is pre-allowed, as Claude Code's
+# ``mcp__orbital`` rule and Codex's ``default_tools_approval_mode`` do, so a
+# connector write gets only Orbital's own connector card. A name must end the
+# title or be followed by a space or "(": "orbital/notes__x.md" is a file.
+# GitHub Copilot CLI opens the call as "orbital-list_sessions" and titles its
+# permission request bare "list_sessions" (live 2026-12-09), so the request is
+# also judged by the title its tool call opened with.
+_ORBITAL_TOOL_TITLE = re.compile(
+    r"^\s*(?:mcp__orbital__[A-Za-z0-9_-]+"
+    r"|(?:orbital\s*[-/:.]\s*|orbital__)"
+    r"(?:dispatch|list_sessions|read_session|[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*__[A-Za-z0-9_-]+))"
+    r"(?=\s|\(|$)", re.IGNORECASE)
 
 
 @asynccontextmanager
@@ -162,7 +188,9 @@ class ACPSDKTransport(AgentTransport):
         self,
         *,
         resume_record: dict[str, Any] | None = None,
-        permission_mode: str = "auto",
+        permission_mode: str | None = None,
+        mode_spec: ModeSpec | None = None,
+        orbital_dir: str | None = None,
         model: str | None = None,
         mode: str | None = None,
         config_options: Mapping[str, str | bool] | None = None,
@@ -171,13 +199,33 @@ class ACPSDKTransport(AgentTransport):
         refusal_patterns: list[dict] | None = None,
         agent_name: str | None = None,
     ) -> None:
-        if permission_mode not in _VALID_PERMISSION_MODES:
-            raise ValueError(
-                f"permission_mode must be one of {sorted(_VALID_PERMISSION_MODES)}"
-            )
         record = resume_record or {}
         self._resume_session_id: str | None = record.get("session_id")
-        self._permission_mode = permission_mode
+        # The agent's own permission mode (2026-12-09): the user's pick, else
+        # what the agent reports when it is not its factory mode (the user
+        # set it so), else its never-ask mode. An agent whose own list has
+        # no never-ask mode, or no list at all, also has Orbital's "Allow
+        # all" (its never-ask mode then) and, without a list, "Ask": Orbital
+        # answers a permission request itself ("allow once") only while
+        # "Allow all" is on, and the agent stays in its own default.
+        self._mode_pick: str | None = permission_mode
+        self._mode_spec: ModeSpec = mode_spec or _NO_MODES
+        # The project's orbital/ folder: Orbital's own memory, which the
+        # end-of-turn record edits; allowed once in every mode.
+        self._orbital_dir: str | None = orbital_dir
+        self._mode_source: str | None = None
+        # True while "Allow all" is on: the only state Orbital answers in.
+        self._orbital_answers: bool = False
+        # Whether the agent offers Orbital's entries (no never-ask mode of
+        # its own, decided from the list it advertises) and the mode a fresh
+        # session opened in (its own default, where "Allow all" keeps it).
+        self._allow_all_offered: bool = False
+        self._home_mode: str | None = None
+        # The value Orbital last set, so its echo is not the agent's change.
+        self._mode_requested: str | None = None
+        # False until rule 4 has run on the opened session: what the agent
+        # announces while it starts is never "the agent changed its mode".
+        self._mode_settled: bool = False
         self._model = model
         self._mode = mode
         self._desired_config: dict[str, str | bool] = dict(config_options or {})
@@ -244,6 +292,9 @@ class ACPSDKTransport(AgentTransport):
         self._pending_approvals: dict[str, asyncio.Future[RequestPermissionResponse]] = {}
         self._pending_approval_data: dict[str, dict[str, Any]] = {}
         self._pending_interactions: dict[str, dict[str, Any]] = {}
+        # The title each tool call opened with, by id: a permission request
+        # may name the tool bare (Copilot) while its call named the server.
+        self._tool_call_titles: dict[str, str] = {}
 
     # ------------------------------------------------------------------
     # process/session startup
@@ -252,8 +303,11 @@ class ACPSDKTransport(AgentTransport):
     @staticmethod
     def _extract_internal_args(
         args: list[str],
-    ) -> tuple[list[str], str | None, str | None]:
+    ) -> tuple[list[str], str | None]:
         """Strip Orbital-only flags and normalize Cursor's global model flag.
+
+        ``--orbital-permission-mode`` (Orbital's retired auto/ask switch) is
+        dropped wherever it still appears.
 
         Cursor requires ``agent --model X acp`` rather than
         ``agent acp --model X``.  We also apply the model through advertised
@@ -262,15 +316,11 @@ class ACPSDKTransport(AgentTransport):
         do not advertise a model option.
         """
         cleaned: list[str] = []
-        permission_mode: str | None = None
         model: str | None = None
         index = 0
         while index < len(args):
             arg = args[index]
             if arg == "--orbital-permission-mode":
-                if index + 1 >= len(args):
-                    raise ValueError("--orbital-permission-mode requires a value")
-                permission_mode = args[index + 1]
                 index += 2
                 continue
             if arg == "--model":
@@ -288,7 +338,7 @@ class ACPSDKTransport(AgentTransport):
                 cleaned.extend(["--model", model])
             else:
                 cleaned[acp_index:acp_index] = ["--model", model]
-        return cleaned, permission_mode, model
+        return cleaned, model
 
     async def start(
         self,
@@ -299,9 +349,7 @@ class ACPSDKTransport(AgentTransport):
     ) -> None:
         if self._alive:
             raise RuntimeError("ACP transport is already started")
-        cleaned_args, permission_mode, argv_model = self._extract_internal_args(list(args))
-        if permission_mode is not None:
-            self.update_permission_mode(permission_mode)
+        cleaned_args, argv_model = self._extract_internal_args(list(args))
         if argv_model is not None:
             self._model = argv_model
             self._desired_config["model"] = argv_model
@@ -426,6 +474,7 @@ class ACPSDKTransport(AgentTransport):
 
         self._remember_session_configuration(session_response)
         await self._apply_desired_configuration(session_response)
+        await self._apply_permission_mode()
         await self._wait_for_session_updates()
         self._publish_model_options()
         event_data = {
@@ -500,6 +549,171 @@ class ACPSDKTransport(AgentTransport):
                 config_id=config_id, session_id=self._session_id, value=value
             )
             self._remember_session_configuration(result)
+
+    # ------------------------------------------------------------------
+    # the agent's own permission mode (2026-12-09)
+    # ------------------------------------------------------------------
+
+    def _mode_option(self) -> dict[str, Any] | None:
+        return acp_mode_option(self._session_config_options.values(), self._mode_spec)
+
+    def _refresh_modes(self) -> str | None:
+        """Re-read the advertised list; the current value, or None."""
+        option = self._mode_option()
+        if option is None:
+            self.advertised_modes = None
+            self._allow_all_offered = True
+            return None
+        modes = acp_modes(self._session_config_options.values(), self._mode_spec)
+        self.advertised_modes = [m.to_dict(self._mode_spec.risky) for m in modes]
+        self._allow_all_offered = not has_never_ask(self._mode_spec, modes)
+        current = option.get("currentValue")
+        return str(current) if current is not None else None
+
+    def _orbital_entries(self) -> set[str]:
+        """Orbital's own pill entries this agent has: "Allow all" without a
+        never-ask mode of its own; "Ask" too without a list."""
+        if not self._allow_all_offered:
+            return set()
+        return {ALLOW_ALL} if self.advertised_modes else {ALLOW_ALL, ASK}
+
+    def _shown_mode(self, native: str | None) -> str | None:
+        """What the pill names: "Allow all" while it is on, "Ask" for an
+        agent with no list of its own, else the agent's own mode."""
+        if self._orbital_answers:
+            return ALLOW_ALL
+        if self._allow_all_offered and not self.advertised_modes:
+            return ASK
+        return native
+
+    async def _apply_permission_mode(self) -> None:
+        """Rule 4 on the opened session; never fails the start."""
+        if self._session_id is None:
+            return
+        current = self._refresh_modes()
+        if current is not None:
+            self._publish_modes(
+                fresh_mode=current if self._resume_outcome[0] == "fresh" else None)
+            self._home_mode = (current if self._resume_outcome[0] == "fresh"
+                               else self._mode_spec.factory or current)
+        advertised = {m["id"] for m in self.advertised_modes or []}
+        target: str | None = None
+        self._orbital_answers = False
+        if self._mode_pick and self._mode_pick in advertised:
+            self._mode_source, target = "user", self._mode_pick
+        elif self._mode_pick and self._mode_pick in self._orbital_entries():
+            self._mode_source = "user"
+            self._orbital_answers = self._mode_pick == ALLOW_ALL
+            if self._orbital_answers:
+                target = self._home_mode
+        elif current is not None and self._mode_spec.factory and current != self._mode_spec.factory:
+            self._mode_source = "agent"
+        elif self._mode_spec.unattended and self._mode_spec.unattended in advertised:
+            self._mode_source, target = "orbital", self._mode_spec.unattended
+        elif self._allow_all_offered:
+            # No never-ask mode of its own: Orbital's "Allow all", in the
+            # agent's own default (what ran before this change).
+            self._mode_source, self._orbital_answers = "orbital", True
+        else:
+            self._mode_source = "agent"
+        if current is not None and target is not None and target != current:
+            if not await self._set_mode_option(target):
+                logger.warning("ACPSDKTransport: the agent refused mode %s; it stays in %s",
+                               target, current)
+            current = self._refresh_modes() or current
+        logger.info("ACPSDKTransport: permission mode %s (%s)%s", current,
+                    self._mode_source,
+                    "; Allow all: Orbital answers its requests" if self._orbital_answers else "")
+        self._mode_requested = None
+        self._mode_settled = True
+        self._report_mode(self._shown_mode(current))
+
+    async def _set_mode_option(self, value: str) -> bool:
+        option = self._mode_option()
+        if option is None or self._connection is None or self._session_id is None:
+            return False
+        self._mode_requested = value
+        try:
+            result = await self._connection.set_config_option(
+                config_id=option["id"], session_id=self._session_id, value=value)
+        except Exception as exc:  # noqa: BLE001 — the agent keeps its mode
+            self._mode_requested = None
+            logger.warning("ACPSDKTransport: set %s=%s failed: %s", option["id"], value, exc)
+            return False
+        self._remember_session_configuration(result)
+        return True
+
+    async def set_permission_mode(self, mode: str) -> bool:
+        """The pill's pick on a live worker: the agent's own option, now;
+        Orbital's "Allow all" / "Ask" switch whether Orbital answers ("Allow
+        all" also puts the agent back in its own default)."""
+        if mode in self._orbital_entries():
+            if mode == ALLOW_ALL and self.advertised_modes and self._home_mode:
+                current = self._refresh_modes()
+                if current != self._home_mode and not await self._set_mode_option(
+                        self._home_mode):
+                    return False
+                if self._refresh_modes() == self._home_mode:
+                    self._mode_requested = None
+            self._mode_pick, self._mode_source = mode, "user"
+            self._orbital_answers = mode == ALLOW_ALL
+            self._report_mode(mode)
+            return True
+        if mode not in {m["id"] for m in self.advertised_modes or []}:
+            return False
+        if not await self._set_mode_option(mode):
+            return False
+        self._mode_pick, self._mode_source = mode, "user"
+        self._orbital_answers = False
+        current = self._refresh_modes()
+        if current == mode:
+            self._mode_requested = None
+        self._report_mode(current)
+        return current == mode
+
+    def _publish_modes(self, *, fresh_mode: str | None = None) -> None:
+        """The pill's list before this agent's next session (the model-list
+        memory, ``acp_model_lists``). Never raises."""
+        if not self.advertised_modes:
+            return
+        try:
+            from agent_os.agents import acp_model_lists
+            acp_model_lists.publish(self._command, list(self._session_config_options.values()),
+                                    modes=self.advertised_modes, fresh_mode=fresh_mode)
+        except Exception:  # noqa: BLE001 — display data
+            logger.debug("ACPSDKTransport: mode list publish failed", exc_info=True)
+
+    def _on_config_update(self) -> None:
+        """A config_option_update: the agent may have moved its own mode."""
+        current = self._refresh_modes()
+        if current is None or not self._mode_settled:
+            return
+        if self._mode_requested is not None:
+            # Orbital's own switch: its echo (or an older announcement
+            # crossing it) is not the agent changing on its own.
+            if current == self._mode_requested:
+                self._mode_requested = None
+                self._report_mode(self._shown_mode(current))
+            return
+        if self._orbital_answers:
+            return  # "Allow all" stays what the user picked
+        self._report_mode(current, by_agent=True)
+
+    def _is_orbital_tool(self, tool_call: Any) -> bool:
+        """Orbital's own MCP tools (dispatch and the two session reads):
+        the user put this worker in the seat, so they need no prompt in any
+        mode. ACP has no allow-list to hand the agent, hence this rule."""
+        names = [getattr(tool_call, "title", None),
+                 self._tool_call_titles.get(getattr(tool_call, "tool_call_id", None) or "")]
+        raw = getattr(tool_call, "raw_input", None)
+        if isinstance(raw, dict):
+            names += [raw.get("tool"), raw.get("toolName"), raw.get("name")]
+        for name in names:
+            if not isinstance(name, str):
+                continue
+            if name in ORBITAL_TOOL_NAMES or _ORBITAL_TOOL_TITLE.match(name):
+                return True
+        return False
 
     def _publish_model_options(self) -> None:
         """Hand the models this real session advertises to the model-list
@@ -712,6 +926,7 @@ class ACPSDKTransport(AgentTransport):
                         )
                     if self._session_id is not None:
                         self._publish_model_options()
+                        self._on_config_update()
                 return
             if isinstance(update, AgentMessageChunk):
                 # ACP agent-message chunks are deltas. ProcessManager's `message`
@@ -775,6 +990,10 @@ class ACPSDKTransport(AgentTransport):
             return TransportEvent("thinking", {"text": text, "delta": True}, text)
         if isinstance(update, ToolCallStart):
             self._turn_tool_calls += 1
+            if update.title and update.tool_call_id:
+                if len(self._tool_call_titles) > 500:
+                    self._tool_call_titles.clear()   # bounded; requests follow their call
+                self._tool_call_titles[update.tool_call_id] = update.title
             return TransportEvent(
                 "tool_use",
                 {
@@ -836,6 +1055,7 @@ class ACPSDKTransport(AgentTransport):
                     by_alias=True, exclude_none=True
                 )
             self._publish_model_options()
+            self._on_config_update()
             return TransportEvent(
                 "status", {"kind": "config_options", "options": dumped}, ""
             )
@@ -852,9 +1072,19 @@ class ACPSDKTransport(AgentTransport):
         options: list[PermissionOption],
         **kwargs: Any,
     ) -> RequestPermissionResponse:
-        if self._permission_mode == "auto" or self._is_attached_file_read(tool_call):
-            # An attached file (desktop app, by local path) is the user's
-            # grant: a read of exactly that file is allowed in every mode.
+        if getattr(tool_call, "tool_call_id", None) not in self._tool_call_titles:
+            # The call's own update may still be in a handler (the SDK runs
+            # notifications concurrently): its title names the server.
+            await self._wait_for_session_updates()
+        if (self._orbital_answers or self._is_orbital_tool(tool_call)
+                or self._is_attached_file_read(tool_call)
+                or self._is_orbital_folder_edit(tool_call)):
+            # Allowed once, never a persistent grant: everything while the
+            # user's pill says "Allow all" (Orbital's entry for an agent with
+            # no never-ask mode of its own); in every mode, the tools of
+            # Orbital's own server (dispatch, session reads, connectors,
+            # whose writes Orbital approves itself), an attached file read
+            # (desktop app, by local path) and Orbital's own memory edits.
             option = _choose_permission_option(options, approved=True)
             if option is None:
                 return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
@@ -893,6 +1123,19 @@ class ACPSDKTransport(AgentTransport):
             self._pending_approvals.pop(request_id, None)
             self._pending_approval_data.pop(request_id, None)
             self._status_changed()
+
+    def _is_orbital_folder_edit(self, tool_call: Any) -> bool:
+        """An ``edit`` whose every location is inside the project's
+        ``orbital/`` folder (realpath on both sides, trailing separator)."""
+        if not self._orbital_dir or getattr(tool_call, "kind", None) != "edit":
+            return False
+        root = os.path.join(os.path.realpath(self._orbital_dir), "")
+        paths = [getattr(loc, "path", None) for loc in (getattr(tool_call, "locations", None) or [])]
+        raw = getattr(tool_call, "raw_input", None)
+        if not paths and isinstance(raw, dict):
+            paths = [raw.get(k) for k in ("path", "file_path", "filePath") if raw.get(k)]
+        return bool(paths) and all(
+            isinstance(p, str) and os.path.realpath(p).startswith(root) for p in paths)
 
     def _is_attached_file_read(self, tool_call: Any) -> bool:
         """A ``read`` tool call whose every location is an attached file."""
@@ -1177,11 +1420,6 @@ class ACPSDKTransport(AgentTransport):
         return bool(
             self._alive and self._popen is not None and self._popen.returncode is None
         )
-
-    def update_permission_mode(self, mode: str) -> None:
-        if mode not in _VALID_PERMISSION_MODES:
-            raise ValueError(f"permission mode must be one of {sorted(_VALID_PERMISSION_MODES)}")
-        self._permission_mode = mode
 
     @property
     def session_id(self) -> str | None:

@@ -639,25 +639,18 @@ class TestSubAgentManager:
         adapter_a.stop.assert_awaited()
         adapter_b.stop.assert_not_awaited()
 
-        # update_sub_agent_autonomy targets a single session as well.
-        # Use sess_b — only B's transport (if any) should be touched. We
-        # set _transport with an update_autonomy spy on both adapters and
-        # confirm A is untouched.
-        from agent_os.agent.prompt_builder import Autonomy
-        spy_a = MagicMock()
-        spy_b = MagicMock()
-        # A is gone after stop_all, re-attach to verify isolation.
+        # A mode pick targets a single session as well (2026-12-09: the
+        # live autonomy push is gone; the pill's pick is per conversation).
         mgr._adapters.setdefault(("proj_iso", "sess_a"), {})["claudecode"] = adapter_a
-        adapter_a._transport = MagicMock()
-        adapter_a._transport.update_autonomy = spy_a
-        adapter_b._transport = MagicMock()
-        adapter_b._transport.update_autonomy = spy_b
-
-        mgr.update_sub_agent_autonomy(
-            "proj_iso", Autonomy.HANDS_OFF, session_id="sess_b",
-        )
-        spy_a.assert_not_called()
-        spy_b.assert_called_once_with(Autonomy.HANDS_OFF)
+        for adapter in (adapter_a, adapter_b):
+            adapter.is_alive = MagicMock(return_value=True)
+            adapter._session_params = {}
+            adapter._transport = MagicMock()
+            adapter._transport.set_permission_mode = AsyncMock(return_value=True)
+        assert await mgr.apply_conversation_mode("proj_iso", "sess_b", "claudecode", "plan")
+        adapter_a._transport.set_permission_mode.assert_not_awaited()
+        adapter_b._transport.set_permission_mode.assert_awaited_once_with("plan")
+        assert adapter_b._session_params == {"mode": "plan"}
 
 
 # ---------------------------------------------------------------------------

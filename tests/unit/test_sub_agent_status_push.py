@@ -123,6 +123,8 @@ async def test_wiring_announces_the_worker_once():
         "type": "sub_agent.status", "project_id": P, "session_id": S,
         "handle": H, "display_name": "Claude Code", "status": "idle",
         "awaiting_approval": False, "background_commands": [],
+        # 2026-12-09: the worker's own mode as it reports it (none here).
+        "permission_mode": None,
     }
 
 
@@ -270,7 +272,7 @@ async def test_sdk_cancelled_permission_prompt_clears_needs_you():
 async def test_codex_approval_publishes_needs_you_and_decision_clears_it():
     from tests.unit.test_codex_transport import TestApprovals, _wired
 
-    transport, _stdin = _wired(autonomy=Autonomy.CHECK_IN)
+    transport, _stdin = _wired()
     ws, _pm, mgr, adapter, _t = _rig(transport)
     adapter._idle = False
     await transport._route_server_message(dict(TestApprovals.REQUEST))

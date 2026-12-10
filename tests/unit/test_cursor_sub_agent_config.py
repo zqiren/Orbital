@@ -50,43 +50,26 @@ def test_cursor_manifest_detects_both_official_binary_names():
     )
 
 
-def test_cursor_config_defaults_to_auto_without_persisting_override(tmp_path):
+def test_cursor_has_no_orbital_permission_switch(tmp_path):
+    """2026-12-09: Orbital's auto/ask switch is gone; Cursor runs on its own
+    modes (none named in its manifest yet, so its pill is Orbital's "Ask" /
+    "Allow all", test_allow_all_entry.py)."""
     store = SubAgentConfigStore(str(tmp_path / "config.json"))
-
-    assert store.get("cursor") == {}
-    assert store.schema_for("cursor")["permission-mode"] == {
-        "allowed": ["auto", "ask"],
-        "default": "auto",
-    }
-    assert store.build_extra_args("cursor") == [
-        "--orbital-permission-mode",
-        "auto",
-    ]
+    assert "permission-mode" not in store.schema_for("cursor")
+    assert store.build_extra_args("cursor") == []
 
 
-def test_cursor_model_and_ask_policy_are_forwarded_as_transport_config(tmp_path):
+def test_cursor_model_is_forwarded_as_transport_config(tmp_path):
     store = SubAgentConfigStore(str(tmp_path / "config.json"))
-    store.set(
-        "cursor",
-        {
-            "model": "cursor-grok-4.5-low",
-            "permission-mode": "ask",
-        },
-    )
-
-    assert store.build_extra_args("cursor") == [
-        "--orbital-permission-mode",
-        "ask",
-        "--model",
-        "cursor-grok-4.5-low",
-    ]
+    store.set("cursor", {"model": "cursor-grok-4.5-low"})
+    assert store.build_extra_args("cursor") == ["--model", "cursor-grok-4.5-low"]
 
 
-def test_cursor_rejects_unknown_permission_policy(tmp_path):
+def test_cursor_rejects_the_retired_permission_param(tmp_path):
     store = SubAgentConfigStore(str(tmp_path / "config.json"))
 
     with pytest.raises(SubAgentConfigError):
-        store.set("cursor", {"permission-mode": "allow-always"})
+        store.set("cursor", {"permission-mode": "ask"})
 
 
 def test_cursor_logout_uses_resolved_official_binary(monkeypatch):

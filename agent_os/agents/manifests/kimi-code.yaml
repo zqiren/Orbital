@@ -44,6 +44,12 @@ runtime:
   mode: pipe
   interactive: false
   args: ["acp"]
+  # The agent's own permission mode: session/new 2026-12-09: Default / Plan / Auto / YOLO.
+  permission_modes:
+    option: mode
+    unattended: yolo
+    risky: yolo
+    factory: default
 
 setup:
   dependencies:

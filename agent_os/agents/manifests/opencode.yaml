@@ -47,6 +47,11 @@ runtime:
   mode: pipe
   interactive: false
   args: ["acp"]
+  # The agent's own permission mode: session/new 2026-12-09: Build / Plan; Build runs without asking under OpenCode's default config.
+  permission_modes:
+    option: mode
+    unattended: build
+    factory: build
 
 setup:
   install_command: "npm install -g @opencode/cli"

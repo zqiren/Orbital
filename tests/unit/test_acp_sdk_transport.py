@@ -30,6 +30,13 @@ from agent_os.agent.transports.acp_sdk_transport import (
     ACPSDKTransport,
     _interaction_response,
 )
+from agent_os.agents.permission_modes import parse_spec
+
+# An agent whose own list has a never-ask mode, picked into its asking mode:
+# its permission requests reach the card (2026-12-09; was permission_mode="ask").
+ASKS = dict(permission_mode="ask",
+            mode_spec=parse_spec({"option": "approvals", "unattended": "yolo",
+                                  "factory": "ask"}))
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "dummy_acp_sdk_agent.py"
 
@@ -55,11 +62,10 @@ async def _next_event(transport: ACPSDKTransport, event_type: str):
 
 
 def test_internal_flags_are_stripped_and_cursor_model_is_global():
-    args, permission_mode, model = ACPSDKTransport._extract_internal_args(
+    args, model = ACPSDKTransport._extract_internal_args(
         ["acp", "--model", "grok-4.5", "--orbital-permission-mode", "ask"]
     )
     assert args == ["--model", "grok-4.5", "acp"]
-    assert permission_mode == "ask"
     assert model == "grok-4.5"
 
 
@@ -222,8 +228,9 @@ async def test_provider_confirmed_resume_uses_advertised_resume(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_auto_permission_selects_allow_once_not_persistent_grant(tmp_path):
-    transport = await _start(tmp_path, permission_mode="auto")
+async def test_orbitals_answer_selects_allow_once_not_persistent_grant(tmp_path):
+    # An agent with no never-ask mode on its list (rule 5): Orbital answers.
+    transport = await _start(tmp_path)
     _drain(transport)
     try:
         result = await transport.send("permission")
@@ -235,8 +242,9 @@ async def test_auto_permission_selects_allow_once_not_persistent_grant(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_auto_permission_never_falls_back_to_allow_always():
-    transport = ACPSDKTransport(permission_mode="auto")
+async def test_orbitals_answer_never_falls_back_to_allow_always():
+    transport = ACPSDKTransport()
+    transport._orbital_answers = True   # the pill's "Allow all" is on
     response = await transport.request_permission(
         "session",
         ToolCallUpdate(tool_call_id="tool", title="Tool"),
@@ -251,7 +259,7 @@ async def test_auto_permission_never_falls_back_to_allow_always():
 
 @pytest.mark.asyncio
 async def test_boolean_deny_never_falls_back_to_reject_always():
-    transport = ACPSDKTransport(permission_mode="ask")
+    transport = ACPSDKTransport(**ASKS)
     request = asyncio.create_task(
         transport.request_permission(
             "session",
@@ -271,7 +279,7 @@ async def test_boolean_deny_never_falls_back_to_reject_always():
 
 @pytest.mark.asyncio
 async def test_ask_permission_blocks_until_selected_option(tmp_path):
-    transport = await _start(tmp_path, permission_mode="ask")
+    transport = await _start(tmp_path, **ASKS)
     _drain(transport)
     try:
         await transport.dispatch("permission")
@@ -299,7 +307,7 @@ async def test_ask_permission_blocks_until_selected_option(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["cancel", "cancelled", "deny-stop"])
 async def test_rich_permission_cancel_vocabulary_cancels_request(tmp_path, decision):
-    transport = await _start(tmp_path, permission_mode="ask")
+    transport = await _start(tmp_path, **ASKS)
     _drain(transport)
     try:
         await transport.dispatch("permission")

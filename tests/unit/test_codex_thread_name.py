@@ -76,7 +76,7 @@ def _thread(tid, name=None):
 
 async def _opened(script, *, resume=False, **kwargs):
     record = {"session_id": HELD, "rollout_path": "/x"} if resume else None
-    t = CodexTransport(autonomy=Autonomy.HANDS_OFF, resume_record=record, **kwargs)
+    t = CodexTransport(resume_record=record, **kwargs)
     t._model = "gpt-6-sol"
     calls: list = []
     script.setdefault("turn/start", [{"turn": {"id": "turn-1"}}])

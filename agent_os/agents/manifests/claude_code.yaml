@@ -14,6 +14,22 @@ runtime:
   prompt_flag: "-p"
   resume_flag: "--resume"
   session_id_pattern: '"session_id":\s*"([^"]+)"'
+  # Claude Code's own permission modes, named as the CLI names them
+  # (2.1.337's mode table). Passed as the SDK's permission_mode and switched
+  # live with set_permission_mode; the CLI reports changes (leaving plan mode)
+  # as a ``status`` message. ``auto`` is unavailable for some models and
+  # accounts (the CLI reports ``default`` right after init); then Bypass
+  # Permissions runs instead, which is what workers ran as before.
+  permission_modes:
+    modes:
+      - {id: default, name: "Manual"}
+      - {id: acceptEdits, name: "Accept edits"}
+      - {id: plan, name: "Plan"}
+      - {id: auto, name: "Auto"}
+      - {id: bypassPermissions, name: "Bypass Permissions"}
+    unattended: auto
+    fallback: bypassPermissions
+    risky: bypassPermissions
   approval_patterns:
     - regex: "Do you want to proceed\\?"
       type: confirm

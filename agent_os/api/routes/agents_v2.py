@@ -2726,10 +2726,16 @@ def _spawn_unpin_wake(coro) -> None:
 class SubAgentParamsRequest(BaseModel):
     """Spec 149: one worker's model / thinking for this conversation. Tri-state
     per field via ``model_fields_set``: absent → untouched; ``null`` or ``""``
-    → back to the Settings value; a value → this conversation uses it."""
+    → back to the Settings value; a value → this conversation uses it.
+
+    ``mode`` (2026-12-09) is the worker's own permission mode, one of the
+    agent's own ids: it applies to this conversation (a live worker switches
+    at once where the agent can) and becomes the user's default for that
+    agent in every project until changed."""
     slug: str
     model: str | None = None
     effort: str | None = None
+    mode: str | None = None
 
 
 async def _session_params_extra_allowed(slug: str, model: str) -> dict | None:
@@ -2797,9 +2803,16 @@ async def patch_session_sub_agent_params(project_id: str, session_id: str,
     # Item 158: the pick is also the project's, so every session there that
     # has no pick of its own (a new one included) starts on it; "Default"
     # clears it back to Settings. Additive project field.
-    _store_project_worker_params(project_id, req.slug, cleaned)
-    logger.info("session %s/%s: %s conversation params -> %s (persisted=%s)",
-                project_id, session_id, req.slug, cleaned, persisted)
+    if req.model_fields_set & {"model", "effort"}:
+        _store_project_worker_params(project_id, req.slug, cleaned)
+    _store_agent_mode_default(req.slug, req, cleaned)
+    live = False
+    if "mode" in req.model_fields_set and cleaned.get("mode"):
+        apply_live = getattr(_sub_agent_manager, "apply_conversation_mode", None)
+        if callable(apply_live):
+            live = await apply_live(project_id, session_id, req.slug, cleaned["mode"])
+    logger.info("session %s/%s: %s conversation params -> %s (persisted=%s, live=%s)",
+                project_id, session_id, req.slug, cleaned, persisted, live)
     return {"session_id": session_id, "slug": req.slug, "params": cleaned,
             "persisted": bool(persisted)}
 
@@ -2812,15 +2825,62 @@ async def _cleaned_worker_params(req: SubAgentParamsRequest,
         SubAgentConfigError, validate_session_params,
     )
     merged = dict(current)
-    for field in ("model", "effort"):
+    for field in ("model", "effort", "mode"):
         if field in req.model_fields_set:
             merged[field] = (getattr(req, field) or "").strip()
     try:
         extra = await _session_params_extra_allowed(
             req.slug, merged.get("model", ""))
-        return validate_session_params(req.slug, merged, extra_allowed=extra)
+        cleaned = validate_session_params(req.slug, merged, extra_allowed=extra)
     except SubAgentConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if "mode" in req.model_fields_set and cleaned.get("mode"):
+        known = _known_modes(req.slug)
+        if known is not None and cleaned["mode"] not in known:
+            raise HTTPException(status_code=400, detail=(
+                f"invalid permission mode for {req.slug}: '{cleaned['mode']}'. "
+                f"Its modes: {sorted(known)}"))
+    return cleaned
+
+
+def _known_modes(slug: str) -> set[str] | None:
+    """The pill's mode ids for the agent (its manifest list, or the list its
+    last session advertised, plus Orbital's "Allow all" / "Ask" where the
+    agent has them); None when unknown (accept what the pill sent)."""
+    try:
+        from agent_os.agents import acp_model_lists
+        from agent_os.agents.permission_modes import is_acp, spec_of, with_orbital_entries
+        registry = getattr(_setup_engine, "_registry", None)
+        manifest = registry.get(slug) if registry is not None else None
+        spec = spec_of(manifest)
+        if spec.modes:
+            return {m.id for m in spec.modes}
+        if spec.option:
+            binary = (getattr(_setup_engine, "_resolved_paths", None) or {}).get(slug)
+            seen = acp_model_lists.lookup(slug, binary) or {}
+            modes = [m for m in seen.get("modes") or [] if isinstance(m, dict) and m.get("id")]
+            return {m["id"] for m in with_orbital_entries(spec, modes)} if modes else None
+        if is_acp(manifest):
+            # No list of its own (Cursor, CodeBuddy): "Ask" and "Allow all".
+            return {m["id"] for m in with_orbital_entries(spec, [])}
+        return set()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _store_agent_mode_default(slug: str, req: SubAgentParamsRequest,
+                              cleaned: dict[str, str]) -> None:
+    """The pill's pick is also the user's default for that agent, across
+    projects (``~/.orbital/sub_agent_config.json``, key ``mode``)."""
+    if "mode" not in req.model_fields_set:
+        return
+    store = getattr(_setup_engine, "sub_agent_config_store", None)
+    setter = getattr(store, "set_mode", None)
+    if callable(setter):
+        try:
+            setter(slug, cleaned.get("mode"))
+        except Exception:
+            logger.warning("could not store %s's default mode", slug, exc_info=True)
 
 
 def _project_worker_params(project_id: str) -> dict[str, dict[str, str]]:
@@ -2838,6 +2898,10 @@ def _store_project_worker_params(project_id: str, slug: str,
         return
     project = _project_store.get_project(project_id) or {}
     stored = dict(project.get("sub_agent_params") or {})
+    # The mode is the agent's across projects, never the project's.
+    cleaned = {k: v for k, v in cleaned.items() if k != "mode"}
+    if stored.get(slug, {}) == cleaned or (not cleaned and slug not in stored):
+        return
     if cleaned:
         stored[slug] = dict(cleaned)
     else:
@@ -2864,7 +2928,9 @@ async def patch_project_sub_agent_params(project_id: str, req: SubAgentParamsReq
         raise HTTPException(status_code=404, detail="Project not found")
     current = _project_worker_params(project_id).get(req.slug, {})
     cleaned = await _cleaned_worker_params(req, current)
-    _store_project_worker_params(project_id, req.slug, cleaned)
+    if req.model_fields_set & {"model", "effort"}:
+        _store_project_worker_params(project_id, req.slug, cleaned)
+    _store_agent_mode_default(req.slug, req, cleaned)
     logger.info("project %s: %s worker params -> %s (no session)",
                 project_id, req.slug, cleaned)
     return {"slug": req.slug, "params": cleaned}

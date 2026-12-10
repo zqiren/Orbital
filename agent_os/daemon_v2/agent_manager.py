@@ -4920,11 +4920,8 @@ class AgentManager:
             handle.session.append_system(
                 f"[autonomy changed to {preset.value}]"
             )
-            # Also propagate to sub-agent transports (SDK filtering)
-            if self._sub_agent_manager is not None:
-                self._sub_agent_manager.update_sub_agent_autonomy(
-                    project_id, preset, session_id=key[1],
-                )
+            # Workers keep their own permission modes (2026-12-09): the
+            # project's autonomy governs this management agent only.
             updated = True
         return updated
 

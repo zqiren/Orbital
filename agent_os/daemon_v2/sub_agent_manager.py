@@ -534,6 +534,12 @@ class SubAgentManager:
         raw = getattr(session, "sub_agent_params", None)
         if isinstance(raw, dict):
             loaded = {s: dict(p) for s, p in raw.items() if isinstance(p, dict)}
+        # The conversation's permission modes live in their own field.
+        modes = getattr(session, "sub_agent_modes", None)
+        if isinstance(modes, dict):
+            for s, m in modes.items():
+                if isinstance(m, str) and m:
+                    loaded.setdefault(s, {})["mode"] = m
         if session is not None:
             # Only cache what a real session said: a session not written yet
             # is read again once its first send creates it.
@@ -607,9 +613,15 @@ class SubAgentManager:
             return False
         every = self._session_params.get((project_id, session_id)) or {}
         slugs = [slug] if slug is not None else sorted(
-            set(every) | set(getattr(session, "sub_agent_params", None) or {}))
+            set(every) | set(getattr(session, "sub_agent_params", None) or {})
+            | set(getattr(session, "sub_agent_modes", None) or {}))
+        set_mode = getattr(session, "set_sub_agent_mode", None)
         for s in slugs:
-            setter(s, dict(every.get(s) or {}))
+            params = dict(every.get(s) or {})
+            mode = params.pop("mode", None)
+            setter(s, params)
+            if callable(set_mode):
+                set_mode(s, mode)
         return True
 
     def _flush_unsaved_session_params(self, project_id: str, session_id: str) -> None:
@@ -724,6 +736,97 @@ class SubAgentManager:
 
         transport.set_thread_sink(sink)
 
+    # ------------------------------------------------------------------
+    # Per-agent permission modes (2026-12-09)
+    # ------------------------------------------------------------------
+
+    def _agent_mode_default(self, slug: str) -> str | None:
+        """The user's default mode for ``slug`` (the pill's last pick for
+        that agent, across projects), or None."""
+        store = getattr(self._setup_engine, "sub_agent_config_store", None)
+        getter = getattr(store, "get_mode", None)
+        if not callable(getter):
+            return None
+        try:
+            mode = getter(slug)
+        except Exception:  # noqa: BLE001
+            return None
+        return mode if isinstance(mode, str) and mode else None
+
+    def _attach_mode_sink(self, transport, project_id: str, session_id: str | None,
+                          handle: str) -> None:
+        """The agent changed its own mode (Claude Code leaving plan mode, an
+        ACP config update): the conversation keeps it, so a rebuild (resume)
+        starts where the agent is, and the running worker is not seen as
+        stale for it. The agent's default across projects is the user's
+        pick only and stays."""
+        if not hasattr(transport, "set_mode_sink") or session_id is None:
+            return
+
+        def sink(mode, _p=project_id, _s=session_id, _h=handle):  # noqa: ANN001
+            adapter = self._adapters.get(make_session_key(_p, _s), {}).get(_h)
+            if adapter is None or getattr(adapter, "_transport", None) is not transport:
+                return  # still starting: not the running worker's own change
+            if isinstance(getattr(adapter, "_session_params", None), dict):
+                adapter._session_params["mode"] = mode
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            task = loop.create_task(asyncio.to_thread(
+                self._keep_conversation_mode, _p, _s, _h, mode))
+            self._thread_sink_tasks.add(task)
+            task.add_done_callback(self._thread_sink_tasks.discard)
+
+        transport.set_mode_sink(sink)
+
+    def _keep_conversation_mode(self, project_id: str, session_id: str,
+                                slug: str, mode: str | None) -> None:
+        current = dict(self.session_params(project_id, session_id, slug))
+        if current.get("mode") == mode:
+            return
+        if mode:
+            current["mode"] = mode
+        else:
+            current.pop("mode", None)
+        try:
+            self.set_session_params(project_id, session_id, slug, current)
+        except Exception:
+            logger.warning("could not keep %s's mode for %s/%s", slug,
+                           project_id, session_id, exc_info=True)
+
+    async def apply_conversation_mode(self, project_id: str, session_id: str,
+                                      slug: str, mode: str | None) -> bool:
+        """The pill's pick reaches a live worker of this conversation now
+        when its transport can switch live (Claude Code, ACP). True when
+        applied; otherwise the next message rebuilds the worker with resume
+        (Codex), as a model change does."""
+        adapter = self._adapters.get(make_session_key(project_id, session_id), {}).get(slug)
+        transport = getattr(adapter, "_transport", None)
+        if adapter is None or transport is None or not mode or not adapter.is_alive():
+            return False
+        switch = getattr(transport, "set_permission_mode", None)
+        if not callable(switch):
+            return False
+        try:
+            applied = await switch(mode)
+        except Exception:
+            logger.warning("live mode switch failed for %s", slug, exc_info=True)
+            return False
+        if applied is True and isinstance(getattr(adapter, "_session_params", None), dict):
+            adapter._session_params["mode"] = mode
+        logger.info("%s/%s: %s mode -> %s (live=%s)", project_id, session_id, slug,
+                    mode, applied is True)
+        return applied is True
+
+    def live_permission_mode(self, project_id: str, session_id: str | None,
+                             slug: str) -> str | None:
+        """The mode a live worker of this conversation reports, or None."""
+        adapter = self._adapters.get(
+            make_session_key(project_id, self._resolve_session_id(session_id)), {}).get(slug)
+        mode = getattr(getattr(adapter, "_transport", None), "permission_mode", None)
+        return mode if isinstance(mode, str) and mode else None
+
     async def probe_worker_commands(self, slug: str, workspace: str) -> list[dict] | None:
         """Spec 166 cold probe for the `/` picker: ask the worker's CLI for
         its commands without opening a session. Only Claude Code
@@ -823,7 +926,8 @@ class SubAgentManager:
             raise RuntimeError(reply[:300])
         return reply or ""
 
-    def _resolve_transport(self, manifest, config_dict, autonomy=None, system_prompt: str | None = None,
+    def _resolve_transport(self, manifest, config_dict, permission_mode: str | None = None,
+                           system_prompt: str | None = None,
                            resume_record: dict | None = None,
                            dispatch_mcp: dict | None = None,
                            project_workspace: str | None = None):
@@ -843,7 +947,16 @@ class SubAgentManager:
         transports that can mount the daemon's HTTP MCP server: the SDK (as
         an ``mcp_servers`` entry), the codex app-server (as ``-c`` argv), ACP
         (on session open) and Pi (through Orbital's ``-e`` extension).
+
+        ``permission_mode`` (2026-12-09) is the user's pick of the agent's
+        own mode (this conversation's, else the agent's default), or None;
+        the transport resolves the rest of rule 4 with the manifest's
+        ``permission_modes`` (agents/permission_modes.py).
         """
+        from agent_os.agents.permission_modes import spec_of
+        mode_spec = spec_of(manifest)
+        own_root = project_workspace or (config_dict or {}).get("workspace")
+        orbital_dir = ProjectPaths(own_root).orbital_dir if own_root else None
         transport_hint = getattr(manifest.runtime, 'transport', 'auto')
         mode = manifest.runtime.mode
 
@@ -869,7 +982,9 @@ class SubAgentManager:
                 from agent_os.agent.transports.sdk_transport import SDKTransport, HAS_SDK
                 if HAS_SDK:
                     return SDKTransport(
-                        autonomy=autonomy, system_prompt=system_prompt,
+                        permission_mode=permission_mode, mode_spec=mode_spec,
+                        orbital_dir=orbital_dir,
+                        system_prompt=system_prompt,
                         resume_session_id=(resume_record or {}).get("session_id"),
                         # Spec 156 §5.4: a fork record resumes the parent's
                         # native session as a native fork cut at fork_at.
@@ -919,6 +1034,8 @@ class SubAgentManager:
             refusal_patterns = getattr(manifest.runtime, "refusal_patterns", None)
             agent_name = getattr(manifest, "name", None)
             return ACPSDKTransport(
+                permission_mode=permission_mode, mode_spec=mode_spec,
+                orbital_dir=orbital_dir,
                 resume_record=resume_record,
                 config_options=(config_dict or {}).get("acp_config_options") or None,
                 dispatch_mcp=dispatch_mcp,
@@ -938,7 +1055,7 @@ class SubAgentManager:
             if project_workspace:
                 extra["extra_writable_roots"] = [ProjectPaths(project_workspace).orbital_dir]
             return CodexTransport(
-                autonomy=autonomy,
+                permission_mode=permission_mode, mode_spec=mode_spec,
                 resume_record=resume_record,
                 dispatch_url=(dispatch_mcp or {}).get("url"),
                 serves_dispatch=(dispatch_mcp or {}).get("dispatch", True),
@@ -1757,15 +1874,13 @@ class SubAgentManager:
             except RuntimeError as e:
                 return f"Error: network configuration failed: {e}"
 
-        # Sub-agents always run with HANDS_OFF autonomy, regardless of the
-        # project's setting for the management agent. Rationale: dispatching a
-        # sub-agent IS the user's approval — the management agent (acting on
-        # the user's behalf) already decided this work should happen. Requiring
-        # a second per-tool approval inside the sub-agent breaks the
-        # unattended-queue workflow that is the product's headline feature.
-        # The user's project autonomy still applies to the management agent
-        # (see agents_v2.py:651-655).
-        autonomy = Autonomy.HANDS_OFF
+        # Each worker runs on its own permission mode, in the agent's own
+        # terms (2026-12-09): the user's pick for this conversation, else the
+        # user's default for the agent; the transport resolves the rest (the
+        # agent's own saved default, else its never-ask mode). Orbital's
+        # project autonomy governs only the management agent.
+        permission_mode = (session_params.get("mode")
+                           or self._agent_mode_default(handle))
 
         # --- Sub-agent inheritance: render prompt + lazily create MEMORY.md ---
         # Re-render fresh per dispatch (per spec: "Do NOT cache the rendered string").
@@ -1916,7 +2031,8 @@ class SubAgentManager:
                 dispatch_mcp["dispatch"] = False
         try:
             transport = self._resolve_transport(
-                manifest, config_dict, autonomy=autonomy, system_prompt=system_prompt,
+                manifest, config_dict, permission_mode=permission_mode,
+                system_prompt=system_prompt,
                 resume_record=resume_record,
                 dispatch_mcp=dispatch_mcp,
                 **({"project_workspace": workspace}
@@ -1948,6 +2064,7 @@ class SubAgentManager:
         if transport is not None:
             self._attach_commands_sink(transport, manifest.slug, workspace)
             self._attach_thread_sink(transport, project_id, session_id, handle)
+            self._attach_mode_sink(transport, project_id, session_id, handle)
 
         # Files the user attached by local path are readable by this worker:
         # the transport answers its CLI's own permission ask for exactly
@@ -4519,9 +4636,12 @@ class SubAgentManager:
             if adapter is not None and current is not None \
                     and current is not adapter:
                 return
+            mode = None
             if current is None or not current.is_alive():
                 status, awaiting, commands, name = "stopped", False, [], handle
             else:
+                mode = getattr(getattr(current, "_transport", None), "permission_mode", None)
+                mode = mode if isinstance(mode, str) and mode else None
                 status = self._adapter_status(
                     current, project_id, session_id, handle)
                 awaiting = (status == "running" and self._awaiting_approval(
@@ -4536,7 +4656,7 @@ class SubAgentManager:
                 # its successor; the chip stays as it was
                 # (``_takeover_rebuild`` publishes once it is over).
                 return
-            snapshot = (status, awaiting, tuple(commands), name)
+            snapshot = (status, awaiting, tuple(commands), name, mode)
             if self._last_status.get(key) == snapshot:
                 return
             if status == "stopped" and key not in self._last_status:
@@ -4557,6 +4677,9 @@ class SubAgentManager:
                 "status": status,
                 "awaiting_approval": awaiting,
                 "background_commands": list(commands),
+                # The worker's own permission mode as it reports it
+                # (additive; the composer pill follows it).
+                "permission_mode": mode,
             })
         except Exception:
             logger.exception("sub_agent.status publish failed for %s/%s",
@@ -4800,16 +4923,6 @@ class SubAgentManager:
                         return True
         return False
 
-    def update_sub_agent_autonomy(self, project_id: str, preset, *,
-                                  session_id: str | None = None) -> None:
-        """Propagate autonomy preset change to all active SDK sub-agent transports."""
-        session_id = self._resolve_session_id(session_id)
-        adapters = self._adapters.get(make_session_key(project_id, session_id), {})
-        for handle, adapter in adapters.items():
-            transport = getattr(adapter, '_transport', None)
-            if transport is not None and hasattr(transport, 'update_autonomy'):
-                transport.update_autonomy(preset)
-
     async def stop_all(self, project_id: str, *,
                        session_id: str | None = None) -> None:
         """Stop all sub-agent adapters for a session.
@@ -4921,6 +5034,8 @@ class SubAgentManager:
                     # ``running``): the open turn waits on the user.
                     "awaiting_approval": self._awaiting_approval(
                         adapter, project_id, session_id, handle),
+                    "permission_mode": self.live_permission_mode(
+                        project_id, session_id, handle),
                 })
             else:
                 dead.append(handle)

@@ -38,9 +38,9 @@ ELICIT = {"jsonrpc": "2.0", "id": 12, "method": "mcpServer/elicitation/request",
         "private": {"type": "boolean", "title": "Private?"}}}}}
 
 
-@pytest.mark.parametrize("autonomy", [Autonomy.HANDS_OFF, Autonomy.CHECK_IN])
-async def test_request_user_input_is_a_form_under_every_permission_mode(autonomy):
-    t, stdin = _wired(autonomy=autonomy)
+@pytest.mark.parametrize("mode", ["read-only", "workspace", "auto-review", "full", None])
+async def test_request_user_input_is_a_form_under_every_permission_mode(mode):
+    t, stdin = _wired(permission_mode=mode)
     await t._route_server_message(dict(USER_INPUT))
     [event] = _drain(t)
     assert event.event_type == "interaction_required"

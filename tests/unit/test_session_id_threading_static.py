@@ -220,7 +220,6 @@ SUB_AGENT_MANAGER_SESSION_SCOPED = {
     "resolve_sub_agent_approval",
     "list_active",
     "stop_all",
-    "update_sub_agent_autonomy",
 }
 
 

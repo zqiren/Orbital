@@ -35,6 +35,25 @@ runtime:
   mode: interactive
   args: []
   prompt_flag: "-q"
+  # Codex's own presets (codex 0.157.1 TUI names and descriptions); the
+  # approval/sandbox/reviewer values behind each id live in
+  # agents/permission_modes.py CODEX_PRESETS.
+  permission_modes:
+    modes:
+      - id: read-only
+        name: "Read Only"
+        hint: "Codex can read files in the current workspace. Approval is required to edit files or access the internet."
+      - id: workspace
+        name: "Default"
+        hint: "Codex can read and edit files in the current workspace, and run commands. Approval is required to access the internet or edit other files."
+      - id: auto-review
+        name: "Approve for me"
+        hint: "Route approval requests through automatic review using the workspace-write sandbox"
+      - id: full
+        name: "Full Access"
+        hint: "Codex can edit files outside this workspace and access the internet without asking for approval. Exercise caution when using."
+    unattended: auto-review
+    risky: full
   approval_patterns:
     - regex: "\\(y/n\\)"
       type: confirm

@@ -52,6 +52,12 @@ runtime:
   mode: pipe
   interactive: false
   args: ["--acp"]
+  # The agent's own permission mode: session/new 2026-12-09: the "Permissions" option, Manual / Assisted / Allow All (its "mode" option, Agent / Plan / Autopilot, is how it works, not what it may do).
+  permission_modes:
+    option: allow_all
+    unattended: "on"
+    risky: "on"
+    factory: "off"
 
 setup:
   dependencies:

@@ -1032,6 +1032,8 @@ export interface SubAgentStatusEvent {
   /** The open turn waits on the user's approval (rides with `running`). */
   awaiting_approval?: boolean;
   background_commands?: string[];
+  /** The worker's own permission mode as it reports it (2026-12-09). */
+  permission_mode?: string | null;
 }
 
 /**

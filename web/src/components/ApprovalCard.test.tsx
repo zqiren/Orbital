@@ -304,6 +304,24 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     );
   });
 
+  it('a selected multi chip looks exactly like a selected single chip', () => {
+    // 2026-12-09: a review shot showed picked multi chips grey; it was the
+    // 150 ms colour transition caught mid-way (settled, they are identical).
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
+    const sqlite = screen.getByRole('button', { name: /SQLite/ });
+    const ios = screen.getByRole('button', { name: 'iOS' });
+    const android = screen.getByRole('button', { name: 'Android' });
+    fireEvent.click(sqlite);
+    fireEvent.click(ios);
+    const style = (el: HTMLElement) =>
+      new Set(el.className.split(/\s+/).filter((c) => c && !c.includes('max-w')));
+    expect(ios.getAttribute('aria-pressed')).toBe('true');
+    expect(style(ios)).toEqual(style(sqlite));
+    expect(style(ios).has('bg-primary') && style(ios).has('text-card')).toBe(true);
+    expect([...style(ios)].some((c) => /^(opacity-|text-secondary|text-muted)/.test(c))).toBe(false);
+    expect(style(android)).not.toEqual(style(ios));
+  });
+
   it('a multi choice toggles off again', () => {
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
     const ios = screen.getByRole('button', { name: 'iOS' });

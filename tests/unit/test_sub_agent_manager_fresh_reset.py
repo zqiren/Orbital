@@ -153,7 +153,7 @@ def _instrument(mgr, *, determine_returns):
         state["determine_calls"].append((project_id, handle, session_id))
         return determine_returns
 
-    def _capture_resolve(manifest, config_dict, autonomy=None,
+    def _capture_resolve(manifest, config_dict, permission_mode=None,
                          system_prompt=None, resume_record=None,
                          dispatch_mcp=None):
         state["resume_record"] = resume_record

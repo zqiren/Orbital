@@ -51,7 +51,7 @@ _STARTED = {"thread": {"id": "T1", "path": "/r/T1.jsonl"}, "model": "gpt-6-luna"
 
 
 def _fresh():
-    return CodexTransport(autonomy=Autonomy.CHECK_IN)
+    return CodexTransport()
 
 
 def _start_params(calls):
@@ -150,7 +150,7 @@ async def test_an_orbital_settings_override_wins_over_the_codex_config():
 
 @pytest.mark.asyncio
 async def test_resume_never_reads_the_config_and_omits_the_model():
-    t, calls = CodexTransport(autonomy=Autonomy.CHECK_IN,
+    t, calls = CodexTransport(
                               resume_record={"session_id": "T0"}), []
     t._request = _fake({"thread/resume": _STARTED}, calls)
     await t._open_thread("/ws")
@@ -177,7 +177,7 @@ async def test_a_config_model_is_never_repicked_on_an_error():
 @pytest.mark.asyncio
 async def test_a_fork_failure_fresh_thread_also_leaves_a_config_model_to_codex():
     held = "01a0a825-7f33-75d0-b789-bb62c9c3e8be"
-    t = CodexTransport(autonomy=Autonomy.CHECK_IN,
+    t = CodexTransport(
                        resume_record={"session_id": held})
     calls = []
     writer = CodexRpcError("thread/resume", {

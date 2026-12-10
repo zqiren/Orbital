@@ -342,6 +342,10 @@ class Session:
         # layered over Settings at dispatch. Same session_start-meta
         # persistence as ``pinned_target``; absent reads as none.
         self.sub_agent_params: dict[str, dict[str, str]] = {}
+        # 2026-12-09: this conversation's permission mode per worker slug
+        # (the agent's own mode id). Its own meta field, never inside
+        # ``sub_agent_params``: an older build refuses unknown keys there.
+        self.sub_agent_modes: dict[str, str] = {}
 
         # Automation kind (spec 066 §8, 4b): "schedule" / "file_watch" when the
         # session was fired by a trigger, else None. Stamped on the
@@ -520,6 +524,12 @@ class Session:
                                     str(slug): {str(k): str(v) for k, v in p.items() if v}
                                     for slug, p in msg["sub_agent_params"].items()
                                     if isinstance(p, dict)
+                                }
+                            if isinstance(msg.get("sub_agent_modes"), dict):
+                                session.sub_agent_modes = {
+                                    str(slug): str(m)
+                                    for slug, m in msg["sub_agent_modes"].items()
+                                    if isinstance(m, str) and m
                                 }
                             if msg.get("trigger_type"):
                                 session.trigger_type = msg["trigger_type"]
@@ -941,6 +951,19 @@ class Session:
             updated.pop(slug, None)
         self.sub_agent_params = updated
         self._apply_meta_fields(sub_agent_params=updated)
+
+    def set_sub_agent_mode(self, slug: str, mode: str | None) -> None:
+        """This conversation's permission mode for ``slug`` (None clears),
+        on the session_start meta beside ``sub_agent_params``."""
+        updated = dict(self.sub_agent_modes)
+        if mode:
+            updated[slug] = str(mode)
+        else:
+            updated.pop(slug, None)
+        if updated == self.sub_agent_modes:
+            return
+        self.sub_agent_modes = updated
+        self._apply_meta_fields(sub_agent_modes=updated)
 
     def _apply_meta_fields(self, **fields) -> None:
         """Stamp arbitrary fields onto the session_start meta.
@@ -1527,6 +1550,8 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
     meta["pinned_target"] = target if isinstance(target, str) and target else None
     if isinstance(parent.get("sub_agent_params"), dict) and parent["sub_agent_params"]:
         meta["sub_agent_params"] = parent["sub_agent_params"]
+    if isinstance(parent.get("sub_agent_modes"), dict) and parent["sub_agent_modes"]:
+        meta["sub_agent_modes"] = parent["sub_agent_modes"]
     # A fork goes on working where its parent worked (the same worktree).
     if isinstance(parent.get("worktree"), dict):
         meta["worktree"] = dict(parent["worktree"])

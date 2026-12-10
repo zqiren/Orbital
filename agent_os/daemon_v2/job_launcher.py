@@ -187,8 +187,9 @@ def worker_instructions(os_type: str, *, codex: bool = False) -> str:
     Windows Codex: its sandbox denies the WMI process create bg.ps1 starts the
     job with (``Invoke-CimMethod``: access denied), and a child started any
     other way dies with the sandboxed command (Windows check 2026-11-05). So
-    it runs the launcher escalated from the start; workers are hands-off, so
-    Orbital approves that without asking."""
+    it runs the launcher escalated from the start. The escalation is Codex's
+    own approval (2026-12-09): its reviewer decides under Approve for me, a
+    card asks the user under an asking preset."""
     launcher = ('orbital\\bin\\bg.cmd "<command>"' if os_type == "windows"
                 else 'orbital/bin/bg "<command>"')
     text = (

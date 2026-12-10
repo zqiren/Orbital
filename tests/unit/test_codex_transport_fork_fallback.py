@@ -49,7 +49,7 @@ def _thread_result(tid, path=None, model="gpt-5.4-mini"):
 
 
 def _transport(**kwargs):
-    t = CodexTransport(autonomy=Autonomy.CHECK_IN,
+    t = CodexTransport(
                        resume_record={"session_id": HELD, "rollout_path": "/x"},
                        **kwargs)
     return t
@@ -70,7 +70,8 @@ class TestRpcError:
 class TestForkOnHeldThread:
     @pytest.mark.asyncio
     async def test_refused_resume_forks_with_identical_governance_params(self, caplog):
-        t = _transport()
+        t = _transport(permission_mode="workspace")
+        t._resolve_mode(config_sets_mode=False)
         t._model = "gpt-5.4"
         calls = []
         t._request = _fake_request({
@@ -83,8 +84,8 @@ class TestForkOnHeldThread:
         assert methods == ["thread/resume", "thread/fork"]
         resume_params, fork_params = calls[0][1], calls[1][1]
         assert resume_params == {"cwd": "/ws", "approvalPolicy": "on-request",
-                                 "sandbox": "workspace-write", "model": "gpt-5.4",
-                                 "threadId": HELD}
+                                 "sandbox": "workspace-write", "approvalsReviewer": "user",
+                                 "model": "gpt-5.4", "threadId": HELD}
         assert fork_params == resume_params, "fork must carry the same governance"
         # The fork is the thread from now on: turn_complete persists it as
         # the resume record, so the next fire resumes the fork.
@@ -146,7 +147,7 @@ class TestForkOnHeldThread:
 
     @pytest.mark.asyncio
     async def test_fresh_start_never_forks(self):
-        t = CodexTransport(autonomy=Autonomy.CHECK_IN)
+        t = CodexTransport()
         t._model = "gpt-5.4"
         calls = []
         t._request = _fake_request({

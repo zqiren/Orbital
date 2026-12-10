@@ -132,7 +132,7 @@ class TestCodex:
     @pytest.mark.asyncio
     async def test_skills_list_publishes_in_the_background(self, tmp_path):
         from agent_os.agent.transports.codex_transport import CodexTransport
-        t = CodexTransport(autonomy=Autonomy.HANDS_OFF)
+        t = CodexTransport()
         got, sink = _sink()
         t.set_commands_sink(sink)
         began = time.monotonic()
@@ -158,7 +158,7 @@ class TestCodex:
     @pytest.mark.asyncio
     async def test_error_response_publishes_nothing(self, tmp_path):
         from agent_os.agent.transports.codex_transport import CodexTransport
-        t = CodexTransport(autonomy=Autonomy.HANDS_OFF)
+        t = CodexTransport()
         got, sink = _sink()
         t.set_commands_sink(sink)
         await t.start(_fake_codex(tmp_path, delay=0.0, mode="error"), [], str(tmp_path))

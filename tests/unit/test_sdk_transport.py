@@ -66,7 +66,10 @@ class TestSDKTransportStart:
             MockOptions.assert_called_once()
             opts_kwargs = MockOptions.call_args[1]
             assert opts_kwargs["cwd"] == "/workspace"
-            assert opts_kwargs["permission_mode"] == "default"
+            # 2026-12-09: Claude Code's own mode; no pick and no saved
+            # default starts in the manifest's unattended mode (none given
+            # here), never a hard-coded "default" Orbital then answered for.
+            assert opts_kwargs.get("permission_mode") != "default"
             assert opts_kwargs["can_use_tool"] is not None
             assert opts_kwargs["cli_path"] == "claude"
 
