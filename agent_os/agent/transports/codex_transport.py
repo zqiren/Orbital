@@ -18,7 +18,7 @@ SEND (on-request/never, workspace-write) unchanged; live suite green.
 Duck-typed surface mirrors SDKTransport so SubAgentManager / CLIAdapter /
 ProcessManager contracts are untouched: dispatch(), _event_queue,
 turn_complete {cause, session_id, model, rollout_path}, _pending_approvals,
-_pending_approval_data, _proc (psutil), _resume_session_id, update_autonomy().
+_pending_approval_data, _proc (psutil), _resume_session_id.
 
 Auth: on-disk ChatGPT-OAuth reuse, headless. NEVER writes auth state and
 NEVER sets CODEX_HOME.
@@ -38,7 +38,13 @@ from typing import AsyncIterator
 
 import psutil
 
-from agent_os.agent.prompt_builder import Autonomy
+from agent_os.agents.permission_modes import (
+    CODEX_PRESETS,
+    EMPTY as _NO_MODES,
+    ModeSpec,
+    codex_config_sets_mode,
+    codex_preset_of,
+)
 from agent_os.daemon_v2.models import detect_os
 from agent_os.agent.transports.base import AgentTransport, TransportEvent
 from agent_os.agent.transports.jsonl_stream import (
@@ -46,7 +52,6 @@ from agent_os.agent.transports.jsonl_stream import (
     read_jsonl_line,
 )
 from agent_os.agent.transports.process_kill import kill_spawned_tree
-from agent_os.agent.transports.tool_risk import should_auto_approve
 from agent_os.utils.subprocess_flags import win_no_window_flags
 
 logger = logging.getLogger(__name__)
@@ -96,34 +101,18 @@ class CodexRpcError(RuntimeError):
     def is_active_writer_refusal(self) -> bool:
         return _ACTIVE_WRITER_REFUSAL in self.message
 
-# Autonomy preset -> (approvalPolicy, thread/start sandbox string enum).
-# FINDINGS A4a: `untrusted` is NOT "ask me everything" — it silently
-# auto-REJECTS all escalation without asking. It must never appear here.
-_POLICY_BY_AUTONOMY: dict[Autonomy, tuple[str, str]] = {
-    Autonomy.HANDS_OFF: ("never", "workspace-write"),
-    Autonomy.CHECK_IN: ("on-request", "workspace-write"),
-    Autonomy.SUPERVISED: ("on-request", "workspace-write"),
-}
-_DEFAULT_POLICY = ("on-request", "workspace-write")
+# Codex's own presets are the modes (agents/permission_modes.py
+# CODEX_PRESETS). When Codex refuses Orbital's unattended default (Approve
+# for me: an older build or an account without its reviewer), what workers
+# ran as before runs instead, with no card: workspace-write + never. Not on
+# Windows: there Codex has no sandbox unless the user ran its elevated setup,
+# and ``never`` then REJECTS every command ("blocked by policy", batch-1022,
+# 2026-10-23), so Full Access, which runs them, is the no-card fallback.
+def _fallback_policy(os_name: str | None = None) -> dict[str, str]:
+    if (os_name or detect_os()) == "windows":
+        return {"approvalPolicy": "never", "sandbox": "danger-full-access"}
+    return {"approvalPolicy": "never", "sandbox": "workspace-write"}
 
-
-def policy_for_autonomy(autonomy, os_name: str | None = None) -> tuple[str, str]:
-    """``(approvalPolicy, sandbox)`` for a thread under *autonomy*.
-
-    Windows hands-off is ``on-request``, not ``never``: Codex has no sandbox
-    there unless the user ran its elevated setup, and with ``never`` it then
-    REJECTS every command ("blocked by policy") instead of asking — the
-    keyless onboarding worker could not even list the folder (Windows
-    batch-1022 run, 2026-10-23). ``on-request`` makes Codex ask, and under
-    hands-off this transport answers "accept" itself without surfacing
-    anything (``should_auto_approve``), so the preset stays unattended. On a
-    machine whose Codex sandbox is set up, Codex runs sandboxed and never
-    asks, so this costs nothing there either.
-    """
-    policy = _POLICY_BY_AUTONOMY.get(autonomy, _DEFAULT_POLICY)
-    if autonomy is Autonomy.HANDS_OFF and (os_name or detect_os()) == "windows":
-        return ("on-request", policy[1])
-    return policy
 
 # Cold-start model resolution (TASK-codex-startup-model): the server default
 # (gpt-5.x-codex) 400s on ChatGPT-account auth, and OpenAI's guidance marks
@@ -176,6 +165,9 @@ _APPROVAL_METHODS = {
 
 _VALID_DECISIONS = ("accept", "decline", "cancel")
 
+# Codex's questions to the user: never permissions, always the form card.
+_QUESTION_METHODS = ("item/tool/requestUserInput", "mcpServer/elicitation/request")
+
 
 class CodexTransport(AgentTransport):
     """Transport for `codex app-server` (JSON-RPC 2.0, newline-delimited)."""
@@ -187,14 +179,16 @@ class CodexTransport(AgentTransport):
     # differently because they behave differently.
     supports_background_status = False
 
-    def __init__(self, autonomy: "Autonomy | None" = None,
+    def __init__(self,
                  resume_record: dict | None = None,
                  external_sandbox: bool = False,
                  dispatch_url: str | None = None,
                  serves_dispatch: bool = True,
                  long_tool_calls: bool = False,
                  ephemeral: bool = False,
-                 extra_writable_roots: list[str] | None = None):
+                 extra_writable_roots: list[str] | None = None,
+                 permission_mode: str | None = None,
+                 mode_spec: ModeSpec | None = None):
         record = resume_record or {}
         # Session worktree: the worker runs in the worktree, and the project's
         # ``orbital/`` (its memory) sits outside that cwd, so Codex's
@@ -242,7 +236,14 @@ class CodexTransport(AgentTransport):
         self._orbital_env: dict[str, str] = {}
         # Spec 149: reasoning effort from argv, sent on each turn/start.
         self._effort: str | None = None
-        self._autonomy: Autonomy | None = autonomy
+        # Codex's own permission preset (2026-12-09): the user's pick, else
+        # Codex's own config (rule 4b: Orbital then sends none), else the
+        # manifest's unattended preset. ``_mode_values`` is what thread/start
+        # and thread/resume carry; None = nothing (Codex applies its config).
+        self._mode_pick: str | None = permission_mode
+        self._mode_spec: ModeSpec = mode_spec or _NO_MODES
+        self._mode_source: str | None = None
+        self._mode_values: dict[str, str] | None = None
         self._external_sandbox = external_sandbox
         self._alive = False
         self._workspace = ""
@@ -279,6 +280,10 @@ class CodexTransport(AgentTransport):
         # (resolve_sub_agent_approval / get_pending_sub_agent_approval).
         self._pending_approvals: dict[str, dict] = {}       # request_id -> {rpc_id, method}
         self._pending_approval_data: dict[str, dict] = {}   # request_id -> card payload
+        # Open questions to the user (requestUserInput, MCP elicitation):
+        # interaction_id -> {"rpc_id", "method", "data"} — the dict name
+        # SubAgentManager's question routing reads on every transport.
+        self._pending_interactions: dict[str, dict] = {}
         # Per-turn message accumulation. Keyed by the delta's `itemId`,
         # which IS the completed item's `id` on the wire — _on_item pops by
         # item["id"] intentionally (same identifier, two param names).
@@ -370,6 +375,10 @@ class CodexTransport(AgentTransport):
         method = msg["method"]
         rpc_id = msg["id"]
         params = msg.get("params") or {}
+        if method in _QUESTION_METHODS:
+            # A question is not a permission: it always waits for its answer.
+            await self._ask_user(method, rpc_id, params)
+            return
         tool_name = _APPROVAL_METHODS.get(method)
         if tool_name is None:
             # Unknown surface — answer with an error; an unanswered server
@@ -383,12 +392,8 @@ class CodexTransport(AgentTransport):
                 raw_text=f"Error: codex requested unsupported approval surface {method}",
             ))
             return
-        if self._autonomy is not None and should_auto_approve(tool_name, self._autonomy):
-            # Parity with SDKTransport's autonomy filter. With
-            # approvalPolicy=never these never fire; defensive belt.
-            await self._send_raw({"jsonrpc": "2.0", "id": rpc_id,
-                                  "result": {"decision": "accept"}})
-            return
+        # Whatever Codex's own mode asks reaches the card; nothing here
+        # answers for the user.
         if tool_name == "commandExecution":
             tool_input = {
                 "command": params.get("command"),
@@ -422,9 +427,114 @@ class CodexTransport(AgentTransport):
                       f"{params.get('reason') or params.get('command') or tool_name}"),
         ))
 
+    async def _ask_user(self, method: str, rpc_id, params: dict) -> None:
+        """The one form (``user_form``) for Codex's two ways of asking."""
+        from agent_os.agent.transports.user_form import form_from_json_schema, url_form
+        if method == "item/tool/requestUserInput":
+            fields = []
+            for q in params.get("questions") or []:
+                if not isinstance(q, dict) or not q.get("id"):
+                    continue
+                field: dict = {"id": str(q["id"]), "label": str(q.get("question") or "")}
+                if q.get("header"):
+                    field["header"] = str(q["header"])
+                options = [o for o in q.get("options") or []
+                           if isinstance(o, dict) and o.get("label")]
+                if options:
+                    field["type"] = "choice"
+                    field["required"] = True
+                    if q.get("isOther"):
+                        field["other"] = True
+                    field["options"] = [
+                        {"id": str(o["label"]), "label": str(o["label"]),
+                         **({"description": str(o["description"])} if o.get("description") else {})}
+                        for o in options]
+                else:
+                    field["type"] = "secret" if q.get("isSecret") else "text"
+                    field["required"] = True
+                fields.append(field)
+            form = {"title": "", "fields": fields}
+            prompt = " / ".join(f["label"] for f in fields if f["label"])
+        else:  # mcpServer/elicitation/request
+            message = str(params.get("message") or "")
+            mode = params.get("mode")
+            if mode == "url" and params.get("url"):
+                form = url_form(str(params["url"]), title=message)
+            elif mode == "form":
+                form = form_from_json_schema(params.get("requestedSchema"), title=message)
+            else:
+                # A mode Orbital cannot draw (openai/form is opt-in and not
+                # declared): decline now rather than leave the server waiting.
+                await self._send_raw({"jsonrpc": "2.0", "id": rpc_id,
+                                      "result": {"action": "decline"}})
+                return
+            prompt = message
+        interaction_id = str(uuid.uuid4())
+        data = {"interaction_id": interaction_id, "kind": "question",
+                "method": method, "prompt": prompt, "form": form}
+        if params.get("serverName"):
+            data["server"] = params["serverName"]
+        self._pending_interactions[interaction_id] = {
+            "rpc_id": rpc_id, "method": method, "data": data}
+        self._status_changed()
+        await self._event_queue.put(TransportEvent(
+            event_type="interaction_required", data=data, raw_text=prompt))
+
+    async def respond_to_interaction(self, interaction_id: str, *, text=None,
+                                     selection=None, accepted: bool | None = None,
+                                     answers: dict | None = None) -> None:
+        """Answer an open question in Codex's own reply shape. Raises
+        ``ValueError`` (the question stays open) when a required field is
+        left empty."""
+        from agent_os.agent.transports.user_form import (
+            missing_required, option_label, resolve_answers, schema_content)
+        pending = self._pending_interactions.get(interaction_id)
+        if pending is None:
+            raise KeyError(f"unknown question: {interaction_id}")
+        form = pending["data"]["form"]
+        declined = accepted is False or (
+            isinstance(selection, str) and selection.lower() in ("decline", "cancel"))
+        if pending["method"] == "item/tool/requestUserInput":
+            if declined:
+                result: dict = {"answers": {}}
+            else:
+                resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+                missing = missing_required(form, resolved)
+                if missing:
+                    raise ValueError("not answered: " + "; ".join(missing)
+                                     + ". Answer every question (selection={\"<field id>\": value}).")
+                result = {"answers": {
+                    f["id"]: {"answers": [option_label(f, v) for v in (
+                        resolved[f["id"]] if isinstance(resolved[f["id"]], list)
+                        else [resolved[f["id"]]])]}
+                    for f in form["fields"] if f["id"] in resolved}}
+        else:
+            if declined:
+                result = {"action": "cancel" if selection == "cancel" else "decline"}
+            elif form.get("url"):
+                result = {"action": "accept"}
+            else:
+                resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+                missing = missing_required(form, resolved)
+                if missing:
+                    raise ValueError("not answered: " + "; ".join(missing)
+                                     + ". Answer every required field (selection={\"<field id>\": value}).")
+                result = {"action": "accept", "content": schema_content(form, resolved)}
+        self._pending_interactions.pop(interaction_id, None)
+        self._status_changed()
+        await self._send_raw({"jsonrpc": "2.0", "id": pending["rpc_id"], "result": result})
+
     async def _on_notification(self, msg: dict) -> None:
         method = msg.get("method", "")
         params = msg.get("params") or {}
+        if method == "turn/plan/updated":
+            # The worker's plan: one Plan row per turn, rewritten each update.
+            from agent_os.agent.transports.plan_row import plan_row_event
+            entries = [{"content": str(p.get("step") or ""), "status": p.get("status")}
+                       for p in params.get("plan") or [] if isinstance(p, dict)]
+            await self._event_queue.put(plan_row_event(
+                entries, f"plan-{params.get('turnId') or self._turn_id or ''}"))
+            return
         if method == "turn/started":
             turn = params.get("turn") or {}
             if turn.get("id"):
@@ -990,18 +1100,21 @@ class CodexTransport(AgentTransport):
     def _thread_open_request(self, workspace: str) -> tuple[str, dict]:
         """(method, params) opening the thread — fresh or resume.
 
-        Governance params (cwd/approvalPolicy/sandbox) are ALWAYS present in
-        BOTH branches: thread/resume applies its own defaults for omitted
-        params (observed drift: approvalPolicy never -> on-request), so
-        omission silently loosens governance. Only the MODEL is conditional
-        (model-is-config): passed when a current override exists, omitted
-        otherwise so the provider serves the thread's last-used model.
+        The mode's params (approvalPolicy/sandbox/approvalsReviewer) are
+        present in BOTH branches whenever Orbital chose the mode:
+        thread/resume applies Codex's own defaults for omitted params
+        (observed drift: approvalPolicy never -> on-request). They are
+        omitted only when the user set Codex's own in its config (rule 4b),
+        which is exactly what Codex then applies. Only the MODEL is
+        otherwise conditional (model-is-config): passed when a current
+        override exists, omitted so the provider serves the thread's
+        last-used model.
         """
-        approval_policy, sandbox = policy_for_autonomy(self._autonomy)
+        params: dict = {"cwd": workspace}
         if self._ephemeral:
-            approval_policy, sandbox = "never", "read-only"
-        params: dict = {"cwd": workspace, "approvalPolicy": approval_policy,
-                        "sandbox": sandbox}
+            params.update(approvalPolicy="never", sandbox="read-only")
+        elif self._mode_values is not None:
+            params.update(self._mode_values)
         if self._model:
             params["model"] = self._model
         if self._orbital_env:
@@ -1166,6 +1279,10 @@ class CodexTransport(AgentTransport):
             self._skills_task = asyncio.create_task(
                 self._publish_skills(), name=f"codex-skills-{id(self)}")
 
+        if self._ephemeral:
+            self._resolve_mode(config_sets_mode=False)
+        else:
+            await self._read_config_mode(workspace)
         await self._open_thread(workspace)
         if self._dispatch_url:
             await self._check_dispatch_mount()
@@ -1235,6 +1352,50 @@ class CodexTransport(AgentTransport):
         log("CodexTransport: dispatch mount check %s in %.2fs", outcome,
             time.monotonic() - started)
 
+    def _resolve_mode(self, *, config_sets_mode: bool) -> None:
+        """Rule 4: the user's pick, else Codex's own config, else the
+        manifest's unattended preset (Approve for me)."""
+        if self._mode_pick and self._mode_pick in CODEX_PRESETS:
+            self._mode_source = "user"
+            self._mode_values = dict(CODEX_PRESETS[self._mode_pick])
+        elif config_sets_mode:
+            self._mode_source = "agent"
+            self._mode_values = None
+        else:
+            self._mode_source = "orbital"
+            preset = self._mode_spec.unattended or "auto-review"
+            self._mode_values = dict(CODEX_PRESETS.get(preset) or CODEX_PRESETS["auto-review"])
+        logger.info("CodexTransport: mode %s (%s)",
+                    self._mode_pick if self._mode_source == "user" else self._mode_values,
+                    self._mode_source)
+
+    async def _read_config_mode(self, workspace: str) -> None:
+        """Whether the user set Codex's own approval/sandbox in its config
+        (``config/read`` with this cwd, so project layers count; verified
+        2026-12-09: unset keys read as null)."""
+        sets = False
+        if not self._mode_pick:
+            try:
+                answer = await self._request(
+                    "config/read", {"cwd": workspace, "includeLayers": False}, timeout=10.0)
+                sets = codex_config_sets_mode((answer or {}).get("config"))
+            except Exception as exc:  # noqa: BLE001 — unknown: Orbital's default
+                logger.info("CodexTransport: config/read failed (%s)", exc)
+        self._resolve_mode(config_sets_mode=sets)
+
+    def _refused_unattended(self, params: dict, error: "CodexRpcError") -> bool:
+        """Codex refused Orbital's own unattended default: switch to what
+        ran before (``_fallback_policy``) and say so in the log. True when
+        the caller should retry the open."""
+        if (self._mode_source != "orbital" or "approvalsReviewer" not in params
+                or error.is_active_writer_refusal()):
+            return False
+        self._mode_values = _fallback_policy()
+        logger.warning("CodexTransport: Codex refused %s (%s); running %s instead",
+                       self._mode_spec.unattended or "auto-review", error.message,
+                       self._mode_values)
+        return True
+
     async def _open_thread(self, workspace: str) -> None:
         """Open the handle's thread: resume, fork when the resume is refused
         because another app-server holds the thread, else start."""
@@ -1248,9 +1409,13 @@ class CodexTransport(AgentTransport):
         try:
             result = await self._request(method, params)
         except CodexRpcError as e:
-            if method != "thread/resume" or not e.is_active_writer_refusal():
+            if self._refused_unattended(params, e):
+                method, params = self._thread_open_request(workspace)
+                result = await self._request(method, params)
+            elif method != "thread/resume" or not e.is_active_writer_refusal():
                 raise
-            result = await self._fork_held_thread(params)
+            else:
+                result = await self._fork_held_thread(params)
         else:
             self._resume_outcome = (
                 ("resumed", None) if method == "thread/resume" else ("fresh", None))
@@ -1261,6 +1426,11 @@ class CodexTransport(AgentTransport):
         if not self._thread_id:
             raise RuntimeError(
                 f"codex thread/start returned no thread id: {result}")
+        if not self._ephemeral:
+            self._report_mode(codex_preset_of(
+                result.get("approvalPolicy", params.get("approvalPolicy")),
+                result.get("sandbox", params.get("sandbox")),
+                result.get("approvalsReviewer", params.get("approvalsReviewer"))))
         # Name only a thread nobody named (a start, a fork, an old unnamed
         # thread): a name set in the ChatGPT app is never overwritten. A
         # one-off ephemeral thread is not listed anywhere.
@@ -1566,11 +1736,12 @@ class CodexTransport(AgentTransport):
         await self._send_raw({"jsonrpc": "2.0", "id": pending["rpc_id"],
                               "result": {"decision": decision}})
 
-    def update_autonomy(self, preset: Autonomy) -> None:
-        """Live preset update. Affects the auto-approve filter immediately;
-        thread-level approvalPolicy stays as set at thread/start (sub-agents
-        run HANDS_OFF today, so this is future-governance plumbing)."""
-        self._autonomy = preset
+    async def set_permission_mode(self, mode: str) -> bool:
+        """A preset change applies at the worker's next message: the
+        conversation's pick differs from the spawn's, so the manager rebuilds
+        it with ``thread/resume`` carrying the new preset (a turn-level
+        sandbox object would drop the writable roots the spawn set)."""
+        return False
 
     # ------------------------------------------------------------------
     # stream / lifecycle
@@ -1595,6 +1766,13 @@ class CodexTransport(AgentTransport):
             except Exception:
                 logger.debug("CodexTransport.stop: cancel of %s failed",
                              request_id, exc_info=True)
+        for interaction_id in list(self._pending_interactions):
+            try:
+                await self.respond_to_interaction(interaction_id, selection="cancel")
+            except Exception:
+                logger.debug("CodexTransport.stop: cancel of %s failed",
+                             interaction_id, exc_info=True)
+        self._pending_interactions.clear()
         # 2. Interrupt the open turn — requires threadId AND turnId. The
         #    ~2 ms ack stops the model loop only; the in-flight exec keeps
         #    running and is killed by the tree-walk below.

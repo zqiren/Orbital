@@ -235,20 +235,6 @@ const PARAM_LABEL_KEY: Record<string, StringKey> = {
   'approval-mode': 'subAgentCard.param.approvalMode',
 };
 
-function paramOptionLabel(
-  slug: string,
-  paramKey: string,
-  value: string,
-  t: (key: StringKey) => string,
-): string {
-  if (slug === 'cursor' && paramKey === 'permission-mode') {
-    if (value === 'auto') return t('subAgentCard.permission.autoDefault');
-    if (value === 'ask') return t('subAgentCard.permission.ask');
-  }
-  // Provider model IDs and unknown provider-native option IDs are dynamic and
-  // intentionally remain untranslated.
-  return value;
-}
 
 // Sub-agents that ALSO accept an API key via stdin. They keep the interactive
 // login too: for codex that is the ChatGPT sign-in most people use.
@@ -1319,12 +1305,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
                     )}
                     {schema.allowed.map(opt => (
                       <option key={opt} value={opt}>
-                        {schema.labels?.[opt] ?? paramOptionLabel(
-                          entry.slug,
-                          paramKey,
-                          opt,
-                          t,
-                        )}
+                        {schema.labels?.[opt] ?? opt}
                       </option>
                     ))}
                   </Select>
@@ -1337,11 +1318,6 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
                     placeholder={t('subAgentCard.param.cliDefault')}
                     className="text-body font-mono bg-sidebar border border-border rounded px-2 py-1.5 text-primary placeholder:text-muted focus:outline-none focus:border-accent disabled:opacity-50"
                   />
-                )}
-                {entry.slug === 'cursor' && paramKey === 'permission-mode' && (
-                  <p className="text-caption text-secondary">
-                    {t('subAgentCard.permission.cursorHint')}
-                  </p>
                 )}
                 {MODEL_HINT_KEY[entry.slug] && paramKey === 'model' && (
                   <p className="text-caption text-secondary" data-testid={`sub-agent-model-hint-${entry.slug}`}>

@@ -1090,7 +1090,28 @@ def _build_sub_agent_status_entry(s) -> dict:
         ],
         "config": config,
         "param_schema": schema,
+        # The agent's own permission modes for the composer pill
+        # (2026-12-09): {"modes": [{id, name, hint?, risky?}], "default"},
+        # None for an agent without modes Orbital can name (Pi) or whose
+        # list it has not seen yet (an ACP agent before its first session).
+        "permission_modes": _permission_modes_entry(s, manifest),
     }
+
+
+def _permission_modes_entry(s, manifest) -> dict | None:
+    if manifest is None:
+        return None
+    try:
+        from agent_os.agents import acp_model_lists
+        from agent_os.agents.permission_modes import pill_entry
+        user_default = (_sub_agent_config_store.get_mode(s.slug)
+                        if _sub_agent_config_store is not None
+                        and hasattr(_sub_agent_config_store, "get_mode") else None)
+        remembered = acp_model_lists.lookup(s.slug, getattr(s, "binary_path", None))
+        return pill_entry(manifest, user_default=user_default, remembered=remembered)
+    except Exception:  # noqa: BLE001 — display data
+        logger.debug("permission modes entry failed for %s", s.slug, exc_info=True)
+        return None
 
 
 async def _detected_binary(slug: str) -> str | None:

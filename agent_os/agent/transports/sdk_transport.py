@@ -14,9 +14,19 @@ import uuid
 from typing import AsyncIterator, Callable
 
 from agent_os.agent.transports.base import AgentTransport, TransportEvent
-from agent_os.agent.prompt_builder import Autonomy
-from agent_os.agent.transports.tool_risk import READ, classify_tool, should_auto_approve
+from agent_os.agents import permission_modes
+from agent_os.agents.permission_modes import EMPTY as _NO_MODES, ORBITAL_SERVER_RULE, ModeSpec
 from agent_os.utils.subprocess_flags import CREATE_NO_WINDOW
+
+def orbital_folder_rule(orbital_dir: str) -> str:
+    """Claude Code's allow rule for edits in the project's ``orbital/``
+    folder: ``//`` marks an absolute path in its permission rules."""
+    path = orbital_dir.replace("\\", "/").rstrip("/")
+    return f"Edit(//{path.lstrip('/')}/**)"
+
+
+# Claude Code's read tools: the ones an attached file's read grant covers.
+_READ_TOOLS = frozenset({"Read", "Glob", "Grep", "LS", "NotebookRead"})
 
 try:
     from claude_agent_sdk import (
@@ -214,11 +224,12 @@ class SDKTransport(AgentTransport):
     # tool_input (pipe_transport.py / acp_sdk_transport.py) and stay two-state.
     supports_background_status = True
 
-    def __init__(self, autonomy: "Autonomy | None" = None, system_prompt: str | None = None,
+    def __init__(self, system_prompt: str | None = None,
                  resume_session_id: str | None = None, model: str | None = None,
                  effort: str | None = None, dispatch_mcp: dict | None = None,
                  fork_session: bool = False, resume_session_at: str | None = None,
-                 ephemeral: bool = False):
+                 ephemeral: bool = False, permission_mode: str | None = None,
+                 mode_spec: ModeSpec | None = None, orbital_dir: str | None = None):
         if not HAS_SDK:
             raise ImportError("claude-agent-sdk is not installed")
         # One-off question mode (keyless Workbench routing, 2026-11-23): the
@@ -259,11 +270,32 @@ class SDKTransport(AgentTransport):
         # Metadata for pending approvals (for REST recovery):
         # request_id -> {"request_id", "tool_name", "tool_input"}
         self._pending_approval_data: dict[str, dict] = {}
+        # Open AskUserQuestion calls (a question, never a permission):
+        # interaction_id -> {"future", "data"}, the shape SubAgentManager's
+        # question routing reads on every transport.
+        self._pending_interactions: dict[str, dict] = {}
+        # TodoWrite calls awaiting their result: tool id -> the todos.
+        self._todo_inputs: dict[str, list] = {}
         # Event queue for streaming events (tool use, permission requests)
         self._event_queue: asyncio.Queue[TransportEvent] = asyncio.Queue()
-        # Autonomy preset for filtering permission requests.
-        # When set, low-risk tools are auto-approved without surfacing to the user.
-        self._autonomy: Autonomy | None = autonomy
+        # Claude Code's own permission mode (2026-12-09): the user's pick for
+        # this conversation or agent, else None (start() resolves the user's
+        # own defaultMode, then the manifest's unattended mode). Orbital
+        # never answers a permission request for the user: what the mode
+        # asks reaches the card.
+        self._mode_pick: str | None = permission_mode
+        self._mode_spec: ModeSpec = mode_spec or _NO_MODES
+        # The project's orbital/ folder: the end-of-turn record writes
+        # Orbital's own memory there, allowed in every mode (start()).
+        self._orbital_dir: str | None = orbital_dir
+        # Where the starting mode came from: "user" | "agent" | "orbital".
+        self._mode_source: str | None = None
+        # The mode Orbital asked for and the CLI has not confirmed yet (its
+        # status echo is not the agent changing on its own).
+        self._mode_requested: str | None = None
+        # Orbital's unattended default refused by the CLI: the switch to the
+        # manifest's fallback, awaited by a permission request meanwhile.
+        self._mode_fallback: "asyncio.Task | None" = None
         # Spec 129: ONE reader for the life of the process (strongly
         # referenced so the loop cannot GC it; cancelled by stop()). It
         # feeds _event_queue from the SDK's unbounded iterator whether or
@@ -413,7 +445,6 @@ class SDKTransport(AgentTransport):
         sdk_env["CLAUDECODE"] = ""  # Override os.environ value in subprocess
         options_kwargs: dict = dict(
             cwd=workspace,
-            permission_mode="default",
             can_use_tool=self._handle_permission,
             cli_path=native_claude_cli(command) or None,
             env=sdk_env,
@@ -465,6 +496,25 @@ class SDKTransport(AgentTransport):
                 # timeout (ms) otherwise gives up after 60 s (live 2026-11-17).
                 options_kwargs["mcp_servers"]["orbital"]["timeout"] = \
                     CONNECTOR_TOOL_TIMEOUT_MS
+        allowed: list[str] = []
+        if self.dispatch_mcp:
+            # Every tool of Orbital's own server runs without Claude Code's
+            # prompt in every mode: dispatch and the session reads (the user
+            # put this worker in the seat, spec 161) and the connectors
+            # Orbital serves, whose writes Orbital approves itself inside the
+            # call (its connector card), so Claude asking first would ask
+            # twice. Claude Code's own server-wide allow rule.
+            allowed.append(ORBITAL_SERVER_RULE)
+        if self._orbital_dir and not self._ephemeral:
+            # Orbital's own memory files (the end-of-turn record): an asking
+            # mode would otherwise put a card up after every turn.
+            allowed.append(orbital_folder_rule(self._orbital_dir))
+        if allowed:
+            options_kwargs["allowed_tools"] = allowed
+        if not self._ephemeral:
+            mode = self._starting_mode(workspace)
+            if mode is not None:
+                options_kwargs["permission_mode"] = mode
         if self._ephemeral:
             options_kwargs.update(
                 extra_args={"no-session-persistence": None},
@@ -473,7 +523,15 @@ class SDKTransport(AgentTransport):
             # Steering: the CLI echoes each user message we write at the
             # moment it takes it in, so a message steered into a running
             # turn is known to be absorbed or still waiting (``steer``).
-            options_kwargs["extra_args"] = {"replay-user-messages": None}
+            options_kwargs["extra_args"] = {
+                "replay-user-messages": None,
+                # Bypass Permissions as an option, not on (CLI flag): without
+                # it the CLI refuses a live switch to bypassPermissions
+                # ("the session was not launched with
+                # --dangerously-skip-permissions", live 2026-12-09), both the
+                # pill's pick and the fallback for a refused Auto.
+                "allow-dangerously-skip-permissions": None,
+            }
         if self._model is not None:
             options_kwargs["model"] = self._model
         if self._effort is not None and "effort" in getattr(
@@ -481,8 +539,9 @@ class SDKTransport(AgentTransport):
             # The SDK renders this as ``--effort <value>``; an SDK too old to
             # know the field keeps the CLI default rather than failing.
             options_kwargs["effort"] = self._effort
-        logger.info("SDKTransport.start: model=%s effort=%s resume=%s",
-                    self._model, self._effort, bool(self._resume_session_id))
+        logger.info("SDKTransport.start: model=%s effort=%s resume=%s mode=%s (%s)",
+                    self._model, self._effort, bool(self._resume_session_id),
+                    options_kwargs.get("permission_mode"), self._mode_source)
         options = ClaudeAgentOptions(**options_kwargs)
         self._client = ClaudeSDKClient(options=options)
         self._session_cost_seen = 0.0
@@ -506,6 +565,70 @@ class SDKTransport(AgentTransport):
         self._ensure_reader()
         if not self._ephemeral:
             await self._publish_server_commands()
+
+    def _starting_mode(self, workspace: str) -> str | None:
+        """The mode this worker starts in (rule 4): the user's pick, else
+        the user's own ``permissions.defaultMode`` (None: the CLI applies it
+        itself), else the manifest's unattended mode (Auto)."""
+        if self._mode_pick:
+            self._mode_source = "user"
+            self._mode_requested = self._mode_pick
+            return self._mode_pick
+        if permission_modes.claude_saved_default(workspace) is not None:
+            self._mode_source = "agent"
+            return None
+        self._mode_source = "orbital"
+        self._mode_requested = self._mode_spec.unattended
+        return self._mode_spec.unattended
+
+    def _on_reported_mode(self, subtype: str, mode) -> None:
+        """``init`` (every turn) and ``status`` (a change) carry the CLI's
+        own ``permissionMode``. A change Orbital did not ask for is the
+        agent's own (leaving plan mode), except Orbital's unattended default
+        reported away right after start: the CLI refused it."""
+        if not isinstance(mode, str) or not mode:
+            return
+        requested = self._mode_requested
+        if requested is not None and mode == requested:
+            if subtype == "status":
+                self._mode_requested = None
+            self._report_mode(mode)
+            return
+        if (subtype == "status" and requested is not None
+                and self._mode_source == "orbital"
+                and requested == self._mode_spec.unattended
+                and self._mode_spec.fallback and self._mode_fallback is None):
+            logger.warning(
+                "SDKTransport: Claude Code refused permission mode %s (reported %s); "
+                "running %s instead", requested, mode, self._mode_spec.fallback)
+            self._report_mode(mode)
+            self._mode_fallback = asyncio.ensure_future(
+                self._switch_mode(self._mode_spec.fallback))
+            return
+        if subtype == "status":
+            self._mode_requested = None
+        self._report_mode(mode, by_agent=subtype == "status")
+
+    async def _switch_mode(self, mode: str) -> bool:
+        client = self._client
+        if client is None or not self._alive:
+            return False
+        self._mode_requested = mode
+        try:
+            await client.set_permission_mode(mode)
+        except Exception as exc:  # noqa: BLE001 — the old mode stays
+            self._mode_requested = None
+            logger.warning("SDKTransport: set_permission_mode(%s) failed: %s", mode, exc)
+            return False
+        self._report_mode(mode)
+        return True
+
+    async def set_permission_mode(self, mode: str) -> bool:
+        """The pill's pick on a live worker, applied now (Claude Code's own
+        control request; streaming mode only, which Orbital uses)."""
+        self._mode_source = "user"
+        self._mode_pick = mode
+        return await self._switch_mode(mode)
 
     async def _publish_server_commands(self) -> None:
         """Spec 166: the CLI's ``initialize`` response (stored by the SDK at
@@ -844,6 +967,8 @@ class SDKTransport(AgentTransport):
 
     async def _handle_message(self, msg) -> None:
         self._track_background_task(msg)
+        if isinstance(msg, SystemMessage) and getattr(msg, "subtype", None) in ("init", "status"):
+            self._on_reported_mode(msg.subtype, (getattr(msg, "data", None) or {}).get("permissionMode"))
         if self._note_user_echo(msg):
             return
         if (self._steer_echo_timer is not None
@@ -1044,6 +1169,9 @@ class SDKTransport(AgentTransport):
                 future.set_result(False)
         self._pending_approvals.clear()
         self._pending_approval_data.clear()
+        for pending in list(self._pending_interactions.values()):
+            if not pending["future"].done():
+                pending["future"].set_result(None)
         self._status_changed()
 
         # Cancel the persistent reader BEFORE disconnecting the client. If
@@ -1139,16 +1267,12 @@ class SDKTransport(AgentTransport):
 
     def _is_attached_file_read(self, tool_name: str, tool_input) -> bool:
         """A read-category tool (Read/Grep/Glob/LS…) aimed at an attached file."""
-        if classify_tool(tool_name) != READ or not isinstance(tool_input, dict):
+        if tool_name not in _READ_TOOLS or not isinstance(tool_input, dict):
             return False
         for key in ("file_path", "path", "notebook_path"):
             if self.read_is_granted(tool_input.get(key)):
                 return True
         return False
-
-    def update_autonomy(self, preset: Autonomy) -> None:
-        """Update the autonomy preset for permission filtering (live settings update)."""
-        self._autonomy = preset
 
     @property
     def session_id(self) -> str | None:
@@ -1168,17 +1292,29 @@ class SDKTransport(AgentTransport):
         Emits a permission_request TransportEvent and waits for approval
         via respond_to_permission().
         """
+        # A question is not a permission: recognised first, in every mode
+        # (Claude Code calls this for AskUserQuestion even under Bypass
+        # Permissions, live 2026-12-09), it always waits for its answers.
+        if tool_name == ASK_USER_QUESTION:
+            return await self._ask_user(tool_input if isinstance(tool_input, dict) else {})
+
         # A file the user attached by its local path: Claude Code asks before
         # reading outside its cwd; the attachment already granted exactly this
-        # file, so the read goes through under every autonomy preset.
+        # file, so the read goes through in every mode.
         if self._is_attached_file_read(tool_name, tool_input):
             logger.debug("SDKTransport: allowed %s of an attached file", tool_name)
             return PermissionResultAllow()
 
-        # Auto-approve if autonomy preset allows this tool
-        if self._autonomy is not None and should_auto_approve(tool_name, self._autonomy):
-            logger.debug("SDKTransport: auto-approved %s (autonomy=%s)", tool_name, self._autonomy.value)
-            return PermissionResultAllow()
+        # Orbital's unattended default was refused and the switch to the
+        # fallback (Bypass Permissions) is on its way: a request asked in
+        # between is answered as that mode would have answered it.
+        if self._mode_fallback is not None and not self._mode_fallback.done():
+            try:
+                await self._mode_fallback
+            except Exception:  # noqa: BLE001
+                pass
+            if self.permission_mode == self._mode_spec.fallback == "bypassPermissions":
+                return PermissionResultAllow()
 
         request_id = str(uuid.uuid4())
 
@@ -1219,6 +1355,81 @@ class SDKTransport(AgentTransport):
             return PermissionResultAllow()
         else:
             return PermissionResultDeny(message="Denied by user")
+
+    async def _ask_user(self, tool_input: dict) -> "PermissionResultAllow | PermissionResultDeny":
+        """AskUserQuestion as the one form; the answers go back as the Agent
+        SDK documents (allow with ``updated_input`` = the questions plus
+        ``answers`` keyed by question text, a multi-select's labels joined
+        with ", "). Claude Code offers free text beside every question."""
+        questions = [q for q in tool_input.get("questions") or [] if isinstance(q, dict)]
+        fields = []
+        for index, q in enumerate(questions):
+            field: dict = {"id": f"q{index}", "label": str(q.get("question") or "")}
+            if q.get("header"):
+                field["header"] = str(q["header"])
+            field["type"] = "multi" if q.get("multiSelect") else "choice"
+            field["required"] = True
+            field["other"] = True
+            field["options"] = []
+            for option in q.get("options") or []:
+                if isinstance(option, dict) and option.get("label"):
+                    item = {"id": str(option["label"]), "label": str(option["label"])}
+                    if option.get("description"):
+                        item["description"] = str(option["description"])
+                    field["options"].append(item)
+            fields.append(field)
+        form = {"title": "", "fields": fields}
+        interaction_id = str(uuid.uuid4())
+        future = asyncio.get_running_loop().create_future()
+        prompt = " / ".join(f["label"] for f in fields if f["label"])
+        data = {"interaction_id": interaction_id, "kind": "question",
+                "method": ASK_USER_QUESTION, "prompt": prompt, "form": form}
+        self._pending_interactions[interaction_id] = {"future": future, "data": data}
+        self._status_changed()
+        await self._event_queue.put(TransportEvent(
+            event_type="interaction_required", data=data, raw_text=prompt))
+        try:
+            answers = await future
+        except asyncio.CancelledError:
+            return PermissionResultDeny(message="Request cancelled")
+        finally:
+            self._pending_interactions.pop(interaction_id, None)
+            self._status_changed()
+        if answers is None:
+            return PermissionResultDeny(message="The user declined to answer.")
+        by_text = {}
+        for field in fields:
+            value = answers.get(field["id"])
+            if value is None:
+                continue
+            by_text[field["label"]] = ", ".join(value) if isinstance(value, list) else value
+        return PermissionResultAllow(updated_input={
+            "questions": tool_input.get("questions") or [], "answers": by_text})
+
+    async def respond_to_interaction(self, interaction_id: str, *, text=None,
+                                     selection=None, accepted: bool | None = None,
+                                     answers: dict | None = None) -> None:
+        """Answer an open AskUserQuestion. ``accepted=False`` declines it.
+        Raises ``ValueError`` (the question stays open) when a question is
+        left unanswered."""
+        from agent_os.agent.transports.user_form import missing_required, resolve_answers
+        pending = self._pending_interactions.get(interaction_id)
+        if pending is None:
+            raise KeyError(f"unknown question: {interaction_id}")
+        future = pending["future"]
+        if future.done():
+            return
+        if accepted is False or (isinstance(selection, str)
+                                 and selection.lower() in ("cancel", "decline")):
+            future.set_result(None)
+            return
+        form = pending["data"]["form"]
+        resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+        missing = missing_required(form, resolved)
+        if missing:
+            raise ValueError("not answered: " + "; ".join(missing)
+                             + ". Answer every question (selection={\"<field id>\": value}).")
+        future.set_result(resolved)
 
     def _message_to_events(self, msg) -> list[TransportEvent]:
         """Convert SDK message types to TransportEvents."""
@@ -1270,6 +1481,10 @@ class SDKTransport(AgentTransport):
                         raw_text=block.text,
                     ))
                 elif isinstance(block, ToolUseBlock):
+                    if block.name == "TodoWrite" and isinstance(block.input, dict):
+                        # Its result reads "Todos have been modified": the
+                        # row shows the checklist instead (the worker's plan).
+                        self._todo_inputs[block.id] = block.input.get("todos") or []
                     events.append(TransportEvent(
                         event_type="tool_use",
                         data={
@@ -1306,11 +1521,16 @@ class SDKTransport(AgentTransport):
             if isinstance(msg.content, list):
                 for block in msg.content:
                     if isinstance(block, ToolResultBlock):
+                        content = _tool_result_text(block.content)
+                        todos = self._todo_inputs.pop(block.tool_use_id, None)
+                        if todos is not None and not block.is_error:
+                            from agent_os.agent.transports.plan_row import checklist
+                            content = checklist([t for t in todos if isinstance(t, dict)]) or content
                         events.append(TransportEvent(
                             event_type="tool_result",
                             data={
                                 "tool_call_id": block.tool_use_id,
-                                "content": _tool_result_text(block.content),
+                                "content": content,
                                 "is_error": bool(block.is_error),
                             },
                         ))
@@ -1499,6 +1719,10 @@ class SDKTransport(AgentTransport):
             logger.warning(
                 "SDKTransport: sub-agent usage capture failed (session=%s); "
                 "continuing without it.", self._session_id, exc_info=True)
+
+
+# Claude Code's question tool (Agent SDK "Handle approvals and user input").
+ASK_USER_QUESTION = "AskUserQuestion"
 
 
 def _tool_result_text(content) -> str:

@@ -53,8 +53,10 @@ async def test_sdk_worker_mode_is_unchanged():
     for key in ("tools", "strict_mcp_config", "max_turns"):
         assert key not in opts
     # Steering (2026-11-26): a worker asks the CLI to echo the user messages
-    # it writes, and keeps persisting its session.
-    assert opts["extra_args"] == {"replay-user-messages": None}
+    # it writes, and keeps persisting its session. 2026-12-09: Bypass
+    # Permissions is offered (not on) so the mode pill can switch to it live.
+    assert opts["extra_args"] == {"replay-user-messages": None,
+                                  "allow-dangerously-skip-permissions": None}
 
 
 def test_sdk_options_know_every_ephemeral_field():

@@ -20,6 +20,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
 import type { CredentialCard } from '../types';
+import { workerModeInfo, type WorkerModeInfo } from '../utils/workerMode';
 
 interface ParamSchemaLite {
   allowed: string[] | null;
@@ -31,7 +32,13 @@ export interface SubAgentModelEntry {
   slug: string;
   config?: Record<string, string> | null;
   param_schema?: Record<string, ParamSchemaLite> | null;
+  /** The agent's own permission modes (2026-12-09); absent from an older
+   *  daemon (no pill). */
+  permission_modes?: unknown;
 }
+
+/** One worker's permission modes and this conversation's pick. */
+export interface WorkerModes { info: WorkerModeInfo; pick: string | null }
 
 export interface ModelChoice { value: string; label: string }
 
@@ -50,8 +57,8 @@ export interface WorkerModelInfo {
   effort: string | null;
 }
 
-export type ParamsPatch = { model?: string | null; effort?: string | null };
-type Overrides = Record<string, { model?: string; effort?: string }>;
+export type ParamsPatch = { model?: string | null; effort?: string | null; mode?: string | null };
+type Overrides = Record<string, { model?: string; effort?: string; mode?: string }>;
 
 export function labelFor(info: WorkerModelInfo, value: string): string {
   return info.models?.find((m) => m.value === value)?.label ?? value;
@@ -113,6 +120,8 @@ export function __resetConversationModels(): void {
 
 export interface ConversationModels {
   workers: Record<string, WorkerModelInfo>;
+  /** Workers with permission modes Orbital can name (no entry: no pill). */
+  modes: Record<string, WorkerModes>;
   cards: CredentialCard[];
   defaultCardId: string | null;
   /** Re-read all three sources (call when the menu opens). */
@@ -191,14 +200,14 @@ export function useConversationModels(
     const before = overrides.params;
     // Applied at once; the daemon's answer (or a failure) settles it.
     const optimistic = { ...(before[slug] ?? {}) };
-    for (const k of ['model', 'effort'] as const) {
+    for (const k of ['model', 'effort', 'mode'] as const) {
       if (!(k in patch)) continue;
       const v = patch[k];
       if (v) optimistic[k] = v; else delete optimistic[k];
     }
     setOverrides({ sid: sessionId, params: { ...before, [slug]: optimistic } });
     try {
-      const r = await api<{ params: { model?: string; effort?: string } }>(
+      const r = await api<{ params: { model?: string; effort?: string; mode?: string } }>(
         paramsPath,
         { method: 'PATCH', body: JSON.stringify({ slug, ...patch }) },
       );
@@ -225,8 +234,17 @@ export function useConversationModels(
     }
     return out;
   }, [entries, params]);
+  const modes = useMemo(() => {
+    const out: Record<string, WorkerModes> = {};
+    for (const entry of entries ?? []) {
+      const info = workerModeInfo(entry);
+      if (info) out[entry.slug] = { info, pick: params[entry.slug]?.mode || null };
+    }
+    return out;
+  }, [entries, params]);
   return {
     workers,
+    modes,
     cards: cards?.cards ?? NO_CARDS,
     defaultCardId: cards?.defaultCardId ?? null,
     refresh,

@@ -7,9 +7,9 @@
 Covers Tasks 1-4 in TASK-approval-ux-autonomy-default-settings-cleanup.md:
 
 - New projects default to HANDS_OFF, not CHECK_IN.
-- Sub-agent SDK transports always receive Autonomy.HANDS_OFF — the project's
-  autonomy preset applies to the management agent only, never to its
-  dispatched sub-agents.
+- The project's autonomy preset applies to the management agent only. Workers
+  run on their own permission modes (2026-12-09): no transport takes an
+  autonomy, and the start path hands it the agent's own mode instead.
 - The management agent's resolution path still reads the project's autonomy.
 - Existing CHECK_IN / SUPERVISED projects are not migrated by the new default.
 """
@@ -23,7 +23,6 @@ from unittest.mock import MagicMock
 
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.transports.sdk_transport import SDKTransport
-from agent_os.agent.transports.tool_risk import should_auto_approve
 from agent_os.daemon_v2 import sub_agent_manager as sub_agent_manager_module
 from agent_os.api import app as app_module
 from agent_os.api.routes import agents_v2 as agents_v2_module
@@ -65,75 +64,39 @@ def test_new_project_api_defaults_to_hands_off():
 
 
 # ---------------------------------------------------------------------------
-# Test 2 — sub-agent autonomy is always HANDS_OFF regardless of project setting
+# Test 2 — workers take their own permission mode, never the project autonomy
 # ---------------------------------------------------------------------------
 
-def _autonomy_resolution_block() -> str:
-    """Return the source snippet around the sub-agent autonomy assignment."""
-    src = inspect.getsource(sub_agent_manager_module)
-    # Locate the start_agent method's autonomy block.
-    marker = "Sub-agents always run with HANDS_OFF"
-    idx = src.find(marker)
-    assert idx >= 0, "sub_agent_manager source no longer has the HANDS_OFF rationale comment"
-    return src[idx:idx + 800]
+def test_no_worker_transport_takes_an_autonomy():
+    from agent_os.agent.transports.acp_sdk_transport import ACPSDKTransport
+    from agent_os.agent.transports.codex_transport import CodexTransport
+    for cls in (SDKTransport, CodexTransport, ACPSDKTransport):
+        params = inspect.signature(cls.__init__).parameters
+        assert "autonomy" not in params, cls.__name__
+        assert "permission_mode" in params and "mode_spec" in params, cls.__name__
 
 
-def test_sub_agent_manager_hardcodes_hands_off():
-    """The autonomy resolution block in sub_agent_manager assigns Autonomy.HANDS_OFF only."""
-    block = _autonomy_resolution_block()
-    assert "autonomy = Autonomy.HANDS_OFF" in block, (
-        "sub-agent autonomy must be hardcoded to HANDS_OFF — see "
-        "TASK-approval-ux-autonomy-default-settings-cleanup.md step 2"
-    )
-    # No conditional fallback to the project's setting should remain.
-    assert 'project.get("autonomy"' not in block, (
-        "sub_agent_manager must NOT read project.autonomy for sub-agent "
-        "transport — the project's preset applies to the management agent only"
-    )
-    assert "Autonomy.CHECK_IN" not in block, (
-        "sub_agent_manager must not fall back to CHECK_IN — sub-agents are "
-        "always HANDS_OFF"
-    )
+def test_the_start_path_reads_no_project_autonomy_for_the_worker():
+    """The spawn hands the transport the conversation's / agent's mode pick;
+    nothing in _start_from_registry reads the project's autonomy."""
+    src = inspect.getsource(sub_agent_manager_module.SubAgentManager._start_from_registry)
+    assert "Autonomy." not in src
+    assert 'project.get("autonomy"' not in src
+    assert "permission_mode=permission_mode" in src
 
 
-def test_sub_agent_manager_assignment_is_unconditional():
-    """AST check: the autonomy assignment is a bare ``Name = Attribute``, not inside a branch."""
-    tree = ast.parse(inspect.getsource(sub_agent_manager_module))
-    found = False
-    for node in ast.walk(tree):
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id == "autonomy"
-            and isinstance(node.value, ast.Attribute)
-            and isinstance(node.value.value, ast.Name)
-            and node.value.value.id == "Autonomy"
-            and node.value.attr == "HANDS_OFF"
-        ):
-            found = True
-            break
-    assert found, (
-        "expected a top-level `autonomy = Autonomy.HANDS_OFF` assignment in "
-        "sub_agent_manager.py — the elevation must be unconditional"
-    )
-
-
-def test_sdk_transport_with_hands_off_auto_approves_write_and_shell():
-    """A sub-agent transport constructed with HANDS_OFF auto-approves all categories.
-
-    This is the runtime consequence of test_sub_agent_manager_hardcodes_hands_off
-    plus the policy at tool_risk.py:60-73 — HANDS_OFF returns True for every
-    tool, so SDKTransport._handle_permission's auto-approve guard fires and
-    no permission_request is queued.
-    """
-    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF)
-    assert transport._autonomy is Autonomy.HANDS_OFF
-    for tool in ("Bash", "Edit", "Write", "MultiEdit", "TodoWrite", "Agent"):
-        assert should_auto_approve(tool, Autonomy.HANDS_OFF), (
-            f"{tool} should auto-approve under HANDS_OFF — sub-agent dispatch "
-            f"would otherwise stall the queue at the first {tool} call"
-        )
+def test_resolve_transport_passes_the_mode_and_the_manifests_list():
+    from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
+    mgr = SubAgentManager(process_manager=MagicMock(), registry=MagicMock(),
+                          setup_engine=MagicMock(), project_store=MagicMock())
+    manifest = MagicMock()
+    manifest.runtime.transport = "sdk"
+    manifest.runtime.permission_modes = {"modes": [{"id": "plan", "name": "Plan"}],
+                                         "unattended": "plan"}
+    transport = mgr._resolve_transport(manifest, {"args": []}, permission_mode="plan")
+    assert isinstance(transport, SDKTransport)
+    assert transport._mode_pick == "plan"
+    assert transport._mode_spec.unattended == "plan"
 
 
 # ---------------------------------------------------------------------------
@@ -182,17 +145,6 @@ def test_management_agent_autonomy_defaults_and_survives_garbage():
     cfg = _config_for({"project_id": "p", "workspace": "/tmp/p",
                        "autonomy": "not-a-real-preset"})
     assert cfg.autonomy is Autonomy.HANDS_OFF
-
-
-def test_check_in_management_still_prompts_for_write_tools():
-    """The autonomy policy itself is unchanged: CHECK_IN does NOT auto-approve writes."""
-    for tool in ("Bash", "Edit", "Write"):
-        assert not should_auto_approve(tool, Autonomy.CHECK_IN), (
-            f"{tool} must require approval under CHECK_IN — policy unchanged"
-        )
-    # Reads still auto-approve under CHECK_IN (sanity).
-    for tool in ("Read", "Glob", "Grep"):
-        assert should_auto_approve(tool, Autonomy.CHECK_IN)
 
 
 # ---------------------------------------------------------------------------

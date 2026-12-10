@@ -60,9 +60,15 @@ def test_partial_override_keeps_the_other_settings_param(store):
 
 
 def test_override_never_reaches_non_session_params(store):
-    store.set("claude-code", {"permission-mode": "plan"})
-    params = resolve_params("claude-code", store, {"permission-mode": "auto"})
-    assert params["permission-mode"] == "plan"
+    store.set("dsh", {"permission-mode": "read-only"})
+    params = resolve_params("dsh", store, {"permission-mode": "danger-full-access"})
+    assert params["permission-mode"] == "read-only"
+
+
+def test_the_conversations_mode_is_not_an_argv_param(store):
+    # 2026-12-09: the worker's own mode goes to its transport natively.
+    assert "mode" not in resolve_params("claude-code", store, {"mode": "plan"})
+    assert store.build_extra_args("claude-code", overrides={"mode": "plan"}) == []
 
 
 def test_codex_effort_renders_as_config_override(store):

@@ -212,29 +212,51 @@ describe('ApprovalCard — unsandboxed_run uses the backend executable', () => {
 
 // Spec 195: a worker's question the user answers (its turn was the user's
 // pinned send or another worker's dispatch) rides the approval card as
-// `kind: "question"`: the asking agent's words, an answer box, its options
-// when it offers some, Send and Deny. Same chrome and routes as an approval.
+// `kind: "question"`. Since 2026-12-09 it carries the one form shape every
+// transport translates into (`tool_args.form`): every question with its own
+// label, choices as chips, free text where allowed, Send when the required
+// fields are answered, Deny declines.
 describe('ApprovalCard — question kind (spec 195)', () => {
-  const question = {
+  const oneChoice = {
     what: 'Sub-agent dsh asks: 颜色',
     tool_name: 'question',
     tool_call_id: 'q-1',
     tool_args: {
       prompt: '颜色',
-      options: [{ id: 'q1', prompt: '用哪种颜色？', options: [{ id: 'red', label: '红' }, { id: 'blue', label: '蓝' }] }],
+      form: {
+        title: '颜色',
+        fields: [{ id: 'q1', label: '用哪种颜色？', type: 'choice', required: true,
+          options: [{ id: 'red', label: '红' }, { id: 'blue', label: '蓝' }] }],
+      },
     },
     recent_activity: [],
     kind: 'question',
   };
+  const threeFields = {
+    ...oneChoice,
+    tool_call_id: 'q-3',
+    tool_args: {
+      prompt: 'The agent has 3 questions.',
+      form: {
+        title: 'The agent has 3 questions.',
+        fields: [
+          { id: 'db', label: 'Which database?', header: 'DB', type: 'choice', required: true,
+            options: [{ id: 'pg', label: 'Postgres', description: 'Server' }, { id: 'sqlite', label: 'SQLite', description: 'File' }] },
+          { id: 'targets', label: 'Which platforms?', type: 'multi', required: true,
+            options: [{ id: 'ios', label: 'iOS' }, { id: 'android', label: 'Android' }, { id: 'web', label: 'Web' }] },
+          { id: 'token', label: 'API token?', type: 'secret', required: true },
+          { id: 'notes', label: 'Anything else?', type: 'text' },
+        ],
+      },
+    },
+  };
 
-  it('shows the question, its options, an answer box, Send and Deny, and nothing of an approval', () => {
-    render(<ApprovalCard approval={question} projectId="p1" sessionId="s1" asker="dsh" />);
+  it('shows the question, its options, Deny, and nothing of an approval', () => {
+    render(<ApprovalCard approval={oneChoice} projectId="p1" sessionId="s1" asker="dsh" />);
     expect(screen.getByText('颜色')).toBeTruthy();
     expect(screen.getByText('用哪种颜色？')).toBeTruthy();
     expect(screen.getByRole('button', { name: '红' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '蓝' })).toBeTruthy();
-    expect(screen.getByRole('textbox')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Send' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy();
     expect(screen.getByText('Question')).toBeTruthy();
     expect(screen.getByTestId('approval-asker').getAttribute('data-agent')).toBe('dsh');
@@ -243,69 +265,144 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     expect(screen.queryByText('Action details')).toBeNull();
   });
 
-  it('Send stays off until there is an answer, then sends it as the reply text', async () => {
+  it('a one-question choice answers in one tap, keyed by field id', async () => {
     approveMock.mockClear();
     approveMock.mockResolvedValue({});
     const onResolve = vi.fn();
-    render(<ApprovalCard approval={question} projectId="p1" sessionId="s1" onResolve={onResolve} />);
-    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: '蓝绿色' } });
-    expect(send.disabled).toBe(false);
-    fireEvent.click(send);
+    render(<ApprovalCard approval={oneChoice} projectId="p1" sessionId="s1" onResolve={onResolve} />);
+    fireEvent.click(screen.getByRole('button', { name: '蓝' }));
     await waitFor(() =>
-      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', '蓝绿色', undefined, 's1', undefined),
+      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', undefined, undefined, 's1', undefined, { q1: 'blue' }),
     );
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q-1', 'approved'));
   });
 
-  it('Enter in the answer box sends it', async () => {
+  it('lists every question of a form and sends every answer once the required ones are in', async () => {
     approveMock.mockClear();
     approveMock.mockResolvedValue({});
-    render(<ApprovalCard approval={question} projectId="p1" sessionId="s1" />);
-    const box = screen.getByRole('textbox');
-    fireEvent.change(box, { target: { value: '红色' } });
-    fireEvent.keyDown(box, { key: 'Enter' });
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
+    for (const label of ['The agent has 3 questions.', 'Which database?', 'Which platforms?', 'API token?', 'Anything else?', 'DB', 'Server']) {
+      expect(screen.getByText(label)).toBeTruthy();
+    }
+    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /SQLite/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'iOS' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Web' }));
+    expect(screen.getByRole('button', { name: 'Web' }).getAttribute('aria-pressed')).toBe('true');
+    expect(send.disabled).toBe(true);
+    const token = screen.getByLabelText('API token?') as HTMLInputElement;
+    expect(token.type).toBe('password');
+    fireEvent.change(token, { target: { value: 's3cret' } });
+    expect(send.disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText('Anything else?'), { target: { value: '离线优先' } });
+    fireEvent.click(send);
     await waitFor(() =>
-      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', '红色', undefined, 's1', undefined),
+      expect(approveMock).toHaveBeenCalledWith('p1', 'q-3', undefined, undefined, 's1', undefined, {
+        db: 'sqlite', targets: ['ios', 'web'], token: 's3cret', notes: '离线优先',
+      }),
     );
   });
 
-  it('an option answers with its id', async () => {
+  it('a selected multi chip looks exactly like a selected single chip', () => {
+    // 2026-12-09: a review shot showed picked multi chips grey; it was the
+    // 150 ms colour transition caught mid-way (settled, they are identical).
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
+    const sqlite = screen.getByRole('button', { name: /SQLite/ });
+    const ios = screen.getByRole('button', { name: 'iOS' });
+    const android = screen.getByRole('button', { name: 'Android' });
+    fireEvent.click(sqlite);
+    fireEvent.click(ios);
+    const style = (el: HTMLElement) =>
+      new Set(el.className.split(/\s+/).filter((c) => c && !c.includes('max-w')));
+    expect(ios.getAttribute('aria-pressed')).toBe('true');
+    expect(style(ios)).toEqual(style(sqlite));
+    expect(style(ios).has('bg-primary') && style(ios).has('text-card')).toBe(true);
+    expect([...style(ios)].some((c) => /^(opacity-|text-secondary|text-muted)/.test(c))).toBe(false);
+    expect(style(android)).not.toEqual(style(ios));
+  });
+
+  it('a multi choice toggles off again', () => {
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
+    const ios = screen.getByRole('button', { name: 'iOS' });
+    fireEvent.click(ios);
+    fireEvent.click(ios);
+    expect(ios.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('free text beside options is offered where the agent allows it, and Enter sends', async () => {
     approveMock.mockClear();
     approveMock.mockResolvedValue({});
-    render(<ApprovalCard approval={question} projectId="p1" sessionId="s1" />);
-    fireEvent.click(screen.getByRole('button', { name: '蓝' }));
+    const approval = { ...oneChoice, tool_args: { form: { title: '', fields: [
+      { ...oneChoice.tool_args.form.fields[0], other: true }] } } };
+    render(<ApprovalCard approval={approval} projectId="p1" sessionId="s1" />);
+    const box = screen.getByPlaceholderText('Other');
+    fireEvent.change(box, { target: { value: '蓝绿色' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
     await waitFor(() =>
-      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', undefined, undefined, 's1', 'blue'),
+      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', undefined, undefined, 's1', undefined, { q1: '蓝绿色' }),
     );
+  });
+
+  it('a link to open shows the link and Done', async () => {
+    approveMock.mockClear();
+    approveMock.mockResolvedValue({});
+    const approval = { ...oneChoice, tool_args: { form: { title: 'Sign in', fields: [], url: 'https://example.com/login' } } };
+    render(<ApprovalCard approval={approval} projectId="p1" sessionId="s1" />);
+    const link = screen.getByRole('link', { name: 'https://example.com/login' }) as HTMLAnchorElement;
+    expect(link.target).toBe('_blank');
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    await waitFor(() =>
+      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', undefined, undefined, 's1', undefined, {}),
+    );
+  });
+
+  it('a plan to confirm shows its steps', () => {
+    const approval = { ...oneChoice, tool_args: {
+      prompt: 'Implementation',
+      form: { title: 'Implementation', fields: [] },
+      plan: { name: 'Implementation', overview: 'Two steps', entries: [
+        { content: 'Read code', status: 'completed' }, { content: 'Write fix', status: 'pending' }] },
+    } };
+    render(<ApprovalCard approval={approval} projectId="p1" sessionId="s1" />);
+    expect(screen.getByText('Read code')).toBeTruthy();
+    expect(screen.getByText('Write fix')).toBeTruthy();
+    expect(screen.getByText('Two steps')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
 
   it('Deny declines the question in one click', async () => {
     denyMock.mockClear();
     denyMock.mockResolvedValue({});
     const onResolve = vi.fn();
-    render(<ApprovalCard approval={question} projectId="p1" sessionId="s1" onResolve={onResolve} />);
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" onResolve={onResolve} />);
     fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
-    await waitFor(() => expect(denyMock).toHaveBeenCalledWith('p1', 'q-1', 'Denied by user', 's1'));
-    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q-1', 'denied'));
+    await waitFor(() => expect(denyMock).toHaveBeenCalledWith('p1', 'q-3', 'Denied by user', 's1'));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q-3', 'denied'));
   });
 
   it('once answered it collapses to one line', () => {
-    render(<ApprovalCard approval={question} projectId="p1" sessionId="s1" resolved="approved" />);
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" resolved="approved" />);
     expect(screen.getByText(/Answered/)).toBeTruthy();
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
-  it('a question offering no options shows no option buttons', () => {
+  it('a question with no form (an older daemon) keeps one answer box sent as the reply text', async () => {
+    approveMock.mockClear();
+    approveMock.mockResolvedValue({});
     render(
       <ApprovalCard
-        approval={{ ...question, tool_args: { prompt: '你的名字？' } }}
+        approval={{ ...oneChoice, tool_args: { prompt: '你的名字？' } }}
         projectId="p1"
         sessionId="s1"
       />,
     );
     expect(screen.getByText('你的名字？')).toBeTruthy();
     expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Deny', 'Send']);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '小明' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() =>
+      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', '小明', undefined, 's1', undefined),
+    );
   });
 });

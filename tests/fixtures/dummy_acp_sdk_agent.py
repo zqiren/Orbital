@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 
 from acp import PROTOCOL_VERSION, RequestError, run_agent, text_block
 from acp.schema import (
@@ -12,6 +13,9 @@ from acp.schema import (
     AgentMessageChunk,
     AvailableCommand,
     AvailableCommandsUpdate,
+    ConfigOptionUpdate,
+    ElicitationFormSessionMode,
+    ElicitationUrlSessionMode,
     Implementation,
     InitializeResponse,
     LoadSessionResponse,
@@ -32,8 +36,11 @@ from acp.schema import (
 
 
 def _config_options(
-    model: str = "cursor-small", mode: str = "agent"
+    model: str = "cursor-small", mode: str = "agent", approvals: str = "ask"
 ) -> list[SessionConfigOptionSelect]:
+    # A permission option the way Kimi / Copilot / MiniMax advertise one
+    # (2026-12-09 per-agent modes). Its starting value is the env's, so a
+    # test can stand in for a user who set the agent's own default.
     return [
         SessionConfigOptionSelect(
             type="select",
@@ -56,6 +63,18 @@ def _config_options(
                 SessionConfigSelectOption(value="ask", name="Ask"),
             ],
         ),
+        SessionConfigOptionSelect(
+            type="select",
+            id="approvals",
+            name="Permissions",
+            category="permissions",
+            current_value=approvals,
+            options=[
+                SessionConfigSelectOption(value="ask", name="Ask", description="Asks first."),
+                SessionConfigSelectOption(value="edits", name="Accept edits"),
+                SessionConfigSelectOption(value="yolo", name="YOLO"),
+            ],
+        ),
     ]
 
 
@@ -64,6 +83,7 @@ class DummyAgent:
         self.connection = None
         self.model = "cursor-small"
         self.mode = "agent"
+        self.approvals = os.environ.get("DUMMY_APPROVALS", "ask")
         self.cancelled = asyncio.Event()
 
     def on_connect(self, connection) -> None:
@@ -103,14 +123,14 @@ class DummyAgent:
         await self._announce_commands("dummy-session", "compact", "status")
         return NewSessionResponse(
             session_id="dummy-session",
-            config_options=_config_options(self.model, self.mode),
+            config_options=_config_options(self.model, self.mode, self.approvals),
         )
 
     async def load_session(self, cwd, session_id, **kwargs) -> LoadSessionResponse:
-        return LoadSessionResponse(config_options=_config_options(self.model, self.mode))
+        return LoadSessionResponse(config_options=_config_options(self.model, self.mode, self.approvals))
 
     async def resume_session(self, session_id, cwd, **kwargs) -> ResumeSessionResponse:
-        return ResumeSessionResponse(config_options=_config_options(self.model, self.mode))
+        return ResumeSessionResponse(config_options=_config_options(self.model, self.mode, self.approvals))
 
     async def close_session(self, session_id, **kwargs):
         return {}
@@ -120,8 +140,10 @@ class DummyAgent:
             self.model = str(value)
         elif config_id == "mode":
             self.mode = str(value)
+        elif config_id == "approvals":
+            self.approvals = str(value)
         return SetSessionConfigOptionResponse(
-            config_options=_config_options(self.model, self.mode)
+            config_options=_config_options(self.model, self.mode, self.approvals)
         )
 
     async def prompt(self, session_id, prompt, **kwargs) -> PromptResponse:
@@ -170,6 +192,46 @@ class DummyAgent:
                 },
             )
             text = json.dumps(answer, ensure_ascii=False)
+        elif text == "form":
+            # Antigravity's ask_question shape: one property per question.
+            answer = await self.connection.create_elicitation(
+                message="The agent has 3 questions.",
+                mode=ElicitationFormSessionMode(session_id=session_id, requested_schema={
+                    "type": "object",
+                    "properties": {
+                        "db": {"type": "string", "title": "Which database?",
+                               "oneOf": [{"const": "pg", "title": "Postgres"},
+                                         {"const": "sqlite", "title": "SQLite"}]},
+                        "targets": {"type": "array", "title": "Which platforms?",
+                                    "items": {"anyOf": [{"const": "ios", "title": "iOS"},
+                                                        {"const": "android", "title": "Android"},
+                                                        {"const": "web", "title": "Web"}]}},
+                        "notes": {"type": "string", "title": "Anything else?"},
+                    },
+                    "required": ["db", "targets"],
+                }),
+            )
+            text = json.dumps(answer.model_dump(by_alias=True, exclude_none=True),
+                              ensure_ascii=False)
+        elif text == "url":
+            answer = await self.connection.create_elicitation(
+                message="Sign in to continue.",
+                mode=ElicitationUrlSessionMode(session_id=session_id, elicitation_id="el-1",
+                                               url="https://example.com/login"),
+            )
+            text = json.dumps(answer.model_dump(by_alias=True, exclude_none=True))
+        elif text == "unknown-ext":
+            try:
+                answer = await self.connection.ext_method("cursor/task", {"toolCallId": "t1"})
+                text = "answered " + json.dumps(answer)
+            except RequestError as exc:
+                text = f"refused {exc.code}"
+        elif text == "todos":
+            answer = await self.connection.ext_method("cursor/update_todos", {
+                "toolCallId": "td", "merge": False,
+                "todos": [{"id": "1", "content": "Read code", "status": "completed"},
+                          {"id": "2", "content": "Write fix", "status": "in_progress"}]})
+            text = "todos " + json.dumps(answer)
         elif text == "plan":
             answer = await self.connection.ext_method(
                 "cursor/create_plan",
@@ -193,6 +255,29 @@ class DummyAgent:
                     ),
                 )
             return PromptResponse(stop_reason="end_turn")
+        elif text in ("orbital-tool", "orbital-tool-title"):
+            # Orbital's own dispatch tool asked for, as an ACP agent names an
+            # MCP tool (its raw name, or "<server>/<tool>" in the title).
+            title = "mcp__orbital__dispatch" if text == "orbital-tool" else "orbital/dispatch"
+            outcome = await self.connection.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(tool_call_id="tool-o", title=title, kind="other",
+                                         status="pending", raw_input={"agent": "codex"}),
+                options=[PermissionOption(option_id="allow-once", name="Allow once",
+                                          kind="allow_once"),
+                         PermissionOption(option_id="reject-once", name="Reject",
+                                          kind="reject_once")],
+            )
+            text = json.dumps(outcome.model_dump(by_alias=True, exclude_none=True))
+        elif text == "leave-yolo":
+            # The agent changes its own mode (a plan approved, a policy).
+            self.approvals = "ask"
+            await self.connection.session_update(
+                session_id=session_id,
+                update=ConfigOptionUpdate(
+                    session_update="config_option_update",
+                    config_options=_config_options(self.model, self.mode, self.approvals)),
+            )
         elif text.startswith("say:"):
             # Spec 193: reply with exactly this text (a vendor refusal).
             text = text[len("say:"):]
@@ -209,7 +294,8 @@ class DummyAgent:
         elif text.startswith("raise:"):
             raise RequestError(-32603, text[len("raise:"):])
         else:
-            text = f"Echo: {text}; model={self.model}; mode={self.mode}"
+            text = (f"Echo: {text}; model={self.model}; mode={self.mode}; "
+                    f"approvals={self.approvals}")
 
         await self.connection.session_update(
             session_id=session_id,

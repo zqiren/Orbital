@@ -59,6 +59,10 @@ class ManifestRuntime:
     # turns a turn whose WHOLE output fullmatches ``regex`` (no tool calls)
     # into an error carrying ``reason``, so the vendor quirk stays data here.
     refusal_patterns: list[dict] = field(default_factory=list)
+    # The agent's own permission modes (agents/permission_modes.py): the
+    # list or the ACP option carrying it, the never-ask mode, the riskiest.
+    # Absent = the agent has no modes Orbital can name (Pi).
+    permission_modes: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -327,6 +331,9 @@ class ManifestLoader:
                 dict(p) for p in (runtime_data.get("refusal_patterns") or [])
                 if isinstance(p, dict) and p.get("regex") and p.get("reason")
             ],
+            permission_modes=(dict(runtime_data.get("permission_modes"))
+                              if isinstance(runtime_data.get("permission_modes"), dict)
+                              else {}),
         )
 
         # Setup

@@ -390,6 +390,13 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
         os.path.expanduser("~"), ".orbital", "sub_agent_config.json"
     )
     sub_agent_config_store = SubAgentConfigStore(sub_agent_config_path)
+    # Workers run on their own permission modes (2026-12-09): the retired
+    # permission-mode values (Claude Code's never-applied row, the ACP
+    # auto/ask switch) are dropped once, the file copied aside first.
+    try:
+        sub_agent_config_store.migrate_retired_permission_modes(registry.get)
+    except Exception:  # noqa: BLE001 — startup never fails on it
+        logger.warning("retired permission-mode drop failed", exc_info=True)
 
     # Sub-agent API credentials (dedicated keychain service). Agents that ship
     # their own credential store never reach this; it exists for the ones that

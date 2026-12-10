@@ -81,6 +81,8 @@ import { effectiveChecked, markChecked, resolveMarkedUnread, useUnreadFlags } fr
 import { seenKey } from '../utils/sessionUnread';
 import ContextStrip from './ContextStrip';
 import AccessLevelSelect from './AccessLevelSelect';
+import WorkerModeSelect from './WorkerModeSelect';
+import { shownWorkerMode, type RecentModePick } from '../utils/workerMode';
 import ComposerModelPicker from './ComposerModelPicker';
 import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolderSelect';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
@@ -1619,6 +1621,39 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     } : undefined,
   }), [convModels.workers, convModels.setWorkerParams, convModels.refresh, convModels.cards,
     defaultCard, projectCardId, projectId, onRefreshProject]);
+  // 2026-12-09: the pinned worker's own permission mode, in the slot the
+  // Access pill holds for Orbital's agent. Shown: what the running worker
+  // reports, else this conversation's pick, else where a new worker starts.
+  // A pick made here shows at once (Codex takes it at its next message).
+  const pinnedModes = pinnedTarget ? convModels.modes[pinnedTarget] : undefined;
+  const pinnedLiveMode = pinnedTarget
+    ? (subAgentStatus.agents.find((a) => a.handle === pinnedTarget)?.permission_mode ?? null)
+    : null;
+  const [modePick, setModePick] = useState<
+    { sessionId: string | undefined; slug: string; recent: RecentModePick } | null>(null);
+  const recentModePick = modePick && modePick.sessionId === sessionId && modePick.slug === pinnedTarget
+    ? modePick.recent : null;
+  const shownMode = pinnedModes
+    ? shownWorkerMode(pinnedModes.info, pinnedModes.pick, pinnedLiveMode, recentModePick)
+    : null;
+  // An ACP agent's list is known once its first session reported it: a
+  // running worker with a mode but no list here re-reads the entries once.
+  const refreshModels = convModels.refresh;
+  const modesAsked = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pinnedTarget || pinnedModes || !pinnedLiveMode) return;
+    if (modesAsked.current === pinnedTarget) return;
+    modesAsked.current = pinnedTarget;
+    refreshModels();
+  }, [pinnedTarget, pinnedModes, pinnedLiveMode, refreshModels]);
+  const setWorkerParams = convModels.setWorkerParams;
+  const handleWorkerModeChange = useCallback(async (mode: string) => {
+    if (!pinnedTarget) return false;
+    setModePick({ sessionId, slug: pinnedTarget, recent: { mode, liveAtPick: pinnedLiveMode } });
+    const ok = await setWorkerParams(pinnedTarget, { mode });
+    if (!ok) setModePick(null);
+    return ok;
+  }, [pinnedTarget, sessionId, pinnedLiveMode, setWorkerParams]);
   // Layout 2b: the composer's access level is the project's Safe mode (spec
   // 117, the same PUT the Project Settings switch makes; a missing field reads
   // as on). The local pick shows at once and gives way to the project row
@@ -5931,10 +5966,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             {/* The pinned worker's week (2026-11-30): renders nothing for
                 Orbital or without a current weekly reading. */}
             {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} />}
-            {/* Safe mode speaks for Orbital's own agent only; a pinned worker
-                keeps its own permission system, so this steps aside. */}
+            {/* Safe mode speaks for Orbital's own agent only. A pinned worker
+                keeps its own permission system: its own modes take the slot
+                (none for an agent without modes, e.g. Pi). */}
             {!bareAsk && !pinnedTarget && (
               <AccessLevelSelect safeMode={safeMode} onChange={handleSafeModeChange} />
+            )}
+            {!bareAsk && pinnedTarget && pinnedModes && shownMode && (
+              <WorkerModeSelect
+                modes={pinnedModes.info.modes}
+                value={shownMode}
+                onChange={handleWorkerModeChange}
+              />
             )}
             {/* Session worktree: where this session works. Chosen before the
                 first message; after it, the branch mark. */}

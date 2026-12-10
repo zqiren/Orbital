@@ -71,11 +71,22 @@ class ACPModelListStore:
             hit = self._entries.get((slug, binary_key(binary)))
         return json.loads(json.dumps(hit)) if hit is not None else None
 
-    def remember(self, binary: str, config_options) -> bool:
+    def remember(self, binary: str, config_options, *, modes: list | None = None,
+                 fresh_mode: str | None = None) -> bool:
         """Record what a real session advertised. A session without model
-        choices changes nothing. True when the stored list changed."""
-        options = options_from(config_options)
-        if options is None or not binary:
+        choices or permission modes changes nothing. True when the stored
+        list changed.
+
+        ``modes`` (2026-12-09) is the agent's own permission-mode list
+        (``[{id, name, hint?, risky?}]``) and ``fresh_mode`` the mode a FRESH
+        session opened in before Orbital set one: the composer pill shows
+        them before the agent's next session. Rows with modes but no models
+        (Copilot advertises no model option) are skipped by an older build's
+        reader, which requires models."""
+        options = options_from(config_options) or {}
+        if modes:
+            options["modes"] = [dict(m) for m in modes if isinstance(m, dict) and m.get("id")]
+        if not options or not binary:
             return False
         slug = None
         if self._resolve_slug is not None:
@@ -87,13 +98,21 @@ class ACPModelListStore:
             return False
         key = (slug, binary_key(binary))
         with self._lock:
+            previous = self._entries.get(key) or {}
+            if fresh_mode:
+                options["fresh_mode"] = fresh_mode
+            elif "modes" in options and previous.get("fresh_mode"):
+                options["fresh_mode"] = previous["fresh_mode"]
+            if "models" not in options and previous.get("models"):
+                options["models"] = previous["models"]
+                options["efforts"] = previous.get("efforts") or []
             if self._entries.get(key) == options:
                 return False
             self._entries[key] = options
             snapshot = dict(self._entries)
         self._write(snapshot)
-        logger.info("acp model lists: %s now lists %d model(s)", slug,
-                    len(options["models"]))
+        logger.info("acp model lists: %s now lists %d model(s), %d mode(s)", slug,
+                    len(options.get("models") or []), len(options.get("modes") or []))
         return True
 
     def _load(self) -> None:
@@ -104,14 +123,21 @@ class ACPModelListStore:
                 data = json.load(f)
             for row in data.get("entries") or []:
                 slug, binary = row.get("slug"), row.get("binary")
-                models, efforts = row.get("models"), row.get("efforts") or []
-                if (isinstance(slug, str) and isinstance(binary, str)
-                        and isinstance(models, list) and models
-                        and isinstance(efforts, list)):
-                    self._entries[(slug, binary)] = {
-                        "models": [m for m in models if isinstance(m, dict) and m.get("value")],
-                        "efforts": [e for e in efforts if isinstance(e, dict) and e.get("value")],
-                    }
+                models, efforts = row.get("models") or [], row.get("efforts") or []
+                modes = row.get("modes") or []
+                if not (isinstance(slug, str) and isinstance(binary, str)
+                        and isinstance(models, list) and isinstance(efforts, list)
+                        and isinstance(modes, list) and (models or modes)):
+                    continue
+                entry: dict = {}
+                if models:
+                    entry["models"] = [m for m in models if isinstance(m, dict) and m.get("value")]
+                    entry["efforts"] = [e for e in efforts if isinstance(e, dict) and e.get("value")]
+                if modes:
+                    entry["modes"] = [m for m in modes if isinstance(m, dict) and m.get("id")]
+                if isinstance(row.get("fresh_mode"), str):
+                    entry["fresh_mode"] = row["fresh_mode"]
+                self._entries[(slug, binary)] = entry
         except Exception:  # noqa: BLE001 — a bad file is an empty store
             logger.warning("acp model lists: ignoring unreadable %s", self._path)
 
@@ -157,14 +183,15 @@ def get_store() -> ACPModelListStore | None:
     return _store
 
 
-def publish(binary: str | None, config_options) -> None:
+def publish(binary: str | None, config_options, *, modes: list | None = None,
+            fresh_mode: str | None = None) -> None:
     """A real session reported its config options. Never raises; a no-op
     with no store installed."""
     store = _store
     if store is None or not binary:
         return
     try:
-        store.remember(binary, config_options)
+        store.remember(binary, config_options, modes=modes, fresh_mode=fresh_mode)
     except Exception:  # noqa: BLE001
         logger.warning("acp model lists: publish failed", exc_info=True)
 

@@ -447,17 +447,24 @@ class LifecycleObserver:
     async def on_interaction_required(
         self, project_id: str, handle: str, *, interaction_id: str,
         kind: str, prompt: str, options=None, plan=None,
-        session_id: str | None = None,
+        session_id: str | None = None, form: dict | None = None,
     ) -> None:
         """A sub-agent is blocked on an answer from its management agent.
 
         This is intentionally provider-neutral.  The transport retains the
         original in-flight request; Orbital only wakes its owning management
         session and gives it the opaque interaction id needed by
-        ``agent_message(action="respond")``.
+        ``agent_message(action="respond")``. ``form`` is the question in the
+        one shape every transport translates into (``user_form``): the
+        management agent reads every field of it, the user's card draws it.
         """
+        from agent_os.agent.transports.user_form import (
+            describe_for_manager, respond_guidance)
         detail = prompt or "(no prompt supplied)"
-        if options:
+        has_fields = isinstance(form, dict) and (form.get("fields") or form.get("url"))
+        if has_fields:
+            detail += " " + describe_for_manager(form)
+        elif options:
             detail += f" Options: {json.dumps(options, ensure_ascii=False)}"
         if plan:
             detail += f" Plan: {json.dumps(plan, ensure_ascii=False)}"
@@ -467,6 +474,8 @@ class LifecycleObserver:
                 "selection=\"reject\" (with message only as an optional "
                 "rejection reason), or selection=\"cancel\"."
             )
+        elif has_fields:
+            response_guidance = respond_guidance(form)
         elif options:
             response_guidance = (
                 "Choose the offered option id with selection=\"option-id\"; "
@@ -490,6 +499,10 @@ class LifecycleObserver:
             "handle": handle,
             "interaction_id": interaction_id,
             "kind": kind,
+            # The chat line: the question, never the field dump and answer
+            # instructions written for the management agent.
+            "display_content": (
+                f"[Sub-agent] {handle} requires input ({kind}): {prompt or kind}"),
         }
         # Spec 195: a question from the user's own turn with the worker
         # (pinned) or from a worker another worker dispatched is not Orbital's
@@ -506,8 +519,6 @@ class LifecycleObserver:
             # The card is this question's surface (live, and after a reload
             # while it is open); the chat draws no line for the row.
             meta["answerer"] = "user"
-            meta["display_content"] = (
-                f"[Sub-agent] {handle} requires input ({kind}): {prompt or kind}")
             content = (meta["display_content"]
                        + " The user answers this on its card; do not respond to it.")
             card = {
@@ -522,7 +533,8 @@ class LifecycleObserver:
                     # A transport with nothing better names the request kind
                     # as its prompt; that is not words for the user.
                     "prompt": prompt if prompt and prompt != kind else "",
-                    **({"options": options} if options else {}),
+                    **({"form": form} if isinstance(form, dict) else {}),
+                    **({"options": options} if options and not isinstance(form, dict) else {}),
                     **({"plan": plan} if plan else {}),
                 },
                 "source": handle,
@@ -544,6 +556,7 @@ class LifecycleObserver:
             "prompt": prompt,
             "options": options,
             "plan": plan,
+            "form": form,
         })
 
     async def on_completed(self, project_id: str, handle: str, summary: str,

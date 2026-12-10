@@ -185,7 +185,9 @@ async def test_the_question_reaches_the_user_and_the_answer_reaches_the_worker(e
     assert ev["tool_call_id"] == qid and ev["source"] == H
     assert ev["session_id"] == env.sid and ev["project_id"] == env.pid
     assert ev["tool_args"]["prompt"] == "颜色"
-    assert ev["tool_args"]["options"] == QUESTION["questions"]
+    assert ev["tool_args"]["form"] == {"title": "颜色", "fields": [{
+        "id": "q1", "label": "用哪种颜色？", "type": "choice", "required": True, "other": True,
+        "options": [{"id": "red", "label": "红"}, {"id": "blue", "label": "蓝"}]}]}
 
     # Reload: the same card comes back from the approval recovery route.
     rec = (await env.client.get(f"/api/v2/agents/{env.pid}/pending-approval",
@@ -281,7 +283,9 @@ async def test_a_question_from_orbitals_own_dispatch_stays_orbitals(env):
     [row] = [r for r in env.rows() if r.get("_meta", {}).get("event") == "interaction_required"]
     assert "suppress_wake" not in row["_meta"]
     assert "agent_message(action=\"respond\"" in row["content"]
-    assert "display_content" not in row["_meta"] and "answerer" not in row["_meta"]
+    assert "answerer" not in row["_meta"]
+    # The chat line is the question; the field dump is the manager's.
+    assert row["_meta"]["display_content"] == f"[Sub-agent] {H} requires input (cursor/ask_question): 颜色"
     rec = (await env.client.get(f"/api/v2/agents/{env.pid}/pending-approval",
                                 params={"session_id": env.sid})).json()
     assert rec == {"pending": False}
@@ -310,3 +314,80 @@ async def test_a_one_field_form_takes_the_typed_answer(env):
         "tool_call_id": qid, "reply_text": "小明", "session_id": env.sid})
     await _until(lambda: worker.answers)
     assert worker.answers == [{"action": "accept", "content": {"name": "小明"}}]
+
+
+FORM_PARAMS = {"message": "The agent has 3 questions.", "mode": {
+    "sessionId": "s", "requestedSchema": {
+        "type": "object",
+        "properties": {
+            "db": {"type": "string", "title": "Which database?",
+                   "oneOf": [{"const": "pg", "title": "Postgres"}, {"const": "sqlite", "title": "SQLite"}]},
+            "targets": {"type": "array", "title": "Which platforms?",
+                        "items": {"anyOf": [{"const": "ios", "title": "iOS"}, {"const": "web", "title": "Web"}]}},
+            "notes": {"type": "string", "title": "Anything else?"},
+        },
+        "required": ["db", "targets"]}}}
+
+
+async def test_a_three_field_form_reaches_the_user_whole_and_every_answer_comes_back(env):
+    """The reported bug: Antigravity's ask_question (elicitation/create with one
+    property per question) showed only its summary line and dropped the
+    typed answer. The card now carries every field and the answers return
+    keyed by property."""
+    worker, qid = await env.ask("user_pinned", _AskingWorker("elicitation/create", FORM_PARAMS))
+    [ev] = _question_events(env.events)
+    form = ev["tool_args"]["form"]
+    assert form["title"] == "The agent has 3 questions."
+    assert [f["label"] for f in form["fields"]] == ["Which database?", "Which platforms?", "Anything else?"]
+    # Reload: the same form.
+    rec = (await env.client.get(f"/api/v2/agents/{env.pid}/pending-approval",
+                                params={"session_id": env.sid})).json()
+    assert rec["tool_args"]["form"] == form
+
+    # An answer missing a required field is refused; the card stays.
+    r = await env.client.post(f"/api/v2/agents/{env.pid}/approve", json={
+        "tool_call_id": qid, "session_id": env.sid, "answers": {"db": "pg"}})
+    assert r.status_code == 400, r.text
+    assert "Which platforms?" in r.json()["detail"]
+    rec = (await env.client.get(f"/api/v2/agents/{env.pid}/pending-approval",
+                                params={"session_id": env.sid})).json()
+    assert rec["pending"] is True and rec["tool_call_id"] == qid
+
+    r = await env.client.post(f"/api/v2/agents/{env.pid}/approve", json={
+        "tool_call_id": qid, "session_id": env.sid,
+        "answers": {"db": "sqlite", "targets": ["ios", "web"], "notes": "离线优先"}})
+    assert r.status_code == 200, r.text
+    await _until(lambda: worker.answers)
+    assert worker.answers == [{"action": "accept", "content": {
+        "db": "sqlite", "targets": ["ios", "web"], "notes": "离线优先"}}]
+
+
+async def test_orbital_reads_every_field_and_answers_a_multi_field_form(env):
+    """A worker Orbital dispatched asks Orbital: the wake text names every
+    field (id, label, options) and one respond answers them all."""
+    worker, qid = await env.ask("management_agent",
+                                _AskingWorker("elicitation/create", FORM_PARAMS))
+    [row] = [r for r in env.rows() if r.get("_meta", {}).get("event") == "interaction_required"]
+    content = row["content"]
+    for needle in ('"id": "db"', '"label": "Which database?"', '{"id": "pg", "label": "Postgres"}',
+                   '"type": "multi"', '"id": "notes"', 'selection={"<field id>": value'):
+        assert needle in content, needle
+    with pytest.raises(ValueError):
+        await env.sam.respond_to_interaction(env.pid, H, qid, session_id=env.sid,
+                                             selection={"db": "pg"})
+    ok = await env.sam.respond_to_interaction(
+        env.pid, H, qid, session_id=env.sid,
+        selection={"db": "Postgres", "targets": ["web"], "notes": "none"})
+    assert ok is True
+    await _until(lambda: worker.answers)
+    assert worker.answers == [{"action": "accept", "content": {
+        "db": "pg", "targets": ["web"], "notes": "none"}}]
+
+
+async def test_declining_the_form_declines_it(env):
+    worker, qid = await env.ask("user_pinned", _AskingWorker("elicitation/create", FORM_PARAMS))
+    r = await env.client.post(f"/api/v2/agents/{env.pid}/deny", json={
+        "tool_call_id": qid, "reason": "no", "session_id": env.sid})
+    assert r.status_code == 200, r.text
+    await _until(lambda: worker.answers)
+    assert worker.answers == [{"action": "decline"}]

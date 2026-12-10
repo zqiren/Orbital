@@ -241,14 +241,13 @@ def _grants_for(path):
 
 
 class TestClaudeCodeGrant:
-    def test_supervised_read_of_attached_file_allowed_without_prompt(self, tmp_path):
+    def test_manual_mode_read_of_attached_file_allowed_without_prompt(self, tmp_path):
         from claude_agent_sdk import PermissionResultAllow
-        from agent_os.agent.prompt_builder import Autonomy
         from agent_os.agent.transports.sdk_transport import SDKTransport
 
         f = tmp_path / "a.txt"
         _write(str(f))
-        t = SDKTransport(autonomy=Autonomy.SUPERVISED)
+        t = SDKTransport(permission_mode="default")
         t.set_read_grants(_grants_for(str(f)))
 
         async def go():
@@ -258,12 +257,11 @@ class TestClaudeCodeGrant:
         assert t._pending_approvals == {}
 
     def test_other_paths_and_writes_still_ask(self, tmp_path):
-        from agent_os.agent.prompt_builder import Autonomy
         from agent_os.agent.transports.sdk_transport import SDKTransport
 
         f = tmp_path / "a.txt"
         _write(str(f))
-        t = SDKTransport(autonomy=Autonomy.SUPERVISED)
+        t = SDKTransport(permission_mode="default")
         t.set_read_grants(_grants_for(str(f)))
         assert t._is_attached_file_read("Read", {"file_path": str(f)})
         assert t._is_attached_file_read("Grep", {"pattern": "x", "path": str(f)})
@@ -282,10 +280,14 @@ class TestACPGrant:
     def test_ask_mode_read_of_attached_file_auto_allowed(self, tmp_path):
         from acp.schema import PermissionOption, ToolCallLocation, ToolCallUpdate
         from agent_os.agent.transports.acp_sdk_transport import ACPSDKTransport
+        from agent_os.agents.permission_modes import parse_spec
 
         f = tmp_path / "a.txt"
         _write(str(f))
-        t = ACPSDKTransport(permission_mode="ask")
+        # An agent picked into an asking mode, with a never-ask mode on its
+        # list: Orbital does not answer for it, except this read.
+        t = ACPSDKTransport(permission_mode="ask", mode_spec=parse_spec(
+            {"option": "approvals", "unattended": "yolo", "factory": "ask"}))
         t.set_read_grants(_grants_for(str(f)))
         opts = [PermissionOption(option_id="allow-once", name="Allow", kind="allow_once"),
                 PermissionOption(option_id="reject-once", name="Reject", kind="reject_once")]
@@ -301,10 +303,14 @@ class TestACPGrant:
     def test_edit_of_attached_file_is_not_granted(self, tmp_path):
         from acp.schema import ToolCallLocation, ToolCallUpdate
         from agent_os.agent.transports.acp_sdk_transport import ACPSDKTransport
+        from agent_os.agents.permission_modes import parse_spec
 
         f = tmp_path / "a.txt"
         _write(str(f))
-        t = ACPSDKTransport(permission_mode="ask")
+        # An agent picked into an asking mode, with a never-ask mode on its
+        # list: Orbital does not answer for it, except this read.
+        t = ACPSDKTransport(permission_mode="ask", mode_spec=parse_spec(
+            {"option": "approvals", "unattended": "yolo", "factory": "ask"}))
         t.set_read_grants(_grants_for(str(f)))
         edit = ToolCallUpdate(tool_call_id="1", title="Edit", kind="edit",
                               locations=[ToolCallLocation(path=str(f))])

@@ -16,12 +16,15 @@ import os
 import psutil
 import pytest
 
-from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.transports.base import TransportEvent
-from agent_os.agent.transports.codex_transport import (
-    CodexTransport,
-    _POLICY_BY_AUTONOMY,
-)
+from agent_os.agent.transports.codex_transport import CodexTransport
+from agent_os.agents.permission_modes import parse_spec
+
+_CODEX_SPEC = parse_spec({"modes": [{"id": "read-only", "name": "Read Only"},
+                                    {"id": "workspace", "name": "Default"},
+                                    {"id": "auto-review", "name": "Approve for me"},
+                                    {"id": "full", "name": "Full Access"}],
+                          "unattended": "auto-review", "risky": "full"})
 
 
 def _drain(transport) -> list[TransportEvent]:
@@ -39,42 +42,113 @@ def _transport(**kwargs) -> CodexTransport:
     return t
 
 
-class TestPolicyMapping:
-    def test_untrusted_is_never_produced(self):
+class TestPermissionModes:
+    """Codex workers run on Codex's own presets (2026-12-09). Orbital sends
+    the preset's approval/sandbox/reviewer, or nothing when the user set
+    Codex's own in its config (rule 4b), and never answers an approval for
+    the user. Replaces the autonomy mapping (and its Windows hands-off
+    special case: Approve for me routes escalations to Codex's own reviewer,
+    so an unsandboxed Windows Codex still runs without a card)."""
+
+    def test_presets_never_use_untrusted(self):
         # FINDINGS A4a: `untrusted` silently auto-rejects ALL escalation.
-        for policy, _sandbox in _POLICY_BY_AUTONOMY.values():
-            assert policy != "untrusted"
+        from agent_os.agents.permission_modes import CODEX_PRESETS
+        for preset in CODEX_PRESETS.values():
+            assert preset["approvalPolicy"] != "untrusted"
 
-    def test_locked_mapping(self):
-        assert _POLICY_BY_AUTONOMY[Autonomy.HANDS_OFF] == ("never", "workspace-write")
-        assert _POLICY_BY_AUTONOMY[Autonomy.CHECK_IN] == ("on-request", "workspace-write")
-        assert _POLICY_BY_AUTONOMY[Autonomy.SUPERVISED] == ("on-request", "workspace-write")
+    def test_users_pick_is_sent(self):
+        t = _transport(permission_mode="read-only")
+        t._resolve_mode(config_sets_mode=False)
+        _method, params = t._thread_open_request("/w")
+        assert params["approvalPolicy"] == "on-request"
+        assert params["sandbox"] == "read-only"
+        assert params["approvalsReviewer"] == "user"
 
-    def test_posix_hands_off_stays_never(self):
-        from agent_os.agent.transports.codex_transport import policy_for_autonomy
-        for os_name in ("macos", "linux"):
-            assert policy_for_autonomy(Autonomy.HANDS_OFF, os_name) == ("never", "workspace-write")
+    def test_no_pick_starts_on_approve_for_me(self):
+        t = _transport(mode_spec=_CODEX_SPEC)
+        t._resolve_mode(config_sets_mode=False)
+        _method, params = t._thread_open_request("/w")
+        assert (params["approvalPolicy"], params["sandbox"], params["approvalsReviewer"]) == (
+            "on-request", "workspace-write", "auto_review")
 
-    def test_windows_hands_off_asks_and_orbital_answers(self):
-        # Without a Codex sandbox, `never` rejects every command on Windows
-        # ("blocked by policy"); `on-request` lets Codex ask and the
-        # hands-off auto-accept (TestApprovals) answers without surfacing.
-        from agent_os.agent.transports.codex_transport import policy_for_autonomy
-        assert policy_for_autonomy(Autonomy.HANDS_OFF, "windows") == ("on-request", "workspace-write")
-        assert policy_for_autonomy(Autonomy.CHECK_IN, "windows") == ("on-request", "workspace-write")
-        assert policy_for_autonomy(Autonomy.SUPERVISED, "windows") == ("on-request", "workspace-write")
-        for policy, _ in (policy_for_autonomy(a, "windows") for a in Autonomy):
-            assert policy != "untrusted"
+    def test_codex_own_config_is_left_to_codex(self):
+        t = _transport(mode_spec=_CODEX_SPEC)
+        t._resolve_mode(config_sets_mode=True)
+        for resume in (None, "R1"):
+            t._resume_session_id = resume
+            _method, params = t._thread_open_request("/w")
+            assert "approvalPolicy" not in params and "sandbox" not in params
+            assert "approvalsReviewer" not in params
+
+    def test_ephemeral_question_stays_read_only(self):
+        t = _transport(ephemeral=True)
+        t._resolve_mode(config_sets_mode=False)
+        _method, params = t._thread_open_request("/w")
+        assert params["approvalPolicy"] == "never" and params["sandbox"] == "read-only"
 
     @pytest.mark.asyncio
-    async def test_thread_start_on_windows_sends_on_request(self, monkeypatch):
+    async def test_opened_thread_reports_its_preset(self):
+        t = _transport(mode_spec=_CODEX_SPEC)
+
+        async def fake_request(method, params=None, timeout=30.0):
+            if method == "config/read":
+                return {"config": {"approval_policy": "never", "sandbox_mode": "danger-full-access"}}
+            return {"thread": {"id": "T2", "path": "/tmp/r"}, "model": "m",
+                    "approvalPolicy": "never", "approvalsReviewer": "user",
+                    "sandbox": {"type": "dangerFullAccess"}}
+        t._request = fake_request
+        t._model = "m"
+        await t._read_config_mode("/w")
+        await t._open_thread("/w")
+        assert t.permission_mode == "full"
+
+    @pytest.mark.asyncio
+    async def test_refused_reviewer_falls_back_to_what_ran_before(self, monkeypatch):
         import agent_os.agent.transports.codex_transport as mod
+        from agent_os.agent.transports.codex_transport import CodexRpcError
+        monkeypatch.setattr(mod, "detect_os", lambda: "macos")
+        t = _transport(mode_spec=_CODEX_SPEC)
+        t._model = "m"
+        t._resolve_mode(config_sets_mode=False)
+        sent = []
+
+        async def fake_request(method, params=None, timeout=30.0):
+            sent.append(dict(params or {}))
+            if params.get("approvalsReviewer") == "auto_review":
+                raise CodexRpcError(method, {"code": -32602, "message": "unknown variant auto_review"})
+            return {"thread": {"id": "T3"}, "model": "m", "approvalPolicy": params["approvalPolicy"],
+                    "sandbox": {"type": "workspaceWrite"}}
+        t._request = fake_request
+        await t._open_thread("/w")
+        assert sent[-1]["approvalPolicy"] == "never"
+        assert sent[-1]["sandbox"] == "workspace-write"
+        assert "approvalsReviewer" not in sent[-1]
+
+    @pytest.mark.asyncio
+    async def test_windows_fallback_is_full_access_not_a_refusing_never(self, monkeypatch):
+        # `never` with workspace-write REJECTS every command on a Windows
+        # Codex whose sandbox is not set up; Full Access runs them.
+        import agent_os.agent.transports.codex_transport as mod
+        from agent_os.agent.transports.codex_transport import CodexRpcError
         monkeypatch.setattr(mod, "detect_os", lambda: "windows")
-        t, stdin = _wired(autonomy=Autonomy.HANDS_OFF)
-        method, params = t._thread_open_request("/tmp/ws")
-        assert method == "thread/start"
-        assert params["approvalPolicy"] == "on-request"
-        assert params["sandbox"] == "workspace-write"
+        t = _transport(mode_spec=_CODEX_SPEC)
+        t._model = "m"
+        t._resolve_mode(config_sets_mode=False)
+        sent = []
+
+        async def fake_request(method, params=None, timeout=30.0):
+            sent.append(dict(params or {}))
+            if params.get("approvalsReviewer") == "auto_review":
+                raise CodexRpcError(method, {"code": -32602, "message": "bad reviewer"})
+            return {"thread": {"id": "T3"}, "model": "m"}
+        t._request = fake_request
+        await t._open_thread("/w")
+        assert (sent[-1]["approvalPolicy"], sent[-1]["sandbox"]) == ("never", "danger-full-access")
+
+    @pytest.mark.asyncio
+    async def test_a_mode_change_rebuilds_on_the_next_message(self):
+        t = _transport(mode_spec=_CODEX_SPEC)
+        assert await t.set_permission_mode("full") is False
 
 
 class TestCapability:
@@ -340,7 +414,7 @@ class TestApprovals:
 
     @pytest.mark.asyncio
     async def test_request_surfaces_permission_event_with_card_payload(self):
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)  # not auto-approved
+        t, stdin = _wired()  # not auto-approved
         await t._route_server_message(dict(self.REQUEST))
         [event] = _drain(t)
         assert event.event_type == "permission_request"
@@ -357,7 +431,7 @@ class TestApprovals:
     @pytest.mark.asyncio
     async def test_bool_deny_maps_to_decline_turn_continues(self):
         # FINDINGS A4d: decline -> item declined, turn CONTINUES.
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)
+        t, stdin = _wired()
         await t._route_server_message(dict(self.REQUEST))
         rid = _drain(t)[0].data["request_id"]
         await t.respond_to_permission(rid, approved=False)
@@ -367,7 +441,7 @@ class TestApprovals:
 
     @pytest.mark.asyncio
     async def test_bool_approve_maps_to_accept(self):
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)
+        t, stdin = _wired()
         await t._route_server_message(dict(self.REQUEST))
         rid = _drain(t)[0].data["request_id"]
         await t.respond_to_permission(rid, approved=True)
@@ -375,22 +449,25 @@ class TestApprovals:
 
     @pytest.mark.asyncio
     async def test_explicit_cancel_decision(self):
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)
+        t, stdin = _wired()
         await t._route_server_message(dict(self.REQUEST))
         rid = _drain(t)[0].data["request_id"]
         await t.respond_to_permission_decision(rid, "cancel")
         assert stdin.frames[-1]["result"] == {"decision": "cancel"}
 
     @pytest.mark.asyncio
-    async def test_hands_off_auto_accepts_without_surfacing(self):
-        t, stdin = _wired(autonomy=Autonomy.HANDS_OFF)
+    async def test_no_mode_is_answered_by_orbital(self):
+        # Whatever Codex's own mode asks reaches the card; Orbital never
+        # accepts for the user (the old hands-off auto-accept is gone).
+        t, stdin = _wired(mode_spec=_CODEX_SPEC)
         await t._route_server_message(dict(self.REQUEST))
-        assert _drain(t) == []
-        assert stdin.frames[-1]["result"] == {"decision": "accept"}
+        [event] = _drain(t)
+        assert event.event_type == "permission_request"
+        assert stdin.frames == []
 
     @pytest.mark.asyncio
     async def test_file_change_surface_handled(self):
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)
+        t, stdin = _wired()
         await t._route_server_message({"jsonrpc": "2.0", "id": 5,
             "method": "item/fileChange/requestApproval",
             "params": {"threadId": "T1", "turnId": "U1", "itemId": "call_F",
@@ -406,7 +483,7 @@ class TestApprovals:
     async def test_unknown_surface_answered_with_error_never_hangs(self):
         # item/permissions/requestApproval has a non-decision response shape;
         # an unanswered server request blocks codex forever.
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)
+        t, stdin = _wired()
         await t._route_server_message({"jsonrpc": "2.0", "id": 9,
             "method": "item/permissions/requestApproval",
             "params": {"threadId": "T1", "turnId": "U1"}})
@@ -422,7 +499,7 @@ class TestStop:
         # Stop while a question is open == "Deny & stop": cancel, then
         # turn/interrupt (threadId AND turnId), then unsubscribe, then
         # tree-kill. We assert frame ORDER; the kill is patched out.
-        t, stdin = _wired(autonomy=Autonomy.CHECK_IN)
+        t, stdin = _wired()
         t._turn_id = "U1"
         await t._route_server_message(dict(TestApprovals.REQUEST))
         _drain(t)
@@ -510,7 +587,7 @@ class TestManagerResolution:
         manifest.runtime.mode = "interactive"
         manifest.runtime.command = "codex"
         transport = mgr._resolve_transport(
-            manifest, {}, autonomy=Autonomy.HANDS_OFF,
+            manifest, {},
             resume_record={"session_id": "T9", "model": "gpt-5.4-mini"},
         )
         assert isinstance(transport, CodexTransport)

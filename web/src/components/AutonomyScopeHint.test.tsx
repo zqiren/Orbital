@@ -18,7 +18,7 @@ describe('AutonomyScopeHint', () => {
     fireEvent.click(btn);
     const pop = screen.getByTestId('autonomy-scope-pop');
     expect(pop.textContent).toMatch(/Applies to the Orbital agent\./);
-    expect(pop.textContent).toMatch(/Claude Code, Codex and other agents keep their own permission models/);
+    expect(pop.textContent).toMatch(/Claude Code, Codex and other agents keep their own permission modes; pick those in the message box/);
     expect(btn.getAttribute('aria-expanded')).toBe('true');
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByTestId('autonomy-scope-pop')).toBeNull();

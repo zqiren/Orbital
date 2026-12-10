@@ -36,6 +36,15 @@ logger = logging.getLogger(__name__)
 # PATH (a version manager's node, say), ``env`` the variables the agent said
 # it needs (names from the agent, values from the user, possibly empty).
 OVERRIDE_KEYS = ("binary", "path_prepend", "env")
+# The user's default permission mode for the agent (the composer pill's last
+# pick, across projects; agents/permission_modes.py). Not a param: no schema
+# renders it into argv, so an older build that reads this file spawns exactly
+# as before. Never ``permission-mode``: an older build renders that key as
+# ``--orbital-permission-mode`` and refuses anything but auto/ask.
+MODE_KEY = "mode"
+_MODE_MAX_LEN = 200
+# Keys of a slug's entry that are not CLI params.
+_NON_PARAM_KEYS = OVERRIDE_KEYS + (MODE_KEY,)
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _WINDOWS_SHIMS = (".cmd", ".bat", ".ps1")
 
@@ -116,18 +125,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             allowed=("low", "medium", "high", "xhigh", "max"),
             flag_template="--effort {value}",
         ),
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=(
-                "acceptEdits",
-                "auto",
-                "bypassPermissions",
-                "default",
-                "dontAsk",
-                "plan",
-            ),
-            flag_template="--permission-mode {value}",
-        ),
     },
     "codex": {
         # Codex model IDs evolve too quickly to enumerate; accept any non-empty
@@ -156,16 +153,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             allowed=None,
             flag_template="--model {value}",
         ),
-        # This is an Orbital permission policy consumed by ACPSDKTransport,
-        # not a Cursor CLI flag.  ``auto`` preserves unattended queue
-        # execution; ``ask`` forwards native ACP permission requests to
-        # Orbital's permission card.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
-        ),
     },
     "codebuddy": {
         # CodeBuddy's model catalogue is account- and region-dependent (the
@@ -177,15 +164,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             name="model",
             allowed=None,
             flag_template="--model {value}",
-        ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
-        # a CodeBuddy flag: ``auto`` answers every permission request itself
-        # so queue runs never block; ``ask`` routes them to the approval card.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
         ),
     },
     "kimi-code": {
@@ -199,15 +177,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             allowed=None,
             flag_template="--model {value}",
         ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
-        # a Kimi flag: ``auto`` answers every permission request itself so
-        # queue runs never block; ``ask`` routes them to the approval card.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
-        ),
     },
     "minimax-code": {
         # MiniMax Code accepts only its session's internal model ids
@@ -218,14 +187,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             name="model",
             allowed=None,
             flag_template="--model {value}",
-        ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
-        # a MiniMax Code flag.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
         ),
     },
     "opencode": {
@@ -241,14 +202,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             flag_template=None,
             acp_config_option="model",
         ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
-        # an OpenCode flag.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
-        ),
     },
     "copilot-cli": {
         # Copilot's model ids (auto, claude-sonnet-5, gpt-6-sol, ...) are
@@ -259,14 +212,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             name="model",
             allowed=None,
             flag_template="--model {value}",
-        ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
-        # a Copilot flag.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
         ),
     },
     "antigravity": {
@@ -279,15 +224,6 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             name="model",
             allowed=None,
             flag_template="--model {value}",
-        ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
-        # an agy flag: ``auto`` answers every permission request itself so
-        # queue runs never block; ``ask`` routes them to the approval card.
-        "permission-mode": _ParamSchema(
-            name="permission-mode",
-            allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
-            default="auto",
         ),
     },
     "dsh": {
@@ -347,7 +283,22 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
 
 # Spec 149: the params a single conversation may override over Settings (the
 # pin menu's model + thinking). Stored with the session, layered at dispatch.
-SESSION_PARAMS = ("model", "effort")
+# ``mode`` (2026-12-09) is the conversation's permission mode: not a schema
+# param, the transport takes it natively (see ``validate_mode``).
+SESSION_PARAMS = ("model", "effort", MODE_KEY)
+
+
+def validate_mode(value) -> str | None:
+    """A mode id as an agent names it (``bypassPermissions``, ``yolo``, an
+    ACP session-mode URL): a non-empty short string, or None to clear."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) > _MODE_MAX_LEN or any(c in text for c in "\r\n\t"):
+        raise SubAgentConfigError(f"invalid permission mode: {text[:40]!r}")
+    return text
 
 
 def resolve_params(slug: str, store: "SubAgentConfigStore | None" = None,
@@ -385,7 +336,12 @@ def validate_session_params(slug: str, params: dict, *,
         if key not in SESSION_PARAMS:
             raise SubAgentConfigError(
                 f"'{key}' cannot be set per conversation")
-    return SubAgentConfigStore.validate(slug, params, extra_allowed=extra_allowed)
+    rest = {k: v for k, v in params.items() if k != MODE_KEY}
+    cleaned = SubAgentConfigStore.validate(slug, rest, extra_allowed=extra_allowed)
+    mode = validate_mode(params.get(MODE_KEY))
+    if mode is not None:
+        cleaned[MODE_KEY] = mode
+    return cleaned
 
 
 class SubAgentConfigError(ValueError):
@@ -437,6 +393,9 @@ class SubAgentConfigStore:
                                         if isinstance(a, str) and _ENV_NAME.match(a)}
                         elif k in OVERRIDE_KEYS:
                             continue
+                        elif k == MODE_KEY:
+                            if isinstance(v, str) and v.strip():
+                                entry[k] = v.strip()
                         elif isinstance(v, (str, int, float, bool)):
                             entry[k] = str(v)
                     cleaned[slug] = entry
@@ -458,7 +417,7 @@ class SubAgentConfigStore:
 
     @staticmethod
     def _params_of(entry: dict[str, object]) -> dict[str, str]:
-        return {k: str(v) for k, v in entry.items() if k not in OVERRIDE_KEYS}
+        return {k: str(v) for k, v in entry.items() if k not in _NON_PARAM_KEYS}
 
     def get(self, slug: str) -> dict[str, str]:
         """Return the persisted CLI params for ``slug``, or empty dict. The
@@ -594,6 +553,98 @@ class SubAgentConfigStore:
                 self._data.pop(slug, None)
             self._save()
 
+    # ------------------------------------------------------------------
+    # The user's default permission mode per agent (2026-12-09)
+    # ------------------------------------------------------------------
+
+    def get_mode(self, slug: str) -> str | None:
+        with self._lock:
+            value = self._data.get(slug, {}).get(MODE_KEY)
+        return value if isinstance(value, str) and value else None
+
+    def set_mode(self, slug: str, mode: str | None) -> str | None:
+        """Persist (or clear, with None/"") the user's default mode for
+        ``slug``; the agent's params and location stay as they are."""
+        cleaned = validate_mode(mode)
+        with self._lock:
+            entry = dict(self._data.get(slug, {}))
+            if entry.get(MODE_KEY) == cleaned or (cleaned is None and MODE_KEY not in entry):
+                return cleaned
+            if cleaned is None:
+                entry.pop(MODE_KEY, None)
+            else:
+                entry[MODE_KEY] = cleaned
+            if entry:
+                self._data[slug] = entry
+            else:
+                self._data.pop(slug, None)
+            self._save()
+        return cleaned
+
+    def migrate_retired_permission_modes(self, manifest_of) -> bool:
+        """Drop the ``permission-mode`` values no schema reads any more.
+
+        Claude Code's Settings row never applied (Orbital always started it
+        in ``default``), so a value there is forgotten, not honoured. The ACP
+        agents' auto/ask was Orbital's own switch: ``auto`` (the default)
+        leaves the agent to its own resolution; ``ask`` becomes the user's
+        pick of the agent's own asking mode (its ``factory`` mode, or
+        Orbital's "Ask" entry for an ACP agent with no list of its own), so
+        a user who asked before never lands on "Allow all". Idempotent: it
+        only ever touches keys the current schema does not have, so no
+        marker is needed and an interrupted run simply runs again. The file
+        is copied aside once before the first write. True when something
+        changed.
+        """
+        from agent_os.agents.permission_modes import ASK, is_acp, spec_of
+        with self._lock:
+            data = {s: dict(e) for s, e in self._data.items()}
+        changed: dict[str, dict[str, object]] = {}
+        for slug, entry in data.items():
+            if "permission-mode" not in entry:
+                continue
+            if "permission-mode" in SCHEMA.get(slug, {}):
+                continue  # dsh: still its own live param
+            old = entry.pop("permission-mode")
+            if old == "ask" and MODE_KEY not in entry:
+                manifest = None
+                try:
+                    manifest = manifest_of(slug)
+                except Exception:  # noqa: BLE001 — unknown agent: just drop
+                    manifest = None
+                spec = spec_of(manifest)
+                if spec.factory and (spec.option or spec.unattended):
+                    # The agent's own asking (factory) mode, with or without
+                    # a never-ask mode of its own (Antigravity has none).
+                    entry[MODE_KEY] = spec.factory
+                elif is_acp(manifest) and not spec.option:
+                    # No list of its own (Cursor, CodeBuddy): Orbital's "Ask".
+                    entry[MODE_KEY] = ASK
+            changed[slug] = entry
+        if not changed:
+            return False
+        self._backup_once("permission-modes")
+        with self._lock:
+            for slug, entry in changed.items():
+                if entry:
+                    self._data[slug] = entry
+                else:
+                    self._data.pop(slug, None)
+            self._save()
+        logger.info("sub-agent config: retired permission-mode values dropped for %s",
+                    sorted(changed))
+        return True
+
+    def _backup_once(self, tag: str) -> None:
+        backup = f"{self._path}.bak-{tag}"
+        if os.path.exists(backup) or not os.path.exists(self._path):
+            return
+        try:
+            import shutil
+            shutil.copy2(self._path, backup)
+        except OSError:
+            logger.warning("could not back up %s", self._path, exc_info=True)
+
     def set(self, slug: str, params: dict[str, str], *,
             extra_allowed: dict[str, list[str]] | None = None) -> dict[str, str]:
         """Validate and persist ``params`` for ``slug``.
@@ -610,7 +661,7 @@ class SubAgentConfigStore:
             # The location override lives beside the params; a params
             # write replaces only the params.
             kept = {k: v for k, v in self._data.get(slug, {}).items()
-                    if k in OVERRIDE_KEYS}
+                    if k in _NON_PARAM_KEYS}
             merged: dict[str, object] = {**kept, **validated}
             if merged:
                 self._data[slug] = merged

@@ -55,6 +55,42 @@ class AgentTransport(ABC):
         """Respond to a permission request. No-op for transports that don't support it."""
         pass
 
+    # Per-agent permission modes (2026-12-09, agents/permission_modes.py).
+    # ``permission_mode`` is the worker's own mode as the agent last reported
+    # it (Claude Code's init/status ``permissionMode``, the Codex preset of
+    # the open thread, an ACP agent's mode option), else None. The composer
+    # pill follows it. ``advertised_modes`` is the list an ACP agent offered
+    # (``[{id, name, hint?}]``); the others' lists are in their manifest.
+    permission_mode: str | None = None
+    advertised_modes: list[dict] | None = None
+    _mode_sink = None
+
+    def set_mode_sink(self, sink) -> None:
+        """``sink(mode_id)`` receives a mode the agent changed to itself
+        (leaving plan mode, say), so the conversation keeps it."""
+        self._mode_sink = sink
+
+    def _report_mode(self, mode: str | None, *, by_agent: bool = False) -> None:
+        """Record the agent's reported mode; push the status when it moved.
+        ``by_agent``: the agent changed it on its own (not a start, not
+        Orbital's own request). Never raises."""
+        if not mode or mode == self.permission_mode:
+            return
+        self.permission_mode = mode
+        self._status_changed()
+        sink = self._mode_sink
+        if by_agent and sink is not None:
+            try:
+                sink(mode)
+            except Exception:
+                logging.getLogger(__name__).warning("mode sink failed", exc_info=True)
+
+    async def set_permission_mode(self, mode: str) -> bool:
+        """Switch a live worker to ``mode`` in the agent's own terms. False
+        when this transport cannot switch live (the worker is rebuilt with
+        resume on its next message instead)."""
+        return False
+
     # Files the user attached by local path (desktop app) are a read grant
     # for every agent. SubAgentManager hands each transport a callable that
     # returns the project's granted realpaths; a transport whose CLI asks

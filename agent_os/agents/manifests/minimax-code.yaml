@@ -55,6 +55,12 @@ runtime:
   mode: pipe
   interactive: false
   args: ["acp"]
+  # The agent's own permission mode: session/new 2026-12-09: Ask / Auto / Full access; starts in Auto.
+  permission_modes:
+    option: permissionMode
+    unattended: bypassPermissions
+    risky: bypassPermissions
+    factory: auto
 
 setup:
   dependencies:

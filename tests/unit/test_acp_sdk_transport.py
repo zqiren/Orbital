@@ -30,6 +30,13 @@ from agent_os.agent.transports.acp_sdk_transport import (
     ACPSDKTransport,
     _interaction_response,
 )
+from agent_os.agents.permission_modes import parse_spec
+
+# An agent whose own list has a never-ask mode, picked into its asking mode:
+# its permission requests reach the card (2026-12-09; was permission_mode="ask").
+ASKS = dict(permission_mode="ask",
+            mode_spec=parse_spec({"option": "approvals", "unattended": "yolo",
+                                  "factory": "ask"}))
 
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "dummy_acp_sdk_agent.py"
 
@@ -55,11 +62,10 @@ async def _next_event(transport: ACPSDKTransport, event_type: str):
 
 
 def test_internal_flags_are_stripped_and_cursor_model_is_global():
-    args, permission_mode, model = ACPSDKTransport._extract_internal_args(
+    args, model = ACPSDKTransport._extract_internal_args(
         ["acp", "--model", "grok-4.5", "--orbital-permission-mode", "ask"]
     )
     assert args == ["--model", "grok-4.5", "acp"]
-    assert permission_mode == "ask"
     assert model == "grok-4.5"
 
 
@@ -222,8 +228,9 @@ async def test_provider_confirmed_resume_uses_advertised_resume(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_auto_permission_selects_allow_once_not_persistent_grant(tmp_path):
-    transport = await _start(tmp_path, permission_mode="auto")
+async def test_orbitals_answer_selects_allow_once_not_persistent_grant(tmp_path):
+    # An agent with no never-ask mode on its list (rule 5): Orbital answers.
+    transport = await _start(tmp_path)
     _drain(transport)
     try:
         result = await transport.send("permission")
@@ -235,8 +242,9 @@ async def test_auto_permission_selects_allow_once_not_persistent_grant(tmp_path)
 
 
 @pytest.mark.asyncio
-async def test_auto_permission_never_falls_back_to_allow_always():
-    transport = ACPSDKTransport(permission_mode="auto")
+async def test_orbitals_answer_never_falls_back_to_allow_always():
+    transport = ACPSDKTransport()
+    transport._orbital_answers = True   # the pill's "Allow all" is on
     response = await transport.request_permission(
         "session",
         ToolCallUpdate(tool_call_id="tool", title="Tool"),
@@ -251,7 +259,7 @@ async def test_auto_permission_never_falls_back_to_allow_always():
 
 @pytest.mark.asyncio
 async def test_boolean_deny_never_falls_back_to_reject_always():
-    transport = ACPSDKTransport(permission_mode="ask")
+    transport = ACPSDKTransport(**ASKS)
     request = asyncio.create_task(
         transport.request_permission(
             "session",
@@ -271,7 +279,7 @@ async def test_boolean_deny_never_falls_back_to_reject_always():
 
 @pytest.mark.asyncio
 async def test_ask_permission_blocks_until_selected_option(tmp_path):
-    transport = await _start(tmp_path, permission_mode="ask")
+    transport = await _start(tmp_path, **ASKS)
     _drain(transport)
     try:
         await transport.dispatch("permission")
@@ -299,7 +307,7 @@ async def test_ask_permission_blocks_until_selected_option(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["cancel", "cancelled", "deny-stop"])
 async def test_rich_permission_cancel_vocabulary_cancels_request(tmp_path, decision):
-    transport = await _start(tmp_path, permission_mode="ask")
+    transport = await _start(tmp_path, **ASKS)
     _drain(transport)
     try:
         await transport.dispatch("permission")
@@ -340,23 +348,21 @@ async def test_cursor_question_extension_is_provider_neutral_interaction(tmp_pat
 
 @pytest.mark.asyncio
 async def test_cursor_option_question_does_not_encode_text_as_option_id(tmp_path):
+    """Text that names no option is not an answer to an option question: the
+    answerer is told what is missing and the question stays open."""
     transport = await _start(tmp_path)
     _drain(transport)
     try:
         await transport.dispatch("question")
         event = await _next_event(transport, "interaction_required")
-        await transport.respond_to_interaction(
-            event.data["interaction_id"], text="please choose Chinese"
-        )
+        iid = event.data["interaction_id"]
+        with pytest.raises(ValueError, match="Language"):
+            await transport.respond_to_interaction(iid, text="please choose Chinese")
+        assert iid in transport._pending_interactions
+        await transport.respond_to_interaction(iid, text="简体中文")
         message = await _next_event(transport, "message")
-        decoded = json.loads(message.raw_text)
-        assert decoded == {
-            "outcome": {
-                "outcome": "skipped",
-                "reason": "Option selection required",
-            }
-        }
-        assert "selectedOptionIds" not in message.raw_text
+        assert json.loads(message.raw_text) == {"outcome": {"outcome": "answered", "answers": [
+            {"questionId": "language", "selectedOptionIds": ["zh"]}]}}
         await _next_event(transport, "turn_complete")
     finally:
         await transport.stop()
@@ -382,19 +388,22 @@ def test_explicit_free_text_question_uses_text_answer_shape():
 
 
 @pytest.mark.asyncio
-async def test_cursor_multi_selection_list_targets_first_question(tmp_path):
+async def test_cursor_selection_list_answers_the_one_question(tmp_path):
     transport = await _start(tmp_path)
     _drain(transport)
     try:
         await transport.dispatch("question")
         event = await _next_event(transport, "interaction_required")
+        assert event.data["form"] == {"title": "Choose a language", "fields": [{
+            "id": "language", "label": "Language?", "required": True, "type": "choice",
+            "options": [{"id": "en", "label": "English"}, {"id": "zh", "label": "简体中文"}]}]}
         await transport.respond_to_interaction(
-            event.data["interaction_id"], selection=["en", "zh"]
+            event.data["interaction_id"], selection=["zh"]
         )
         message = await _next_event(transport, "message")
         decoded = json.loads(message.raw_text)
         assert decoded["outcome"]["answers"] == [
-            {"questionId": "language", "selectedOptionIds": ["en", "zh"]}
+            {"questionId": "language", "selectedOptionIds": ["zh"]}
         ]
         await _next_event(transport, "turn_complete")
     finally:
@@ -463,3 +472,139 @@ async def test_cancel_reaches_genuine_cancelled_prompt_response(tmp_path):
         assert boundary.data["cause"] == "interrupted"
     finally:
         await transport.stop()
+
+
+# ---------------------------------------------------------------------------
+# One form shape (2026-12-09): elicitation/create carries its whole schema.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_elicitation_form_carries_every_field_and_returns_every_answer(tmp_path):
+    transport = await _start(tmp_path)
+    _drain(transport)
+    try:
+        await transport.dispatch("form")
+        event = await _next_event(transport, "interaction_required")
+        form = event.data["form"]
+        assert form["title"] == "The agent has 3 questions."
+        assert [(f["id"], f["type"], f["label"], f["required"]) for f in form["fields"]] == [
+            ("db", "choice", "Which database?", True),
+            ("targets", "multi", "Which platforms?", True),
+            ("notes", "text", "Anything else?", False),
+        ]
+        assert form["fields"][1]["options"][2] == {"id": "web", "label": "Web"}
+        iid = event.data["interaction_id"]
+        # A partial answer is refused and leaves the form open.
+        with pytest.raises(ValueError, match="Which platforms"):
+            await transport.respond_to_interaction(iid, answers={"db": "pg"})
+        await transport.respond_to_interaction(iid, answers={
+            "db": "sqlite", "targets": ["ios", "web"], "notes": "离线优先"})
+        message = await _next_event(transport, "message")
+        assert json.loads(message.raw_text) == {"action": "accept", "content": {
+            "db": "sqlite", "targets": ["ios", "web"], "notes": "离线优先"}}
+        await _next_event(transport, "turn_complete")
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_declining_an_elicitation_is_the_protocols_decline(tmp_path):
+    transport = await _start(tmp_path)
+    _drain(transport)
+    try:
+        await transport.dispatch("form")
+        event = await _next_event(transport, "interaction_required")
+        await transport.respond_to_interaction(event.data["interaction_id"], accepted=False)
+        message = await _next_event(transport, "message")
+        assert json.loads(message.raw_text) == {"action": "decline"}
+        await _next_event(transport, "turn_complete")
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_url_elicitation_is_declared_and_shows_its_link(tmp_path):
+    transport = await _start(tmp_path)
+    _drain(transport)
+    try:
+        await transport.dispatch("url")
+        event = await _next_event(transport, "interaction_required")
+        assert event.data["form"] == {"title": "Sign in to continue.", "fields": [],
+                                      "url": "https://example.com/login"}
+        await transport.respond_to_interaction(event.data["interaction_id"])
+        message = await _next_event(transport, "message")
+        assert json.loads(message.raw_text) == {"action": "accept"}
+        await _next_event(transport, "turn_complete")
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_extension_request_is_method_not_found_not_a_card(tmp_path):
+    transport = await _start(tmp_path)
+    _drain(transport)
+    try:
+        await transport.dispatch("unknown-ext")
+        message = await _next_event(transport, "message")
+        assert message.raw_text == "refused -32601"
+        assert transport._pending_interactions == {}
+        events = _drain(transport)
+        assert not [e for e in events if e.event_type == "interaction_required"]
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+async def test_cursor_todos_are_the_workers_plan(tmp_path):
+    """Cursor's update_todos (a request it does not wait on) is the worker's
+    plan: one Plan row in its activity, its result the checklist."""
+    transport = await _start(tmp_path)
+    _drain(transport)
+    try:
+        await transport.dispatch("todos")
+        plan = await _next_event(transport, "tool_result")
+        assert plan.data["tool_name"] == "Plan"
+        assert plan.data["tool_input"] == {"description": "1/2 · Write fix"}
+        assert plan.data["content"] == "✓ Read code\n▸ Write fix"
+        message = await _next_event(transport, "message")
+        assert message.raw_text == "todos {}"
+    finally:
+        await transport.stop()
+
+
+def test_a_diff_tool_result_shows_the_change_not_just_its_path():
+    """The row's result is the change itself, as Codex file changes already
+    show (a unified diff in the row's result text)."""
+    from acp.schema import FileEditToolCallContent, ToolCallProgress
+    from agent_os.agent.transports.acp_sdk_transport import _tool_call_output
+    update = ToolCallProgress(
+        session_update="tool_call_update", tool_call_id="e1", status="completed",
+        content=[FileEditToolCallContent(type="diff", path="/w/config.toml",
+                                         old_text='name = "demo"\nport = 8000\n',
+                                         new_text='name = "demo"\nport = 8451\ndebug = true\n')])
+    out = _tool_call_output(update)
+    assert out.splitlines() == [
+        "--- /w/config.toml", "+++ /w/config.toml", "@@ -1,2 +1,3 @@",
+        ' name = "demo"', "-port = 8000", "+port = 8451", "+debug = true"]
+    new_file = ToolCallProgress(
+        session_update="tool_call_update", tool_call_id="e2", status="completed",
+        content=[FileEditToolCallContent(type="diff", path="/w/new.txt", old_text=None,
+                                         new_text="hello\n")])
+    assert _tool_call_output(new_file).splitlines()[-1] == "+hello"
+
+
+@pytest.mark.asyncio
+async def test_usage_update_is_the_threads_reported_context():
+    """ACP usage_update (used / size) was dropped. It is what spec 181's
+    hand-off budget reads from Codex and Claude Code: the agent's own word on
+    its window. No event: nothing in the chat shows a worker's window."""
+    from acp.schema import UsageUpdate
+    transport = ACPSDKTransport()
+    transport._session_id = "s"
+    transport._turn_open = True
+    await transport.session_update("s", UsageUpdate(session_update="usage_update", used=1200, size=200000))
+    assert transport.reported_context == (200000, 1200)
+    assert transport._event_queue.empty()
+    transport._turn_open = False
+    await transport.session_update("s", UsageUpdate(session_update="usage_update", used=5000, size=200000))
+    assert transport.reported_context == (200000, 5000)
