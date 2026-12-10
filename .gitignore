@@ -132,3 +132,6 @@ agent_os/_version.py
 
 # translation-editor staging area (folded into strings.ts / the READMEs, then emptied)
 docs/i18n/pending/
+
+# Local design prototypes (built from the developer's own session history; never commit)
+prototypes/

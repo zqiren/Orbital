@@ -12,7 +12,32 @@ import socket
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-SECRET_PATTERN = re.compile(r"<secret:([a-zA-Z0-9_.]+)>")
+# A token is `<secret:name.field>`. The name and field are chosen by the model
+# in request_credential, so the pattern accepts anything that cannot break the
+# token's own delimiters (no whitespace, no angle brackets). A narrower class
+# has twice let a real token through as literal text: dots first, then hyphens
+# (`gmail-keanezhou-ai` typed into Google's password field, 2026-12-09).
+SECRET_KEY_PART = r"[^\s<>]+"
+SECRET_PATTERN = re.compile(rf"<secret:({SECRET_KEY_PART})>")
+_SECRET_KEY_PART_RE = re.compile(SECRET_KEY_PART)
+_SECRET_MARKER = "<secret:"
+
+LEFTOVER_SECRET_ERROR = (
+    "Error: the text still contains '<secret:' that is not a valid secret "
+    "token, so nothing was typed. Use exactly the <secret:name.field> tokens "
+    "request_credential returns; do not construct or alter token names."
+)
+
+
+def is_token_safe(part: object) -> bool:
+    """True when ``part`` can be a credential name or field inside a token."""
+    return isinstance(part, str) and _SECRET_KEY_PART_RE.fullmatch(part) is not None
+
+
+def has_leftover_secret_marker(text: str) -> bool:
+    """True when ``text`` (after substitution) still carries `<secret:`: a
+    malformed token that would otherwise be typed into the page literally."""
+    return isinstance(text, str) and _SECRET_MARKER in text
 
 _PRIVATE_NETWORKS_V4 = [
     ipaddress.IPv4Network("127.0.0.0/8"),

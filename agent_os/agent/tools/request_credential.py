@@ -7,6 +7,7 @@
 import json
 
 from .base import Tool, ToolResult
+from .browser_safety import is_token_safe
 
 
 class RequestCredentialTool(Tool):
@@ -54,6 +55,18 @@ class RequestCredentialTool(Tool):
             domain = arguments["domain"]
             fields = arguments["fields"]
             reason = arguments["reason"]
+
+            # The name and fields become the <secret:name.field> token the
+            # browser later substitutes. One that cannot form a token would be
+            # typed into the page as literal text, so refuse it here.
+            if (not isinstance(fields, list) or not fields
+                    or not is_token_safe(name)
+                    or not all(is_token_safe(f) for f in fields)):
+                return ToolResult(content=(
+                    "Error: name and every field must be non-empty with no "
+                    "spaces or angle brackets (e.g. name 'gmail-work', fields "
+                    "['email', 'password']). Call request_credential again."
+                ))
 
             # Check if credential already exists
             existing = self._credential_store.get_metadata(name)

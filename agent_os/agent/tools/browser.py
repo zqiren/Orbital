@@ -26,7 +26,9 @@ from .browser_safety import (
     validate_url_pre_navigation,
     validate_url_post_navigation,
     wrap_untrusted_content,
+    LEFTOVER_SECRET_ERROR,
     detect_secrets,
+    has_leftover_secret_marker,
     substitute_secrets,
 )
 
@@ -769,6 +771,8 @@ class BrowserTool(Tool):
         display_text = text
         if detect_secrets(text):
             text = substitute_secrets(text, self._resolver)
+        if has_leftover_secret_marker(text):
+            return ToolResult(content=LEFTOVER_SECRET_ERROR)
         await locator.fill(text)
         await self._wait_for_stable(page)
         screenshot_path = await self._capture(page)
@@ -819,6 +823,9 @@ class BrowserTool(Tool):
                 display_value = value
                 if detect_secrets(value):
                     value = substitute_secrets(value, self._resolver)
+                if has_leftover_secret_marker(value):
+                    results.append(f"  {field['ref']}: {LEFTOVER_SECRET_ERROR}")
+                    continue
                 await locator.fill(value)
                 results.append(f"  {field['ref']}: filled with '{display_value}'")
             except Exception as e:
