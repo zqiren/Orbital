@@ -1583,6 +1583,10 @@ def open_window(port: int):
         start_kwargs["gui"] = "edgechromium"
     # Spec 115 §6: must precede webview.start(), which instantiates the delegate.
     _install_macos_reopen_handler(lambda: _restore_hidden_window(_window))
+    # Spec 214: the system right-click menu, filtered (pywebview strips it
+    # outside debug mode). Also before webview.start(), which builds the view.
+    from agent_os.desktop.context_menu import install_context_menu
+    install_context_menu()
     webview.start(icon=resolve_window_icon_path(), func=_activate_macos, **start_kwargs)
 
 

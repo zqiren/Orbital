@@ -1,0 +1,656 @@
+{
+ "recorded": "2026-12-09, macOS 15.6.1 (24G90), pywebview 6.2.1, WKWebView; one synthesized right-click per target (spec 214 probe)",
+ "menus": {
+  "selected_text": [
+   {
+    "identifier": "WKMenuItemIdentifierLookUp",
+    "tag": 22,
+    "action": "forwardContextMenuAction:",
+    "title": "Look Up “The quick brown fox jump…”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierTranslate",
+    "tag": 95,
+    "action": "forwardContextMenuAction:",
+    "title": "Translate “The quick brown fox jump…”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSearchWeb",
+    "tag": 21,
+    "action": "forwardContextMenuAction:",
+    "title": "Search with Baidu"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopy",
+    "tag": 8,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopyLinkWithHighlight",
+    "tag": 102,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy Link with Highlight"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   },
+   {
+    "separator": true
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpeechMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Speech",
+    "submenu_tags": [
+     49,
+     50
+    ]
+   }
+  ],
+  "text_unselected": [
+   {
+    "identifier": "WKMenuItemIdentifierLookUp",
+    "tag": 22,
+    "action": "forwardContextMenuAction:",
+    "title": "Look Up “The”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierTranslate",
+    "tag": 95,
+    "action": "forwardContextMenuAction:",
+    "title": "Translate “The”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSearchWeb",
+    "tag": 21,
+    "action": "forwardContextMenuAction:",
+    "title": "Search with Baidu"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopy",
+    "tag": 8,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopyLinkWithHighlight",
+    "tag": 102,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy Link with Highlight"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   },
+   {
+    "separator": true
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpeechMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Speech",
+    "submenu_tags": [
+     49,
+     50
+    ]
+   }
+  ],
+  "text_field": [
+   {
+    "identifier": "WKMenuItemIdentifierLookUp",
+    "tag": 22,
+    "action": "forwardContextMenuAction:",
+    "title": "Look Up “word”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierTranslate",
+    "tag": 95,
+    "action": "forwardContextMenuAction:",
+    "title": "Translate “word”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSearchWeb",
+    "tag": 21,
+    "action": "forwardContextMenuAction:",
+    "title": "Search with Baidu"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "forwardContextMenuAction:",
+    "tag": 13,
+    "action": "forwardContextMenuAction:",
+    "title": "Cut"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopy",
+    "tag": 8,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierPaste",
+    "tag": 14,
+    "action": "forwardContextMenuAction:",
+    "title": "Paste"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpellingMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Spelling and Grammar",
+    "submenu_tags": [
+     36,
+     37,
+     38,
+     39,
+     62
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Substitutions",
+    "submenu_tags": [
+     64,
+     65,
+     66,
+     67,
+     68,
+     69
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Transformations",
+    "submenu_tags": [
+     71,
+     72,
+     73
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Font",
+    "submenu_tags": [
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47
+    ]
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpeechMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Speech",
+    "submenu_tags": [
+     49,
+     50
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Paragraph Direction",
+    "submenu_tags": [
+     52,
+     53,
+     54
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Selection Direction",
+    "submenu_tags": [
+     59,
+     60,
+     61
+    ]
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   }
+  ],
+  "text_field_misspelled": [
+   {
+    "identifier": "WKMenuItemIdentifierLookUp",
+    "tag": 22,
+    "action": "forwardContextMenuAction:",
+    "title": "Look Up “word”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierTranslate",
+    "tag": 95,
+    "action": "forwardContextMenuAction:",
+    "title": "Translate “word”"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSearchWeb",
+    "tag": 21,
+    "action": "forwardContextMenuAction:",
+    "title": "Search with Baidu"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "forwardContextMenuAction:",
+    "tag": 13,
+    "action": "forwardContextMenuAction:",
+    "title": "Cut"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopy",
+    "tag": 8,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierPaste",
+    "tag": 14,
+    "action": "forwardContextMenuAction:",
+    "title": "Paste"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpellingMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Spelling and Grammar",
+    "submenu_tags": [
+     36,
+     37,
+     38,
+     39,
+     62
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Substitutions",
+    "submenu_tags": [
+     64,
+     65,
+     66,
+     67,
+     68,
+     69
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Transformations",
+    "submenu_tags": [
+     71,
+     72,
+     73
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Font",
+    "submenu_tags": [
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47
+    ]
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpeechMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Speech",
+    "submenu_tags": [
+     49,
+     50
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Paragraph Direction",
+    "submenu_tags": [
+     52,
+     53,
+     54
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Selection Direction",
+    "submenu_tags": [
+     59,
+     60,
+     61
+    ]
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   }
+  ],
+  "link": [
+   {
+    "identifier": "WKMenuItemIdentifierOpenLink",
+    "tag": 33,
+    "action": "forwardContextMenuAction:",
+    "title": "Open Link"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierOpenLinkInNewWindow",
+    "tag": 1,
+    "action": "forwardContextMenuAction:",
+    "title": "Open Link in New Window"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierDownloadLinkedFile",
+    "tag": 2,
+    "action": "forwardContextMenuAction:",
+    "title": "Download Linked File"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopyLink",
+    "tag": 3,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy Link"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   }
+  ],
+  "link_with_selection": [
+   {
+    "identifier": "WKMenuItemIdentifierOpenLink",
+    "tag": 33,
+    "action": "forwardContextMenuAction:",
+    "title": "Open Link"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierOpenLinkInNewWindow",
+    "tag": 1,
+    "action": "forwardContextMenuAction:",
+    "title": "Open Link in New Window"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierDownloadLinkedFile",
+    "tag": 2,
+    "action": "forwardContextMenuAction:",
+    "title": "Download Linked File"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopyLink",
+    "tag": 3,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy Link"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   }
+  ],
+  "image": [
+   {
+    "identifier": "WKMenuItemIdentifierOpenImageInNewWindow",
+    "tag": 4,
+    "action": "forwardContextMenuAction:",
+    "title": "Open Image in New Window"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierDownloadImage",
+    "tag": 5,
+    "action": "forwardContextMenuAction:",
+    "title": "Download Image"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopyImage",
+    "tag": 6,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy Image"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopySubject",
+    "tag": 97,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy Subject"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierRevealImage",
+    "tag": 94,
+    "action": "forwardContextMenuAction:",
+    "title": "Look Up"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierShareMenu",
+    "tag": 0,
+    "action": "performShare:",
+    "title": "Share…"
+   }
+  ],
+  "blank": [
+   {
+    "identifier": "WKMenuItemIdentifierReload",
+    "tag": 12,
+    "action": "forwardContextMenuAction:",
+    "title": "Reload"
+   },
+   {
+    "separator": true
+   }
+  ],
+  "button_user_select_none": [
+   {
+    "identifier": "WKMenuItemIdentifierReload",
+    "tag": 12,
+    "action": "forwardContextMenuAction:",
+    "title": "Reload"
+   },
+   {
+    "separator": true
+   }
+  ],
+  "misspelled_typed": [
+   {
+    "identifier": "forwardContextMenuAction:",
+    "tag": 13,
+    "action": "forwardContextMenuAction:",
+    "title": "Cut"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierCopy",
+    "tag": 8,
+    "action": "forwardContextMenuAction:",
+    "title": "Copy"
+   },
+   {
+    "identifier": "WKMenuItemIdentifierPaste",
+    "tag": 14,
+    "action": "forwardContextMenuAction:",
+    "title": "Paste"
+   },
+   {
+    "separator": true
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpellingMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Spelling and Grammar",
+    "submenu_tags": [
+     36,
+     37,
+     38,
+     39,
+     62
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Substitutions",
+    "submenu_tags": [
+     64,
+     65,
+     66,
+     67,
+     68,
+     69
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Transformations",
+    "submenu_tags": [
+     71,
+     72,
+     73
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Font",
+    "submenu_tags": [
+     41,
+     42,
+     43,
+     44,
+     45,
+     46,
+     47
+    ]
+   },
+   {
+    "identifier": "WKMenuItemIdentifierSpeechMenu",
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Speech",
+    "submenu_tags": [
+     49,
+     50
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Paragraph Direction",
+    "submenu_tags": [
+     52,
+     53,
+     54
+    ]
+   },
+   {
+    "identifier": null,
+    "tag": 0,
+    "action": "submenuAction:",
+    "title": "Selection Direction",
+    "submenu_tags": [
+     59,
+     60,
+     61
+    ]
+   },
+   {
+    "separator": true
+   }
+  ],
+  "unselectable_text": [
+   {
+    "identifier": "WKMenuItemIdentifierReload",
+    "tag": 12,
+    "action": "forwardContextMenuAction:",
+    "title": "Reload"
+   },
+   {
+    "separator": true
+   }
+  ]
+ }
+}
