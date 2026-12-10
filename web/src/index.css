@@ -517,6 +517,25 @@ body {
 }
 .chrome-chip:hover { background-color: var(--color-nav-selected); }
 :root[data-theme="dark"] .chrome-chip { --tw-shadow: 0 0 0 .5px rgb(255 255 255 / .06); }
+/* The project list's session rows (Sidebar, 2026-12-10): a guide rail from
+   3px under the project's dot to the last row. 1.5px, rounded, ~11% of the
+   text colour; centred under the dot (row padding 12 + half the 14px slot =
+   19px). The group starts 1px above the project row's bottom (8px padding
+   under a caption line), so half a caption line up from its top lands 7px
+   below the dot's centre: 3px under its 4px radius, in en and zh alike. */
+.sidebar-tree { --tree-rail-w: 1.5px; --tree-rail-c: rgb(14 17 22 / .11); }
+:root[data-theme="dark"] .sidebar-tree { --tree-rail-c: rgb(238 240 243 / .11); }
+.sidebar-tree::before {
+  content: '';
+  position: absolute;
+  left: calc(19px - var(--tree-rail-w) / 2);
+  width: var(--tree-rail-w);
+  top: calc(-1 * var(--text-caption--line-height) / 2);
+  bottom: 4px;
+  border-radius: 1px;
+  background: var(--tree-rail-c);
+  pointer-events: none;
+}
 /* New session (design pass D 8.7): a solid raised button, apart from the
    flat translucent pill of the selected session below it. */
 .new-session-raised {
