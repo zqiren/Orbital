@@ -6422,7 +6422,8 @@ class AgentManager:
                       name: str | None = None,
                       pinned: bool | None = None,
                       pinned_target=_UNSET,
-                      clear_routed_by: bool = False) -> dict:
+                      clear_routed_by: bool = False,
+                      sub_agent_account: tuple[str, str] | None = None) -> dict:
         """Update a session's display state in memory + on disk.
 
         Resolves the session (F1 or F2/uuid). If a live handle exists, mutate
@@ -6457,7 +6458,12 @@ class AgentManager:
             if pinned_target is not self._UNSET:
                 result["previous_pinned_target"] = getattr(
                     session, "pinned_target", None)
-                session.set_pinned_target(pinned_target)
+                if sub_agent_account is not None and pinned_target:
+                    # Spec 212 §7.10: pin + that agent's account, one write.
+                    session.set_pinned_target_and_account(
+                        pinned_target, sub_agent_account[0], sub_agent_account[1])
+                else:
+                    session.set_pinned_target(pinned_target)
             if clear_routed_by:
                 # Spec 180: the user opened the card; the mark goes.
                 session.set_routed_by(None)

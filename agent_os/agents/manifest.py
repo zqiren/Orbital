@@ -182,6 +182,56 @@ class ManifestPermissions:
 
 
 @dataclass
+class ManifestAccounts:
+    """Spec 212: several sign-ins of this agent side by side. Declared only
+    by agents whose vendor keeps a login per folder (Claude Code, Codex).
+
+    ``home_env`` is the vendor's own variable naming that folder
+    (``CLAUDE_CONFIG_DIR`` / ``CODEX_HOME``) and ``default_home`` the folder
+    it means when unset. An added account is a folder of its own under
+    ``~/.orbital/accounts/<slug>/<id>``: ``linked`` entries of the normal
+    home are shared into it by directory link (history, skills, plugins),
+    ``copied`` files are copied one way (settings), everything else stays
+    private (credentials). ``identity`` names how an account's email is read
+    without reading a token: ``claude-config`` (status output, else the
+    folder's ``.claude.json``) or ``codex-app-server`` (``account/read``).
+    An agent without this section has exactly one login, as before.
+    """
+    home_env: str
+    default_home: str
+    linked: list[str] = field(default_factory=list)
+    copied: list[str] = field(default_factory=list)
+    identity: str = ""
+
+
+def parse_accounts(raw) -> "ManifestAccounts | None":
+    """``accounts:``; None when absent or unusable (no variable named)."""
+    if not isinstance(raw, dict):
+        return None
+    home_env = raw.get("home_env")
+    default_home = raw.get("default_home")
+    if not (isinstance(home_env, str) and home_env and isinstance(default_home, str)
+            and default_home):
+        return None
+
+    def names(value) -> list[str]:
+        # Plain entry names only: a separator or ".." would reach outside
+        # the folder the entry belongs to.
+        out = []
+        for v in value or []:
+            if (isinstance(v, str) and v and v not in (".", "..")
+                    and "/" not in v and "\\" not in v):
+                out.append(v)
+        return out
+
+    identity = raw.get("identity")
+    return ManifestAccounts(
+        home_env=home_env, default_home=default_home,
+        linked=names(raw.get("linked")), copied=names(raw.get("copied")),
+        identity=identity if isinstance(identity, str) else "")
+
+
+@dataclass
 class AgentManifest:
     manifest_version: str                 # "1"
     name: str                             # "Claude Code"
@@ -199,6 +249,8 @@ class AgentManifest:
     # True puts a "Beta" tag next to the agent's name wherever it is chosen
     # or configured: an integration verified only partly (handshake or docs).
     beta: bool = False
+    # Spec 212: several accounts under this agent (None = one login).
+    accounts: ManifestAccounts | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -411,4 +463,5 @@ class ManifestLoader:
             permissions=permissions,
             listed=data.get("listed", True) is not False,
             beta=data.get("beta", False) is True,
+            accounts=parse_accounts(data.get("accounts")),
         )

@@ -2112,9 +2112,13 @@ async def inject_message(project_id: str, req: InjectRequest):
             # (nothing structured reaches this site); same helper and same
             # row fields as a turn that failed on the limit.
             if not start_meta.get("reason"):
+                from agent_os.daemon_v2.agent_accounts import quota_key
                 from agent_os.daemon_v2.quota_store import note_turn_failure
+                account = await _effective_account_or_home(
+                    project_id, mention_session_id, req.target)
                 limit = note_turn_failure(req.target, result,
-                                          at=failure_row["timestamp"])
+                                          at=failure_row["timestamp"],
+                                          key=quota_key(req.target, account))
                 if limit is not None:
                     failure_row["_meta"].update(limit)
             try:
@@ -2566,6 +2570,12 @@ class SessionPatchRequest(BaseModel):
     # Spec 180: clear-only. ``{"routed_by": null}`` removes the "Orbital chose
     # this project" mark (the user opened the card); any value is a 422.
     routed_by: None = None
+    # Spec 212 §7.10: the account of ``pinned_target`` this session runs it
+    # on, written with the pin in one locked write. Valid only with a
+    # non-null ``pinned_target`` in the same body; must be listed for that
+    # agent (``home`` always is). Signed-out and limited accounts are
+    # accepted: an explicit pick is never refused.
+    account_id: str | None = None
 
 
 # Back-compat alias: this body used to be rename-only.
@@ -2591,6 +2601,12 @@ async def patch_session(project_id: str, session_id: str, req: SessionPatchReque
         raise HTTPException(status_code=404, detail="Project not found")
     target_set = "pinned_target" in req.model_fields_set
     clear_routed = "routed_by" in req.model_fields_set
+    account_set = "account_id" in req.model_fields_set
+    if account_set and (not target_set or req.pinned_target is None
+                        or not isinstance(req.account_id, str) or not req.account_id):
+        raise HTTPException(
+            status_code=422,
+            detail="account_id is valid only together with a pinned_target")
     if req.name is None and req.pinned is None and not target_set and not clear_routed:
         raise HTTPException(status_code=400, detail="nothing to update")
     name = None
@@ -2618,7 +2634,15 @@ async def patch_session(project_id: str, session_id: str, req: SessionPatchReque
                 status_code=422,
                 detail=f"Unknown or uninstalled sub-agent {slug!r}",
             )
+        if account_set:
+            listed = await asyncio.to_thread(_listed_accounts, slug)
+            if req.account_id not in listed:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unknown account {req.account_id!r} for {slug!r}")
     patch_kwargs: dict = {"name": name, "pinned": req.pinned}
+    if account_set:
+        patch_kwargs["sub_agent_account"] = (req.pinned_target, req.account_id)
     if clear_routed:
         patch_kwargs["clear_routed_by"] = True
     if target_set:
@@ -2649,11 +2673,21 @@ async def patch_session(project_id: str, session_id: str, req: SessionPatchReque
                 **patch_kwargs,
             ))
     except FileNotFoundError:
+        if account_set:
+            # A minted session with no file yet: the pick is held by the
+            # manager and written by the first send (like a model pick).
+            _note_session_account(project_id, session_id, req.pinned_target,
+                                  req.account_id, persisted=False)
         raise HTTPException(status_code=404, detail="Session not found")
     except FileLockError:
         raise HTTPException(
             status_code=503, detail="Chat session is busy — please retry")
+    if account_set:
+        _note_session_account(project_id, session_id, req.pinned_target,
+                              req.account_id, persisted=True)
     result: dict = {"status": "patched", "session_id": session_id}
+    if account_set:
+        result["account_id"] = req.account_id
     if clear_routed:
         result["routed_by"] = None
         # The other device drops the mark too.
@@ -2709,6 +2743,60 @@ async def patch_session(project_id: str, session_id: str, req: SessionPatchReque
     return result
 
 
+def _listed_accounts(slug: str) -> list[str]:
+    """``["home", ...]`` for ``slug`` (spec 212); ``["home"]`` without an
+    engine or accounts."""
+    listed_of = getattr(_setup_engine, "listed_accounts", None)
+    listed = listed_of(slug) if callable(listed_of) else None
+    return listed if isinstance(listed, list) and listed else ["home"]
+
+
+def _note_session_account(project_id: str, session_id: str, slug: str,
+                          account: str, *, persisted: bool) -> None:
+    note = getattr(_sub_agent_manager, "note_session_account", None)
+    if callable(note):
+        try:
+            note(project_id, session_id, slug, account, persisted=persisted)
+        except Exception:
+            logger.warning("could not note %s's account for %s/%s", slug,
+                           project_id, session_id, exc_info=True)
+
+
+async def _effective_account_or_home(project_id: str, session_id: str | None,
+                                     slug: str) -> str:
+    resolve = getattr(_sub_agent_manager, "effective_account", None)
+    if not callable(resolve):
+        return "home"
+    try:
+        account = await asyncio.to_thread(resolve, project_id, session_id, slug)
+    except Exception:
+        logger.warning("effective account lookup failed for %s", slug, exc_info=True)
+        return "home"
+    return account if isinstance(account, str) and account else "home"
+
+
+def _multi_account_slugs() -> list[str]:
+    """Agents with two or more accounts (spec 212)."""
+    store = getattr(_setup_engine, "accounts_store", None)
+    if store is None:
+        return []
+    try:
+        return [s for s in store.slugs() if len(_listed_accounts(s)) > 1]
+    except Exception:
+        logger.warning("accounts: list read failed", exc_info=True)
+        return []
+
+
+def _session_accounts_map(project_id: str, session_id: str) -> dict[str, str]:
+    """``{slug: effective_account}`` for every agent with 2+ accounts: what
+    each switcher row shows, and what a click on it sends."""
+    resolve = getattr(_sub_agent_manager, "effective_account", None)
+    if not callable(resolve):
+        return {}
+    return {slug: resolve(project_id, session_id, slug)
+            for slug in _multi_account_slugs()}
+
+
 _unpin_wakes: set = set()
 
 
@@ -2730,22 +2818,29 @@ class SubAgentParamsRequest(BaseModel):
     effort: str | None = None
 
 
-async def _session_params_extra_allowed(slug: str, model: str) -> dict | None:
+async def _session_params_extra_allowed(slug: str, model: str, *,
+                                        account_env: dict | None = None
+                                        ) -> dict | None:
     """The live model lists a Settings save validates against (the same probes,
     reused from the settings routes) — so a pick here is held to the same
-    rule as a pick there."""
+    rule as a pick there. Spec 212: ``account_env`` (the session's added
+    account's ``launch_env``) asks that account's list, cached per folder:
+    Codex models differ by account and plan."""
     from agent_os.api.routes import settings as settings_routes
     if not model:
         return None
     if slug == "codex":
-        live = await settings_routes._codex_live_models()
+        live = (await settings_routes._codex_live_models(env=account_env)
+                if account_env is not None else await settings_routes._codex_live_models())
         if live is not None and model not in live:
             raise HTTPException(status_code=400, detail=(
                 f"invalid value for codex.model: '{model}'. This account's "
                 f"codex CLI accepts: {live}"))
         return None
     if slug == "claude-code":
-        live_claude = await settings_routes._claude_live_models()
+        live_claude = (await settings_routes._claude_live_models(env=account_env)
+                       if account_env is not None
+                       else await settings_routes._claude_live_models())
         return {"model": [m["value"] for m in live_claude]} if live_claude else None
     if settings_routes._offers_live_acp_models(slug):
         live_acp = await settings_routes._acp_live_options(slug)
@@ -2765,7 +2860,14 @@ async def get_session_sub_agent_params(project_id: str, session_id: str):
         return {"session_id": session_id, "params": {}}
     params = await asyncio.to_thread(
         _sub_agent_manager.session_params, project_id, session_id)
-    return {"session_id": session_id, "params": params}
+    # Spec 212: the effective account of every agent with 2+ accounts —
+    # the one fact the switcher's rows, chip and limit row read. Absent when
+    # no agent has a second account.
+    accounts = await asyncio.to_thread(_session_accounts_map, project_id, session_id)
+    out = {"session_id": session_id, "params": params}
+    if accounts:
+        out["accounts"] = accounts
+    return out
 
 
 @router.patch("/agents/{project_id}/sessions/{session_id}/sub-agent-params")
@@ -2783,7 +2885,9 @@ async def patch_session_sub_agent_params(project_id: str, session_id: str,
         raise HTTPException(status_code=503, detail="Sub-agents not available")
     current = await asyncio.to_thread(
         _sub_agent_manager.session_params, project_id, session_id, req.slug)
-    cleaned = await _cleaned_worker_params(req, current)
+    cleaned = await _cleaned_worker_params(
+        req, current, account_env=await _session_account_env(
+            project_id, session_id, req.slug))
     try:
         persisted = await _retry_session_lock(
             lambda: asyncio.to_thread(
@@ -2802,8 +2906,22 @@ async def patch_session_sub_agent_params(project_id: str, session_id: str,
             "persisted": bool(persisted)}
 
 
+async def _session_account_env(project_id: str, session_id: str,
+                               slug: str) -> dict | None:
+    """The session's account env for ``slug`` when it is an added account
+    (its own model list), else None (the normal login's, as before)."""
+    account = await _effective_account_or_home(project_id, session_id, slug)
+    if account == "home":
+        return None
+    try:
+        return await asyncio.to_thread(_setup_engine.launch_env, slug, account)
+    except Exception:
+        return None
+
+
 async def _cleaned_worker_params(req: SubAgentParamsRequest,
-                                 current: dict) -> dict[str, str]:
+                                 current: dict, *,
+                                 account_env: dict | None = None) -> dict[str, str]:
     """``current`` with the request's fields laid over it, validated like a
     Settings save (400 otherwise)."""
     from agent_os.daemon_v2.sub_agent_config_store import (
@@ -2815,7 +2933,8 @@ async def _cleaned_worker_params(req: SubAgentParamsRequest,
             merged[field] = (getattr(req, field) or "").strip()
     try:
         extra = await _session_params_extra_allowed(
-            req.slug, merged.get("model", ""))
+            req.slug, merged.get("model", ""),
+            **({"account_env": account_env} if account_env is not None else {}))
         return validate_session_params(req.slug, merged, extra_allowed=extra)
     except SubAgentConfigError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -4159,7 +4278,7 @@ async def chat_history(
 
 # ---- Agent Registry / Setup Endpoints ----
 
-def _live_codex_transport():
+def _live_codex_transport(key: str = "codex"):
     """A live codex handle's transport, if any (spec 099: its connection
     answers ``account/rateLimits/read`` with no extra process)."""
     if _sub_agent_manager is None or not hasattr(_sub_agent_manager,
@@ -4167,17 +4286,25 @@ def _live_codex_transport():
         return None
     from agent_os.agent.transports.codex_transport import CodexTransport
     for transport in _sub_agent_manager.live_transports():
-        if isinstance(transport, CodexTransport):
+        # Spec 212: only a worker on THIS account answers for it.
+        if isinstance(transport, CodexTransport) and (
+                getattr(transport, "quota_key", "codex") or "codex") == key:
             return transport
     return None
 
 
-def _codex_quota_reader(binary_path: str | None):
+def _codex_quota_reader(binary_path: str | None, *, key: str = "codex",
+                        env_of=None):
     async def read():
-        live = _live_codex_transport()
+        live = _live_codex_transport(key)
         if live is not None:
             return await live.read_rate_limits()
         from agent_os.agent.transports import codex_transport
+        if env_of is not None:
+            # Off the loop: the env reads keys from the Keychain.
+            env = await asyncio.to_thread(env_of)
+            return await codex_transport.fetch_codex_rate_limits(
+                binary_path or "codex", env=env)
         return await codex_transport.fetch_codex_rate_limits(
             binary_path or "codex")
     return read
@@ -4197,8 +4324,58 @@ def _with_quota(entries: list[dict]) -> list[dict]:
         if entry["slug"] == "codex" and entry.get("ready"):
             store.ensure_codex_fresh(_codex_quota_reader(entry.get("binary_path")))
     snapshots = store.snapshots()
-    return [{**e, "quota": snapshots[e["slug"]]} if e["slug"] in snapshots else e
-            for e in entries]
+    out = [{**e, "quota": snapshots[e["slug"]]} if e["slug"] in snapshots else e
+           for e in entries]
+    return [_with_account_list(e, snapshots) for e in out]
+
+
+def _with_account_list(entry: dict, snapshots: dict) -> dict:
+    """Spec 212: ``accounts: [{id, label, email, is_default, signed_in,
+    avoided, quota}]`` on the entry of an agent that supports several (``home``
+    first; one element until one is added). ``signed_in`` is the readiness
+    fact, ``avoided`` "skipped by Orbital's own picks" — never "not
+    pickable". The entry's own ``quota`` stays the default account's for
+    old clients. A Codex account not running reads through when its
+    snapshot is older than 60 s; one never probed is probed off the
+    request (``agent.accounts_updated`` when it lands)."""
+    from agent_os.daemon_v2.agent_accounts import quota_key
+    from agent_os.daemon_v2.quota_store import avoids_account, get_quota_store
+    slug = entry["slug"]
+    engine = _setup_engine
+    spec_of = getattr(engine, "account_spec", None)
+    from agent_os.agents.manifest import ManifestAccounts
+    if not callable(spec_of) or not isinstance(spec_of(slug), ManifestAccounts) \
+            or getattr(engine, "accounts_store", None) is None:
+        return entry
+    from agent_os.api.routes import settings as settings_routes
+    listed = _listed_accounts(slug)
+    default = engine.default_account(slug)
+    store = get_quota_store()
+    rows = []
+    for account in listed:
+        key = quota_key(slug, account)
+        signed_in = bool(engine.account_signed_in(slug, account))
+        if (account != "home" and slug == "codex" and signed_in and store is not None):
+            try:
+                store.ensure_codex_fresh(_codex_quota_reader(
+                    entry.get("binary_path"), key=key,
+                    env_of=lambda _s=slug, _a=account: engine.launch_env(_s, _a)),
+                    key=key)
+            except Exception:
+                logger.warning("accounts: codex read-through failed for %s", key,
+                               exc_info=True)
+        view = settings_routes._account_view(slug, account)
+        rows.append({"id": account, "label": view.get("label"),
+                     "email": view.get("email"),
+                     "is_default": account == default, "signed_in": signed_in,
+                     "avoided": signed_in and avoids_account(key),
+                     "quota": snapshots.get(key)})
+    if len(listed) > 1:
+        default_key = quota_key(slug, default)
+        entry = {**entry, "quota": snapshots[default_key]} if default_key in snapshots \
+            else {k: v for k, v in entry.items() if k != "quota"}
+        settings_routes.probe_accounts_in_background(slug, only_unknown=True)
+    return {**entry, "accounts": rows}
 
 
 @router.get("/agents/available")

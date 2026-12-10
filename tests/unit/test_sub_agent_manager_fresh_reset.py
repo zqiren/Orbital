@@ -149,8 +149,11 @@ def _instrument(mgr, *, determine_returns):
     the method returns before adapter/process-manager wiring runs."""
     state = {"determine_calls": [], "resume_record": "UNSET"}
 
-    def _spy_determine(workspace, project_id, handle, session_id):
+    def _spy_determine(workspace, project_id, handle, session_id, account=None):
+        # Spec 212: the spawn also passes the account the resume pre-check
+        # looks through (``home`` here: no added account).
         state["determine_calls"].append((project_id, handle, session_id))
+        state.setdefault("determine_accounts", []).append(account)
         return determine_returns
 
     def _capture_resolve(manifest, config_dict, autonomy=None,
@@ -191,6 +194,8 @@ def test_default_start_consults_determine_resume_and_forwards_record():
 
     # Default path consults the resume source once...
     assert state["determine_calls"] == [("proj", "researcher", "sess")]
+    # Spec 212: on the normal login (no added account).
+    assert state["determine_accounts"] == ["home"]
     # ...and forwards the live record to the transport (so resume happens).
     assert state["resume_record"] == {"session_id": "OLD-SESSION"}
 

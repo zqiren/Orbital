@@ -51,6 +51,9 @@ class LifecycleObserver:
     def __init__(self, agent_manager, ws_manager):
         self._agent_manager = agent_manager
         self._ws = ws_manager
+        # Spec 212: ``(project_id, session_id, handle) -> quota key`` of the
+        # account the worker runs on (None = the bare slug, as before).
+        self.quota_key_of = None
         # Fanout join core (spec 009, Task 2/6): None until app startup wires
         # it post-construction (mirrors SubAgentManager._fanout_registry).
         # When set, every terminal-event method below routes the event
@@ -208,6 +211,18 @@ class LifecycleObserver:
                 "worker_terminal_hook raised for %s/%s (%s -> %s)",
                 project_id, session_id, child, parent,
             )
+
+    def _quota_key(self, project_id: str, session_id: str | None,
+                   handle: str) -> str | None:
+        """The quota key of the account ``handle`` ran on; None = its slug."""
+        resolver = getattr(self, "quota_key_of", None)
+        if not callable(resolver):
+            return None
+        try:
+            key = resolver(project_id, session_id, handle)
+        except Exception:  # noqa: BLE001 — the bare slug, as before
+            return None
+        return key if isinstance(key, str) and key else None
 
     def _is_pinned_dispatch(self, project_id: str, handle: str,
                             session_id: str | None) -> bool:
@@ -555,7 +570,7 @@ class LifecycleObserver:
         # Spec 197: a finished turn is the agent's own word that it is not
         # limited (a no-op unless it is).
         from agent_os.daemon_v2.quota_store import note_turn_success
-        note_turn_success(handle)
+        note_turn_success(handle, self._quota_key(project_id, session_id, handle))
         summary_text = summary[:500] if summary else "(no output)"
         # The chat is one conversation: the manager (and, through the recap
         # block, every later worker) reads the worker's FULL reply off this
@@ -673,7 +688,7 @@ class LifecycleObserver:
 
         if cause == "success":
             from agent_os.daemon_v2.quota_store import note_turn_success
-            note_turn_success(handle)
+            note_turn_success(handle, self._quota_key(project_id, session_id, handle))
         summary_text = summary[:500] if summary else "(no output)"
         reply_text = summary.strip()[:REPLY_CAP_CHARS] if summary and summary.strip() else "(no output)"
         display_content = (
@@ -727,7 +742,8 @@ class LifecycleObserver:
         # the vendor's words; the manager gets one short clause ahead of them.
         from agent_os.daemon_v2.quota_store import note_turn_failure
         limit = note_turn_failure(handle, error, reason=extra.get("reason"),
-                                  at=datetime.now(timezone.utc).isoformat())
+                                  at=datetime.now(timezone.utc).isoformat(),
+                                  key=self._quota_key(project_id, session_id, handle))
         if limit is not None:
             extra.update(limit)
         # Spec 113 A2/A3: the reason enum for the ping, and one local log

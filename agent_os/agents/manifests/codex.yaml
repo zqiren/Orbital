@@ -148,6 +148,28 @@ setup:
       - "$HOME/.local/share/fnm/node-versions/*/installation/bin/codex"
       - "$HOME/.local/bin/codex"
 
+# Spec 212: several ChatGPT accounts side by side. An added account is its
+# own CODEX_HOME under ~/.orbital/accounts/codex/<id>; the normal login
+# (~/.codex, or the locate card's folder) is untouched and always first.
+# Rollouts and writer locks are shared by link (resume by thread id scans
+# ``sessions``; one lock namespace keeps two clients off one rollout);
+# config.toml / AGENTS.md are copied one way. Orbital sets no database
+# location. Ship gate (spec 212 §7.5): if Codex fails gate C2 or C7, delete
+# this section and Codex goes back to one login with nothing else changed.
+accounts:
+  home_env: "CODEX_HOME"
+  default_home: "~/.codex"
+  identity: "codex-app-server"
+  linked:
+    - sessions
+    - archived_sessions
+    - thread-writer-locks
+    - skills
+    - plugins
+  copied:
+    - config.toml
+    - AGENTS.md
+
 capabilities:
   skills:
     - code_generation

@@ -97,9 +97,14 @@ def _telemetry_enabled() -> bool:
 
 
 async def _sub_agent_status() -> list[dict] | None:
-    """The exact list ``GET /settings/sub-agents`` returns; None on failure."""
+    """The list ``GET /settings/sub-agents`` returns; None on failure.
+
+    Spec 212 §7.13: without the ``accounts`` rows (emails, labels, ids) —
+    a bundle carries no account identity."""
     try:
-        return await settings_routes.list_sub_agent_settings()
+        entries = await settings_routes.list_sub_agent_settings()
+        return [{k: v for k, v in e.items() if k != "accounts"}
+                if isinstance(e, dict) else e for e in entries]
     except Exception:
         logger.debug("feedback: sub-agent status unavailable", exc_info=True)
         return None

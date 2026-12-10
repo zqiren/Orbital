@@ -20,8 +20,10 @@ ProcessManager contracts are untouched: dispatch(), _event_queue,
 turn_complete {cause, session_id, model, rollout_path}, _pending_approvals,
 _pending_approval_data, _proc (psutil), _resume_session_id, update_autonomy().
 
-Auth: on-disk ChatGPT-OAuth reuse, headless. NEVER writes auth state and
-NEVER sets CODEX_HOME.
+Auth: on-disk ChatGPT-OAuth reuse, headless. NEVER writes auth state. The
+normal login's env is today's (a locate card's CODEX_HOME passes through as
+given); an added account's CODEX_HOME comes only from the account list
+(spec 212, ``SetupEngine.launch_env``), set by the spawn, never here.
 """
 
 from __future__ import annotations
@@ -485,7 +487,8 @@ class CodexTransport(AgentTransport):
             # store. Display-only: no event, NEVER drives idle, no transcript
             # row.
             from agent_os.daemon_v2.quota_store import publish_codex_snapshot
-            publish_codex_snapshot(params.get("rateLimits"), push=True)
+            publish_codex_snapshot(params.get("rateLimits"), push=True,
+                                   key=getattr(self, "quota_key", None) or "codex")
             return
         if (method == "mcpServer/startupStatus/updated"
                 and params.get("name") == "orbital"
@@ -893,7 +896,7 @@ class CodexTransport(AgentTransport):
             logger.info("CodexTransport: rate limits after a usage-limit error: %s",
                         json.dumps({k: (snap or {}).get(k) for k in
                                     ("rateLimitReachedType", "primary", "secondary")})[:600])
-        publish_codex_snapshot(snap)
+        publish_codex_snapshot(snap, key=getattr(self, "quota_key", None) or "codex")
 
     async def _publish_skills(self) -> None:
         from agent_os.daemon_v2.worker_commands import codex_commands
@@ -1119,8 +1122,9 @@ class CodexTransport(AgentTransport):
         merged_env = os.environ.copy()
         if env:
             merged_env.update(env)
-        # NEVER set CODEX_HOME / never write auth state: headless reuse of
-        # the on-disk ChatGPT-OAuth login is the auth path (FINDINGS Q7).
+        # Never write auth state: headless reuse of the on-disk ChatGPT-OAuth
+        # login is the auth path (FINDINGS Q7). CODEX_HOME is only what the
+        # given env carries (an added account's folder, spec 212).
         binary = command or "codex"
         self._popen = await asyncio.create_subprocess_exec(
             binary, "app-server", *self._dispatch_argv(),
@@ -1667,20 +1671,22 @@ class CodexTransport(AgentTransport):
     # ------------------------------------------------------------------
 
     @staticmethod
-    def resume_source_path(record: dict) -> str | None:
+    def resume_source_path(record: dict, *, home: str | None = None) -> str | None:
         """The rollout JSONL a thread record resolves to, or None.
 
         The saved ``rollout_path`` when it is still there; else the exact
-        thread id looked up in the sessions store (``$CODEX_HOME`` or
-        ``~/.codex``). Metadata only — the file is never opened. Shared by
-        the resume pre-check and the spec 128 dispatch path block."""
+        thread id looked up in the sessions store of ``home`` (spec 212: the
+        account's folder from ``launch_env``, whose ``sessions`` links to the
+        normal home's), else ``$CODEX_HOME`` or ``~/.codex``. Metadata only —
+        the file is never opened. Shared by the resume pre-check and the
+        spec 128 dispatch path block."""
         path = record.get("rollout_path")
         if path and os.path.isfile(path):
             return path
         thread_id = record.get("session_id")
         if not thread_id:
             return None
-        home = os.environ.get("CODEX_HOME") or os.path.join(
+        home = home or os.environ.get("CODEX_HOME") or os.path.join(
             os.path.expanduser("~"), ".codex")
         pattern = os.path.join(home, "sessions", "*", "*", "*",
                                f"rollout-*-{thread_id}.jsonl")
@@ -1688,11 +1694,11 @@ class CodexTransport(AgentTransport):
         return matches[-1] if matches else None
 
     @staticmethod
-    def resume_source_exists(record: dict) -> bool:
+    def resume_source_exists(record: dict, *, home: str | None = None) -> bool:
         """Pre-check the rollout file before resuming. Codex pruning policy
         is unmeasured (R4 open) — never trust the resume call to fail
         loudly; a fresh start must never look like a resume."""
-        return CodexTransport.resume_source_path(record) is not None
+        return CodexTransport.resume_source_path(record, home=home) is not None
 
 
 # ----------------------------------------------------------------------
@@ -1795,14 +1801,20 @@ def _codex_tool_item(itype, item: dict, *, completed: bool) -> "TransportEvent |
 
 
 async def fetch_codex_rate_limits(binary: str = "codex", *,
-                                  timeout: float = 10.0) -> dict | None:
+                                  timeout: float = 10.0,
+                                  env: dict | None = None,
+                                  method: str = "account/rateLimits/read",
+                                  params: dict | None = None,
+                                  ) -> dict | None:
     """Spawn ``<binary> app-server`` just long enough to answer
     ``account/rateLimits/read`` (initialize → initialized → read → kill).
 
     For when no live codex handle exists. Async, bounded by ``timeout`` in
     total, and never raises: any failure (binary missing, not logged in,
     protocol drift, timeout) returns None. Same handshake as
-    ``codex_models.read_model_ids``.
+    ``codex_models.read_model_ids``. ``env`` (spec 212): the account's
+    ``launch_env``; None inherits the daemon's, as before. ``method`` lets
+    :func:`fetch_codex_account` ride the same handshake.
     """
     proc = None
 
@@ -1831,7 +1843,10 @@ async def fetch_codex_rate_limits(binary: str = "codex", *,
         await proc.stdin.drain()
         await read_response(1)
         send({"jsonrpc": "2.0", "method": "initialized"})
-        send({"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read"})
+        request = {"jsonrpc": "2.0", "id": 2, "method": method}
+        if params is not None:
+            request["params"] = params
+        send(request)
         await proc.stdin.drain()
         return await read_response(2)
 
@@ -1843,13 +1858,26 @@ async def fetch_codex_rate_limits(binary: str = "codex", *,
             stderr=asyncio.subprocess.DEVNULL,
             limit=1024 * 1024,
             creationflags=win_no_window_flags(),
+            **({"env": env} if env is not None else {}),
         )
         return await asyncio.wait_for(exchange(), timeout)
     except Exception as exc:  # noqa: BLE001 — display data, never raise
-        logger.info("codex rate-limit probe unavailable (%s: %s)",
+        logger.info("codex %s probe unavailable (%s: %s)", method,
                     type(exc).__name__, exc)
         return None
     finally:
         # The whole tree: on Windows `codex` is npm's codex.CMD, and killing
         # only cmd.exe left node + codex.exe running after every usage read.
         await kill_spawned_tree(proc, label="codex rate-limit probe")
+
+
+async def fetch_codex_account(binary: str = "codex", *, env: dict | None = None,
+                              timeout: float = 10.0) -> dict | None:
+    """Spec 212: ``account/read`` over a short-lived app-server with the
+    account's env — ``{account: {type, email, planType} | null,
+    requiresOpenaiAuth}`` (no workspace id), read without reading any token
+    and with ``refreshToken: false`` (no token refresh is asked for). None
+    on any failure."""
+    return await fetch_codex_rate_limits(binary, timeout=timeout, env=env,
+                                         method="account/read",
+                                         params={"refreshToken": False})
