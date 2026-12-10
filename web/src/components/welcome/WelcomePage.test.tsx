@@ -353,6 +353,25 @@ describe('WelcomePage — bands', () => {
   });
 });
 
+describe('WelcomePage — the sign-in link can be copied (spec 204)', () => {
+  it('a running sign-in shows the link and a copy button outside the truncated link', async () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn(async () => undefined) }, configurable: true, writable: true,
+    });
+    mockApi({ agents: [OUT, MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agent-login-codex')));
+    await waitFor(() => expect(calls('/api/v2/settings/sub-agents/codex/login', 'POST')).toHaveLength(1));
+    const url = 'https://auth.openai.com/oauth/authorize?response_type=code&state=s1';
+    emit('login.progress', { slug: 'codex', job_id: 'j1', kind: 'login', line: `Starting local login server on http://localhost:1455. Visit ${url}` });
+    const link = screen.getByTestId('welcome-agent-login-url-codex');
+    expect(link).toHaveAttribute('href', url);
+    const copy = screen.getByTestId('welcome-agent-login-url-codex-copy');
+    expect(link.contains(copy)).toBe(false);
+    expect(screen.getByTestId('welcome-agent-codex').contains(copy)).toBe(true);
+  });
+});
+
 describe('WelcomePage — Antigravity (paste-the-code sign-in)', () => {
   const AGY_OUT: Agent = { slug: 'antigravity', name: 'Antigravity', installed: true, credentials_configured: false, supports_login: true };
   const AGY_IN: Agent = { ...AGY_OUT, credentials_configured: true };

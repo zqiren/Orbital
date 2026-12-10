@@ -174,6 +174,38 @@ describe('AgentErrorNotice — a signed-out agent (batch 1123)', () => {
   });
 });
 
+describe('AgentErrorNotice — the sign-in link can be copied (spec 204)', () => {
+  it('once the CLI prints its URL, the link and a copy button for it sit after Sign in', async () => {
+    // jsdom has no clipboard; without one the copy button renders nothing.
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn(async () => undefined) }, configurable: true, writable: true,
+    });
+    apiMock.mockReset();
+    apiMock.mockResolvedValue({});
+    render(
+      <AgentErrorNotice
+        code="agent_signed_out"
+        message="Claude Code is signed out"
+        agent="claude-code"
+        agentName="Claude Code"
+        onOpenSettings={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('agent-error-notice-signin'));
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith(
+      '/api/v2/settings/sub-agents/claude-code/login', expect.objectContaining({ method: 'POST' })));
+    expect(screen.queryByTestId('agent-error-notice-login-url')).toBeNull();
+    const url = 'https://claude.ai/oauth/authorize?code=true&state=s1';
+    act(() => {
+      wsHandlers.get('login.progress')?.forEach((fn) =>
+        fn({ type: 'login.progress', slug: 'claude-code', job_id: 'j1', kind: 'login', line: `If the browser didn't open, visit: ${url}` }));
+    });
+    expect(screen.getByTestId('agent-error-notice-login-url')).toHaveAttribute('href', url);
+    expect(screen.getByTestId('agent-error-notice-login-url-copy')).toHaveAttribute('aria-label', 'Copy sign-in link');
+  });
+});
+
 describe('AgentErrorNotice — a signed-out agent whose login asks for a code (Antigravity)', () => {
   it('Sign in shows the paste-the-code field once the CLI asks, under the buttons, and posts the code to the job', async () => {
     apiMock.mockReset();

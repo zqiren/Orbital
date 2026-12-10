@@ -15,6 +15,7 @@ import { LabelWithHint } from './SettingsSection';
 import type { WebSocketEvent } from '../types';
 import Select from './Select';
 import { pickLoginUrl } from '../utils/loginUrl';
+import LoginLink from './LoginLink';
 import LoginCodeField from './LoginCodeField';
 import { SendDiagnosticsLink } from './SendFeedback';
 import HintSign from './HintSign';
@@ -1224,15 +1225,12 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
       {loginUrl && (
         <p className="text-micro text-secondary mb-3">
           {t('subAgentCard.loginBrowserHint')}{' '}
-          <a
-            href={loginUrl}
-            target="_blank"
-            rel="noreferrer noopener"
+          <LoginLink
+            url={loginUrl}
             data-testid={`sub-agent-login-url-${entry.slug}`}
-            className="text-accent underline break-all"
-          >
-            {t('subAgentCard.loginOpenLink')}
-          </a>
+            className="align-middle"
+            linkClassName="text-accent underline break-all"
+          />
         </p>
       )}
       <LoginCodeField slug={entry.slug} className="mb-3" />

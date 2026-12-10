@@ -24,6 +24,7 @@ import { sendTelemetry } from '../../utils/telemetry';
 import BetaBadge from '../BetaBadge';
 import HintSign from '../HintSign';
 import LoginCodeField from '../LoginCodeField';
+import LoginLink from '../LoginLink';
 import NotDetectedRow, { installCommandOf } from '../NotDetectedRow';
 import { issueLabelKey, issueRechecks, notReadyOf } from '../../utils/agentIssue';
 import AgentGlyph from './AgentGlyph';
@@ -157,14 +158,13 @@ function AgentTile({ entry, state, emphasis, onChanged, recheck, checking }: {
         )}
       </div>
       {login.busy && login.url && (
-        <a
-          href={login.url}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-1 block truncate px-1 text-caption text-accent-text underline"
-        >
-          {t('subAgentCard.loginOpenLink')}
-        </a>
+        <div className="mt-1 flex min-w-0 px-1">
+          <LoginLink
+            url={login.url}
+            data-testid={`welcome-agent-login-url-${entry.slug}`}
+            linkClassName="truncate text-caption text-accent-text underline"
+          />
+        </div>
       )}
       {/* A login that asks for the code its browser page shows (Antigravity):
           renders nothing until the CLI asks, and nothing for other agents. */}

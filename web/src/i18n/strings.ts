@@ -1598,6 +1598,7 @@ export const STRINGS = {
   "subAgentCard.saving": { en: "Saving...", zh: "保存中…" },
   "subAgentCard.loginBrowserHint": { en: "A browser window should have opened to finish signing in.", zh: "浏览器窗口应已打开以完成登录。" },
   "subAgentCard.loginCodePlaceholder": { en: "Paste the code", zh: "粘贴授权码" },
+  "subAgentCard.loginCopyLink": { en: "Copy sign-in link", zh: "复制登录链接" },
   "subAgentCard.loginOpenLink": { en: "Open the sign-in page", zh: "打开登录页面" },
   "subAgentCard.loginUnverified": { en: "Signed in, but couldn't confirm it yet — reopen settings to check.", zh: "已登录，但暂时无法确认——请重新打开设置查看。" },
   "subAgentCard.loginFailed": { en: "Login did not complete. Try again, or run the CLI's login command in a terminal.", zh: "登录未完成。请重试，或在终端运行该 CLI 的登录命令。" },
