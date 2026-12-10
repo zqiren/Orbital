@@ -18,6 +18,12 @@ import type { WebSocketEvent } from '../types';
 import { pickLoginUrl } from '../utils/loginUrl';
 
 const isUpdate = (event: WebSocketEvent) => (event as { kind?: unknown }).kind === 'update';
+/** Spec 212: a job for an added account (Settings → 添加账号, or 登录 on its
+ *  row) is not this sign-in, which is always the normal login (`home`). */
+const otherAccount = (event: WebSocketEvent) => {
+  const id = (event as { account_id?: unknown }).account_id;
+  return typeof id === 'string' && id !== 'home';
+};
 
 export interface AgentLogin {
   /** The job is running (the browser is open, or opening). */
@@ -45,18 +51,18 @@ export function useAgentLogin(
 
   useEffect(() => {
     const onProgress = (event: WebSocketEvent) => {
-      if (event.type !== 'login.progress' || event.slug !== slug || isUpdate(event) !== updating) return;
+      if (event.type !== 'login.progress' || event.slug !== slug || isUpdate(event) !== updating || otherAccount(event)) return;
       const found = pickLoginUrl(event.line);
       if (found) setUrl((prev) => prev ?? found);
     };
     const onComplete = (event: WebSocketEvent) => {
-      if (event.type !== 'login.complete' || event.slug !== slug || isUpdate(event) !== updating) return;
+      if (event.type !== 'login.complete' || event.slug !== slug || isUpdate(event) !== updating || otherAccount(event)) return;
       setBusy(false);
       setUrl(null);
       onSignedIn();
     };
     const onFailed = (event: WebSocketEvent) => {
-      if (event.type !== 'login.failed' || event.slug !== slug || isUpdate(event) !== updating) return;
+      if (event.type !== 'login.failed' || event.slug !== slug || isUpdate(event) !== updating || otherAccount(event)) return;
       setBusy(false);
       setUrl(null);
       setFailed(t(updating ? 'agentIssue.updateFailed' : 'subAgentCard.loginFailed'));

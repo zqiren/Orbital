@@ -20,6 +20,7 @@ const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../config', () => ({ api: apiMock }));
 
 import { __resetConversationModels, useConversationModels } from './useConversationModels';
+import { __resetAgentAvailability, noteAccountsUpdated } from './useAgentAvailability';
 
 const ENTRIES = [{
   slug: 'claude-code',
@@ -173,5 +174,79 @@ describe('useConversationModels — a session opened from the project pick (2026
     expect(result.current.workers['claude-code'].model).toBeNull();
     await act(async () => { release.sB(); });
     expect(result.current.workers['claude-code'].effort).toBeNull();
+  });
+});
+
+// Spec 212: the params GET also says which account each agent with two or
+// more accounts is on in this conversation. The switcher shows that and
+// sends that; nothing is worked out on the client.
+describe('useConversationModels — accounts (spec 212)', () => {
+  afterEach(() => act(() => __resetAgentAvailability()));
+
+  function sessionAccounts(answer: () => Record<string, string>) {
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path === '/api/v2/agents/p1/sessions/s1/sub-agent-params' && !init?.method) {
+        return { params: {}, accounts: answer() };
+      }
+      if (path === '/api/v2/agents/available') return [];
+      return base(path, init);
+    });
+  }
+
+  it('reads `accounts` from the session params', async () => {
+    sessionAccounts(() => ({ 'claude-code': 'b' }));
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.accounts).toEqual({ 'claude-code': 'b' }));
+  });
+
+  it('an older daemon (no field) reads as no answer', async () => {
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.workers['claude-code']).toBeTruthy());
+    expect(result.current.accounts).toEqual({});
+  });
+
+  it('re-reads after agent.accounts_updated', async () => {
+    let answer: Record<string, string> = { 'claude-code': 'home' };
+    sessionAccounts(() => answer);
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.accounts).toEqual({ 'claude-code': 'home' }));
+    answer = { 'claude-code': 'b' };
+    await act(async () => { noteAccountsUpdated(); });
+    await waitFor(() => expect(result.current.accounts).toEqual({ 'claude-code': 'b' }));
+  });
+
+  it('a session opened while the agent list is still loading still reads its own params', async () => {
+    let releaseEntries: () => void = () => {};
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path === '/api/v2/settings/sub-agents') {
+        await new Promise<void>((r) => { releaseEntries = r; });
+        return ENTRIES;
+      }
+      if (path === '/api/v2/agents/p1/sessions/s1/sub-agent-params' && !init?.method) {
+        return { params: {}, accounts: { 'claude-code': 'b' } };
+      }
+      return base(path, init);
+    });
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => useConversationModels('p1', sid),
+      { initialProps: { sid: undefined as string | undefined } },
+    );
+    rerender({ sid: 's1' });
+    await act(async () => { releaseEntries(); });
+    await waitFor(() => expect(result.current.accounts).toEqual({ 'claude-code': 'b' }));
+  });
+
+  it('a pick shows at once (optimistic) until the next read', async () => {
+    sessionAccounts(() => ({ 'claude-code': 'home' }));
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.accounts).toEqual({ 'claude-code': 'home' }));
+    act(() => result.current.setSessionAccount('claude-code', 'b'));
+    expect(result.current.accounts).toEqual({ 'claude-code': 'b' });
   });
 });

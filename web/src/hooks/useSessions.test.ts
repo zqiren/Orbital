@@ -615,6 +615,27 @@ describe('useSessions — pinAgent (spec 074)', () => {
     expect(result.current.sessions[0].pinned_target).toBeNull();
   });
 
+  // Spec 212: agent + account travel in ONE PATCH (one locked write on the
+  // daemon: no partial success, no ordering between two requests).
+  it('sends the account in the same PATCH as the pin', async () => {
+    const sessions: SessionListEntry[] = [makeSession({ session_id: 's1' })];
+    apiFn.mockResolvedValueOnce(sessions); // initial fetch
+    apiFn.mockResolvedValueOnce({ pinned_target: 'claude-code', account_id: 'b' }); // PATCH
+
+    const { result } = renderHook(() => useSessions('proj-acct'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.pinAgent('s1', 'claude-code', 'b');
+    });
+    const patches = apiFn.mock.calls.filter(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'PATCH',
+    );
+    expect(patches).toHaveLength(1);
+    expect(JSON.parse((patches[0][1] as RequestInit).body as string)).toEqual({
+      pinned_target: 'claude-code', account_id: 'b',
+    });
+  });
+
   it('refetches authoritative state when the PATCH fails', async () => {
     const sessions: SessionListEntry[] = [makeSession({ session_id: 's1' })];
     apiFn.mockResolvedValueOnce(sessions); // initial fetch

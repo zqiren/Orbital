@@ -10,6 +10,7 @@ import { useTriggers } from './hooks/useTriggers';
 import {
   applyQuotaUpdate,
   fetchAgentAvailability,
+  noteAccountsUpdated,
   settleInstalledAgents,
   useInstalledAgents,
   projectAgents,
@@ -232,10 +233,19 @@ export default function App() {
   // quota live between fetches.
   useEffect(() => {
     const onQuota = (e: WebSocketEvent) => {
-      if (e.type === 'agent.quota_updated') applyQuotaUpdate(e.agent, e.snapshot);
+      // Spec 212: `account` absent = home (the normal login).
+      if (e.type === 'agent.quota_updated') applyQuotaUpdate(e.agent, e.snapshot, e.account);
+    };
+    // Spec 212: an account added, signed in again, removed or made default.
+    const onAccounts = (e: WebSocketEvent) => {
+      if (e.type === 'agent.accounts_updated') noteAccountsUpdated();
     };
     ws.on('agent.quota_updated', onQuota);
-    return () => ws.off('agent.quota_updated', onQuota);
+    ws.on('agent.accounts_updated', onAccounts);
+    return () => {
+      ws.off('agent.quota_updated', onQuota);
+      ws.off('agent.accounts_updated', onAccounts);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {

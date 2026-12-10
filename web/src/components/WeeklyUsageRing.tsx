@@ -14,6 +14,7 @@ import {
 } from '../utils/quotaDisplay';
 import type { AgentAvailability } from '../types';
 import { QuotaCard, useNow } from './PinTargetSelect';
+import { accountTitle, accountView, accountsOf, shownAccount } from '../utils/accounts';
 
 /**
  * The composer's weekly usage ring (2026-11-30), the small circle other
@@ -83,9 +84,12 @@ interface WeeklyUsageRingProps {
   cardSide?: 'above' | 'below';
   /** The Workbench's 26px chip row, rather than the composer's 32px one. */
   compact?: boolean;
+  /** Spec 212: the conversation's accounts (params GET). For an agent with
+   *  two or more, the ring is the week of the account the message goes to. */
+  sessionAccounts?: Record<string, string>;
 }
 
-function Ring({ slug, cardSide = 'above', compact = false }: WeeklyUsageRingProps) {
+function Ring({ slug, cardSide = 'above', compact = false, sessionAccounts }: WeeklyUsageRingProps) {
   const t = useT();
   const { locale } = useLocale();
   const availability = useAgentAvailability();
@@ -96,7 +100,12 @@ function Ring({ slug, cardSide = 'above', compact = false }: WeeklyUsageRingProp
   const rootRef = useRef<HTMLDivElement>(null);
   const open = hover || focused || pinned;
   const now = useNow(open);
-  const info = slug ? availability[slug] : undefined;
+  const agentInfo = slug ? availability[slug] : undefined;
+  const account = shownAccount(agentInfo, sessionAccounts);
+  const info = agentInfo && account ? accountView(agentInfo, account) : agentInfo;
+  const accountLine = account && agentInfo
+    ? accountTitle(account, accountsOf(agentInfo), (n) => t('account.unnamed', { n }))
+    : null;
   const boundary = nextBoundary(info, now);
 
   useEffect(() => {
@@ -181,7 +190,7 @@ function Ring({ slug, cardSide = 'above', compact = false }: WeeklyUsageRingProp
           className={`absolute left-0 z-50 ${cardSide === 'below' ? 'top-full mt-2' : 'bottom-full mb-2'}`}
           data-testid="usage-ring-card"
         >
-          <QuotaCard slug={slug} name={name} info={info} now={now} t={t} locale={locale} />
+          <QuotaCard slug={slug} name={name} info={info} now={now} t={t} locale={locale} account={accountLine} />
         </div>
       )}
     </div>
