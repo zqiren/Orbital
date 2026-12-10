@@ -41,12 +41,14 @@ from acp.schema import (
     AuthCapabilities,
     CancelElicitationResponse,
     ClientCapabilities,
+    DeclineElicitationResponse,
     ClientSessionCapabilities,
     AvailableCommandsUpdate,
     ConfigOptionUpdate,
     DeniedOutcome,
     ElicitationCapabilities,
     ElicitationFormCapabilities,
+    ElicitationUrlCapabilities,
     FileSystemCapabilities,
     HttpHeader,
     HttpMcpServer,
@@ -58,9 +60,18 @@ from acp.schema import (
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
+    UsageUpdate,
 )
 
 from agent_os.agent.transports.base import AgentTransport, TransportEvent
+from agent_os.agent.transports.plan_row import plan_row_event, plan_status
+from agent_os.agent.transports.user_form import (
+    form_from_json_schema,
+    missing_required,
+    resolve_answers,
+    schema_content,
+    url_form,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +228,8 @@ class ACPSDKTransport(AgentTransport):
         # Tool calls opened this turn: a turn that ran a tool is real work,
         # never a refusal, whatever its text says.
         self._turn_tool_calls = 0
+        # Counts prompts: the worker's plan row is one per turn.
+        self._turn_seq = 0
         # The SDK dispatcher runs notifications concurrently with response
         # handling. Raw-wire observation lets us wait until every preceding
         # session/update handler has finished before treating prompt response
@@ -343,7 +356,8 @@ class ACPSDKTransport(AgentTransport):
                 plan=PlanCapabilities(),
                 auth=AuthCapabilities(terminal=False),
                 elicitation=ElicitationCapabilities(
-                    form=ElicitationFormCapabilities()
+                    form=ElicitationFormCapabilities(),
+                    url=ElicitationUrlCapabilities(),
                 ),
             ),
             client_info=Implementation(
@@ -515,6 +529,7 @@ class ACPSDKTransport(AgentTransport):
         self._turn_text_parts = []
         self._turn_message_emitted = False
         self._turn_tool_calls = 0
+        self._turn_seq += 1
         self._turn_open = True
         self._prompt_task = asyncio.create_task(
             self._run_prompt(message), name=f"acp-prompt-{self._session_id}"
@@ -680,6 +695,12 @@ class ACPSDKTransport(AgentTransport):
             if session_id != self._session_id:
                 logger.debug("ACPSDKTransport: update for inactive session %s", session_id)
                 return
+            if isinstance(update, UsageUpdate):
+                # The agent's own word on this thread's window (spec 181's
+                # hand-off budget reads it); never an event.
+                if update.size > 0:
+                    self.reported_context = (update.size, max(0, update.used))
+                return
             if not self._turn_open:
                 # A load/resume may replay history and agents may announce config
                 # during startup.  Neither is a user turn; emitting an ordinary
@@ -791,8 +812,24 @@ class ACPSDKTransport(AgentTransport):
                 return TransportEvent("tool_result", data, "")
             data["update"] = dumped
             return TransportEvent("tool_use", data, "")
-        if isinstance(update, (AgentPlanUpdate, AgentPlanContentUpdate, AgentPlanRemovedUpdate)):
-            return TransportEvent("status", {"kind": "plan", "plan": dumped}, "Plan updated")
+        if isinstance(update, AgentPlanUpdate):
+            return plan_row_event(
+                [{"content": e.content, "status": e.status} for e in update.entries],
+                self._plan_row_id())
+        if isinstance(update, AgentPlanContentUpdate):
+            plan = update.plan
+            entries = getattr(plan, "entries", None)
+            if entries is not None:
+                return plan_row_event(
+                    [{"content": e.content, "status": e.status} for e in entries],
+                    self._plan_row_id())
+            text = getattr(plan, "content", None) or getattr(plan, "uri", None) or ""
+            return TransportEvent("tool_result", {
+                "tool_call_id": self._plan_row_id(), "tool_name": "Plan",
+                "status": "completed", "tool_input": {"description": text.split("\n")[0][:120]},
+                "content": text, "is_error": False}, "")
+        if isinstance(update, AgentPlanRemovedUpdate):
+            return None
         if isinstance(update, ConfigOptionUpdate):
             for option in update.config_options:
                 self._session_config_options[option.id] = option.model_dump(
@@ -938,7 +975,24 @@ class ACPSDKTransport(AgentTransport):
     # ------------------------------------------------------------------
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        return await self._request_interaction(method, params)
+        """An agent's extension request. Only the kinds Orbital can show are
+        answered; anything else is method-not-found, so the agent falls back
+        on its own (Cursor asks its questions as permission prompts and
+        writes its plan to a file) instead of waiting on a blank card."""
+        kind = method.removeprefix("_")
+        if kind.endswith("ask_question") or kind.endswith("create_plan"):
+            return await self._request_interaction(method, params)
+        if kind.endswith("update_todos"):
+            # Cursor's running checklist, sent as a request it does not wait
+            # on: the worker's plan, like an ACP plan update.
+            entries = _todo_entries(params.get("todos"))
+            if entries is not None and self._turn_open:
+                await self._event_queue.put(plan_row_event(entries, self._plan_row_id()))
+            return {}
+        raise RequestError.method_not_found(method)
+
+    def _plan_row_id(self) -> str:
+        return f"plan-{self._turn_seq}"
 
     async def ext_notification(self, method: str, params: dict[str, Any]) -> None:
         await self._event_queue.put(
@@ -951,10 +1005,10 @@ class ACPSDKTransport(AgentTransport):
 
     async def create_elicitation(
         self, message: str, mode: Any, **kwargs: Any
-    ) -> AcceptElicitationResponse | CancelElicitationResponse:
+    ) -> AcceptElicitationResponse | DeclineElicitationResponse | CancelElicitationResponse:
         payload = {
             "message": message,
-            "mode": mode.model_dump(by_alias=True, exclude_none=True),
+            "mode": mode.model_dump(by_alias=True, exclude_none=True, mode="json"),
             **kwargs,
         }
         response = await self._request_interaction("elicitation/create", payload)
@@ -963,6 +1017,8 @@ class ACPSDKTransport(AgentTransport):
             return AcceptElicitationResponse(
                 action="accept", content=response.get("content")
             )
+        if action == "decline":
+            return DeclineElicitationResponse(action="decline")
         return CancelElicitationResponse(action="cancel")
 
     async def complete_elicitation(self, elicitation_id: str, **kwargs: Any) -> None:
@@ -974,22 +1030,24 @@ class ACPSDKTransport(AgentTransport):
         interaction_id = str(uuid.uuid4())
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         kind = method.removeprefix("_")
+        form = _interaction_form(kind, params)
         data = {
             "interaction_id": interaction_id,
             "kind": kind,
             "method": kind,
             "params": params,
             "prompt": params.get("title") or params.get("message") or kind,
+            "form": form,
         }
         if "questions" in params:
             data["questions"] = params["questions"]
-            data["options"] = params["questions"]
         if kind.endswith("create_plan"):
-            data["plan"] = params
+            data["plan"] = _plan_of(params)
         self._pending_interactions[interaction_id] = {
             "future": future,
             "data": data,
         }
+        self._status_changed()
         await self._event_queue.put(
             TransportEvent("interaction_required", data, str(data["prompt"]))
         )
@@ -997,6 +1055,7 @@ class ACPSDKTransport(AgentTransport):
             return await future
         finally:
             self._pending_interactions.pop(interaction_id, None)
+            self._status_changed()
 
     async def resolve_interaction(
         self,
@@ -1006,7 +1065,10 @@ class ACPSDKTransport(AgentTransport):
         text: str | None = None,
         selection: Any = None,
         accepted: bool | None = None,
+        answers: dict[str, Any] | None = None,
     ) -> None:
+        """Answer an open interaction. Raises ``ValueError`` (and leaves the
+        question open) when the answer leaves a required field empty."""
         pending = self._pending_interactions.get(interaction_id)
         if pending is None:
             raise KeyError(f"unknown ACP interaction: {interaction_id}")
@@ -1015,7 +1077,8 @@ class ACPSDKTransport(AgentTransport):
             return
         if response is None:
             response = _interaction_response(
-                pending["data"], text=text, selection=selection, accepted=accepted
+                pending["data"], text=text, selection=selection,
+                accepted=accepted, answers=answers,
             )
         future.set_result(response)
 
@@ -1208,7 +1271,8 @@ def _turn_usage(usage: Any) -> dict[str, int] | None:
 def _tool_call_output(update: Any) -> str | None:
     """A tool call update's output as text, or None when it carries none.
 
-    Text content blocks first, then a diff's path, then ``raw_output`` (a
+    Text content blocks first, then a diff as a unified diff (the change
+    itself, as a Codex file change's row shows it), then ``raw_output`` (a
     string as-is; a structured value as compact JSON).
     """
     parts: list[str] = []
@@ -1217,7 +1281,9 @@ def _tool_call_output(update: Any) -> str | None:
         if isinstance(inner, TextContentBlock):
             parts.append(inner.text)
         elif getattr(item, "type", None) == "diff":
-            parts.append(str(getattr(item, "path", "") or ""))
+            parts.append(_unified_diff(
+                str(getattr(item, "path", "") or ""),
+                getattr(item, "old_text", None), getattr(item, "new_text", None)))
     if parts:
         return "\n".join(parts)
     raw = getattr(update, "raw_output", None)
@@ -1229,6 +1295,15 @@ def _tool_call_output(update: Any) -> str | None:
         return json.dumps(raw, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         return str(raw)
+
+
+def _unified_diff(path: str, old: str | None, new: str | None) -> str:
+    """A unified diff of one file edit; ``old`` None is a new file."""
+    import difflib
+    lines = difflib.unified_diff(
+        (old or "").splitlines(), (new or "").splitlines(),
+        fromfile=path if old is not None else "/dev/null", tofile=path, lineterm="")
+    return "\n".join(lines) or path
 
 
 def _choose_permission_option(
@@ -1261,60 +1336,130 @@ def _config_value_is_advertised(option: Any, value: str | bool) -> bool:
     return value in advertised
 
 
+def _question_form(params: dict[str, Any]) -> dict[str, Any]:
+    """Cursor's ``ask_question``: each question a choice (or a multi choice
+    when ``allowMultiple``); free text only where the agent marks it."""
+    fields = []
+    for index, question in enumerate(params.get("questions") or []):
+        if not isinstance(question, dict):
+            continue
+        options = [
+            {"id": str(o.get("id")),
+             "label": str(o.get("label") or o.get("name") or o.get("title") or o.get("id"))}
+            for o in question.get("options") or []
+            if isinstance(o, dict) and o.get("id") is not None
+        ]
+        free_text = bool(
+            question.get("allowFreeText") or question.get("freeText")
+            or question.get("answerType") == "text" or question.get("type") == "text")
+        field: dict[str, Any] = {
+            "id": str(question.get("id") or f"question-{index}"),
+            "label": str(question.get("prompt") or question.get("question")
+                         or question.get("title") or ""),
+            "required": True,
+        }
+        if options:
+            field["type"] = "multi" if question.get("allowMultiple") else "choice"
+            field["options"] = options
+            if free_text:
+                field["other"] = True
+        else:
+            field["type"] = "text"
+        fields.append(field)
+    return {"title": str(params.get("title") or ""), "fields": fields}
+
+
+def _interaction_form(kind: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The one form shape (``user_form``) for an interaction."""
+    if kind == "elicitation/create":
+        mode = params.get("mode") or {}
+        message = str(params.get("message") or "")
+        if isinstance(mode, dict) and mode.get("url"):
+            return url_form(str(mode["url"]), title=message)
+        schema = mode.get("requestedSchema") if isinstance(mode, dict) else None
+        return form_from_json_schema(schema, title=message)
+    if kind.endswith("ask_question"):
+        return _question_form(params)
+    if kind.endswith("create_plan"):
+        return {"title": str(params.get("name") or params.get("title") or ""), "fields": []}
+    return {"title": str(params.get("title") or params.get("message") or ""), "fields": []}
+
+
+def _todo_entries(todos: Any) -> list[dict[str, str]] | None:
+    """Cursor todos ``[{id, content, status}]`` as plan entries."""
+    if not isinstance(todos, list):
+        return None
+    out = []
+    for todo in todos:
+        if isinstance(todo, dict) and isinstance(todo.get("content"), str):
+            out.append({"content": todo["content"],
+                        "status": plan_status(todo.get("status"))})
+    return out
+
+
+def _plan_of(params: dict[str, Any]) -> dict[str, Any]:
+    """Cursor's ``create_plan`` as what the confirm card draws: its name,
+    overview, the markdown plan and the todos (phases flattened)."""
+    entries = _todo_entries(params.get("todos")) or []
+    for phase in params.get("phases") or []:
+        if isinstance(phase, dict):
+            entries.extend(_todo_entries(phase.get("todos")) or [])
+    plan: dict[str, Any] = {"entries": entries}
+    for key in ("name", "overview"):
+        if isinstance(params.get(key), str) and params[key]:
+            plan[key] = params[key]
+    if isinstance(params.get("plan"), str) and params["plan"]:
+        plan["markdown"] = params["plan"]
+    return plan
+
+
+def _require(form: dict[str, Any], answers: dict[str, Any]) -> None:
+    missing = missing_required(form, answers)
+    if missing:
+        raise ValueError(
+            "not answered: " + "; ".join(missing)
+            + ". Answer every required field (selection={\"<field id>\": value}).")
+
+
 def _interaction_response(
     data: dict[str, Any],
     *,
     text: str | None,
     selection: Any,
     accepted: bool | None,
+    answers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     kind = data["kind"]
+    form = data.get("form") or _interaction_form(kind, data.get("params") or {})
     if kind.endswith("ask_question"):
-        if selection is None and text is None:
+        if accepted is False or (isinstance(selection, str)
+                                 and selection.lower() in ("cancel", "cancelled", "decline")):
             return {"outcome": {"outcome": "cancelled"}}
-        questions = data.get("params", {}).get("questions") or []
-        if isinstance(selection, list) and all(
+        if isinstance(selection, list) and selection and all(
             isinstance(item, dict) for item in selection
         ):
-            answers = selection
-        elif isinstance(selection, list):
-            question_id = questions[0].get("id") if questions else "question"
-            answers = [
-                {"questionId": question_id, "selectedOptionIds": selection}
-            ]
-        elif isinstance(selection, dict):
-            answers = [
-                {
-                    "questionId": question_id,
-                    "selectedOptionIds": (
-                        option_ids if isinstance(option_ids, list) else [option_ids]
-                    ),
-                }
-                for question_id, option_ids in selection.items()
-            ]
-        elif selection is not None:
-            question_id = questions[0].get("id") if questions else "question"
-            answers = [{"questionId": question_id, "selectedOptionIds": [selection]}]
-        else:
-            # Cursor's current option-question extension accepts option ids,
-            # not arbitrary text. Only use a text answer shape when the
-            # provider explicitly marks the question as free-text capable.
-            question = questions[0] if questions else {}
-            supports_text = bool(
-                question.get("allowFreeText")
-                or question.get("freeText")
-                or question.get("answerType") == "text"
-                or question.get("type") == "text"
-            )
-            if not supports_text:
-                return {
-                    "outcome": {
-                        "outcome": "skipped",
-                        "reason": "Option selection required",
-                    }
-                }
-            answers = [{"questionId": question.get("id", "question"), "text": text}]
-        return {"outcome": {"outcome": "answered", "answers": answers}}
+            # The provider's own answer list, passed through verbatim.
+            return {"outcome": {"outcome": "answered", "answers": selection}}
+        if selection is None and text is None and not answers:
+            return {"outcome": {"outcome": "cancelled"}}
+        resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+        _require(form, resolved)
+        out = []
+        for field in form["fields"]:
+            value = resolved.get(field["id"])
+            if value is None:
+                continue
+            values = value if isinstance(value, list) else [value]
+            ids = {o["id"] for o in field.get("options") or []}
+            chosen = [v for v in values if v in ids]
+            typed = [v for v in values if v not in ids]
+            answer: dict[str, Any] = {"questionId": field["id"]}
+            if chosen:
+                answer["selectedOptionIds"] = chosen
+            if typed:
+                answer["text"] = ", ".join(typed)
+            out.append(answer)
+        return {"outcome": {"outcome": "answered", "answers": out}}
     if kind.endswith("create_plan"):
         normalized = selection.lower() if isinstance(selection, str) else None
         if normalized in {"cancel", "cancelled"}:
@@ -1326,18 +1471,16 @@ def _interaction_response(
         # supplied through resolve_interaction(response=...).
         return {"outcome": {"outcome": "accepted"}}
     if kind == "elicitation/create":
-        if accepted is False:
+        normalized = selection.lower() if isinstance(selection, str) else None
+        if normalized == "cancel":
             return {"action": "cancel"}
-        if isinstance(selection, dict):
-            return {"action": "accept", "content": selection}
-        # A typed answer to a one-field form fills that field (spec 195: the
-        # user's card has one answer box; before, text was dropped and the
-        # form came back empty).
-        schema = (data.get("params", {}).get("mode") or {}).get("requestedSchema") or {}
-        fields = schema.get("properties") if isinstance(schema, dict) else None
-        if text and isinstance(fields, dict) and len(fields) == 1:
-            return {"action": "accept", "content": {next(iter(fields)): text}}
-        return {"action": "accept", "content": {}}
+        if accepted is False or normalized == "decline":
+            return {"action": "decline"}
+        if form.get("url"):
+            return {"action": "accept"}
+        resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+        _require(form, resolved)
+        return {"action": "accept", "content": schema_content(form, resolved)}
     return {"text": text, "selection": selection, "accepted": accepted}
 
 

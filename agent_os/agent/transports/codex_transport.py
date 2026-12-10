@@ -176,6 +176,9 @@ _APPROVAL_METHODS = {
 
 _VALID_DECISIONS = ("accept", "decline", "cancel")
 
+# Codex's questions to the user: never permissions, always the form card.
+_QUESTION_METHODS = ("item/tool/requestUserInput", "mcpServer/elicitation/request")
+
 
 class CodexTransport(AgentTransport):
     """Transport for `codex app-server` (JSON-RPC 2.0, newline-delimited)."""
@@ -279,6 +282,10 @@ class CodexTransport(AgentTransport):
         # (resolve_sub_agent_approval / get_pending_sub_agent_approval).
         self._pending_approvals: dict[str, dict] = {}       # request_id -> {rpc_id, method}
         self._pending_approval_data: dict[str, dict] = {}   # request_id -> card payload
+        # Open questions to the user (requestUserInput, MCP elicitation):
+        # interaction_id -> {"rpc_id", "method", "data"} — the dict name
+        # SubAgentManager's question routing reads on every transport.
+        self._pending_interactions: dict[str, dict] = {}
         # Per-turn message accumulation. Keyed by the delta's `itemId`,
         # which IS the completed item's `id` on the wire — _on_item pops by
         # item["id"] intentionally (same identifier, two param names).
@@ -370,6 +377,11 @@ class CodexTransport(AgentTransport):
         method = msg["method"]
         rpc_id = msg["id"]
         params = msg.get("params") or {}
+        if method in _QUESTION_METHODS:
+            # A question is not a permission: before any autonomy check, it
+            # always waits for its answer.
+            await self._ask_user(method, rpc_id, params)
+            return
         tool_name = _APPROVAL_METHODS.get(method)
         if tool_name is None:
             # Unknown surface — answer with an error; an unanswered server
@@ -422,9 +434,114 @@ class CodexTransport(AgentTransport):
                       f"{params.get('reason') or params.get('command') or tool_name}"),
         ))
 
+    async def _ask_user(self, method: str, rpc_id, params: dict) -> None:
+        """The one form (``user_form``) for Codex's two ways of asking."""
+        from agent_os.agent.transports.user_form import form_from_json_schema, url_form
+        if method == "item/tool/requestUserInput":
+            fields = []
+            for q in params.get("questions") or []:
+                if not isinstance(q, dict) or not q.get("id"):
+                    continue
+                field: dict = {"id": str(q["id"]), "label": str(q.get("question") or "")}
+                if q.get("header"):
+                    field["header"] = str(q["header"])
+                options = [o for o in q.get("options") or []
+                           if isinstance(o, dict) and o.get("label")]
+                if options:
+                    field["type"] = "choice"
+                    field["required"] = True
+                    if q.get("isOther"):
+                        field["other"] = True
+                    field["options"] = [
+                        {"id": str(o["label"]), "label": str(o["label"]),
+                         **({"description": str(o["description"])} if o.get("description") else {})}
+                        for o in options]
+                else:
+                    field["type"] = "secret" if q.get("isSecret") else "text"
+                    field["required"] = True
+                fields.append(field)
+            form = {"title": "", "fields": fields}
+            prompt = " / ".join(f["label"] for f in fields if f["label"])
+        else:  # mcpServer/elicitation/request
+            message = str(params.get("message") or "")
+            mode = params.get("mode")
+            if mode == "url" and params.get("url"):
+                form = url_form(str(params["url"]), title=message)
+            elif mode == "form":
+                form = form_from_json_schema(params.get("requestedSchema"), title=message)
+            else:
+                # A mode Orbital cannot draw (openai/form is opt-in and not
+                # declared): decline now rather than leave the server waiting.
+                await self._send_raw({"jsonrpc": "2.0", "id": rpc_id,
+                                      "result": {"action": "decline"}})
+                return
+            prompt = message
+        interaction_id = str(uuid.uuid4())
+        data = {"interaction_id": interaction_id, "kind": "question",
+                "method": method, "prompt": prompt, "form": form}
+        if params.get("serverName"):
+            data["server"] = params["serverName"]
+        self._pending_interactions[interaction_id] = {
+            "rpc_id": rpc_id, "method": method, "data": data}
+        self._status_changed()
+        await self._event_queue.put(TransportEvent(
+            event_type="interaction_required", data=data, raw_text=prompt))
+
+    async def respond_to_interaction(self, interaction_id: str, *, text=None,
+                                     selection=None, accepted: bool | None = None,
+                                     answers: dict | None = None) -> None:
+        """Answer an open question in Codex's own reply shape. Raises
+        ``ValueError`` (the question stays open) when a required field is
+        left empty."""
+        from agent_os.agent.transports.user_form import (
+            missing_required, option_label, resolve_answers, schema_content)
+        pending = self._pending_interactions.get(interaction_id)
+        if pending is None:
+            raise KeyError(f"unknown question: {interaction_id}")
+        form = pending["data"]["form"]
+        declined = accepted is False or (
+            isinstance(selection, str) and selection.lower() in ("decline", "cancel"))
+        if pending["method"] == "item/tool/requestUserInput":
+            if declined:
+                result: dict = {"answers": {}}
+            else:
+                resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+                missing = missing_required(form, resolved)
+                if missing:
+                    raise ValueError("not answered: " + "; ".join(missing)
+                                     + ". Answer every question (selection={\"<field id>\": value}).")
+                result = {"answers": {
+                    f["id"]: {"answers": [option_label(f, v) for v in (
+                        resolved[f["id"]] if isinstance(resolved[f["id"]], list)
+                        else [resolved[f["id"]]])]}
+                    for f in form["fields"] if f["id"] in resolved}}
+        else:
+            if declined:
+                result = {"action": "cancel" if selection == "cancel" else "decline"}
+            elif form.get("url"):
+                result = {"action": "accept"}
+            else:
+                resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+                missing = missing_required(form, resolved)
+                if missing:
+                    raise ValueError("not answered: " + "; ".join(missing)
+                                     + ". Answer every required field (selection={\"<field id>\": value}).")
+                result = {"action": "accept", "content": schema_content(form, resolved)}
+        self._pending_interactions.pop(interaction_id, None)
+        self._status_changed()
+        await self._send_raw({"jsonrpc": "2.0", "id": pending["rpc_id"], "result": result})
+
     async def _on_notification(self, msg: dict) -> None:
         method = msg.get("method", "")
         params = msg.get("params") or {}
+        if method == "turn/plan/updated":
+            # The worker's plan: one Plan row per turn, rewritten each update.
+            from agent_os.agent.transports.plan_row import plan_row_event
+            entries = [{"content": str(p.get("step") or ""), "status": p.get("status")}
+                       for p in params.get("plan") or [] if isinstance(p, dict)]
+            await self._event_queue.put(plan_row_event(
+                entries, f"plan-{params.get('turnId') or self._turn_id or ''}"))
+            return
         if method == "turn/started":
             turn = params.get("turn") or {}
             if turn.get("id"):
@@ -1595,6 +1712,13 @@ class CodexTransport(AgentTransport):
             except Exception:
                 logger.debug("CodexTransport.stop: cancel of %s failed",
                              request_id, exc_info=True)
+        for interaction_id in list(self._pending_interactions):
+            try:
+                await self.respond_to_interaction(interaction_id, selection="cancel")
+            except Exception:
+                logger.debug("CodexTransport.stop: cancel of %s failed",
+                             interaction_id, exc_info=True)
+        self._pending_interactions.clear()
         # 2. Interrupt the open turn — requires threadId AND turnId. The
         #    ~2 ms ack stops the model loop only; the in-flight exec keeps
         #    running and is killed by the tree-walk below.

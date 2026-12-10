@@ -499,6 +499,7 @@ class ProcessManager:
                                 options=metadata.get("options"),
                                 plan=metadata.get("plan"),
                                 session_id=session_id,
+                                form=metadata.get("form"),
                             )
                         # Spec 195: a question the user answers is a wait on
                         # the user, like a permission card; the adapter's own

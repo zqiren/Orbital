@@ -336,6 +336,8 @@ class ApproveRequest(BaseModel):
     approve_all: bool = False
     response_payload: str | None = None  # User text input for MFA codes etc.
     session_id: str | None = None  # which session's approval (defaults to holder)
+    # A worker's question form, answered on its card: {field id: value}.
+    answers: dict | None = None
 
 
 class DenyRequest(BaseModel):
@@ -3476,14 +3478,20 @@ async def approve(project_id: str, req: ApproveRequest):
     except KeyError:
         # Try sub-agent approval path
         if _sub_agent_manager is not None:
-            routed = await _sub_agent_manager.resolve_sub_agent_approval(
-                project_id, req.tool_call_id, approved=True,
-                session_id=req.session_id,
-                reply_text=req.reply_text,
-                approve_all=req.approve_all,
-                # Spec 195: a worker question's chosen option id.
-                response_payload=req.response_payload,
-            )
+            try:
+                routed = await _sub_agent_manager.resolve_sub_agent_approval(
+                    project_id, req.tool_call_id, approved=True,
+                    session_id=req.session_id,
+                    reply_text=req.reply_text,
+                    approve_all=req.approve_all,
+                    # Spec 195: a worker question's chosen option id.
+                    response_payload=req.response_payload,
+                    answers=req.answers,
+                )
+            except ValueError as exc:
+                # A form answer that leaves a required field empty: the
+                # question stays open.
+                raise HTTPException(status_code=400, detail=str(exc))
             if not routed:
                 raise HTTPException(status_code=404, detail="No pending approval found")
         else:

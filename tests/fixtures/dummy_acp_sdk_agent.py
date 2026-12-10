@@ -12,6 +12,8 @@ from acp.schema import (
     AgentMessageChunk,
     AvailableCommand,
     AvailableCommandsUpdate,
+    ElicitationFormSessionMode,
+    ElicitationUrlSessionMode,
     Implementation,
     InitializeResponse,
     LoadSessionResponse,
@@ -170,6 +172,46 @@ class DummyAgent:
                 },
             )
             text = json.dumps(answer, ensure_ascii=False)
+        elif text == "form":
+            # Antigravity's ask_question shape: one property per question.
+            answer = await self.connection.create_elicitation(
+                message="The agent has 3 questions.",
+                mode=ElicitationFormSessionMode(session_id=session_id, requested_schema={
+                    "type": "object",
+                    "properties": {
+                        "db": {"type": "string", "title": "Which database?",
+                               "oneOf": [{"const": "pg", "title": "Postgres"},
+                                         {"const": "sqlite", "title": "SQLite"}]},
+                        "targets": {"type": "array", "title": "Which platforms?",
+                                    "items": {"anyOf": [{"const": "ios", "title": "iOS"},
+                                                        {"const": "android", "title": "Android"},
+                                                        {"const": "web", "title": "Web"}]}},
+                        "notes": {"type": "string", "title": "Anything else?"},
+                    },
+                    "required": ["db", "targets"],
+                }),
+            )
+            text = json.dumps(answer.model_dump(by_alias=True, exclude_none=True),
+                              ensure_ascii=False)
+        elif text == "url":
+            answer = await self.connection.create_elicitation(
+                message="Sign in to continue.",
+                mode=ElicitationUrlSessionMode(session_id=session_id, elicitation_id="el-1",
+                                               url="https://example.com/login"),
+            )
+            text = json.dumps(answer.model_dump(by_alias=True, exclude_none=True))
+        elif text == "unknown-ext":
+            try:
+                answer = await self.connection.ext_method("cursor/task", {"toolCallId": "t1"})
+                text = "answered " + json.dumps(answer)
+            except RequestError as exc:
+                text = f"refused {exc.code}"
+        elif text == "todos":
+            answer = await self.connection.ext_method("cursor/update_todos", {
+                "toolCallId": "td", "merge": False,
+                "todos": [{"id": "1", "content": "Read code", "status": "completed"},
+                          {"id": "2", "content": "Write fix", "status": "in_progress"}]})
+            text = "todos " + json.dumps(answer)
         elif text == "plan":
             answer = await self.connection.ext_method(
                 "cursor/create_plan",

@@ -3582,13 +3582,16 @@ class SubAgentManager:
         self, project_id: str, handle: str, interaction_id: str, *,
         session_id: str | None = None, text: str | None = None,
         selection=None, accepted: bool | None = None,
+        answers: dict | None = None,
     ) -> bool:
         """Resolve a blocked provider request without opening another turn.
 
         The one answer path for a worker's question, whoever answers it:
         Orbital's ``agent_message(respond)`` and the user's card (spec 195,
         through ``resolve_sub_agent_approval``). ``accepted=False`` is the
-        card's deny."""
+        card's deny; ``answers`` the card's form, ``{field id: value}``.
+        A transport raises ``ValueError`` when the answer leaves a required
+        field empty; it propagates, and the question stays open."""
         session_id = self._resolve_session_id(session_id)
         adapter = self._adapters.get(
             make_session_key(project_id, session_id), {}).get(handle)
@@ -3604,7 +3607,8 @@ class SubAgentManager:
         if responder is None:
             return False
         await responder(interaction_id, text=text, selection=selection,
-                        **({} if accepted is None else {"accepted": accepted}))
+                        **({} if accepted is None else {"accepted": accepted}),
+                        **({} if answers is None else {"answers": answers}))
         return True
 
     # Spec 195: the user's questions, as the lifecycle observer recorded them.
@@ -4661,7 +4665,8 @@ class SubAgentManager:
                                          decision: str | None = None,
                                          reply_text: str | None = None,
                                          approve_all: bool = False,
-                                         response_payload: str | None = None) -> bool:
+                                         response_payload: str | None = None,
+                                         answers: dict | None = None) -> bool:
         """Try to resolve a permission request on any sub-agent transport.
 
         Returns True if the approval was routed to a sub-agent, False if not found.
@@ -4701,13 +4706,16 @@ class SubAgentManager:
                 return False
             if self._open_user_question(tool_call_id, question) is None:
                 return False
-            self._lifecycle_observer.forget_user_question(tool_call_id)
+            # Answer first: an answer that leaves a required field empty
+            # raises (the route's 400) and the card stays open, reload too.
             answered = await self.respond_to_interaction(
                 pid, handle, tool_call_id, session_id=sid,
                 text=(reply_text or None) if approved else None,
                 selection=(response_payload or None) if approved else None,
                 **({} if approved else {"accepted": False}),
+                **({"answers": answers} if approved and answers is not None else {}),
             )
+            self._lifecycle_observer.forget_user_question(tool_call_id)
             adapter = self._adapters.get(make_session_key(pid, sid), {}).get(handle)
             listener = getattr(adapter, "_on_status_change", None)
             if callable(listener):

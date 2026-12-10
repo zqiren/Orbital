@@ -259,6 +259,12 @@ class SDKTransport(AgentTransport):
         # Metadata for pending approvals (for REST recovery):
         # request_id -> {"request_id", "tool_name", "tool_input"}
         self._pending_approval_data: dict[str, dict] = {}
+        # Open AskUserQuestion calls (a question, never a permission):
+        # interaction_id -> {"future", "data"}, the shape SubAgentManager's
+        # question routing reads on every transport.
+        self._pending_interactions: dict[str, dict] = {}
+        # TodoWrite calls awaiting their result: tool id -> the todos.
+        self._todo_inputs: dict[str, list] = {}
         # Event queue for streaming events (tool use, permission requests)
         self._event_queue: asyncio.Queue[TransportEvent] = asyncio.Queue()
         # Autonomy preset for filtering permission requests.
@@ -1044,6 +1050,9 @@ class SDKTransport(AgentTransport):
                 future.set_result(False)
         self._pending_approvals.clear()
         self._pending_approval_data.clear()
+        for pending in list(self._pending_interactions.values()):
+            if not pending["future"].done():
+                pending["future"].set_result(None)
         self._status_changed()
 
         # Cancel the persistent reader BEFORE disconnecting the client. If
@@ -1168,6 +1177,12 @@ class SDKTransport(AgentTransport):
         Emits a permission_request TransportEvent and waits for approval
         via respond_to_permission().
         """
+        # A question is not a permission: recognised before any autonomy
+        # check, it always waits for its answers (never auto-allowed with
+        # none, never an allow/deny card).
+        if tool_name == ASK_USER_QUESTION:
+            return await self._ask_user(tool_input if isinstance(tool_input, dict) else {})
+
         # A file the user attached by its local path: Claude Code asks before
         # reading outside its cwd; the attachment already granted exactly this
         # file, so the read goes through under every autonomy preset.
@@ -1220,6 +1235,81 @@ class SDKTransport(AgentTransport):
         else:
             return PermissionResultDeny(message="Denied by user")
 
+    async def _ask_user(self, tool_input: dict) -> "PermissionResultAllow | PermissionResultDeny":
+        """AskUserQuestion as the one form; the answers go back as the Agent
+        SDK documents (allow with ``updated_input`` = the questions plus
+        ``answers`` keyed by question text, a multi-select's labels joined
+        with ", "). Claude Code offers free text beside every question."""
+        questions = [q for q in tool_input.get("questions") or [] if isinstance(q, dict)]
+        fields = []
+        for index, q in enumerate(questions):
+            field: dict = {"id": f"q{index}", "label": str(q.get("question") or "")}
+            if q.get("header"):
+                field["header"] = str(q["header"])
+            field["type"] = "multi" if q.get("multiSelect") else "choice"
+            field["required"] = True
+            field["other"] = True
+            field["options"] = []
+            for option in q.get("options") or []:
+                if isinstance(option, dict) and option.get("label"):
+                    item = {"id": str(option["label"]), "label": str(option["label"])}
+                    if option.get("description"):
+                        item["description"] = str(option["description"])
+                    field["options"].append(item)
+            fields.append(field)
+        form = {"title": "", "fields": fields}
+        interaction_id = str(uuid.uuid4())
+        future = asyncio.get_running_loop().create_future()
+        prompt = " / ".join(f["label"] for f in fields if f["label"])
+        data = {"interaction_id": interaction_id, "kind": "question",
+                "method": ASK_USER_QUESTION, "prompt": prompt, "form": form}
+        self._pending_interactions[interaction_id] = {"future": future, "data": data}
+        self._status_changed()
+        await self._event_queue.put(TransportEvent(
+            event_type="interaction_required", data=data, raw_text=prompt))
+        try:
+            answers = await future
+        except asyncio.CancelledError:
+            return PermissionResultDeny(message="Request cancelled")
+        finally:
+            self._pending_interactions.pop(interaction_id, None)
+            self._status_changed()
+        if answers is None:
+            return PermissionResultDeny(message="The user declined to answer.")
+        by_text = {}
+        for field in fields:
+            value = answers.get(field["id"])
+            if value is None:
+                continue
+            by_text[field["label"]] = ", ".join(value) if isinstance(value, list) else value
+        return PermissionResultAllow(updated_input={
+            "questions": tool_input.get("questions") or [], "answers": by_text})
+
+    async def respond_to_interaction(self, interaction_id: str, *, text=None,
+                                     selection=None, accepted: bool | None = None,
+                                     answers: dict | None = None) -> None:
+        """Answer an open AskUserQuestion. ``accepted=False`` declines it.
+        Raises ``ValueError`` (the question stays open) when a question is
+        left unanswered."""
+        from agent_os.agent.transports.user_form import missing_required, resolve_answers
+        pending = self._pending_interactions.get(interaction_id)
+        if pending is None:
+            raise KeyError(f"unknown question: {interaction_id}")
+        future = pending["future"]
+        if future.done():
+            return
+        if accepted is False or (isinstance(selection, str)
+                                 and selection.lower() in ("cancel", "decline")):
+            future.set_result(None)
+            return
+        form = pending["data"]["form"]
+        resolved = resolve_answers(form, answers=answers, text=text, selection=selection)
+        missing = missing_required(form, resolved)
+        if missing:
+            raise ValueError("not answered: " + "; ".join(missing)
+                             + ". Answer every question (selection={\"<field id>\": value}).")
+        future.set_result(resolved)
+
     def _message_to_events(self, msg) -> list[TransportEvent]:
         """Convert SDK message types to TransportEvents."""
         events = []
@@ -1270,6 +1360,10 @@ class SDKTransport(AgentTransport):
                         raw_text=block.text,
                     ))
                 elif isinstance(block, ToolUseBlock):
+                    if block.name == "TodoWrite" and isinstance(block.input, dict):
+                        # Its result reads "Todos have been modified": the
+                        # row shows the checklist instead (the worker's plan).
+                        self._todo_inputs[block.id] = block.input.get("todos") or []
                     events.append(TransportEvent(
                         event_type="tool_use",
                         data={
@@ -1306,11 +1400,16 @@ class SDKTransport(AgentTransport):
             if isinstance(msg.content, list):
                 for block in msg.content:
                     if isinstance(block, ToolResultBlock):
+                        content = _tool_result_text(block.content)
+                        todos = self._todo_inputs.pop(block.tool_use_id, None)
+                        if todos is not None and not block.is_error:
+                            from agent_os.agent.transports.plan_row import checklist
+                            content = checklist([t for t in todos if isinstance(t, dict)]) or content
                         events.append(TransportEvent(
                             event_type="tool_result",
                             data={
                                 "tool_call_id": block.tool_use_id,
-                                "content": _tool_result_text(block.content),
+                                "content": content,
                                 "is_error": bool(block.is_error),
                             },
                         ))
@@ -1499,6 +1598,10 @@ class SDKTransport(AgentTransport):
             logger.warning(
                 "SDKTransport: sub-agent usage capture failed (session=%s); "
                 "continuing without it.", self._session_id, exc_info=True)
+
+
+# Claude Code's question tool (Agent SDK "Handle approvals and user input").
+ASK_USER_QUESTION = "AskUserQuestion"
 
 
 def _tool_result_text(content) -> str:

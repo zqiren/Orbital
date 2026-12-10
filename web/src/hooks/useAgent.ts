@@ -258,6 +258,8 @@ export function useAgent() {
       // "disable_safe_mode") rides the existing approve route's
       // response_payload field, as MFA codes already do.
       responsePayload?: string,
+      // A worker question's form answers, keyed by field id.
+      answers?: Record<string, unknown>,
     ) => {
       return api<ActionResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/approve`,
@@ -269,6 +271,7 @@ export function useAgent() {
             ...(approveAll && { approve_all: true }),
             ...(sessionId !== undefined && { session_id: sessionId }),
             ...(responsePayload !== undefined && { response_payload: responsePayload }),
+            ...(answers !== undefined && { answers }),
           }),
         },
       );
