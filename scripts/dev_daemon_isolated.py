@@ -23,6 +23,9 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("--port", type=int, default=8331)
 parser.add_argument("--data-dir", required=True)
 parser.add_argument("--host", default="127.0.0.1")
+# Spec 212: where added accounts live. HOME is shared with the real logins, so
+# a smoke points this at scratch (default: the real ~/.orbital/accounts).
+parser.add_argument("--accounts-root", default=None)
 args = parser.parse_args()
 
 root = pathlib.Path(__file__).resolve().parents[1]
@@ -70,4 +73,8 @@ import uvicorn  # noqa: E402
 from agent_os.api.app import create_app  # noqa: E402
 
 print(f"[dev-daemon] code={root} data={data} port={args.port} pid={os.getpid()} keyring=in-memory", flush=True)
-uvicorn.run(create_app(data_dir=str(data)), host=args.host, port=args.port, log_level="info")
+accounts_root = (str(pathlib.Path(args.accounts_root).expanduser().resolve())
+                 if args.accounts_root else None)
+print(f"[dev-daemon] accounts-root={accounts_root or '~/.orbital/accounts'}", flush=True)
+uvicorn.run(create_app(data_dir=str(data), accounts_root=accounts_root),
+            host=args.host, port=args.port, log_level="info")

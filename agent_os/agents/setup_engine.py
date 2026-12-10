@@ -417,12 +417,263 @@ class SetupEngine:
         # vendor's words: {"reason", "detail"} (see ``note_refusal``).
         # In memory, like the record above.
         self._refusals: dict[str, dict] = {}
+        # Spec 212: the added accounts (agent_accounts.AccountStore; None =
+        # every agent has one login, exactly as before). The normal login
+        # (``home``) keeps the records above; an added account's sign-in
+        # verdict, expired-sign-in record and last probe time live here,
+        # keyed ``(slug, account_id)``.
+        self._accounts = None
+        self._account_verdicts: dict[tuple[str, str], bool] = {}
+        self._account_failures: set[tuple[str, str]] = set()
+        self._account_probed_at: dict[tuple[str, str], float] = {}
+        self._account_lock = threading.Lock()
+        self._home_status_stdout: dict[str, str] = {}
+
+    # ------------------------------------------------------------------
+    # Spec 212: several accounts under one agent
+    # ------------------------------------------------------------------
+
+    def set_accounts_store(self, store) -> None:
+        self._accounts = store
+
+    @property
+    def accounts_store(self):
+        return self._accounts
+
+    def account_spec(self, slug: str):
+        """The manifest's ``accounts`` section, or None (one login)."""
+        from agent_os.agents.manifest import ManifestAccounts
+        try:
+            manifest = self._registry.get(slug)
+        except Exception:  # noqa: BLE001
+            return None
+        spec = getattr(manifest, "accounts", None) if manifest is not None else None
+        return spec if isinstance(spec, ManifestAccounts) else None
+
+    def added_accounts(self, slug: str) -> list[dict]:
+        """``slug``'s added accounts (rows), [] when it supports none."""
+        if self._accounts is None or self.account_spec(slug) is None:
+            return []
+        try:
+            return self._accounts.added(slug)
+        except Exception:  # noqa: BLE001 — an unreadable list is no list
+            logger.warning("accounts: list read failed for %s", slug, exc_info=True)
+            return []
+
+    def listed_accounts(self, slug: str) -> list[str]:
+        return ["home"] + [r["id"] for r in self.added_accounts(slug)]
+
+    def default_account(self, slug: str) -> str:
+        if not self.added_accounts(slug):
+            return "home"
+        return self._accounts.default(slug)
+
+    def agent_env(self, slug: str) -> dict[str, str]:
+        """What a spawn of ``slug`` adds to the daemon env (``_spawn_env``)."""
+        manifest = self._registry.get(slug)
+        if manifest is None:
+            raise ValueError(f"Unknown agent: {slug}")
+        return self._spawn_env(manifest)
+
+    def launch_env(self, slug: str, account: str = "home") -> dict[str, str]:
+        """Spec 212 §7.3: THE environment for any command of ``slug``'s
+        ``account`` (sign-in, status, logout, identity, model and usage
+        probes): the daemon's ``os.environ`` merged with the spawn's own
+        variables — exactly what a spawn gets today — and, for an added
+        account, the manifest's ``home_env`` set to its stored folder, last.
+        Computed per call (the locate card can change)."""
+        from agent_os.daemon_v2.agent_accounts import build_launch_env
+        spec = self.account_spec(slug)
+        folder = None
+        if account and account != "home" and spec is not None and self._accounts is not None:
+            folder = self._accounts.folder(slug, account)
+            if folder is None:
+                raise KeyError(account)
+        return build_launch_env(os.environ, self.agent_env(slug),
+                                spec.home_env if spec is not None else None, folder)
+
+    def normal_home(self, slug: str) -> str | None:
+        """The normal login's folder: the spawn env's ``home_env`` (a locate
+        card's ``CLAUDE_CONFIG_DIR`` / ``CODEX_HOME``), else the manifest's
+        ``default_home``. None for an agent without an accounts section."""
+        from agent_os.daemon_v2.agent_accounts import normal_home_of
+        spec = self.account_spec(slug)
+        if spec is None:
+            return None
+        return normal_home_of(self.launch_env(slug, "home"), spec.home_env,
+                              spec.default_home)
+
+    def account_home(self, slug: str, account: str) -> str | None:
+        """The vendor folder ``account`` runs in: the stored folder of an
+        added account, the normal home for ``home``."""
+        if account and account != "home":
+            return self._accounts.folder(slug, account) if self._accounts else None
+        return self.normal_home(slug)
+
+    def _home_signed_in(self, slug: str) -> bool | None:
+        status = self.cached_status(slug)
+        if status is None:
+            return None
+        return bool(getattr(status, "installed", False)
+                    and getattr(status, "credentials_configured", False) is True
+                    and getattr(status, "auth_expired", False) is not True)
+
+    def account_signed_in(self, slug: str, account: str) -> bool:
+        """The readiness fact for one account (7.6): its CLI says signed in
+        and no turn has since failed on its sign-in. Unknown reads False.
+        Never probes."""
+        if not account or account == "home":
+            return self._home_signed_in(slug) is True
+        key = (slug, account)
+        return (self._account_verdicts.get(key) is True
+                and key not in self._account_failures)
+
+    def account_facts(self, slug: str, *, home_signed_in: bool | None = None,
+                      home_expired: bool | None = None) -> list[dict] | None:
+        """Per-account sign-in facts for the status (None with no added
+        account): ``[{id, signed_in, auth_expired, unverified}]``, ``home``
+        first. ``signed_in`` is the CLI's own verdict (None = not probed
+        yet); ``auth_expired`` a turn failed on it since."""
+        rows = self.added_accounts(slug)
+        if not rows:
+            return None
+        if home_signed_in is None or home_expired is None:
+            status = self.cached_status(slug)
+            home_signed_in = bool(getattr(status, "credentials_configured", False)) \
+                if status is not None else None
+            home_expired = slug in self._auth_failures
+        facts = [{"id": "home", "signed_in": home_signed_in,
+                  "auth_expired": bool(home_signed_in and home_expired),
+                  "unverified": False}]
+        for row in rows:
+            key = (slug, row["id"])
+            verdict = self._account_verdicts.get(key)
+            facts.append({"id": row["id"], "signed_in": verdict,
+                          "auth_expired": bool(verdict and key in self._account_failures),
+                          "unverified": bool(row.get("unverified"))})
+        return facts
+
+    def probe_account(self, slug: str, account: str, *,
+                      binary: str | None = None) -> bool | None:
+        """Run ``slug``'s sign-in status command for one ADDED account, with
+        that account's ``launch_env``, and remember the verdict (None = the
+        probe gave no answer; the last one is kept). A signed-in verdict
+        also refreshes the row's display identity (never a token) and
+        clears its unverified mark. ``home`` is probed by ``check_agent``."""
+        manifest = self._registry.get(slug)
+        spec = self.account_spec(slug)
+        if spec is None or not account or account == "home" or self._accounts is None:
+            return None
+        row = self._accounts.row(slug, account)
+        if row is None:
+            return None
+        if binary is None:
+            binary = self.resolve_binary(manifest)
+        if binary is None:
+            return None
+        try:
+            env = self.launch_env(slug, account)
+        except (KeyError, ValueError):
+            return None
+        verdict: bool | None = None
+        stdout = None
+        for cred in manifest.setup.credentials:
+            if not cred.required or cred.type != "oauth_cli" or not cred.check_command:
+                continue
+            capture: dict = {}
+            verdict = self._cli_auth_verdict(
+                cred, manifest.runtime.command, binary,
+                slug=f"{slug}@{account}", env=env, capture=capture)
+            stdout = capture.get("stdout")
+            break
+        key = (slug, account)
+        with self._account_lock:
+            self._account_probed_at[key] = time.monotonic()
+            if verdict is not None:
+                self._account_verdicts[key] = verdict
+                if verdict is False:
+                    self._account_failures.discard(key)
+        if verdict is True:
+            self._refresh_identity(manifest, spec, account, row, binary, env, stdout)
+        return verdict
+
+    def _refresh_identity(self, manifest, spec, account: str, row: dict,
+                          binary: str, env: dict, stdout: str | None) -> None:
+        from agent_os.daemon_v2 import agent_accounts as aa
+        try:
+            if spec.identity == "claude-config":
+                ident = aa.claude_identity(stdout, row.get("folder"))
+            elif spec.identity == "codex-app-server":
+                if row.get("email") and not row.get("unverified"):
+                    return
+                import asyncio as _asyncio
+                from agent_os.agent.transports.codex_transport import fetch_codex_account
+                ident = aa.codex_identity(_asyncio.run(fetch_codex_account(binary, env=env)))
+            else:
+                ident = {}
+            fields = {k: v for k, v in ident.items() if v}
+            fields["unverified"] = False if row.get("unverified") else None
+            self._accounts.update(manifest.slug, account, **fields)
+        except Exception:  # noqa: BLE001 — display data only
+            logger.warning("accounts: identity read failed for %s@%s",
+                           manifest.slug, account, exc_info=True)
+
+    def account_verdict(self, slug: str, account: str) -> bool | None:
+        """An added account's last sign-in verdict (None = not probed)."""
+        return self._account_verdicts.get((slug, account))
+
+    def account_expired(self, slug: str, account: str) -> bool:
+        return (slug, account) in self._account_failures
+
+    def home_status_stdout(self, slug: str) -> str | None:
+        """What the normal login's last status probe printed (Claude's
+        carries the email; kept in memory only)."""
+        return self._home_status_stdout.get(slug)
+
+    def patch_account_facts(self, slug: str) -> None:
+        """Re-read the per-account facts into the cached sweep entry (an
+        account was added, removed, probed, or became the default)."""
+        self._patch_auth_record(slug)
+
+    def account_probed_recently(self, slug: str, account: str, within: float) -> bool:
+        at = self._account_probed_at.get((slug, account))
+        return at is not None and time.monotonic() - at < within
+
+    def forget_account(self, slug: str, account: str) -> None:
+        """Drop an account's in-memory records (signed out, removed, or
+        signed in again: the next probe speaks for it)."""
+        key = (slug, account)
+        with self._account_lock:
+            self._account_verdicts.pop(key, None)
+            self._account_failures.discard(key)
+            self._account_probed_at.pop(key, None)
+
+    def _sweep_accounts(self, manifest, binary: str | None, *, home_ok: bool) -> None:
+        """Spec 212 §7.6: the sweep probes the default account first; only
+        if it reads signed out does it probe the others in list order until
+        one reads signed in. With a healthy default the sweep costs what it
+        cost before. ``home`` was already probed by ``check_agent``."""
+        rows = self.added_accounts(manifest.slug)
+        if not rows or binary is None:
+            return
+        default = self._accounts.default(manifest.slug)
+        ok = home_ok
+        if default != "home":
+            ok = self.probe_account(manifest.slug, default, binary=binary) is True
+        if ok:
+            return
+        for row in rows:
+            if row["id"] == default:
+                continue
+            if self.probe_account(manifest.slug, row["id"], binary=binary) is True:
+                return
 
     # ------------------------------------------------------------------
     # Expired sign-in record (1018 bench item 9)
     # ------------------------------------------------------------------
 
-    def note_auth_failure(self, slug: str, text: str | None) -> bool:
+    def note_auth_failure(self, slug: str, text: str | None,
+                          account: str = "home") -> bool:
         """Record that ``slug``'s dispatch failed with an authentication
         error, when ``text`` says so. Returns whether it was recorded.
 
@@ -433,6 +684,15 @@ class SetupEngine:
         """
         if not is_auth_failure_text(text):
             return False
+        if account and account != "home":
+            key = (slug, account)
+            if key not in self._account_failures:
+                self._account_failures.add(key)
+                self._patch_auth_record(slug)
+                logger.info("%s@%s: dispatch failed with an authentication "
+                            "error; marking that account's sign-in as expired",
+                            slug, account)
+            return True
         if slug not in self._auth_failures:
             self._auth_failures.add(slug)
             self._patch_auth_record(slug)
@@ -440,9 +700,14 @@ class SetupEngine:
                         "marking its sign-in as expired", slug)
         return True
 
-    def clear_auth_failure(self, slug: str) -> None:
+    def clear_auth_failure(self, slug: str, account: str = "home") -> None:
         """Forget the expired-sign-in record: a turn succeeded, a login was
         confirmed, or the user logged out."""
+        if account and account != "home":
+            if (slug, account) in self._account_failures:
+                self._account_failures.discard((slug, account))
+                self._patch_auth_record(slug)
+            return
         if slug in self._auth_failures:
             self._auth_failures.discard(slug)
             self._patch_auth_record(slug)
@@ -482,6 +747,10 @@ class SetupEngine:
                     status.refusal = self._refusal_for(
                         slug, getattr(status, "installed", False),
                         getattr(status, "credentials_configured", False))
+                    if getattr(status, "installed", False):
+                        status.accounts = self.account_facts(
+                            slug, home_signed_in=bool(getattr(status, "credentials_configured", False)),
+                            home_expired=slug in self._auth_failures)
                 results.append(status)
             self._check_all_cache = (results, cached[1])
         self._publish(results)
@@ -628,6 +897,15 @@ class SetupEngine:
             self._refusals.pop(manifest.slug, None)
         refusal = self._refusal_for(manifest.slug, installed, creds_ok)
 
+        # Spec 212: the added accounts' sign-in facts (default first; the
+        # others only while the default reads signed out).
+        account_facts = None
+        if installed and self.added_accounts(manifest.slug):
+            self._sweep_accounts(manifest, binary, home_ok=creds_ok)
+            account_facts = self.account_facts(
+                manifest.slug, home_signed_in=creds_ok,
+                home_expired=manifest.slug in self._auth_failures)
+
         # ACP agents: does the binary actually speak the protocol?
         if handshake_wait is None:
             handshake_wait = getattr(self._sweep_local, "handshake_wait", None)
@@ -666,6 +944,7 @@ class SetupEngine:
             source=self.resolved_source(manifest.slug) if installed else None,
             handshake=handshake,
             refusal=refusal,
+            accounts=account_facts,
         )
 
     def _version_for(self, slug: str, binary: str, cmd: str,
@@ -1928,7 +2207,9 @@ class SetupEngine:
 
     def _cli_auth_verdict(self, cred, command: str | None = None,
                           resolved_binary: str | None = None, *,
-                          slug: str | None = None) -> bool | None:
+                          slug: str | None = None,
+                          env: dict | None = None,
+                          capture: dict | None = None) -> bool | None:
         """Run a CLI command to check auth status (e.g. claude auth status --json).
 
         None when the probe timed out: no answer, not a "signed out" one.
@@ -1967,6 +2248,11 @@ class SetupEngine:
                 )
             return ok
 
+        if env is None and slug and "@" not in slug:
+            # Spec 212 §7.3: the normal login's status runs with the spawn's
+            # env (``launch_env(slug, "home")``), so a locate card's
+            # CLAUDE_CONFIG_DIR / CODEX_HOME is the home it reads.
+            env = self._home_probe_env(slug)
         try:
             result = subprocess.run(
                 check_cmd,
@@ -1979,10 +2265,15 @@ class SetupEngine:
                 errors="replace",
                 timeout=10,
                 creationflags=win_no_window_flags(),
+                **({"env": env} if env is not None else {}),
             )
             # Tests hand back MagicMock results: only a real string is text.
             stderr = result.stderr if isinstance(result.stderr, str) else ""
             stdout = result.stdout if isinstance(result.stdout, str) else ""
+            if capture is not None:
+                capture["stdout"] = stdout
+            elif slug and "@" not in slug and self.account_spec(slug) is not None:
+                self._home_status_stdout[slug] = stdout
             if result.returncode != 0:
                 return _record(False, exit_code=result.returncode, exc=None,
                                stderr=stderr or stdout,
@@ -2010,6 +2301,18 @@ class SetupEngine:
         except (FileNotFoundError, OSError, ValueError) as exc:
             return _record(False, exit_code=None, exc=exc, stderr=str(exc),
                            why=f"{type(exc).__name__}: {exc}")
+
+    def _home_probe_env(self, slug: str) -> dict | None:
+        """``launch_env(slug, "home")`` for an agent with an accounts
+        section; None (inherit, as before) for every other agent, or when
+        the env cannot be built."""
+        if self.account_spec(slug) is None:
+            return None
+        try:
+            return self.launch_env(slug, "home")
+        except Exception:  # noqa: BLE001 — fall back to the inherited env
+            logger.warning("accounts: could not build %s's env", slug, exc_info=True)
+            return None
 
     @staticmethod
     def _substitute_binary(cmd: str, command: str | None, resolved: str | None) -> str:
@@ -2054,6 +2357,33 @@ class SetupEngine:
         if binary is None:
             raise ValueError(f"Agent '{slug}' not installed or binary not found")
 
+        env = self._spawn_env(manifest, credential_overrides)
+
+        # Merge daemon-level sub-agent config (model/effort/etc.) into argv.
+        # Persisted overrides win when no manifest arg conflicts; we simply
+        # append, leaving the CLI to take the last-wins value if duplicated.
+        extra_args: list[str] = []
+        if self._sub_agent_config_store is not None:
+            try:
+                extra_args = list(
+                    self._sub_agent_config_store.build_extra_args(slug)
+                )
+            except Exception:
+                logger.warning(
+                    "Failed to build sub-agent extra args for %s",
+                    slug, exc_info=True,
+                )
+        return self._finish_adapter_config(manifest, binary, project_workspace,
+                                           env, extra_args)
+
+    def _spawn_env(self, manifest: AgentManifest,
+                   credential_overrides: dict | None = None) -> dict[str, str]:
+        """The variables a spawn of ``manifest`` adds to the daemon's env:
+        injected credentials, the locate card's PATH and variables, and
+        params delivered by environment. The transports merge it over
+        ``os.environ``. Shared by ``get_adapter_config`` and ``launch_env``
+        (spec 212 §7.3), so a status probe and a spawn see one env."""
+        slug = manifest.slug
         # Build env from manifest credentials + overrides
         env: dict[str, str] = {}
         location = self._override_for(slug) if slug in self._override_hits else None
@@ -2096,22 +2426,12 @@ class SetupEngine:
                 except Exception:
                     logger.warning("Failed to build sub-agent env for %s",
                                    slug, exc_info=True)
+        return env
 
-        # Merge daemon-level sub-agent config (model/effort/etc.) into argv.
-        # Persisted overrides win when no manifest arg conflicts; we simply
-        # append, leaving the CLI to take the last-wins value if duplicated.
-        extra_args: list[str] = []
-        if self._sub_agent_config_store is not None:
-            try:
-                extra_args = list(
-                    self._sub_agent_config_store.build_extra_args(slug)
-                )
-            except Exception:
-                logger.warning(
-                    "Failed to build sub-agent extra args for %s",
-                    slug, exc_info=True,
-                )
-
+    def _finish_adapter_config(self, manifest: AgentManifest, binary: str,
+                               project_workspace: str, env: dict,
+                               extra_args: list[str]) -> dict:
+        slug = manifest.slug
         # ACP session options (dsh's reasoning_effort) and what the rendered
         # file would copy from the user's own setup of the agent: neither is
         # argv or env, but both decide what a spawn runs with.

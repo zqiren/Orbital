@@ -17,7 +17,9 @@ from __future__ import annotations
 import logging
 from typing import Optional, Sequence
 
-from agent_os.agents.setup_types import handshake_failed, sign_in_expired, turn_refused
+from agent_os.agents.setup_types import (
+    accounts_of, any_account_signed_in, handshake_failed, sign_in_expired, turn_refused,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +40,18 @@ def worker_ready(status) -> bool:
         return False
     if getattr(status, "dependencies_met", True) is False:
         return False
-    if getattr(status, "credentials_configured", True) is False:
+    if accounts_of(status) is not None:
+        # Spec 212: several accounts — ready when any one is signed in. A
+        # limit is never read here.
+        if not any_account_signed_in(status):
+            return False
+    elif getattr(status, "credentials_configured", True) is False:
+        return False
+    elif sign_in_expired(status):
         return False
     if getattr(status, "update_needed", False) is True:
         return False
-    if sign_in_expired(status) or turn_refused(status):
+    if turn_refused(status):
         return False
     return not handshake_failed(status)
 

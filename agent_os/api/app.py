@@ -244,8 +244,13 @@ def _spa_contained_path(spa_dir: str, full_path: str) -> str | None:
     return real_target
 
 
-def create_app(data_dir: str | None = None) -> FastAPI:
-    """Create and configure the FastAPI application."""
+def create_app(data_dir: str | None = None,
+               accounts_root: str | None = None) -> FastAPI:
+    """Create and configure the FastAPI application.
+
+    ``accounts_root`` (spec 212): where added accounts live; default
+    ``~/.orbital/accounts``. Tests and isolated dev daemons pass a scratch
+    folder (``scripts/dev_daemon_isolated.py --accounts-root``)."""
     app = FastAPI(title="Orbital", version="2.0")
 
     # 0. File logging — install before anything else so subsequent setup
@@ -260,14 +265,15 @@ def create_app(data_dir: str | None = None) -> FastAPI:
     # back, so the next launch is not refused by a process that is only
     # showing the error window. The caller (desktop main) logs and shows it.
     try:
-        return _assemble_app(app, data_dir)
+        return _assemble_app(app, data_dir, accounts_root)
     except BaseException:
         logger.exception("Daemon startup failed; releasing the PID file")
         release_pid_file()
         raise
 
 
-def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
+def _assemble_app(app: FastAPI, data_dir: str | None,
+                  accounts_root: str | None = None) -> FastAPI:
     """The body of ``create_app`` after the PID claim."""
     # 0. CORS middleware (required for React dev server on different port).
     # 2026-12-02: no longer ``*``. Only this machine's own pages are named
@@ -361,11 +367,20 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
     # and codex transports feed directly, persisted in the data dir. Changes
     # go to every client as ``agent.quota_updated`` — never a chat event.
     from agent_os.daemon_v2 import quota_store
+    from agent_os.daemon_v2.agent_accounts import HOME as _HOME, split_quota_key
+
+    def _quota_changed(key, snapshot):
+        # Spec 212: an added account's key is ``<slug>@<id>``; the event
+        # names the agent and carries ``account`` (absent = the normal login).
+        agent, account = split_quota_key(key)
+        event = {"type": "agent.quota_updated", "agent": agent, "snapshot": snapshot}
+        if account != _HOME:
+            event["account"] = account
+        ws_manager.broadcast_global(event)
+
     quota_store.install(quota_store.QuotaStore(
         os.path.join(store_dir, "quota.json"),
-        on_change=lambda agent, snapshot: ws_manager.broadcast_global({
-            "type": "agent.quota_updated", "agent": agent,
-            "snapshot": snapshot}),
+        on_change=_quota_changed,
     ))
 
     # 2c. The pinned worker's own commands (spec 166): fed by the transports,
@@ -422,6 +437,19 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
         data_dir=store_dir,
         card_store=settings_store,
     )
+    # Spec 212: the added accounts (``~/.orbital/accounts/accounts.json``,
+    # read only; nothing is written until the user adds an account).
+    from agent_os.daemon_v2.agent_accounts import AccountStore, quota_key as _quota_key
+    setup_engine.set_accounts_store(AccountStore(accounts_root))
+
+    def _accounts_view(slug):
+        listed = setup_engine.listed_accounts(slug)
+        if len(listed) <= 1:
+            return None
+        return [(_quota_key(slug, a), setup_engine.account_signed_in(slug, a))
+                for a in listed]
+
+    quota_store.install_accounts_view(_accounts_view)
 
     # 5c. Provider registry (model capabilities, context windows, max output)
     from agent_os.config.provider_registry import ProviderRegistry
@@ -509,6 +537,8 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
 
     # 6a. Lifecycle observer (wired after agent_manager exists)
     lifecycle_observer = LifecycleObserver(agent_manager, ws_manager)
+    # Spec 212: a worker's turn end is its account's (quota key).
+    lifecycle_observer.quota_key_of = sub_agent_manager.quota_key_for
     process_manager._lifecycle = lifecycle_observer
     sub_agent_manager._lifecycle_observer = lifecycle_observer
     # Resume persistence (TASK-resume-persistence): dispatch reads the

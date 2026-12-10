@@ -130,6 +130,36 @@ setup:
       - "$HOME/.bun/bin/claude"
       - "$HOME/.local/share/fnm/node-versions/*/installation/bin/claude"
 
+# Spec 212: several Claude accounts side by side. An added account is its own
+# CLAUDE_CONFIG_DIR under ~/.orbital/accounts/claude-code/<id>; the normal
+# login (~/.claude, or the folder the locate card names) is untouched and is
+# always the first account. ``linked``: directories shared from the normal
+# home by link, so a switched session resumes the same transcript and keeps
+# its task list, plans, checkpoints, skills, commands, agents and plugins.
+# ``copied``: settings copied one way at a worker start (never linked, never
+# written back). Everything else (credentials, .claude.json) stays private.
+accounts:
+  home_env: "CLAUDE_CONFIG_DIR"
+  default_home: "~/.claude"
+  identity: "claude-config"
+  linked:
+    - projects
+    - file-history
+    - todos
+    - tasks
+    - plans
+    - session-env
+    - shell-snapshots
+    - paste-cache
+    - transcripts
+    - skills
+    - commands
+    - agents
+    - plugins
+  copied:
+    - settings.json
+    - CLAUDE.md
+
 capabilities:
   skills:
     - code_generation

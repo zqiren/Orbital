@@ -413,7 +413,9 @@ class TestSubAgentSettingsRoutes:
 
         started: list[str] = []
 
-        async def _no_real_login(slug, job_id, command):
+        async def _no_real_login(slug, job_id, command, **kwargs):
+            # Spec 212: the runner also takes the launch ``env`` (and an
+            # ``account`` for account routes); nothing to store either way.
             started.append(command)
 
         monkeypatch.setattr(settings_routes, "_run_login_job", _no_real_login)

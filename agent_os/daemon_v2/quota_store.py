@@ -288,6 +288,8 @@ class QuotaStore:
         self._lock = threading.Lock()          # guards _snapshots + the file
         self._codex_task: asyncio.Task | None = None
         self._codex_attempted_at: float | None = None
+        # Spec 212: the same read-through state per added account.
+        self._account_reads: dict[str, tuple] = {}
         self._pending_writes: set[asyncio.Future] = set()
         self._load()
 
@@ -346,14 +348,14 @@ class QuotaStore:
         if not isinstance(agent, str) or not agent or agent.startswith("worker:"):
             return
         prior = self.get(agent) or {}
-        self.record(agent, {
-            "agent": agent,
+        self.record(agent, _with_account({
+            "agent": agent.partition("@")[0],
             "observed_at": _now_iso(self._clock),
             "plan": prior.get("plan"),
             "limited": True,
             "windows": list(prior.get("windows") or []),
             "resets_at": resets_at if isinstance(resets_at, str) and resets_at else None,
-        })
+        }, agent))
 
     def clear_limit(self, agent: str) -> None:
         """The agent just finished a turn: it is not limited. A no-op (no
@@ -376,11 +378,12 @@ class QuotaStore:
             self._persist()
             self._notify(agent, None)
 
-    def merge_codex_push(self, pushed: Any) -> None:
+    def merge_codex_push(self, pushed: Any, key: str = "codex") -> None:
         """Fold a sparse ``account/rateLimits/updated`` snapshot into the
         stored one: pushed windows replace same-kind windows, a null plan
         does not clear the known plan (schema: nullable metadata "does not
-        clear a previously observed value")."""
+        clear a previously observed value"). ``key`` is the account's quota
+        key (spec 212: ``codex`` for the normal login, ``codex@<id>``)."""
         if not isinstance(pushed, dict):
             return
         limit_id = pushed.get("limitId")
@@ -389,7 +392,7 @@ class QuotaStore:
         fresh = normalize_codex_snapshot(pushed, clock=self._clock)
         if fresh is None:
             return
-        prior = self.get("codex")
+        prior = self.get(key)
         if prior is not None:
             kinds = {w["kind"] for w in fresh["windows"]}
             fresh["windows"] = fresh["windows"] + [
@@ -400,32 +403,40 @@ class QuotaStore:
                     (w.get("used_pct") or 0) >= 100 for w in fresh["windows"])
             if fresh["limited"]:
                 fresh["resets_at"] = _full_window_reset(fresh["windows"], self._clock())
-        self.record("codex", fresh)
+        self.record(key, _with_account(fresh, key))
 
     # -- codex on-demand read -----------------------------------------
 
-    def ensure_codex_fresh(self, reader: CodexReader) -> asyncio.Task | None:
+    def ensure_codex_fresh(self, reader: CodexReader,
+                           key: str = "codex") -> asyncio.Task | None:
         """Start (or join) a codex read when the snapshot is stale.
 
         Returns the in-flight task, or None when the snapshot is fresh or a
         read was attempted within the interval (success or not). Must be
         called on the event loop; the read itself is async and bounded.
+        Single-flight and rate-limited per account (``key``, spec 212).
         """
-        if self._codex_task is not None and not self._codex_task.done():
-            return self._codex_task
+        if key == "codex":
+            task, attempted = self._codex_task, self._codex_attempted_at
+        else:
+            task, attempted = self._account_reads.get(key, (None, None))
+        if task is not None and not task.done():
+            return task
         now = self._clock()
-        age = self.age_seconds("codex")
+        age = self.age_seconds(key)
         if age is not None and age < self._codex_interval:
             return None
-        if (self._codex_attempted_at is not None
-                and now - self._codex_attempted_at < self._codex_interval):
+        if attempted is not None and now - attempted < self._codex_interval:
             return None
-        self._codex_attempted_at = now
-        self._codex_task = asyncio.get_running_loop().create_task(
-            self._read_codex(reader), name="quota-codex-read")
-        return self._codex_task
+        task = asyncio.get_running_loop().create_task(
+            self._read_codex(reader, key), name=f"quota-{key}-read")
+        if key == "codex":
+            self._codex_task, self._codex_attempted_at = task, now
+        else:
+            self._account_reads[key] = (task, now)
+        return task
 
-    async def _read_codex(self, reader: CodexReader) -> dict | None:
+    async def _read_codex(self, reader: CodexReader, key: str = "codex") -> dict | None:
         try:
             result = await asyncio.wait_for(reader(), self._codex_timeout)
         except asyncio.TimeoutError:
@@ -439,7 +450,8 @@ class QuotaStore:
                                         clock=self._clock)
         if snap is None:
             return None
-        self.record("codex", snap)
+        snap = _with_account(snap, key)
+        self.record(key, snap)
         return snap
 
     # -- persistence ---------------------------------------------------
@@ -533,34 +545,46 @@ def get_quota_store() -> QuotaStore | None:
     return _store
 
 
-def publish_claude_rate_limit(info: Any) -> None:
-    """Record a claude-code ``rate_limit_event``. Never raises; a no-op when
-    no store is installed (unit tests, tooling)."""
+def _with_account(snap: dict, key: str) -> dict:
+    """A snapshot of an added account carries ``account`` (spec 212); the
+    normal login's keeps today's shape."""
+    if "@" not in key:
+        return snap
+    return {**snap, "account": key.partition("@")[2]}
+
+
+def publish_claude_rate_limit(info: Any, key: str = "claude-code") -> None:
+    """Record a claude-code ``rate_limit_event`` under the account's quota
+    key. Never raises; a no-op when no store is installed (unit tests,
+    tooling)."""
     store = _store
     if store is None:
         return
     try:
         snap = normalize_claude_rate_limit(info)
         if snap is not None:
-            store.record("claude-code", snap)
+            store.record(key or "claude-code", _with_account(snap, key or "claude-code"))
     except Exception:  # noqa: BLE001
         logger.warning("quota: claude rate-limit capture failed",
                        exc_info=True)
 
 
-def publish_codex_snapshot(snapshot: Any, *, push: bool = False) -> None:
+def publish_codex_snapshot(snapshot: Any, *, push: bool = False,
+                           key: str = "codex") -> None:
     """Record a codex ``RateLimitSnapshot`` — merged when it is a sparse
-    push, replacing when it is a full read. Never raises."""
+    push, replacing when it is a full read — under the account's quota key.
+    Never raises."""
     store = _store
     if store is None:
         return
+    key = key or "codex"
     try:
         if push:
-            store.merge_codex_push(snapshot)
+            store.merge_codex_push(snapshot, key)
             return
         snap = normalize_codex_snapshot(snapshot)
         if snap is not None:
-            store.record("codex", snap)
+            store.record(key, _with_account(snap, key))
     except Exception:  # noqa: BLE001
         logger.warning("quota: codex rate-limit capture failed", exc_info=True)
 
@@ -573,7 +597,7 @@ USAGE_LIMIT = "usage_limit"
 
 
 def note_turn_failure(agent: str, text: str | None, *, reason: str | None = None,
-                      at: str | None = None) -> dict | None:
+                      at: str | None = None, key: str | None = None) -> dict | None:
     """A worker's turn failed: when it failed on its usage limit, record the
     limit and return ``{"reason": "usage_limit", "resets_at": iso | None}``
     for the error row; otherwise None.
@@ -587,10 +611,14 @@ def note_turn_failure(agent: str, text: str | None, *, reason: str | None = None
     The reset comes from the quota reading when it names a future one
     (claude's rejected event; codex's exhausted window), else from the
     vendor's sentence. Never raises.
+
+    ``key`` (spec 212): the quota key of the account the turn ran on
+    (``<slug>@<id>`` for an added account); None is the normal login.
     """
     try:
         if not isinstance(agent, str) or not agent or agent.startswith("worker:"):
             return None
+        key = key or agent
         if reason and reason != USAGE_LIMIT:
             return None
         from agent_os.onboarding.history_types import (
@@ -602,7 +630,7 @@ def note_turn_failure(agent: str, text: str | None, *, reason: str | None = None
             return None
         store = _store
         resets: str | None = None
-        snap = store.get(agent) if store is not None else None
+        snap = store.get(key) if store is not None else None
         if snap:
             epoch = _iso_epoch(snap.get("resets_at"))
             if snap.get("limited") and epoch is not None and epoch > time.time():
@@ -612,21 +640,25 @@ def note_turn_failure(agent: str, text: str | None, *, reason: str | None = None
         if resets is None and text_limit:
             resets = stop.resets_at
         if store is not None:
-            store.mark_limited(agent, resets)
-        return {"reason": USAGE_LIMIT, "resets_at": resets}
+            store.mark_limited(key, resets)
+        out = {"reason": USAGE_LIMIT, "resets_at": resets}
+        if "@" in key:
+            out["account_id"] = key.partition("@")[2]
+        return out
     except Exception:  # noqa: BLE001 — a classification must never break a turn end
         logger.warning("quota: noting a turn failure for %s failed", agent,
                        exc_info=True)
         return None
 
 
-def note_turn_success(agent: str) -> None:
-    """The agent finished a turn: whatever limit it had is over. Never raises."""
+def note_turn_success(agent: str, key: str | None = None) -> None:
+    """The agent (on the account ``key``; None = the normal login) finished
+    a turn: whatever limit that account had is over. Never raises."""
     store = _store
     if store is None:
         return
     try:
-        store.clear_limit(agent)
+        store.clear_limit(key or agent)
     except Exception:  # noqa: BLE001
         logger.warning("quota: clearing %s's limit failed", agent, exc_info=True)
 
@@ -643,11 +675,45 @@ def prefer_not_limited(slugs: list[str]) -> list[str]:
     return [s for s in slugs if s not in avoided] + [s for s in slugs if s in avoided]
 
 
-def avoids(agent: str) -> bool:
-    """Module form of :meth:`QuotaStore.avoids` (False without a store)."""
+# Spec 212: ``slug -> [(quota_key, signed_in)]`` for an agent with added
+# accounts, None otherwise (installed by the app; tests reset it).
+_accounts_view: Callable[[str], "list[tuple[str, bool]] | None"] | None = None
+
+
+def install_accounts_view(view) -> None:
+    global _accounts_view
+    _accounts_view = view
+
+
+def avoids_account(key: str) -> bool:
+    """One account is skipped by Orbital's own picks: limited with a KNOWN
+    future reset (spec 197's rule, per account)."""
     store = _store
     if store is None:
         return False
+    try:
+        return store.avoids(key)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def avoids(agent: str) -> bool:
+    """Orbital's own picks pass this agent over. With added accounts
+    (spec 212): the agent has a signed-in account and every signed-in one
+    is limited with a known future reset; without, today's per-agent rule
+    (False without a store)."""
+    store = _store
+    if store is None:
+        return False
+    view = _accounts_view
+    if view is not None and "@" not in (agent or ""):
+        try:
+            accounts = view(agent)
+        except Exception:  # noqa: BLE001
+            accounts = None
+        if accounts:
+            signed = [k for k, ok in accounts if ok]
+            return bool(signed) and all(avoids_account(k) for k in signed)
     try:
         return store.avoids(agent)
     except Exception:  # noqa: BLE001

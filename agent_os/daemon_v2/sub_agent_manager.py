@@ -636,6 +636,208 @@ class SubAgentManager:
             logger.warning("could not persist session params for %s/%s",
                            project_id, session_id, exc_info=True)
 
+    # ------------------------------------------------------------------
+    # Spec 212: which account a session runs each agent on
+    # ------------------------------------------------------------------
+
+    def _accounts_cache(self) -> tuple[dict, set]:
+        cache = self.__dict__.get("_session_accounts")
+        if cache is None:
+            cache = self.__dict__["_session_accounts"] = {}
+            self.__dict__["_session_accounts_unsaved"] = set()
+        return cache, self.__dict__["_session_accounts_unsaved"]
+
+    def _session_for(self, project_id: str, session_id: str | None):
+        resolver = self._session_resolver
+        if resolver is None or session_id is None:
+            return None
+        try:
+            return resolver(project_id, session_id)
+        except Exception:
+            logger.warning("session read failed for %s/%s", project_id,
+                           session_id, exc_info=True)
+            return None
+
+    def session_accounts(self, project_id: str, session_id: str) -> dict[str, str]:
+        """The session's ``sub_agent_accounts`` (``{slug: account_id}``),
+        cached like the session params; a pick made before the session had a
+        file is held here until the first send writes it. Blocking (the
+        first read may load the JSONL)."""
+        cache, _unsaved = self._accounts_cache()
+        key = (project_id, session_id)
+        if key in cache:
+            return dict(cache[key])
+        session = self._session_for(project_id, session_id)
+        raw = getattr(session, "sub_agent_accounts", None)
+        loaded = ({str(s): str(a) for s, a in raw.items() if isinstance(a, str) and a}
+                  if isinstance(raw, dict) else {})
+        if session is not None:
+            cache[key] = loaded
+        return dict(loaded)
+
+    def note_session_account(self, project_id: str, session_id: str, slug: str,
+                             account: str, *, persisted: bool = True) -> None:
+        """The session PATCH wrote ``sub_agent_accounts[slug]`` (or, for a
+        session with no file yet, could not: then it is held here and the
+        first send writes it)."""
+        cache, unsaved = self._accounts_cache()
+        key = (project_id, session_id)
+        current = dict(cache.get(key) or {})
+        if key not in cache and persisted:
+            current = self.session_accounts(project_id, session_id)
+        current[slug] = account
+        cache[key] = current
+        if persisted:
+            unsaved.discard(key)
+        else:
+            unsaved.add(key)
+
+    def set_session_account(self, project_id: str, session_id: str, slug: str,
+                            account: str) -> bool:
+        """Record ``account`` as the session's for ``slug`` (rule 5: a spawn
+        writes what it used). Returns whether it reached the session file."""
+        current = self.session_accounts(project_id, session_id)
+        if current.get(slug) == account:
+            return True
+        session = self._session_for(project_id, session_id)
+        setter = getattr(session, "set_sub_agent_account", None)
+        persisted = False
+        if callable(setter):
+            try:
+                setter(slug, account)
+                persisted = True
+            except Exception:
+                logger.warning("could not record %s's account for %s/%s", slug,
+                               project_id, session_id, exc_info=True)
+        self.note_session_account(project_id, session_id, slug, account,
+                                  persisted=persisted)
+        return persisted
+
+    def _flush_unsaved_session_accounts(self, project_id: str, session_id: str) -> None:
+        cache, unsaved = self._accounts_cache()
+        key = (project_id, session_id)
+        if key not in unsaved:
+            return
+        session = self._session_for(project_id, session_id)
+        setter = getattr(session, "set_sub_agent_account", None)
+        if not callable(setter):
+            return
+        try:
+            for slug, account in sorted((cache.get(key) or {}).items()):
+                if (getattr(session, "sub_agent_accounts", None) or {}).get(slug) != account:
+                    setter(slug, account)
+            unsaved.discard(key)
+        except Exception:
+            logger.warning("could not persist session accounts for %s/%s",
+                           project_id, session_id, exc_info=True)
+
+    def _account_eligible(self, slug: str, account: str) -> bool:
+        """Pick-eligible (rule 4): signed in and not skipped by Orbital's own
+        picks (limited with a known future reset)."""
+        engine = self._setup_engine
+        signed_in = getattr(engine, "account_signed_in", None)
+        if not callable(signed_in) or not signed_in(slug, account):
+            return False
+        from agent_os.daemon_v2.agent_accounts import quota_key
+        from agent_os.daemon_v2.quota_store import avoids_account
+        return not avoids_account(quota_key(slug, account))
+
+    def effective_account(self, project_id: str, session_id: str | None,
+                          slug: str) -> str:
+        """Spec 212 §7.2: THE answer to which account ``slug`` runs on in
+        this session — what its switcher row shows, what a click sends, what
+        the limit row compares against, and what every spawn path uses.
+        Rules 1-4 in ``agent_accounts.decide_account``; ``session_id`` None
+        (a probe, the router's one-off question) is Orbital's own pick.
+        Blocking (may read the session JSONL): call off the loop."""
+        from agent_os.daemon_v2.agent_accounts import HOME, decide_account
+        engine = self._setup_engine
+        listed_of = getattr(engine, "listed_accounts", None)
+        listed = listed_of(slug) if callable(listed_of) else [HOME]
+        if not isinstance(listed, list) or len(listed) <= 1:
+            return HOME
+        recorded = None
+        has_thread = False
+        if session_id is not None:
+            recorded = self.session_accounts(project_id, session_id).get(slug)
+            session = self._session_for(project_id, session_id)
+            getter = getattr(session, "get_sub_agent_thread", None)
+            record = getter(slug) if callable(getter) else None
+            has_thread = bool(isinstance(record, dict) and record.get("session_id"))
+        return decide_account(
+            listed=listed, default=engine.default_account(slug),
+            recorded=recorded, has_thread=has_thread,
+            eligible=lambda a: self._account_eligible(slug, a))
+
+    def _account_and_folder(self, project_id: str, session_id: str | None,
+                            slug: str) -> tuple[str, str | None]:
+        """``(account_id, folder)``: the stored folder of an added account,
+        None for ``home`` (the spawn env is then exactly today's)."""
+        from agent_os.daemon_v2.agent_accounts import HOME
+        account = self.effective_account(project_id, session_id, slug)
+        if account == HOME:
+            return HOME, None
+        store = getattr(self._setup_engine, "accounts_store", None)
+        folder = store.folder(slug, account) if store is not None else None
+        return (account, folder) if folder else (HOME, None)
+
+    def _account_workers(self, slug: str, account: str) -> int:
+        """Live Orbital workers of ``slug`` running on ``account``."""
+        n = 0
+        for slate in self._adapters.values():
+            adapter = slate.get(slug)
+            if adapter is None:
+                continue
+            recorded = getattr(adapter, "_account", None)
+            if isinstance(recorded, tuple) and recorded and recorded[0] == account:
+                is_alive = getattr(adapter, "is_alive", None)
+                if callable(is_alive) and is_alive() is False:
+                    continue
+                n += 1
+        return n
+
+    def _provision_for_spawn(self, slug: str, account: str) -> None:
+        """Provisioning moment (2) of 7.4: a worker start for an added
+        account recreates any missing link and, only when no other Orbital
+        worker of that account is running, refreshes the settings copies."""
+        engine = self._setup_engine
+        store = getattr(engine, "accounts_store", None)
+        spec = engine.account_spec(slug) if engine is not None else None
+        row = store.row(slug, account) if store is not None else None
+        if spec is None or row is None:
+            return
+        from agent_os.daemon_v2.agent_accounts import provision
+        normal_home = engine.normal_home(slug)
+        refresh = self._account_workers(slug, account) == 0
+        try:
+            copies = provision(spec, normal_home, row["folder"], row.get("copies"),
+                               refresh=refresh)
+        except Exception:
+            logger.warning("accounts: provisioning %s@%s failed", slug, account,
+                           exc_info=True)
+            return
+        if refresh and copies != (row.get("copies") or {}):
+            store.update(slug, account, copies=copies)
+
+    def _orbital_pick_env(self, slug: str) -> dict:
+        """``{home_env: folder}`` when Orbital's own pick (no session) is an
+        added account, else ``{}`` (the env stays exactly today's)."""
+        account, folder = self._account_and_folder("", None, slug)
+        if not folder:
+            return {}
+        spec = self._setup_engine.account_spec(slug)
+        return {spec.home_env: folder}
+
+    def quota_key_for(self, project_id: str, session_id: str | None, handle: str) -> str:
+        """The quota key of the account ``handle`` runs on in this session
+        (the bare slug for the normal login)."""
+        if session_id is not None:
+            adapter = self._adapters.get(make_session_key(project_id, session_id), {}).get(handle)
+            key = getattr(adapter, "_quota_key", None)
+            if isinstance(key, str) and key:
+                return key
+        return handle
+
     def _layer_session_params(self, manifest, handle: str, config_dict: dict,
                               params: dict[str, str]) -> dict:
         """``config_dict`` with the conversation's overrides in place of the
@@ -851,6 +1053,7 @@ class SubAgentManager:
             return None
         env = {**os.environ, **(config.get("env") or {})}
         env.pop("CLAUDECODE", None)
+        env.update(await asyncio.to_thread(self._orbital_pick_env, slug))
         if kind == "sdk":
             from agent_os.agent.transports import claude_models
             from agent_os.agent.transports.sdk_transport import native_claude_cli
@@ -906,6 +1109,9 @@ class SubAgentManager:
         args = list(config.get("args") or [])
         env = {**os.environ, **(config.get("env") or {})}
         env.pop("CLAUDECODE", None)
+        # Spec 212 §7.11: the router's one-off question uses the default
+        # account (Orbital's own pick, rule 4).
+        env.update(await asyncio.to_thread(self._orbital_pick_env, slug))
         if kind == "sdk":
             from agent_os.agent.transports import sdk_transport
             transport = sdk_transport.SDKTransport(
@@ -1111,8 +1317,25 @@ class SubAgentManager:
         base = meta.get("base_branch") if isinstance(meta, dict) else None
         return base if isinstance(base, str) and base else None
 
+    def _resume_home(self, handle: str, account: str | None) -> str | None:
+        """The vendor folder the resume pre-check looks through (spec 212):
+        the account's folder, or the normal home (a locate card's
+        CLAUDE_CONFIG_DIR / CODEX_HOME included). None for agents without
+        an accounts section (today's lookup)."""
+        from agent_os.agents.manifest import ManifestAccounts
+        engine = self._setup_engine
+        spec_of = getattr(engine, "account_spec", None)
+        if not callable(spec_of) or not isinstance(spec_of(handle), ManifestAccounts):
+            return None
+        try:
+            home = engine.account_home(handle, account or "home")
+        except Exception:
+            logger.warning("resume home lookup failed for %s", handle, exc_info=True)
+            return None
+        return home if isinstance(home, str) and home else None
+
     def _determine_resume(self, workspace: str, project_id: str, handle: str,
-                          session_id: str | None):
+                          session_id: str | None, account: str | None = None):
         """Resume decision for a (SessionKey, handle) dispatch.
 
         Returns ``(record_or_None, status, reason)`` where status/reason
@@ -1144,7 +1367,10 @@ class SubAgentManager:
                       "fork_at": fork.get("at_uuid") or None}
             try:
                 from agent_os.agent.transports.sdk_transport import SDKTransport
-                if SDKTransport.resume_source_exists(workspace, record["session_id"]):
+                home = self._resume_home(handle, account)
+                if SDKTransport.resume_source_exists(
+                        workspace, record["session_id"],
+                        **({"projects_root": os.path.join(home, "projects")} if home else {})):
                     return record, "resumed", None
             except Exception:
                 logger.exception("fork source check failed for %s/%s",
@@ -1177,13 +1403,16 @@ class SubAgentManager:
                 # result after start(). In particular, never interpret such
                 # an id as a Claude ~/.claude session id.
                 return record, "resumed", None
+            home = self._resume_home(handle, account)
             if transport_hint == "codex-appserver":
                 from agent_os.agent.transports.codex_transport import CodexTransport
-                source_ok = CodexTransport.resume_source_exists(record)
+                source_ok = CodexTransport.resume_source_exists(
+                    record, **({"home": home} if home else {}))
             else:
                 from agent_os.agent.transports.sdk_transport import SDKTransport
                 source_ok = SDKTransport.resume_source_exists(
-                    workspace, record["session_id"])
+                    workspace, record["session_id"],
+                    **({"projects_root": os.path.join(home, "projects")} if home else {}))
             if source_ok:
                 if record.get("background_loss"):
                     # Part E loud-loss: the prior teardown destroyed live
@@ -1617,8 +1846,11 @@ class SubAgentManager:
         cached = getattr(engine, "cached_status", None)
         status = cached(handle) if callable(cached) else None
         if status is not None:
-            if (getattr(status, "installed", True) is False
-                    or getattr(status, "credentials_configured", True) is False):
+            from agent_os.agents.setup_types import accounts_of, any_account_signed_in
+            signed_out = (not any_account_signed_in(status)
+                          if accounts_of(status) is not None
+                          else getattr(status, "credentials_configured", True) is False)
+            if getattr(status, "installed", True) is False or signed_out:
                 status = await self._recheck_for_dispatch(handle, status)
             return status
         check = getattr(engine, "check_agent", None)
@@ -1670,8 +1902,13 @@ class SubAgentManager:
         except Exception:  # noqa: BLE001 — the lookup is best-effort
             logger.warning("agent file lookup failed to start", exc_info=True)
 
+    def _listed_accounts(self, slug: str) -> list[str]:
+        listed_of = getattr(self._setup_engine, "listed_accounts", None)
+        listed = listed_of(slug) if callable(listed_of) else None
+        return listed if isinstance(listed, list) else ["home"]
+
     async def _pre_dispatch_gate(self, project_id: str, handle: str, manifest, *,
-                                 started: float) -> str | None:
+                                 started: float, account: str = "home") -> str | None:
         """Refuse a dispatch the CLI cannot serve, with a sentence the user
         can act on, BEFORE the process is spawned.
 
@@ -1703,8 +1940,19 @@ class SubAgentManager:
             return (f"Error: {manifest.name} was found but did not answer "
                     f"Orbital's handshake ({detail or 'no answer'}); open "
                     f"Settings → Sub-agents to choose another location")
-        if getattr(status, "credentials_configured", True) is False:
+        account_signed_out = False
+        if account != "home":
+            # Spec 212: an added account answers for itself. Only a probe
+            # that said signed out refuses; an unknown verdict goes through.
+            facts = {f.get("id"): f for f in (getattr(status, "accounts", None) or [])
+                     if isinstance(f, dict)}
+            account_signed_out = (facts.get(account) or {}).get("signed_in") is False
+        if account_signed_out or (account == "home" and getattr(
+                status, "credentials_configured", True) is False):
             missing = list(getattr(status, "missing_credentials", None) or [])
+            if account_signed_out:
+                missing = [c.key for c in manifest.setup.credentials
+                           if c.type == "oauth_cli" and c.required] or missing
             by_key = {c.key: c for c in manifest.setup.credentials}
             signed_out = any(by_key.get(k) is not None and by_key[k].type == "oauth_cli"
                              for k in missing)
@@ -1838,12 +2086,26 @@ class SubAgentManager:
             config_dict = self._layer_session_params(
                 manifest, handle, config_dict, session_params)
 
+        # Spec 212: the account this session runs the agent on. ``home`` (the
+        # only answer for an agent without added accounts) leaves the env
+        # exactly as built; an added account's stored folder goes in under
+        # the vendor's own variable, last, over any locate-card value.
+        account, account_folder = await asyncio.to_thread(
+            self._account_and_folder, project_id, session_id, handle)
+        if account_folder:
+            spec = self._setup_engine.account_spec(handle)
+            config_dict = dict(config_dict)
+            config_dict["env"] = {**(config_dict.get("env") or {}),
+                                  spec.home_env: account_folder}
+
         # Spec 116 D5 then spec 113 A6: refuse what the CLI cannot serve
         # before any process is spawned or network rule written.
         refusal = await self._pre_dispatch_gate(project_id, handle, manifest,
-                                                started=started)
+                                                started=started, account=account)
         if refusal is not None:
             return refusal
+        if account_folder:
+            await asyncio.to_thread(self._provision_for_spawn, handle, account)
 
         env = config_dict.get("env") or {}
         env.pop("CLAUDECODE", None)  # Prevent nested Claude Code detection
@@ -1996,6 +2258,7 @@ class SubAgentManager:
         else:
             resume_record, resume_status, resume_reason = await asyncio.to_thread(
                 self._determine_resume, launch_dir, project_id, handle, session_id,
+                account,
             )
 
         # Resolve transport from manifest. An unrecognised transport hint
@@ -2127,6 +2390,15 @@ class SubAgentManager:
         # user's settings have moved on (see _spawn_config_stale).
         adapter._spawn_fingerprint = spawn_fp
         adapter._session_params = dict(session_params)
+        # Spec 212: the account (and its folder; None for the normal login)
+        # this process was started on, recorded here and never inferred
+        # later. ``_spawn_config_stale`` rebuilds the worker on its next
+        # message when the session's account has moved.
+        from agent_os.daemon_v2.agent_accounts import quota_key as _quota_key
+        adapter._account = (account, account_folder)
+        adapter._quota_key = _quota_key(handle, account)
+        if transport is not None and hasattr(transport, "quota_key"):
+            transport.quota_key = adapter._quota_key
         # Codex takes no Orbital system prompt: its launcher paragraph (spec
         # 134 Part B) rides on the first dispatch of this process, and so
         # does every seat-holder's dispatch line (spec 161/168, below).
@@ -2171,6 +2443,11 @@ class SubAgentManager:
                     self._adapters[sk] = {}
                 self._adapters[sk][handle] = adapter
                 self._wire_status(adapter, project_id, session_id, handle)
+        if fork_start_error is None and len(await asyncio.to_thread(
+                self._listed_accounts, handle)) > 1:
+            # Rule 5: the spawn writes the account it used.
+            await asyncio.to_thread(self.set_session_account, project_id,
+                                    session_id, handle, account)
         if fork_start_error is not None:
             # Spec 156 §5.4 fallback: the native fork could not start. Log
             # the CLI's words and start once more without it (outside the
@@ -2329,6 +2606,16 @@ class SubAgentManager:
             if current_connectors != recorded_connectors:
                 logger.info("%s/%s: its connectors changed (%s -> %s)", project_id,
                             handle, list(recorded_connectors), list(current_connectors))
+                return True
+        # Spec 212: the session's account moved (a pick, or the recorded
+        # added account was signed out): rebuilt with resume on the new one.
+        recorded_account = getattr(adapter, "_account", None)
+        if session_id is not None and isinstance(recorded_account, tuple):
+            current_account = await asyncio.to_thread(
+                self._account_and_folder, project_id, session_id, handle)
+            if current_account != recorded_account:
+                logger.info("%s/%s: its account changed (%s -> %s)", project_id,
+                            handle, recorded_account[0], current_account[0])
                 return True
         recorded_params = getattr(adapter, "_session_params", None)
         if session_id is not None and isinstance(recorded_params, dict):
@@ -2604,6 +2891,9 @@ class SubAgentManager:
         if (project_id, session_id) in self._session_params_unsaved:
             await asyncio.to_thread(
                 self._flush_unsaved_session_params, project_id, session_id)
+        if (project_id, session_id) in self._accounts_cache()[1]:
+            await asyncio.to_thread(
+                self._flush_unsaved_session_accounts, project_id, session_id)
 
         # §4d reset: drop any live adapter for this handle so the spawn-on-
         # demand block below actually re-spawns fresh (the default branch only
@@ -3498,12 +3788,20 @@ class SubAgentManager:
         disturb the FIFO advance below it."""
         engine = self._setup_engine
         handle = key[2]
+        # Spec 212: the account this worker ran on answers for itself.
+        adapter = self._adapters.get(make_session_key(key[0], key[1]), {}).get(handle) \
+            if len(key) >= 3 else None
+        recorded = getattr(adapter, "_account", None)
+        account = recorded[0] if isinstance(recorded, tuple) and recorded else "home"
+        by_account = {"account": account} if account != "home" else {}
         try:
             if cause == "success":
-                for name in ("clear_auth_failure", "clear_refusal"):
-                    clear = getattr(engine, name, None)
-                    if callable(clear):
-                        clear(handle)
+                clear = getattr(engine, "clear_auth_failure", None)
+                if callable(clear):
+                    clear(handle, **by_account)
+                clear = getattr(engine, "clear_refusal", None)
+                if callable(clear):
+                    clear(handle)
                 return
             if cause == "error" and isinstance(refusal, dict) and refusal.get("reason"):
                 note_refusal = getattr(engine, "note_refusal", None)
@@ -3517,7 +3815,7 @@ class SubAgentManager:
                 if callable(note):
                     text = self._turn_tail_text(self._transcripts.get(key))
                     if text:
-                        note(handle, text)
+                        note(handle, text, **by_account)
         except Exception:
             logger.warning("auth outcome tracking failed for %s", handle,
                            exc_info=True)

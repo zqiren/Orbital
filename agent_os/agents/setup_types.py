@@ -66,6 +66,32 @@ class AgentSetupStatus:
     # region), so the first refused turn is the evidence. In memory only;
     # a successful turn, a sign-in change or "Check again" forgets it.
     refusal: dict | None = None
+    # Spec 212: per-account sign-in facts when the agent has added accounts
+    # (``[{id, signed_in, auth_expired, unverified}]``, ``home`` first);
+    # None — every agent without an added account — keeps today's reading
+    # of ``credentials_configured`` / ``auth_expired`` alone.
+    accounts: list | None = None
+
+
+def accounts_of(status) -> list | None:
+    """The status's per-account facts, or None (one login)."""
+    facts = getattr(status, "accounts", None)
+    return facts if isinstance(facts, list) and facts else None
+
+
+def account_signed_in(fact) -> bool:
+    """One account can run: its CLI says signed in and no turn has failed
+    on its sign-in since (spec 212 §7.6)."""
+    return (isinstance(fact, dict) and fact.get("signed_in") is True
+            and fact.get("auth_expired") is not True)
+
+
+def any_account_signed_in(status) -> bool:
+    """Spec 212: an agent with added accounts is signed in when ANY of its
+    accounts is. A limit never enters this (limits only steer Orbital's own
+    picks)."""
+    facts = accounts_of(status)
+    return facts is not None and any(account_signed_in(f) for f in facts)
 
 
 def handshake_failed(status) -> bool:
@@ -93,13 +119,17 @@ def status_ready(status) -> bool:
     not failing its handshake, its sign-in not seen to have expired, and no
     turn refused by its vendor. The one definition every readiness surface
     shares (``not_ready`` names what fails)."""
+    if accounts_of(status) is not None:
+        signed_in = any_account_signed_in(status)
+    else:
+        signed_in = bool(getattr(status, "credentials_configured", True)
+                         and not sign_in_expired(status))
     return bool(
         getattr(status, "installed", False)
         and getattr(status, "dependencies_met", True)
-        and getattr(status, "credentials_configured", True)
+        and signed_in
         and not getattr(status, "update_needed", False)
         and not handshake_failed(status)
-        and not sign_in_expired(status)
         and not turn_refused(status)
     )
 
@@ -126,11 +156,15 @@ def not_ready(status) -> dict | None:
         missing = getattr(status, "missing_dependencies", None) or []
         return {"reason": "missing_dependency",
                 "detail": ", ".join(str(m) for m in missing) or None}
-    if not getattr(status, "credentials_configured", True):
+    multi = accounts_of(status) is not None
+    if multi and not any_account_signed_in(status):
+        expired = any(f.get("auth_expired") is True for f in accounts_of(status))
+        return {"reason": "auth_expired" if expired else "signed_out", "detail": None}
+    if not multi and not getattr(status, "credentials_configured", True):
         actions = getattr(status, "setup_actions", None) or []
         signed_out = any(getattr(a, "action", None) == "run_cli_auth" for a in actions)
         return {"reason": "signed_out" if signed_out else "key_missing", "detail": None}
-    if sign_in_expired(status):
+    if not multi and sign_in_expired(status):
         return {"reason": "auth_expired", "detail": None}
     if handshake_failed(status):
         detail = (getattr(status, "handshake", None) or {}).get("detail")

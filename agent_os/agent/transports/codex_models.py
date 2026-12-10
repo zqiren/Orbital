@@ -132,7 +132,8 @@ async def fetch_codex_skills(binary: str, workspace: str, *,
 
 
 async def fetch_codex_models(binary: str = "codex", *,
-                             timeout: float = _DEFAULT_TIMEOUT
+                             timeout: float = _DEFAULT_TIMEOUT,
+                             env: dict | None = None
                              ) -> list[str] | None:
     """Spawn ``<binary> app-server`` and return the account's live model
     ids, or None on ANY failure. Never raises."""
@@ -145,6 +146,7 @@ async def fetch_codex_models(binary: str = "codex", *,
             stderr=asyncio.subprocess.DEVNULL,
             limit=1024 * 1024,  # tolerant reader; limit sizes the fast path
             creationflags=win_no_window_flags(),
+            **({"env": env} if env is not None else {}),
         )
         return await read_model_ids(proc.stdout, proc.stdin, timeout=timeout)
     except Exception as exc:
@@ -159,7 +161,9 @@ async def fetch_codex_models(binary: str = "codex", *,
 async def get_codex_models_cached(binary: str = "codex", *,
                                   ttl: float = _SUCCESS_TTL,
                                   failure_ttl: float = _FAILURE_TTL,
-                                  timeout: float = _DEFAULT_TIMEOUT
+                                  timeout: float = _DEFAULT_TIMEOUT,
+                                  env: dict | None = None,
+                                  folder: str | None = None
                                   ) -> list[str] | None:
     """TTL-cached :func:`fetch_codex_models`, keyed by binary path.
 
@@ -167,12 +171,16 @@ async def get_codex_models_cached(binary: str = "codex", *,
     parallel codex processes for the same cold cache.
     """
     async with _cache_lock:
-        entry = _cache.get(binary)
+        # Spec 212: an added account's list is its own (Codex models
+        # differ by account and plan): keyed by (binary, folder).
+        key = binary if not folder else f"{binary}\0{folder}"
+        entry = _cache.get(key)
         if entry is not None and time.monotonic() < entry[0]:
             return entry[1]
-        ids = await fetch_codex_models(binary, timeout=timeout)
+        ids = (await fetch_codex_models(binary, timeout=timeout, env=env)
+                   if env is not None else await fetch_codex_models(binary, timeout=timeout))
         expiry = time.monotonic() + (ttl if ids is not None else failure_ttl)
-        _cache[binary] = (expiry, ids)
+        _cache[key] = (expiry, ids)
         return ids
 
 

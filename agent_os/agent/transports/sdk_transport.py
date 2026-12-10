@@ -357,6 +357,10 @@ class SDKTransport(AgentTransport):
         # when this worker sits at the top of its session, else None. The
         # token travels only as the server's Authorization header.
         self.dispatch_mcp: dict | None = dispatch_mcp
+        # Spec 212: the quota key of the account this worker runs on
+        # (``claude-code`` for the normal login, ``claude-code@<id>``),
+        # set by the spawn. Its rate-limit events are that account's.
+        self.quota_key: str = "claude-code"
 
     @staticmethod
     def claude_project_slug(workspace: str) -> str:
@@ -1608,7 +1612,8 @@ class SDKTransport(AgentTransport):
             # TransportEvent: an unmapped event type would default to a
             # "response" chunk and land in the transcript and chat.
             from agent_os.daemon_v2.quota_store import publish_claude_rate_limit
-            publish_claude_rate_limit(msg.rate_limit_info)
+            publish_claude_rate_limit(msg.rate_limit_info,
+                                      getattr(self, "quota_key", None) or "claude-code")
             info = msg.rate_limit_info
             if (getattr(info, "status", None) == "rejected"
                     and getattr(info, "overage_status", None)
