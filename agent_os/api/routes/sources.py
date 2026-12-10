@@ -193,9 +193,10 @@ CALENDAR_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security
 
 def _local_only(request: Request) -> None:
     # The file manager / System Settings open on the computer running the
-    # daemon: a request through the relay (the phone) is refused, as the
-    # files reveal route does.
-    if "true" in request.headers.getlist("x-via-relay"):
+    # daemon: a paired phone or a request through the relay is refused, as
+    # the files reveal route does.
+    from agent_os.api.paired_phones import caller_is_remote
+    if caller_is_remote(request):
         raise HTTPException(status_code=403, detail={"code": "local_only"})
 
 

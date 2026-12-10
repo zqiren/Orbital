@@ -287,6 +287,22 @@ describe('useBrowserLive reconnection backoff', () => {
     expect(FakeWebSocket.instances).toHaveLength(4);
   });
 
+  it('spec 210: a removed phone (close 4401) stops retrying and is told it is not paired', () => {
+    vi.useFakeTimers();
+    const notPaired = vi.fn();
+    window.addEventListener('orbital:not-paired', notPaired);
+    renderHook(() => useBrowserLive('p1', true));
+    act(() => {
+      (FakeWebSocket.instances[0].onclose as unknown as (e: { code: number }) => void)({ code: 4401 });
+    });
+    act(() => {
+      vi.advanceTimersByTime(60000);
+    });
+    window.removeEventListener('orbital:not-paired', notPaired);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(notPaired).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reconnect once inactive', () => {
     vi.useFakeTimers();
     const { rerender } = renderHook(({ active }) => useBrowserLive('p1', active), {

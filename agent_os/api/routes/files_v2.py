@@ -834,7 +834,7 @@ async def reveal_path(project_id: str, req: RevealRequest, request: Request):
     separator, so ``..``, absolute paths, symlinks pointing out and sibling
     prefixes are all a 400 before anything is spawned.
     """
-    if "true" in request.headers.getlist("x-via-relay"):
+    if _via_relay(request):
         raise HTTPException(
             status_code=403,
             detail="Reveal is only available on the computer running Orbital",
@@ -902,12 +902,10 @@ def _is_html_name(path: str) -> bool:
 
 
 def _via_relay(request: Request) -> bool:
-    """A relayed request, whatever the header's case, padding or repetition."""
-    return any(
-        part.strip().lower() == "true"
-        for value in request.headers.getlist("x-via-relay")
-        for part in value.split(",")
-    )
+    """A paired phone (spec 210) or a relayed request, whatever the relay
+    header's case, padding or repetition: the computer-only actions refuse it."""
+    from agent_os.api.paired_phones import caller_is_remote
+    return caller_is_remote(request)
 
 
 def _is_loopback_host(host: str) -> bool:

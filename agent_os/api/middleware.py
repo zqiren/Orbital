@@ -14,15 +14,16 @@ from starlette.responses import Response
 class RelayRedactionMiddleware(BaseHTTPMiddleware):
     """Strip sensitive keys from JSON responses when request arrives via relay.
 
-    When a request contains the X-Via-Relay header, any ``api_key`` field
-    in the top-level JSON response (or in list items) is replaced with
-    ``"***"``.  This prevents API keys from leaking to the mobile client.
+    When the caller is a paired phone or the request came through the relay
+    (``paired_phones.caller_is_remote``), any ``api_key`` field in the JSON
+    response is replaced with ``"***"``. This keeps API keys off the phone.
     """
 
     async def dispatch(self, request: Request, call_next):
         response = await call_next(request)
 
-        if request.headers.get("x-via-relay") != "true":
+        from agent_os.api.paired_phones import caller_is_remote
+        if not caller_is_remote(request):
             return response
 
         content_type = response.headers.get("content-type", "")

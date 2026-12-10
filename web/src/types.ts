@@ -1474,6 +1474,11 @@ export interface SourcesQrEvent {
   label?: string | null;
 }
 
+/** Spec 210: a phone was paired or removed (global; no payload). */
+export interface PairingChangedEvent {
+  type: 'pairing.changed';
+}
+
 export type WebSocketEvent =
   | AgentStatusEvent
   | WorkbenchChangedEvent
@@ -1522,7 +1527,8 @@ export type WebSocketEvent =
   | LoginInputNeededEvent
   | SubAgentsUpdatedEvent
   | QuotaUpdatedEvent
-  | UpdateAvailableEvent;
+  | UpdateAvailableEvent
+  | PairingChangedEvent;
 
 // Queue resource types (mirror agent_os/queue/models.py)
 export type QueueItemState = 'queued' | 'running' | 'done' | 'blocked';

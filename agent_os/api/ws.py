@@ -157,10 +157,19 @@ class WebSocketManager:
                 if asyncio.iscoroutine(result):
                     try:
                         loop = asyncio.get_running_loop()
-                        loop.create_task(result)
+                        loop.create_task(self._send_or_drop(ws, result))
                     except RuntimeError:
                         pass
             except Exception:
                 disconnected.append(ws)
         for ws in disconnected:
+            self.disconnect(ws)
+
+    async def _send_or_drop(self, ws, pending) -> None:
+        """Await one scheduled global send; a socket that fails (closed, or
+        a removed phone's) is dropped instead of leaving an unretrieved task
+        error in the log."""
+        try:
+            await pending
+        except Exception:
             self.disconnect(ws)

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { isNotPairedBody, notifyNotPaired } from './pairing';
+
 declare global {
   interface Window {
     __AGENT_OS_LOCAL__?: boolean;
@@ -82,6 +84,7 @@ export async function api<T = unknown>(
 
   if (!response.ok) {
     const body = await response.text();
+    if (!isRelayMode && isNotPairedBody(response.status, body)) notifyNotPaired();
     let detail: string;
     try {
       const parsed = JSON.parse(body);
@@ -138,6 +141,7 @@ export async function apiWithTotal<T = unknown>(
   const response = await fetch(finalUrl, fetchOpts);
   if (!response.ok) {
     const body = await response.text();
+    if (!isRelayMode && isNotPairedBody(response.status, body)) notifyNotPaired();
     throw new ApiError(response.status, body);
   }
   const total = parseInt(response.headers.get('X-Total-Count') ?? '0', 10);
@@ -178,6 +182,7 @@ export async function apiBytes(
   const response = await fetch(finalUrl, fetchOpts);
   if (!response.ok) {
     const body = await response.text();
+    if (!isRelayMode && isNotPairedBody(response.status, body)) notifyNotPaired();
     let detail = body;
     try {
       const parsed = JSON.parse(body);

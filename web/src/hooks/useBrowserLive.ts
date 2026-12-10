@@ -26,6 +26,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BASE_URL, isRelayMode } from '../config';
+import { CLOSE_REMOVED, notifyNotPaired } from '../pairing';
 
 export type LiveStatus = 'idle' | 'connecting' | 'open' | 'no_browser' | 'closed' | 'error';
 /** `reopen` brings back the page the agent's browser closed when idle
@@ -201,8 +202,14 @@ export function useBrowserLive(projectId: string, active: boolean, sessionId?: s
       setStatus('error');
     };
 
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       if (wsRef.current === ws) wsRef.current = null;
+      if (e?.code === CLOSE_REMOVED) {
+        // Spec 210: this phone was removed on the computer.
+        setStatus('idle');
+        notifyNotPaired();
+        return;
+      }
       if (!activeRef.current) {
         setStatus('idle');
         return;
