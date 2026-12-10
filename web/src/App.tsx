@@ -49,7 +49,7 @@ import ChatTab from './components/ChatTab';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalSettings, { requestedSettingsSection } from './components/GlobalSettings';
 import WorkbenchPage from './components/WorkbenchPage';
-import { refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/useWorkbenchFeed';
+import { clearRoutedMark, refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/useWorkbenchFeed';
 import {
   dismissBackgroundImport, importIndicator, retryBackgroundImport, useBackgroundImport,
 } from './utils/backgroundImport';
@@ -59,6 +59,8 @@ import { useHomeShortcut } from './hooks/useHomeShortcut';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
+import { buildRecent } from './components/workbench/recentModel';
+import { buildSessionTree, type TreeSession } from './components/sidebarSessionTree';
 import { projectDisplayName } from './utils/projectDisplayName';
 import { useT } from './i18n/useT';
 import { api, isRelayMode } from './config';
@@ -66,6 +68,7 @@ import {
   SUB_AGENTS_RUNNING_EVENTS,
   aggregateProjectStatus,
   createSubAgentsRunningSync,
+  getProjectDotColor,
   sessionStatusOf,
   type SessionStatusMap,
 } from './utils/projectStatus';
@@ -383,6 +386,30 @@ export default function App() {
   const projectUnreadCounts = useMemo(() => unreadCounts(feedGroups), [feedGroups]);
   const anythingWaiting = feedGroups.waiting.length > 0;
 
+  // 2026-12-10: the project list's session tree — up to five live sessions
+  // under their own projects, chosen from the same feed, groups and 最近 the
+  // Workbench draws (sidebarSessionTree). Desktop only: the phone list is
+  // unchanged. Quick Tasks' sessions (no project) are not in the tree.
+  const openSessionId = route.name === 'project' ? route.sessionId : undefined;
+  const openProjectId = route.name === 'project' ? route.projectId : undefined;
+  const sessionTree = useMemo(() => {
+    if (isMobile) return undefined;
+    const recent = buildRecent(
+      feed, feedGroups, projects.map((p) => ({ project_id: p.project_id, name: p.name })), Infinity,
+    );
+    return buildSessionTree({
+      groups: feedGroups,
+      recent,
+      projectIds: projects.filter((p) => !p.is_scratch).map((p) => p.project_id),
+      open: openProjectId && openSessionId ? { projectId: openProjectId, sessionId: openSessionId } : null,
+      sessionStatuses,
+      dotOf: (pid) => getProjectDotColor(pid, agentStatuses, pendingApprovals, subAgentsRunning),
+    });
+  }, [
+    isMobile, feed, feedGroups, projects, openProjectId, openSessionId,
+    sessionStatuses, agentStatuses, pendingApprovals, subAgentsRunning,
+  ]);
+
   // 1202: back at the window after being away, ask the daemon to look at the
   // agents again (a sign-in changed in a terminal); rate-limited there.
   useAgentRecheckOnFocus();
@@ -618,6 +645,15 @@ export default function App() {
     await platform.getStatus();
   }
 
+  // A session row in the project list: the Workbench's own way in (its
+  // cards and 最近 rows route to the session the same way; ChatView checks the
+  // reply on open). Opening a card Orbital routed clears its ✦ there too.
+  function handleOpenTreeSession(s: TreeSession) {
+    if (s.marked) clearRoutedMark(s.projectId, s.sessionId);
+    setRoute({ name: 'project', projectId: s.projectId, sessionId: s.sessionId });
+    setMobileView('content');
+  }
+
   function handleSelectProject(id: string) {
     setRoute({ name: 'project', projectId: id, sessionId: undefined });
     setMobileView('content');
@@ -784,6 +820,8 @@ export default function App() {
     onReorderProjects: reorderProjects,
     // Desktop (2026-11-29): Quick Tasks is no row; its sessions show under 工作台.
     hideScratch: !isMobile,
+    sessionTree,
+    onOpenSession: handleOpenTreeSession,
     onSettings: () => {
       setGlobalSettingsSection(undefined);
       setRoute({ name: 'settings' });
