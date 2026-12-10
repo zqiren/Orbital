@@ -107,6 +107,41 @@ export function configureDsh({ model = 'deepseek-official/deepseek-v4-pro', note
   return file;
 }
 
+/**
+ * dsh adds two DeepSeek-only fields to every Messages request body
+ * (`dsh_session_log`, `dsh_plugin_packages`, from its session-log-deepseek
+ * and plugin-package-inventory-deepseek plugins). Between 2026-12-08 and
+ * 2026-12-10 OpenCode Go began answering any unknown body field on a
+ * non-Anthropic model with 400 "<field>: requires a native Anthropic
+ * Messages target", so dsh on Go fails its first turn. A user on a
+ * non-DeepSeek endpoint turns both off in dsh's home-level layer
+ * ($DSH_HOME/cordis.patch.yml), which dsh applies to every profile,
+ * including the `acp` one Orbital boots.
+ */
+export function configureDshUploads({ note = () => {} } = {}) {
+  const dshHome = process.env.DSH_HOME || path.join(os.homedir(), '.dsh');
+  const file = path.join(dshHome, 'cordis.patch.yml');
+  if (fs.existsSync(file) && !fs.readFileSync(file, 'utf8').includes('# orbital-fresh-install rig')) {
+    throw new Error(`${file} already exists and is not the rig's; refusing to overwrite a real config`);
+  }
+  fs.mkdirSync(dshHome, { recursive: true });
+  fs.writeFileSync(
+    file,
+    [
+      '# orbital-fresh-install rig: DeepSeek-only request fields off (OpenCode Go rejects them).',
+      '- id: session-log-deepseek',
+      '  config:',
+      '    enabled: false',
+      '- id: plugin-package-inventory-deepseek',
+      '  config:',
+      '    enabled: false',
+      '',
+    ].join('\n'),
+  );
+  note(`dsh: DeepSeek-only request fields off in ${file}`);
+  return file;
+}
+
 /** Start the header-injecting forwarder for dsh; returns its base URL. */
 export async function startGoProxy({ logFile, note = () => {} }) {
   fs.mkdirSync(path.dirname(logFile), { recursive: true });

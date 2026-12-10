@@ -23,7 +23,7 @@ import * as plat from './lib/platform.mjs';
 import { Api, waitFor, text, rowsAfterUser } from './lib/orbital.mjs';
 import * as ui from './lib/ui.mjs';
 import { scrubAndVerify, secretsFromEnv } from './lib/scrub.mjs';
-import { cliVersions, configureCodex, configureDsh, startGoProxy } from './rig/configure-workers.mjs';
+import { cliVersions, configureCodex, configureDsh, configureDshUploads, startGoProxy } from './rig/configure-workers.mjs';
 
 // ---------------------------------------------------------------- arguments
 const argv = process.argv.slice(2);
@@ -189,6 +189,7 @@ async function stepRig() {
     needKey();
     configureCodex({ key: KEY, model: opts.codexModel, note });
     if (opts.acp === 'dsh' && opts.dshProfileModel) configureDsh({ model: opts.dshProfileModel, note });
+    if (opts.acp === 'dsh') configureDshUploads({ note });
     S.proxy = await startGoProxy({ logFile: path.join(run.dir, 'rig', 'go-header-proxy.log'), note });
     return v;
   });
