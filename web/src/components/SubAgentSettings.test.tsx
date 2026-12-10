@@ -1873,3 +1873,183 @@ describe('SubAgentSettings — background status updates (spec 136)', () => {
     expect(wsHandlers.get('sub_agents.updated')?.size ?? 0).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Spec 212 — several accounts under one agent (Claude Code and Codex)
+// ---------------------------------------------------------------------------
+
+describe('SubAgentSettings — accounts (spec 212)', () => {
+  interface Acct {
+    id: string; label: string | null; email: string | null; plan: string | null;
+    signed_in: boolean; unverified: boolean; auth_expired: boolean; is_default: boolean;
+  }
+  const acct = (id: string, o: Partial<Acct> = {}): Acct => ({
+    id, label: null, email: null, plan: null, signed_in: true, unverified: false,
+    auth_expired: false, is_default: false, ...o,
+  });
+  const HOME = acct('home', { email: 'me@example.com', is_default: true });
+  const B = acct('b', { label: '林小舟', email: 'lin@gmail.com' });
+
+  const signedIn = (accounts: Acct[] | undefined, canAdd: boolean | undefined = true, o: Partial<Entry> = {}) => ({
+    ...makeEntry({ credentials_configured: true, missing_credentials: [], ...o }),
+    ...(accounts ? { accounts } : {}),
+    ...(canAdd === undefined ? {} : { can_add_account: canAdd }),
+  });
+
+  let posts: string[] = [];
+  function mount(entry: () => unknown, post: (path: string) => unknown = () => ({})) {
+    posts = [];
+    api.mockImplementation(async (path: string, opts?: { method?: string }) => {
+      if (path === '/api/v2/agents/available') return [];
+      if (opts?.method === 'POST') { posts.push(path); return post(path); }
+      return [entry()];
+    });
+    render(<SubAgentSettings />);
+  }
+  const card = async () => {
+    await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
+  };
+
+  afterEach(() => { posts = []; });
+
+  it("one account: today's card plus Add account, and nothing else", async () => {
+    mount(() => signedIn([HOME]));
+    await card();
+    expect(screen.getByRole('button', { name: /^logout$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add account' })).toBeInTheDocument();
+    expect(screen.queryByTestId('sub-agent-accounts-claude-code')).toBeNull();
+    expect(screen.queryByText('Default')).toBeNull();
+  });
+
+  it('no Add account while the normal login is signed out, or from a daemon without accounts', async () => {
+    mount(() => signedIn([HOME], false));
+    await card();
+    expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull();
+    cleanup();
+    // An older daemon: no `accounts`, no `can_add_account`.
+    mount(() => makeEntry({ credentials_configured: true, missing_credentials: [] }));
+    await card();
+    expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull();
+  });
+
+  it('Add account starts the account sign-in, and the browser link arrives for that job', async () => {
+    mount(() => signedIn([HOME]), () => ({ job_id: 'j1', account_id: 'n1', status: 'running' }));
+    await card();
+    await cardListening();
+    fireEvent.click(screen.getByRole('button', { name: 'Add account' }));
+    await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/accounts'));
+    expect(await screen.findByText('Starting login...')).toBeInTheDocument();
+    emit('login.progress', { slug: 'claude-code', job_id: 'j1', account_id: 'n1', line: 'visit https://claude.com/cai/oauth/authorize?x=1' });
+    expect(screen.getByTestId('sub-agent-account-login-url-claude-code-n1')).toHaveAttribute('href', 'https://claude.com/cai/oauth/authorize?x=1');
+    // The normal login's own link stays untouched.
+    expect(screen.queryByTestId('sub-agent-login-url-claude-code')).toBeNull();
+  });
+
+  it('two accounts: a row each, the default marked, Add account under them', async () => {
+    mount(() => signedIn([HOME, B]));
+    await card();
+    const list = screen.getByTestId('sub-agent-accounts-claude-code');
+    const rows = within(list).getAllByTestId(/^sub-agent-account-row-/);
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('me@example.com');
+    expect(rows[0].textContent).toContain('Default');
+    expect(rows[1].textContent).toContain('林小舟');
+    expect(rows[1].textContent).toContain('lin@gmail.com');
+    expect(rows[1].textContent).not.toContain('Default');
+    expect(within(list).getByRole('button', { name: 'Add account' })).toBeInTheDocument();
+    // The card-level Logout gives way to the rows' own.
+    expect(screen.queryByRole('button', { name: /^logout$/i })).toBeNull();
+  });
+
+  it('⋯ on an added row: Make default and Logout go to that account', async () => {
+    mount(() => signedIn([HOME, B]), (path) => (path.endsWith('/logout') ? { return_code: 0 } : { default: 'b' }));
+    await card();
+    const row = screen.getByTestId('sub-agent-account-row-b');
+    fireEvent.click(within(row).getByRole('button', { name: 'More actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Make default' }));
+    await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/accounts/b/default'));
+    fireEvent.click(within(row).getByRole('button', { name: 'More actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Logout' }));
+    await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/accounts/b/logout'));
+  });
+
+  it('⋯ on the default row has Logout only; on home it is today\'s logout route', async () => {
+    mount(() => signedIn([HOME, B]), () => ({ return_code: 0 }));
+    await card();
+    const row = screen.getByTestId('sub-agent-account-row-home');
+    fireEvent.click(within(row).getByRole('button', { name: 'More actions' }));
+    expect(screen.queryByRole('menuitem', { name: 'Make default' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Logout' }));
+    await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/logout'));
+  });
+
+  it('a row that needs login shows Login, which signs in inside that row', async () => {
+    mount(() => signedIn([HOME, acct('b', { label: '林小舟', signed_in: false })]),
+      () => ({ job_id: 'j2', account_id: 'b', status: 'running' }));
+    await card();
+    const row = screen.getByTestId('sub-agent-account-row-b');
+    expect(row.textContent).toContain('Needs login');
+    fireEvent.click(within(row).getByRole('button', { name: 'Login' }));
+    await waitFor(() => expect(posts).toEqual(['/api/v2/settings/sub-agents/claude-code/accounts/b/login']));
+  });
+
+  it('an expired sign-in on a row reads Needs login with Login too', async () => {
+    mount(() => signedIn([HOME, acct('b', { email: 'b@x.com', auth_expired: true })]));
+    await card();
+    const row = screen.getByTestId('sub-agent-account-row-b');
+    expect(row.textContent).toContain('Needs login');
+    expect(within(row).getByRole('button', { name: 'Login' })).toBeInTheDocument();
+  });
+
+  it('home signed out with an added account: the row stays, shows Login and keeps Default', async () => {
+    mount(() => signedIn([acct('home', { email: 'me@example.com', is_default: true, signed_in: false }), B], false),
+      () => ({ job_id: 'j3', status: 'running' }));
+    await card();
+    const row = screen.getByTestId('sub-agent-account-row-home');
+    expect(row.textContent).toContain('Needs login');
+    expect(row.textContent).toContain('Default');
+    fireEvent.click(within(row).getByRole('button', { name: 'Login' }));
+    // The normal login signs in where it always did.
+    await waitFor(() => expect(posts).toEqual(['/api/v2/settings/sub-agents/claude-code/login']));
+    expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull();
+    // One account is still signed in, so the card still reads Logged in.
+    expect(screen.getByText('Logged in')).toBeInTheDocument();
+  });
+
+  it('an unconfirmed sign-in is a row named "Account {n}" with the unverified line', async () => {
+    mount(() => signedIn([HOME, acct('n1', { unverified: true, signed_in: false })]));
+    await card();
+    const row = screen.getByTestId('sub-agent-account-row-n1');
+    expect(row.textContent).toContain('Account 2');
+    expect(screen.getByTestId('sub-agent-account-unverified-n1').textContent)
+      .toContain("Signed in, but couldn't confirm it yet");
+  });
+
+  it('renders the account rows in Simplified Chinese', async () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    posts = [];
+    api.mockImplementation(async (path: string) => (path === '/api/v2/agents/available' ? [] : [signedIn([HOME, acct('n1', { unverified: true, signed_in: false })])]));
+    render(<LocaleProvider><SubAgentSettings /></LocaleProvider>);
+    await card();
+    expect(screen.getByTestId('sub-agent-account-row-home').textContent).toContain('默认');
+    expect(screen.getByTestId('sub-agent-account-row-n1').textContent).toContain('账号 2');
+    expect(screen.getByRole('button', { name: '添加账号' })).toBeInTheDocument();
+  });
+
+  it("an added account's login events never touch the normal login's notice", async () => {
+    mount(() => signedIn([HOME, B]));
+    await card();
+    await cardListening();
+    emit('login.failed', { slug: 'claude-code', job_id: 'j9', account_id: 'b', return_code: 1 });
+    expect(screen.queryByTestId('sub-agent-login-notice-claude-code')).toBeNull();
+    expect(screen.getByTestId('sub-agent-account-error-b').textContent).toContain('Login did not complete');
+  });
+
+  it('agent.accounts_updated refetches the list', async () => {
+    mount(() => signedIn([HOME]));
+    await card();
+    const before = api.mock.calls.filter((c) => c[0] === '/api/v2/settings/sub-agents').length;
+    emit('agent.accounts_updated', { agent: 'claude-code' });
+    await waitFor(() => expect(api.mock.calls.filter((c) => c[0] === '/api/v2/settings/sub-agents').length).toBeGreaterThan(before));
+  });
+});

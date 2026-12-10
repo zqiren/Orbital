@@ -12,6 +12,13 @@ export interface StringEntry {
 }
 
 export const STRINGS = {
+  "account.add": { en: "Add account", zh: "添加账号" },
+  "account.default": { en: "Default", zh: "默认" },
+  "account.defaultTip": { en: "New sessions and Orbital's dispatches use this account", zh: "新会话和 Orbital 派发的任务用这个账号" },
+  "account.list": { en: "{name} accounts", zh: "{name} 的账号" },
+  "account.makeDefault": { en: "Make default", zh: "设为默认" },
+  "account.more": { en: "More actions", zh: "更多操作" },
+  "account.unnamed": { en: "Account {n}", zh: "账号 {n}" },
   "activity.browser.back": { en: "Going back", zh: "返回上一页" },
   "activity.browser.click": { en: "Clicking element {ref}", zh: "点击元素 {ref}" },
   "activity.browser.done": { en: "Browser task complete", zh: "浏览器任务完成" },

@@ -3375,6 +3375,19 @@ describe('transformChatHistory — usage_limit error rows (spec 197)', () => {
     expect(item.error).toBe("You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 5:23 PM.");
   });
 
+  // Spec 212: a limit hit on an added account names it; the normal login's
+  // row carries none (= home).
+  it('carries the limited account, home when absent', () => {
+    const added = activity(transformChatHistory([row({
+      event: 'sub_agent_terminal', kind: 'error', reason: 'usage_limit', resets_at: RESET, account_id: 'b',
+    })]));
+    expect(added.limit).toEqual({ resetsAt: RESET, account: 'b' });
+    const home = activity(transformChatHistory([row({
+      event: 'sub_agent_terminal', kind: 'error', reason: 'usage_limit', resets_at: RESET,
+    })]));
+    expect(home.limit).toEqual({ resetsAt: RESET });
+  });
+
   it('an unknown reset is null', () => {
     const item = activity(transformChatHistory([row({
       event: 'sub_agent_terminal', kind: 'error', reason: 'usage_limit', resets_at: null,

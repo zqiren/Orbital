@@ -677,3 +677,159 @@ describe('PinTargetSelect — keyboard (2026-12-02)', () => {
     expect(document.activeElement).toBe(trigger());
   });
 });
+
+// ---------------------------------------------------------------------------
+// Spec 212 — several accounts under one agent (layout B)
+// ---------------------------------------------------------------------------
+
+describe('PinTargetSelect — accounts (spec 212)', () => {
+  const NOW = new Date('2026-12-09T14:00:00');
+  const inH = (h: number) => new Date(NOW.getTime() + h * 3600_000).toISOString();
+  const q = (fiveLeft: number, extra: Partial<QuotaSnapshot> = {}): QuotaSnapshot => ({
+    agent: 'claude-code', observed_at: inH(-0.05), plan: 'max', limited: false,
+    windows: [
+      { kind: 'five_hour', used_pct: 100 - fiveLeft, resets_at: inH(3) },
+      { kind: 'weekly', used_pct: 20, resets_at: inH(50) },
+    ],
+    ...extra,
+  });
+  const LIMITED = q(0, { limited: true, resets_at: inH(8) });
+
+  const one: AgentAvailability = {
+    slug: 'codex', name: 'Codex', installed: true, ready: true, quota: q(80),
+    accounts: [{ id: 'home', label: null, email: 'me@x.com', is_default: true, signed_in: true, avoided: false, quota: q(80) }],
+  };
+  const two: AgentAvailability = {
+    slug: 'claude-code', name: 'Claude Code', installed: true, ready: true, quota: q(62),
+    accounts: [
+      { id: 'home', label: null, email: 'firstname.lastname@longco.com', is_default: true, signed_in: true, avoided: false, quota: q(62) },
+      { id: 'b', label: '林小舟', email: 'lin@gmail.com', is_default: false, signed_in: true, avoided: true, quota: LIMITED },
+    ],
+  };
+  const ROWS = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(NOW);
+    act(() => setAgentAvailability([two, one]));
+  });
+
+  const trigger = () => screen.getByRole('button', { name: 'Choose who this chat talks to' });
+  const row = (name: RegExp) => screen.getByRole('option', { name });
+  const pill = (slug: string) => screen.queryByTestId(`pin-account-pill-${slug}`);
+
+  it('one account: no pill and no account label; a click sends the agent alone', () => {
+    const onChange = vi.fn();
+    render(<PinTargetSelect agents={ROWS} value="codex" onChange={onChange} sessionAccounts={{}} />);
+    expect(screen.getByTestId('pin-name').textContent).toBe('Codex');
+    fireEvent.click(trigger());
+    expect(pill('codex')).toBeNull();
+    fireEvent.click(row(/^Codex/));
+    expect(onChange).toHaveBeenCalledWith('codex');
+    expect(onChange.mock.calls[0]).toHaveLength(1);
+  });
+
+  it('two accounts: the pill and the composer label show the account', () => {
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={() => {}} sessionAccounts={{ 'claude-code': 'home' }} />);
+    expect(screen.getByTestId('pin-name').textContent).toBe('firstname.lastname');
+    fireEvent.click(trigger());
+    expect(pill('claude-code')?.textContent).toContain('firstname.lastname');
+  });
+
+  it("a row shows the params GET's account — its usage and dot — and a click sends that id", () => {
+    const onChange = vi.fn();
+    // The session is on Codex; Claude Code's row shows the account this
+    // session last used with it (the daemon says b), not the default.
+    render(<PinTargetSelect agents={ROWS} value="codex" onChange={onChange} sessionAccounts={{ 'claude-code': 'b' }} />);
+    fireEvent.click(trigger());
+    expect(pill('claude-code')?.textContent).toContain('林小舟');
+    expect(screen.getByTestId('pin-quota-claude-code').textContent).toBe('Limit reached · 22:00');
+    expect(screen.getByTestId('pin-dot-claude-code').dataset.color).toBe('red');
+    fireEvent.click(row(/^Claude Code/));
+    expect(onChange).toHaveBeenCalledWith('claude-code', 'b');
+  });
+
+  it('with no answer for the agent the row shows, and sends, the default', () => {
+    const onChange = vi.fn();
+    render(<PinTargetSelect agents={ROWS} value={null} onChange={onChange} sessionAccounts={{}} />);
+    fireEvent.click(trigger());
+    expect(pill('claude-code')?.textContent).toContain('firstname.lastname');
+    fireEvent.click(row(/^Claude Code/));
+    expect(onChange).toHaveBeenCalledWith('claude-code', 'home');
+  });
+
+  it('the pill lists every account; an avoided (limited) one is still listed and pickable', () => {
+    const onChange = vi.fn();
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={onChange} sessionAccounts={{ 'claude-code': 'home' }} />);
+    fireEvent.click(trigger());
+    fireEvent.click(pill('claude-code')!);
+    const list = screen.getByRole('listbox', { name: 'Claude Code accounts' });
+    const opts = within(list).getAllByRole('option');
+    expect(opts).toHaveLength(2);
+    expect(opts[0].getAttribute('aria-selected')).toBe('true');
+    expect(opts[0].textContent).toContain('✓');
+    expect(opts[1].textContent).toContain('林小舟');
+    expect(opts[1].textContent).toContain('Limit reached · 22:00');
+    expect(opts[1].textContent).not.toContain('✓');
+    fireEvent.click(opts[1]);
+    expect(onChange).toHaveBeenCalledWith('claude-code', 'b');
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it('no ✓ in the list of an agent this session is not on', () => {
+    render(<PinTargetSelect agents={ROWS} value={null} onChange={() => {}} sessionAccounts={{ 'claude-code': 'home' }} />);
+    fireEvent.click(trigger());
+    fireEvent.click(pill('claude-code')!);
+    const opts = within(screen.getByRole('listbox', { name: 'Claude Code accounts' })).getAllByRole('option');
+    expect(opts.every((o) => o.getAttribute('aria-selected') === 'false')).toBe(true);
+  });
+
+  it('the pill turns accent when its account is limited and another one is free', () => {
+    act(() => setAgentAvailability([{ ...two, accounts: [two.accounts![1], { ...two.accounts![0], is_default: false }] }, one]));
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={() => {}} sessionAccounts={{ 'claude-code': 'b' }} />);
+    fireEvent.click(trigger());
+    expect(pill('claude-code')?.dataset.way).toBe('true');
+  });
+
+  it('keys: → opens the list on this session\'s account, Enter picks, ← goes back to the row', () => {
+    const onChange = vi.fn();
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={onChange} sessionAccounts={{ 'claude-code': 'b' }} />);
+    trigger().focus();
+    fireEvent.keyDown(trigger(), { key: 'ArrowDown' });
+    const claudeRow = row(/^Claude Code/);
+    expect(document.activeElement).toBe(claudeRow);
+    fireEvent.keyDown(claudeRow, { key: 'ArrowRight' });
+    const list = screen.getByRole('listbox', { name: 'Claude Code accounts' });
+    expect(document.activeElement).toBe(within(list).getAllByRole('option')[1]);
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowLeft' });
+    expect(screen.queryByRole('listbox', { name: 'Claude Code accounts' })).toBeNull();
+    expect(document.activeElement).toBe(row(/^Claude Code/));
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' });
+    fireEvent.click(document.activeElement!);
+    expect(onChange).toHaveBeenCalledWith('claude-code', 'home');
+  });
+
+  it('Esc in the list closes only the list; a second Esc closes the menu', () => {
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={() => {}} sessionAccounts={{}} />);
+    fireEvent.click(trigger());
+    fireEvent.click(pill('claude-code')!);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('listbox', { name: 'Claude Code accounts' })).toBeNull();
+    expect(screen.getByRole('listbox')).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
+  });
+
+  it("the hover card names the row's account", () => {
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={() => {}} sessionAccounts={{ 'claude-code': 'b' }} />);
+    fireEvent.click(trigger());
+    expect(screen.getByTestId('pin-card-account').textContent).toBe('林小舟 · lin@gmail.com');
+  });
+
+  it('the standalone control (queue, automations) shows no account surface', () => {
+    render(<PinTargetSelect agents={ROWS} value="claude-code" onChange={() => {}} variant="standalone" />);
+    fireEvent.click(trigger());
+    expect(pill('claude-code')).toBeNull();
+  });
+});

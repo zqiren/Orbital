@@ -19,6 +19,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
+import { useAccountsGeneration } from './useAgentAvailability';
 import type { CredentialCard } from '../types';
 
 interface ParamSchemaLite {
@@ -52,6 +53,9 @@ export interface WorkerModelInfo {
 
 export type ParamsPatch = { model?: string | null; effort?: string | null };
 type Overrides = Record<string, { model?: string; effort?: string }>;
+/** Spec 212: which account each agent with two or more accounts is on in
+ *  this conversation (the params GET's `accounts`). */
+type SessionAccounts = Record<string, string>;
 
 export function labelFor(info: WorkerModelInfo, value: string): string {
   return info.models?.find((m) => m.value === value)?.label ?? value;
@@ -102,6 +106,7 @@ function seedsSession(from: string | undefined, to: string | undefined): boolean
 // a second open shows the lines at once while a refresh runs behind it.
 let entriesCache: SubAgentModelEntry[] | null = null;
 const NO_OVERRIDES: Overrides = {};
+const NO_ACCOUNTS: SessionAccounts = {};
 const NO_CARDS: CredentialCard[] = [];
 let cardsCache: { cards: CredentialCard[]; defaultCardId: string | null } | null = null;
 
@@ -119,6 +124,12 @@ export interface ConversationModels {
   refresh: () => void;
   /** Set / clear (null) a worker's model or thinking for this conversation. */
   setWorkerParams: (slug: string, patch: ParamsPatch) => Promise<boolean>;
+  /** Spec 212: the params GET's `accounts` — the account the switcher shows
+   *  and sends for each agent with two or more (absent agent = its default). */
+  accounts: SessionAccounts;
+  /** Show a pick at once; the session PATCH that carries it and the next
+   *  read settle it. */
+  setSessionAccount: (slug: string, accountId: string) => void;
 }
 
 export function useConversationModels(
@@ -130,6 +141,13 @@ export function useConversationModels(
   const [overrides, setOverrides] = useState<{ sid: string | undefined; params: Overrides }>(
     { sid: sessionId, params: {} },
   );
+  const [accounts, setAccounts] = useState<{ sid: string | undefined; map: SessionAccounts }>(
+    { sid: sessionId, map: NO_ACCOUNTS },
+  );
+  const accountsGeneration = useAccountsGeneration();
+  // The conversation on screen now: an answer for another one is dropped.
+  const currentSid = useRef(sessionId);
+  useEffect(() => { currentSid.current = sessionId; }, [sessionId]);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -141,11 +159,13 @@ export function useConversationModels(
     : `/api/v2/agents/${encodeURIComponent(projectId)}/sub-agent-params`;
 
   const loadOverrides = useCallback(() => {
-    api<{ params?: Overrides }>(paramsPath)
+    api<{ params?: Overrides; accounts?: SessionAccounts }>(paramsPath)
       .then((r) => {
         if (alive.current) {
           setOverrides((cur) => (cur.sid === sessionId
             ? { sid: sessionId, params: r.params ?? {} } : cur));
+          const map = r.accounts && typeof r.accounts === 'object' ? r.accounts : NO_ACCOUNTS;
+          if (currentSid.current === sessionId) setAccounts({ sid: sessionId, map });
         }
       })
       .catch(() => {});
@@ -157,12 +177,19 @@ export function useConversationModels(
   // starts on that pick (item 158), so it stays as the seed until the
   // session's own answer lands, instead of reading "Default" for a moment.
   // Between two sessions nothing carries over.
+  // The first run leaves the read to the mount's refresh when one is due;
+  // every later conversation reads its own (spec 212: it also says which
+  // account the switcher shows — a session opened while the agent list was
+  // still loading used to never read it).
+  const firstSessionRun = useRef(true);
   useEffect(() => {
     setOverrides((cur) => {
       if (cur.sid === sessionId) return cur;
       return { sid: sessionId, params: seedsSession(cur.sid, sessionId) ? cur.params : {} };
     });
-    if (entriesCache !== null) loadOverrides();
+    const first = firstSessionRun.current;
+    firstSessionRun.current = false;
+    if (entriesCache !== null || !first) loadOverrides();
   }, [sessionId, loadOverrides]);
 
   const refresh = useCallback(() => {
@@ -180,6 +207,22 @@ export function useConversationModels(
       .catch(() => {});
     loadOverrides();
   }, [loadOverrides]);
+
+  // Spec 212: an account was added, removed or made the default somewhere —
+  // which account this conversation shows may have changed.
+  const seenGeneration = useRef(accountsGeneration);
+  useEffect(() => {
+    if (seenGeneration.current === accountsGeneration) return;
+    seenGeneration.current = accountsGeneration;
+    loadOverrides();
+  }, [accountsGeneration, loadOverrides]);
+
+  const setSessionAccount = useCallback((slug: string, accountId: string) => {
+    setAccounts((cur) => ({
+      sid: sessionId,
+      map: { ...(cur.sid === sessionId ? cur.map : NO_ACCOUNTS), [slug]: accountId },
+    }));
+  }, [sessionId]);
 
   // The label is always on screen: read once when nothing is cached yet.
   useEffect(() => {
@@ -231,5 +274,7 @@ export function useConversationModels(
     defaultCardId: cards?.defaultCardId ?? null,
     refresh,
     setWorkerParams,
+    accounts: accounts.sid === sessionId ? accounts.map : NO_ACCOUNTS,
+    setSessionAccount,
   };
 }

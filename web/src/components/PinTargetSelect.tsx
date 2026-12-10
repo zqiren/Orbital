@@ -40,7 +40,7 @@ import {
   memo, useEffect, useLayoutEffect, useRef, useState,
   type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
 } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import MessageAvatar from './MessageAvatar';
 import { getAgentIcon } from '../utils/agentIcons';
 import { COMPOSER_DD } from './composerControls';
@@ -62,7 +62,18 @@ import {
   type QuotaTone,
   type ShownWindow,
 } from '../utils/quotaDisplay';
-import type { AgentAvailability, QuotaWindowKind } from '../types';
+import type { AgentAvailability, AvailableAccount, QuotaWindowKind } from '../types';
+import AccountLabel from './AccountLabel';
+import {
+  accountTitle as accountTitleText,
+  accountView,
+  accountsOf,
+  fullLabel,
+  labelText,
+  shortLabel,
+  shownAccount,
+  type AccountLabelValue,
+} from '../utils/accounts';
 
 /** The rows of an open composer menu a key can land on, in order: its
  *  options / menu items, minus disabled ones. */
@@ -123,8 +134,11 @@ interface PinTargetSelectProps {
   agents: Array<{ slug: string; name: string; beta?: boolean }>;
   /** Currently pinned slug, or null when talking to Orbital (the manager). */
   value: string | null;
-  /** Fired with the new slug, or null when Orbital is selected (unpin). */
-  onChange: (slug: string | null) => void;
+  /** Fired with the new slug, or null when Orbital is selected (unpin).
+   *  Spec 212: a row of an agent with two or more accounts also passes the
+   *  account it shows (a pick in its account list, that account); a row of
+   *  an agent with one account passes the slug alone, as before. */
+  onChange: (slug: string | null, accountId?: string) => void;
   disabled?: boolean;
   /**
    * Spec 079 — where this control is mounted.
@@ -155,6 +169,14 @@ interface PinTargetSelectProps {
    * calling onChange(null).
    */
   managerReady?: boolean;
+  /**
+   * Spec 212 (layout B): the params GET's `accounts` — which account each
+   * agent with two or more accounts is on in this conversation. Given, the
+   * composer control shows that account (logo + its label), and each such
+   * row gets an account pill that opens the agent's accounts. Absent (the
+   * queue and the automation form) = no account surface at all.
+   */
+  sessionAccounts?: Record<string, string>;
   'data-testid'?: string;
 }
 
@@ -265,9 +287,9 @@ function MarkWithDot({ slug, dot, t }: {
 // ---------------------------------------------------------------------------
 
 type LineTone = 'ok' | 'low' | 'out' | 'muted';
-interface Line { text: string; tone: LineTone }
+export interface Line { text: string; tone: LineTone }
 
-const LINE_CLASS: Record<LineTone, string> = {
+export const LINE_CLASS: Record<LineTone, string> = {
   ok: 'text-secondary',
   low: 'text-warning-text',
   out: 'text-error-text',
@@ -282,8 +304,9 @@ function windowText(w: ShownWindow, t: T): string {
 }
 
 /** [top line, optional second line]: the desktop row shows the first, a
- *  phone row stacks both (no hover to hide the other window behind). */
-function usageLines(
+ *  phone row stacks both (no hover to hide the other window behind). Also
+ *  the Settings account rows' usage (spec 212). */
+export function usageLines(
   slug: string, info: AgentAvailability | undefined, now: number,
   t: T, locale: 'en' | 'zh',
 ): Line[] {
@@ -364,9 +387,12 @@ function hasCard(slug: string | null, info: AgentAvailability | undefined): bool
 
 /** The usage card: the pin menu's hover card, and the composer's weekly
  *  usage ring's (WeeklyUsageRing). */
-export function QuotaCard({ slug, name, info, now, t, locale }: {
+export function QuotaCard({ slug, name, info, now, t, locale, account }: {
   slug: string; name: string; info: AgentAvailability; now: number;
   t: T; locale: 'en' | 'zh';
+  /** Spec 212: whose usage this is, for an agent with two or more accounts
+   *  ("林小舟 · lin@gmail.com", or the address alone). */
+  account?: string | null;
 }) {
   const shell = (header: ReactNode, body: ReactNode) => (
     <div
@@ -375,6 +401,11 @@ export function QuotaCard({ slug, name, info, now, t, locale }: {
       className={`${ELEVATED} w-[300px] px-3.5 py-3 flex flex-col gap-2.5 text-left`}
     >
       <div className="flex items-center gap-2">{header}</div>
+      {account && (
+        <p data-testid="pin-card-account" title={account} className="m-0 -mt-1.5 truncate text-caption text-secondary">
+          {account}
+        </p>
+      )}
       {body}
     </div>
   );
@@ -484,6 +515,32 @@ export function useNow(active: boolean): number {
   return active ? now : Date.now();
 }
 
+/** The account pill (spec 212, layout B): the row's account, short, with a
+ *  chevron (right: the list opens beside the menu; down on a phone, under
+ *  the row). Accent when the row's account cannot be used and another can:
+ *  the way out, without a word. */
+const PILL =
+  'pointer-events-auto relative z-[1] inline-flex min-w-0 max-w-[128px] items-center gap-0.5 ' +
+  'h-[22px] rounded-full pl-2 pr-1 text-caption transition-colors duration-150 ' +
+  'focus-visible:outline-none max-md:h-[30px] max-md:max-w-[108px] max-md:pl-2.5 max-md:pr-1.5';
+const PILL_REST =
+  'text-secondary bg-card-hover/55 dark:bg-card-hover/85 hover:bg-card-hover hover:text-primary ' +
+  'focus-visible:bg-card-hover focus-visible:text-primary';
+const PILL_OPEN = 'bg-card-hover text-primary';
+const PILL_WAY =
+  'text-accent-text bg-accent/10 hover:bg-accent/15 focus-visible:bg-accent/15';
+
+const ACCOUNT_OPTION =
+  'w-full min-w-0 flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body text-primary ' +
+  'hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 ' +
+  'max-md:min-h-[44px] max-md:rounded-none max-md:pl-[50px] max-md:pr-3';
+
+/** A phone opens the account list inline under the row: there is no side
+ *  slot (the hover card is hidden there too). */
+function isPhone(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
+}
+
 function PinTargetSelect({
   agents,
   value,
@@ -493,16 +550,31 @@ function PinTargetSelect({
   managerLabel,
   runningSlugs,
   managerReady = true,
+  sessionAccounts,
   'data-testid': testId,
 }: PinTargetSelectProps) {
   const t = useT();
   const { locale } = useLocale();
   const [open, setOpen] = useState(false);
+  // Spec 212: the agent whose account list is open (null = none), and where
+  // the keyboard lands once it renders.
+  const [accountsFor, setAccountsFor] = useState<string | null>(null);
+  const [focusAccount, setFocusAccount] = useState<{ slug: string; id: string } | null>(null);
+  const accountPopRef = useRef<HTMLDivElement>(null);
   // The composer can sit far enough right that the menu and the card beside it
   // run off a narrow window. Slide them back on screen, as far as the left edge
   // allows. Every render: which card shows changes the width.
   const menuWrapRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    // The account list sits beside the menu, top-aligned with its row and
+    // kept inside the menu's height (approved prototype).
+    const pop = accountPopRef.current;
+    const list = listRef.current;
+    if (pop && list && accountsFor) {
+      const row = list.querySelector<HTMLElement>(`[data-account-row="${CSS.escape(accountsFor)}"]`);
+      const top = row ? row.offsetTop - list.scrollTop - 4 : 0;
+      pop.style.marginTop = `${Math.max(0, Math.min(top, list.offsetHeight - pop.offsetHeight))}px`;
+    }
     const wrap = menuWrapRef.current;
     if (!wrap) return;
     wrap.style.transform = '';
@@ -523,13 +595,24 @@ function PinTargetSelect({
   const [focusOnOpen, setFocusOnOpen] = useState<'selected' | 'last' | null>(null);
   useEffect(() => {
     if (!open || !focusOnOpen) return;
-    const rows = menuRows(listRef.current);
+    const rows = agentRows(listRef.current);
     const target = focusOnOpen === 'last'
       ? rows[rows.length - 1]
       : rows.find((r) => r.getAttribute('aria-selected') === 'true') ?? rows[0];
     target?.focus();
     setFocusOnOpen(null);
   }, [open, focusOnOpen]);
+  useEffect(() => {
+    if (!focusAccount) return;
+    rootRef.current?.querySelector<HTMLElement>(
+      `[data-account-option="${CSS.escape(focusAccount.slug)}"][data-account-id="${CSS.escape(focusAccount.id)}"]`,
+    )?.focus();
+    setFocusAccount(null);
+  }, [focusAccount]);
+
+  const focusRow = (slug: string) => {
+    listRef.current?.querySelector<HTMLElement>(`[data-row-hit="${CSS.escape(slug)}"]`)?.focus();
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -538,6 +621,14 @@ function PinTargetSelect({
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      // Spec 212: Esc first closes an open account list, back to its row; a
+      // second Esc closes the menu.
+      if (accountsFor) {
+        const slug = accountsFor;
+        if (rootRef.current?.contains(document.activeElement)) focusRow(slug);
+        setAccountsFor(null);
+        return;
+      }
       // Esc from inside the control hands the focus back to the trigger (the
       // focused row is about to unmount, which would drop it on <body>).
       if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
@@ -549,7 +640,7 @@ function PinTargetSelect({
       document.removeEventListener('mousedown', onDocMouseDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open]);
+  }, [open, accountsFor]);
 
   // No sub-agents installed → no pin surface at all.
   if (agents.length === 0) return null;
@@ -561,8 +652,9 @@ function PinTargetSelect({
   const known = agents.some((a) => a.slug === value);
   const pinnedName = value ? (agents.find((a) => a.slug === value)?.name ?? value) : null;
 
-  const pick = (slug: string | null) => {
+  const pick = (slug: string | null, accountId?: string) => {
     setOpen(false);
+    setAccountsFor(null);
     if (slug === null && !managerReady) {
       // Unpinning onto a manager with no key would only fail; send the user
       // to where the key goes. App's listener scrolls to the cards block.
@@ -571,7 +663,8 @@ function PinTargetSelect({
       );
       return;
     }
-    onChange(slug);
+    if (accountId === undefined) onChange(slug);
+    else onChange(slug, accountId);
   };
 
   const toggle = () => {
@@ -582,6 +675,7 @@ function PinTargetSelect({
       // One backend-cached REST hit; also kicks the codex read-through.
       refreshAgentAvailability();
     }
+    setAccountsFor(null);
     setOpen(!open);
   };
 
@@ -593,44 +687,135 @@ function PinTargetSelect({
     setFocusOnOpen(e.key === 'ArrowUp' ? 'last' : 'selected');
   };
   // Inside the list: Up/Down wrap, Home/End jump. Enter and Space pick (the
-  // rows are buttons), and Tab still walks them as before.
+  // rows are buttons), and Tab still walks them as before. Moving to another
+  // row closes an open account list.
   const onListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    const next = nextMenuRow(menuRows(listRef.current), e.key);
+    const next = nextMenuRow(agentRows(listRef.current), e.key);
     if (!next) return;
     e.preventDefault();
+    setAccountsFor(null);
     next.focus();
   };
   // A pick or Esc from the keyboard leaves the focus on the trigger.
-  const pickRow = (slug: string | null) => {
+  const pickRow = (slug: string | null, accountId?: string) => {
     if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
-    pick(slug);
+    pick(slug, accountId);
   };
 
   const standalone = variant === 'standalone';
+  const accountUi = sessionAccounts !== undefined && !standalone;
+  const unnamed = (n: number) => t('account.unnamed', { n });
+  /** Spec 212: the account a row stands for — what it shows and what a
+   *  click sends. Null for one account, or where accounts have no surface. */
+  const rowAccount = (slug: string): AvailableAccount | null =>
+    accountUi ? shownAccount(availability[slug], sessionAccounts) : null;
+  /** The availability a row, dot and card read: the row account's. */
+  const infoFor = (slug: string): AgentAvailability | undefined => {
+    const info = availability[slug];
+    const acct = rowAccount(slug);
+    return info && acct ? accountView(info, acct) : info;
+  };
+  const accountTitle = (slug: string, a: AvailableAccount): string =>
+    accountTitleText(a, accountsOf(availability[slug]), unnamed);
+
   const managerText = managerLabel ?? t('pinAgent.tooltipManager');
   const running = new Set(runningSlugs ?? []);
   const dotFor = (slug: string) => statusDot({
-    ready: availability[slug]?.ready,
+    ready: infoFor(slug)?.ready,
     running: running.has(slug),
     // Spec 197: every agent's limit lights the red dot.
-    quota: availability[slug]?.quota,
+    quota: infoFor(slug)?.quota,
     now,
   });
   const nameOf = (slug: string) => agents.find((a) => a.slug === slug)?.name ?? slug;
-  const card = (slug: string | null) => (slug && hasCard(slug, availability[slug]) ? (
-    <QuotaCard
-      slug={slug}
-      name={nameOf(slug)}
-      info={availability[slug]}
-      now={now}
-      t={t}
-      locale={locale}
-    />
-  ) : null);
+  const card = (slug: string | null) => {
+    if (!slug) return null;
+    const acct = rowAccount(slug);
+    // A signed-out account has no usage to show; its row already says so.
+    if (acct && acct.signed_in === false && availability[slug]?.update_needed !== true) return null;
+    const info = infoFor(slug);
+    if (!hasCard(slug, info)) return null;
+    return (
+      <QuotaCard
+        slug={slug}
+        name={nameOf(slug)}
+        info={info!}
+        now={now}
+        t={t}
+        locale={locale}
+        account={acct ? accountTitle(slug, acct) : null}
+      />
+    );
+  };
   const hoverRow = (slug: string | null) => setCardFor(slug);
 
   const controlDot = value ? dotFor(value) : null;
-  const menuCard = open ? card(cardFor) : null;
+  // One popover beside the menu at a time: the account list hides the card.
+  const menuCard = open && !accountsFor ? card(cardFor) : null;
+  const pinnedAccount = value ? rowAccount(value) : null;
+  const phone = open && accountsFor !== null && isPhone();
+
+  const openAccounts = (slug: string, focus: boolean) => {
+    setAccountsFor(slug);
+    if (focus) {
+      const acct = rowAccount(slug);
+      if (acct) setFocusAccount({ slug, id: acct.id });
+    }
+  };
+
+  const onAccountKeyDown = (slug: string) => (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    // The account list keeps its keys to itself (inline on a phone it sits
+    // inside the menu's list).
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      e.stopPropagation();
+      setAccountsFor(null);
+      focusRow(slug);
+      return;
+    }
+    const opts = [...(rootRef.current?.querySelectorAll<HTMLElement>(
+      `[data-account-option="${CSS.escape(slug)}"]`) ?? [])];
+    const next = nextMenuRow(opts, e.key);
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    next.focus();
+  };
+
+  const accountOptions = (slug: string) => {
+    const info = availability[slug];
+    const list = accountsOf(info);
+    const shown = rowAccount(slug);
+    return list.map((a) => {
+      const on = value === slug && shown?.id === a.id;
+      const line = info ? usageLines(slug, accountView(info, a), now, t, locale)[0] : undefined;
+      const label = fullLabel(a, list, unnamed);
+      return (
+        <button
+          key={a.id}
+          type="button"
+          role="option"
+          aria-selected={on}
+          aria-label={[labelText(label), line?.text].filter(Boolean).join(', ')}
+          title={a.email ?? undefined}
+          data-account-option={slug}
+          data-account-id={a.id}
+          data-testid={`pin-account-${slug}-${a.id}`}
+          onClick={() => pickRow(slug, a.id)}
+          onKeyDown={onAccountKeyDown(slug)}
+          className={ACCOUNT_OPTION}
+        >
+          <span className="flex min-w-0 flex-1 overflow-hidden"><AccountLabel label={label} /></span>
+          {line && (
+            <span className={`shrink-0 whitespace-nowrap text-caption tabular-nums ${LINE_CLASS[line.tone]}`}>
+              {line.text}
+            </span>
+          )}
+          <span className="w-3 shrink-0 text-center text-caption">{on ? '✓' : ''}</span>
+        </button>
+      );
+    });
+  };
 
   const orbitalTrailing = (
     <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap">
@@ -647,6 +832,127 @@ function PinTargetSelect({
       <span className="w-3 text-center">{value === null ? '✓' : ''}</span>
     </span>
   );
+
+  const usageSpans = (slug: string, lines: Line[]) => (
+    <>
+      {lines[0] && (
+        <span
+          data-testid={`pin-quota-${slug}`}
+          data-tone={lines[0].tone}
+          className={`max-md:hidden ${LINE_CLASS[lines[0].tone]}`}
+        >
+          {lines[0].text}
+        </span>
+      )}
+      {lines[0] && (
+        <span
+          data-testid={`pin-quota-stack-${slug}`}
+          className="hidden max-md:flex flex-col items-end gap-px"
+        >
+          {lines.map((l, i) => (
+            <span key={i} className={LINE_CLASS[l.tone]}>{l.text}</span>
+          ))}
+        </span>
+      )}
+    </>
+  );
+
+  /** Spec 212, layout B: an agent with two or more accounts keeps one row,
+   *  with the account pill at its right, before the ✓. A pill cannot sit in
+   *  a button, so the row is a full-size option button underneath and the
+   *  pill on top. */
+  const accountRow = (a: { slug: string; name: string; beta?: boolean }, acct: AvailableAccount) => {
+    const info = availability[a.slug];
+    const list = accountsOf(info);
+    const view = infoFor(a.slug);
+    const lines = usageLines(a.slug, view, now, t, locale);
+    const isOpen = accountsFor === a.slug;
+    const highlight = isOpen || (cardFor === a.slug && Boolean(menuCard));
+    const usable = (x: AvailableAccount) =>
+      x.signed_in && summarizeQuota(x.quota ?? undefined, now).kind !== 'limited';
+    const way = !usable(acct) && list.some((x) => x.id !== acct.id && usable(x));
+    const short: AccountLabelValue = shortLabel(acct, list, unnamed);
+    const listLabel = t('account.list', { name: a.name });
+    return (
+      <div key={a.slug}>
+        <div
+          data-account-row={a.slug}
+          onMouseEnter={() => hoverRow(a.slug)}
+          className={`${MENU_ROW} relative cursor-pointer has-[>button:focus-visible]:bg-card-hover/50 ${
+            highlight ? 'md:bg-card-hover/50' : ''}`}
+        >
+          <button
+            type="button"
+            role="option"
+            aria-selected={value === a.slug}
+            aria-label={[a.name, accountTitle(a.slug, acct), lines[0]?.text].filter(Boolean).join(', ')}
+            data-row-hit={a.slug}
+            onClick={() => pickRow(a.slug, acct.id)}
+            onFocus={() => hoverRow(a.slug)}
+            onKeyDown={(e) => {
+              if (e.key !== 'ArrowRight') return;
+              e.preventDefault();
+              openAccounts(a.slug, true);
+            }}
+            className="absolute inset-0 z-0 focus-visible:outline-none"
+          />
+          <span className="pointer-events-none contents">
+            <AvatarWithDot
+              slug={a.slug}
+              dot={dotFor(a.slug)}
+              dotTestId={`pin-dot-${a.slug}`}
+              t={t}
+              decorative
+            />
+          </span>
+          <span className="pointer-events-none relative font-medium whitespace-nowrap">{a.name}</span>
+          {a.beta && <span className="pointer-events-none relative"><BetaBadge /></span>}
+          <span className="pointer-events-none relative ml-auto flex min-w-0 shrink items-center gap-2 text-caption text-secondary whitespace-nowrap tabular-nums">
+            <span className="flex shrink-0 items-center">{usageSpans(a.slug, lines)}</span>
+            <button
+              type="button"
+              data-testid={`pin-account-pill-${a.slug}`}
+              data-way={way ? 'true' : 'false'}
+              aria-haspopup="listbox"
+              aria-expanded={isOpen}
+              aria-label={listLabel}
+              title={accountTitle(a.slug, acct)}
+              onClick={(e) => {
+                if (isOpen) { setAccountsFor(null); return; }
+                // Enter / Space (detail 0) lands inside the list.
+                openAccounts(a.slug, e.detail === 0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                e.stopPropagation();
+                openAccounts(a.slug, true);
+              }}
+              className={`${PILL} ${way ? PILL_WAY : isOpen ? PILL_OPEN : PILL_REST}`}
+            >
+              <span className="flex min-w-0 overflow-hidden"><AccountLabel label={short} /></span>
+              {/* Right: the list opens beside the menu. A phone: down, under
+                  the row, flipped while open. */}
+              <span className={`flex shrink-0 ${way ? '' : isOpen ? 'text-primary' : 'text-muted'}`}>
+                <ChevronRight size={11} strokeWidth={2.2} className="max-md:hidden" />
+                <ChevronDown
+                  size={11}
+                  strokeWidth={2.2}
+                  className={`hidden max-md:block transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
+                />
+              </span>
+            </button>
+            <span className="w-3 shrink-0 text-center">{value === a.slug ? '✓' : ''}</span>
+          </span>
+        </div>
+        {isOpen && phone && (
+          <div role="listbox" aria-label={listLabel} className="pb-1.5">
+            {accountOptions(a.slug)}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -665,7 +971,9 @@ function PinTargetSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         title={pinnedName
-          ? t('pinAgent.tooltipPinned', { name: pinnedName })
+          ? (pinnedAccount
+            ? `${pinnedName} · ${accountTitle(value!, pinnedAccount)}`
+            : t('pinAgent.tooltipPinned', { name: pinnedName }))
           : managerText}
         className={
           standalone
@@ -685,13 +993,25 @@ function PinTargetSelect({
         ) : (
           <>
             <MarkWithDot slug={value ?? undefined} dot={controlDot} t={t} />
-            {/* The name gives way to the logo alone on a narrow composer. */}
-            <span
-              data-testid="pin-name"
-              className="max-w-[140px] truncate @max-[520px]/composer:hidden"
-            >
-              {pinnedName ?? t('pinAgent.orbital')}
-            </span>
+            {pinnedAccount ? (
+              // Spec 212: logo + account for an agent with two or more
+              // accounts. The label stays on a narrow composer (it is the
+              // decision), capped so the model pill keeps some room.
+              <span
+                data-testid="pin-name"
+                className="flex min-w-0 max-w-[140px] @max-[520px]/composer:max-w-[72px]"
+              >
+                <AccountLabel label={shortLabel(pinnedAccount, accountsOf(availability[value!]), unnamed)} />
+              </span>
+            ) : (
+              /* The name gives way to the logo alone on a narrow composer. */
+              <span
+                data-testid="pin-name"
+                className="max-w-[140px] truncate @max-[520px]/composer:hidden"
+              >
+                {pinnedName ?? t('pinAgent.orbital')}
+              </span>
+            )}
           </>
         )}
         <ChevronDown size={standalone ? 10 : 12} className="text-muted shrink-0" />
@@ -731,6 +1051,8 @@ function PinTargetSelect({
             </button>
             <div className="h-px bg-border/60" aria-hidden />
             {agents.map((a) => {
+              const acct = rowAccount(a.slug);
+              if (acct) return accountRow(a, acct);
               const lines = usageLines(a.slug, availability[a.slug], now, t, locale);
               const highlight = cardFor === a.slug && Boolean(menuCard);
               return (
@@ -757,25 +1079,7 @@ function PinTargetSelect({
                   <span className="font-medium whitespace-nowrap">{a.name}</span>
                   {a.beta && <BetaBadge />}
                   <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap tabular-nums">
-                    {lines[0] && (
-                      <span
-                        data-testid={`pin-quota-${a.slug}`}
-                        data-tone={lines[0].tone}
-                        className={`max-md:hidden ${LINE_CLASS[lines[0].tone]}`}
-                      >
-                        {lines[0].text}
-                      </span>
-                    )}
-                    {lines[0] && (
-                      <span
-                        data-testid={`pin-quota-stack-${a.slug}`}
-                        className="hidden max-md:flex flex-col items-end gap-px"
-                      >
-                        {lines.map((l, i) => (
-                          <span key={i} className={LINE_CLASS[l.tone]}>{l.text}</span>
-                        ))}
-                      </span>
-                    )}
+                    {usageSpans(a.slug, lines)}
                     <span className="w-3 text-center">{value === a.slug ? '✓' : ''}</span>
                   </span>
                 </button>
@@ -799,10 +1103,26 @@ function PinTargetSelect({
             )}
           </div>
           {menuCard && <div className="max-md:hidden">{menuCard}</div>}
+          {accountsFor && !phone && (
+            <div
+              ref={accountPopRef}
+              role="listbox"
+              aria-label={t('account.list', { name: nameOf(accountsFor) })}
+              className={`${ELEVATED} self-start w-max min-w-[260px] max-w-[380px] p-1 max-md:hidden`}
+            >
+              {accountOptions(accountsFor)}
+            </div>
+          )}
         </div>
       )}
     </div>
   );
+}
+
+/** The menu's agent rows a key can land on: menuRows minus account options
+ *  (a phone's inline account list sits inside the menu's list). */
+function agentRows(menu: HTMLElement | null): HTMLElement[] {
+  return menuRows(menu).filter((el) => el.dataset.accountOption === undefined);
 }
 
 // Spec 171 A8: ChatView renders on every keystroke and stream frame; with

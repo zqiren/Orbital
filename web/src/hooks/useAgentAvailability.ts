@@ -13,7 +13,7 @@
 
 import { useSyncExternalStore } from 'react';
 import { api } from '../config';
-import type { AgentAvailability, QuotaSnapshot } from '../types';
+import type { AgentAvailability, AvailableAccount, QuotaSnapshot } from '../types';
 
 /** `beta`: the manifest marks the integration partly verified (the pin menu
  *  tags the name "Beta"); present only when true. */
@@ -30,9 +30,20 @@ function emit() {
   listeners.forEach((l) => l());
 }
 
-function observedMs(q: QuotaSnapshot | undefined): number {
+function observedMs(q: QuotaSnapshot | null | undefined): number {
   const t = q ? Date.parse(q.observed_at) : NaN;
   return Number.isNaN(t) ? -Infinity : t;
+}
+
+/** Spec 212: each account's reading, kept like the agent's below. */
+function keepNewerAccounts(
+  prev: AvailableAccount[] | undefined, next: AvailableAccount[] | undefined,
+): AvailableAccount[] | undefined {
+  if (!prev || !next) return next;
+  return next.map((a) => {
+    const old = prev.find((p) => p.id === a.id)?.quota;
+    return old && observedMs(old) > observedMs(a.quota) ? { ...a, quota: old } : a;
+  });
 }
 
 /** Replace the list. A quota that a WS push delivered after this response
@@ -42,7 +53,9 @@ export function setAgentAvailability(list: AgentAvailability[]): void {
   for (const entry of list) {
     const prev = bySlug[entry.slug]?.quota;
     const keep = prev && observedMs(prev) > observedMs(entry.quota);
-    next[entry.slug] = keep ? { ...entry, quota: prev } : entry;
+    const merged = keep ? { ...entry, quota: prev } : entry;
+    const accounts = keepNewerAccounts(bySlug[entry.slug]?.accounts, entry.accounts);
+    next[entry.slug] = accounts && accounts !== entry.accounts ? { ...merged, accounts } : merged;
   }
   bySlug = next;
   const installed = list
@@ -56,14 +69,52 @@ export function setAgentAvailability(list: AgentAvailability[]): void {
   emit();
 }
 
-/** Apply `agent.quota_updated` (null = the daemon cleared it). */
-export function applyQuotaUpdate(agent: string, snapshot: QuotaSnapshot | null): void {
+/** Apply `agent.quota_updated` (null = the daemon cleared it). Spec 212:
+ *  `account` names whose reading it is (absent = `home`, the normal login).
+ *  That account's entry takes it; the agent's own `quota` (the default
+ *  account's, for old clients) takes it only when that account is the
+ *  default, or when the agent lists no accounts at all. */
+export function applyQuotaUpdate(agent: string, snapshot: QuotaSnapshot | null, account?: string): void {
   const prev = bySlug[agent];
   if (!prev && !snapshot) return;
+  const id = account ?? 'home';
   const base = prev ?? { slug: agent, name: agent };
-  const { quota: _old, ...rest } = base;
-  bySlug = { ...bySlug, [agent]: snapshot ? { ...rest, quota: snapshot } : rest };
+  const list = base.accounts;
+  const listed = list?.some((a) => a.id === id) ?? false;
+  const isDefault = list?.find((a) => a.id === id)?.is_default ?? false;
+  let next: AgentAvailability = base;
+  if (!list || list.length === 0 || isDefault || (!listed && id === 'home')) {
+    const rest = { ...base };
+    delete rest.quota;
+    next = snapshot ? { ...rest, quota: snapshot } : rest;
+  }
+  if (listed) {
+    next = { ...next, accounts: list!.map((a) => (a.id === id ? { ...a, quota: snapshot } : a)) };
+  }
+  if (next === base) return;
+  bySlug = { ...bySlug, [agent]: next };
   emit();
+}
+
+// Spec 212: `agent.accounts_updated` (an account added, signed in again,
+// removed or made the default). The agent list is refetched here; the open
+// conversation's params (which account each agent is on) re-read when this
+// counter moves (useConversationModels), so no hook needs the socket.
+let accountsGeneration = 0;
+const generationListeners = new Set<() => void>();
+
+export function noteAccountsUpdated(): void {
+  accountsGeneration += 1;
+  generationListeners.forEach((l) => l());
+  refreshAgentAvailability();
+}
+
+export function useAccountsGeneration(): number {
+  return useSyncExternalStore(
+    (fn) => { generationListeners.add(fn); return () => { generationListeners.delete(fn); }; },
+    () => accountsGeneration,
+    () => accountsGeneration,
+  );
 }
 
 /** Fetch the list (single-flight) and update the store. Rejects on failure

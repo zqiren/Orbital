@@ -230,7 +230,9 @@ export type DisplayItem =
        * {time}" — and `error` holds only the vendor's own sentence, for the
        * hover. `resetsAt` is ISO-8601, null when unknown.
        */
-      limit?: { resetsAt: string | null };
+      /** Spec 212: `account` = the added account the limit was hit on
+       *  (absent = the normal login). */
+      limit?: { resetsAt: string | null; account?: string };
       /**
        * Number of background processes killed. Present for
        * action='background_lost', and for action='stopped' only when the
@@ -843,7 +845,11 @@ function applyDispatchFailureReason(
     return {
       ...activity,
       error: vendorSentence(activity.error ?? ''),
-      limit: { resetsAt: typeof meta.resets_at === 'string' && meta.resets_at ? meta.resets_at : null },
+      limit: {
+        resetsAt: typeof meta.resets_at === 'string' && meta.resets_at ? meta.resets_at : null,
+        ...(typeof meta.account_id === 'string' && meta.account_id && meta.account_id !== 'home'
+          ? { account: meta.account_id } : {}),
+      },
     };
   }
   if (

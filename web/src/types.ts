@@ -1003,6 +1003,41 @@ export interface AgentAvailability {
   /** Why it is not ready, when not: `{reason, detail}` (utils/agentIssue).
    *  Absent on an older daemon, which then reads "needs login". */
   not_ready?: { reason: string; detail?: string | null } | null;
+  /** Spec 212: Claude Code / Codex only, `home` (the normal login) first.
+   *  Absent on an older daemon and for agents without accounts; one element
+   *  on an install that never added one. `quota` above stays the default
+   *  account's snapshot (old clients); a client with `accounts` reads each
+   *  account's own. */
+  accounts?: AvailableAccount[];
+}
+
+/** Spec 212 — one account of an agent in GET /api/v2/agents/available.
+ *  `signed_in`: the account can run at all. `avoided`: signed in but limited
+ *  with a known reset, so Orbital's own picks skip it; a user pick never does.
+ *  `label` is the display name (null when the vendor gave none); `email` is
+ *  requested in the contract-changes file (absent = not sent). */
+export interface AvailableAccount {
+  id: string;
+  label: string | null;
+  email?: string | null;
+  is_default: boolean;
+  /** Null: not probed yet (no fact either way). */
+  signed_in: boolean | null;
+  avoided: boolean;
+  quota?: QuotaSnapshot | null;
+}
+
+/** Spec 212 — one account row of GET /api/v2/settings/sub-agents. */
+export interface SettingsAccount {
+  id: string;
+  label: string | null;
+  email: string | null;
+  plan: string | null;
+  /** Null: not probed yet (no fact either way). */
+  signed_in: boolean | null;
+  unverified: boolean;
+  auth_expired: boolean;
+  is_default: boolean;
 }
 
 /** Spec 099 — the daemon's quota store changed (null = cleared). Global:
@@ -1011,6 +1046,15 @@ export interface QuotaUpdatedEvent {
   type: 'agent.quota_updated';
   agent: string;
   snapshot: QuotaSnapshot | null;
+  /** Spec 212: whose snapshot; absent = `home` (the normal login). */
+  account?: string;
+}
+
+/** Spec 212 — an account was added, signed in again, removed or made the
+ *  default. Clients refetch the agent list, Settings and session params. */
+export interface AccountsUpdatedEvent {
+  type: 'agent.accounts_updated';
+  agent: string;
 }
 
 /** Sub-agent status as reported by GET /agents/{id}/sub-agents/status.
@@ -1236,6 +1280,8 @@ export interface LoginProgressEvent {
   type: 'login.progress';
   slug: string;
   job_id: string;
+  /** Spec 212: the account the job signs in; absent = `home`. */
+  account_id?: string;
   line: string;
   /** Spec 116 D2: the Update job reuses the login event names; `kind`
    *  tells them apart. Absent on daemons before the update route = login. */
@@ -1253,6 +1299,9 @@ export interface LoginCompleteEvent {
   job_id: string;
   return_code: number;
   verified?: boolean;
+  /** Spec 212: the account the job signed in (absent = `home`), and its row. */
+  account_id?: string;
+  account?: SettingsAccount;
   kind?: 'login' | 'update';
 }
 
@@ -1263,6 +1312,8 @@ export interface LoginFailedEvent {
   type: 'login.failed';
   slug: string;
   job_id: string;
+  /** Spec 212: absent = `home`. */
+  account_id?: string;
   return_code?: number;
   error?: string;
   timed_out?: boolean;
@@ -1520,6 +1571,7 @@ export type WebSocketEvent =
   | LoginInputNeededEvent
   | SubAgentsUpdatedEvent
   | QuotaUpdatedEvent
+  | AccountsUpdatedEvent
   | UpdateAvailableEvent;
 
 // Queue resource types (mirror agent_os/queue/models.py)

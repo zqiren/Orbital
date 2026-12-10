@@ -71,4 +71,39 @@ describe('UsageLimitRow', () => {
     render(<UsageLimitRow {...base} switchTo={null} />);
     expect(screen.queryByTestId('usage-limit-switch')).toBeNull();
   });
+
+  // Spec 212: the same agent's next free account first — its logo and a
+  // short account name, the tooltip naming the account.
+  it("the same agent's next account: logo + short name, switches to that account", () => {
+    const onSwitch = vi.fn();
+    render(<UsageLimitRow
+      {...base}
+      handle="claude-code"
+      name="Claude Code"
+      switchTo={{ slug: 'claude-code', name: 'Claude Code',
+        account: { id: 'b', label: { kind: 'name', text: '林小舟' }, title: '林小舟' } }}
+      onSwitch={onSwitch}
+    />);
+    const btn = screen.getByTestId('usage-limit-switch');
+    expect(btn.getAttribute('aria-label')).toBe('Switch to 林小舟');
+    expect(btn.textContent).toBe('林小舟');
+    fireEvent.click(btn);
+    expect(onSwitch).toHaveBeenCalledWith('claude-code', 'b');
+  });
+
+  it("another agent on its effective account: logo only, and that account is sent", () => {
+    const onSwitch = vi.fn();
+    render(<UsageLimitRow
+      {...base}
+      switchTo={{ slug: 'claude-code', name: 'Claude Code',
+        account: { id: 'x', label: { kind: 'name', text: 'ops' }, title: 'ops@x.com' } }}
+      onSwitch={onSwitch}
+    />);
+    const btn = screen.getByTestId('usage-limit-switch');
+    expect(btn.getAttribute('aria-label')).toBe('Switch to Claude Code');
+    expect(btn.textContent).toBe('');
+    fireEvent.click(btn);
+    expect(onSwitch).toHaveBeenCalledWith('claude-code', 'x');
+  });
 });
+

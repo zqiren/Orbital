@@ -1255,3 +1255,12 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .qacts { transition: none; }
 }
+
+/* Spec 212: 默认 moved to another account row — its label fades in from the
+   accent once (approved prototype, "退出默认账号后"). */
+@keyframes account-default-fresh {
+  from { color: var(--color-accent-text); }
+  to { color: var(--color-secondary); }
+}
+.account-default-fresh { animation: account-default-fresh 1.6s ease-out both; }
+@media (prefers-reduced-motion: reduce) { .account-default-fresh { animation: none; } }

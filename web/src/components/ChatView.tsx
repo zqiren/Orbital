@@ -17,7 +17,7 @@ import { useWebSocket } from '../hooks/useWebSocket';
 import { useAgent, type InjectResult } from '../hooks/useAgent';
 import { useQueue } from '../hooks/useQueue';
 import { projectAgents, useAgentAvailability } from '../hooks/useAgentAvailability';
-import { summarizeQuota, switchTarget } from '../utils/quotaDisplay';
+import { limitSwitch, shortLabel, fullLabel, labelText, accountsOf } from '../utils/accounts';
 import UsageLimitRow from './UsageLimitRow';
 import { useAutoScroll } from '../hooks/useAutoScroll';
 import { useLoadOnTopReach } from '../hooks/useLoadOnTopReach';
@@ -1502,8 +1502,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 138: the session last opened from a left-off card, until its first
   // send — a pin change in between is the "switched agent after opening" signal.
   const leftOffOpenedRef = useRef<string | null>(null);
-  const persistPin = useCallback((sid: string, slug: string | null) => {
-    const done: Promise<void> = pinAgent(sid, slug)
+  const persistPin = useCallback((sid: string, slug: string | null, accountId?: string) => {
+    const done: Promise<void> = pinAgent(sid, slug, accountId)
       .then(() => undefined, () => undefined)
       .finally(() => {
         if (pinPatchInFlightRef.current === done) {
@@ -1557,14 +1557,30 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // (handlePinChange) and the local pin steers the first send, so the
   // control is always live — a new project's first message can go to a
   // worker without 新建会话 first.
+  // Spec 149 → layout 2b: the composer's model picker — the target worker's
+  // model + thinking (this conversation), or Orbital's credential card (this
+  // project — the same PUT Project Settings makes). Read once on mount (the
+  // label is always on screen) and again whenever the picker opens. Spec 212:
+  // the same read says which account each agent is on in this conversation.
+  const convModels = useConversationModels(projectId, sessionId);
+  const { setSessionAccount } = convModels;
+  // Spec 212: the last account picked here, so the re-persist after a brand-new
+  // session's first send (the PATCH 404s before it) carries it too.
+  const accountPickRef = useRef<{ slug: string; accountId: string } | null>(null);
   // Spec 171 A8: a stable handler, so the memoised pin control skips the
   // renders a keystroke or a stream frame cause.
-  const handlePinChange = useCallback((slug: string | null) => {
+  const handlePinChange = useCallback((slug: string | null, accountId?: string) => {
     if (leftOffOpenedRef.current !== null && leftOffOpenedRef.current === sessionId && slug !== pinnedTarget) {
       leftOffOpenedRef.current = null;
       sendTelemetry('agent_switch_after_open');
     }
     setLocalPin({ sessionId, slug });
+    // Spec 212: agent + account are one choice, sent in one PATCH; it applies
+    // to the next message, as a model pick does.
+    if (slug !== null && accountId !== undefined) {
+      setSessionAccount(slug, accountId);
+      accountPickRef.current = { slug, accountId };
+    }
     if (sessionId === undefined) {
       // No session yet: the choice is the project's sticky pin, which the
       // first send's session then starts on. Best effort — an older daemon
@@ -1578,16 +1594,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         .catch(() => {});
       return;
     }
-    persistPin(sessionId, slug);
-  }, [sessionId, pinnedTarget, projectId, onRefreshProject, persistPin]);
+    persistPin(sessionId, slug, slug !== null ? accountId : undefined);
+  }, [sessionId, pinnedTarget, projectId, onRefreshProject, persistPin, setSessionAccount]);
   const pinnedAgentName = pinnedTarget
     ? (agents.find((a) => a.slug === pinnedTarget)?.name ?? pinnedTarget)
     : null;
-  // Spec 149 → layout 2b: the composer's model picker — the target worker's
-  // model + thinking (this conversation), or Orbital's credential card (this
-  // project — the same PUT Project Settings makes). Read once on mount (the
-  // label is always on screen) and again whenever the picker opens.
-  const convModels = useConversationModels(projectId, sessionId);
   const [cardPick, setCardPick] = useState<{ projectId: string; cardId: string | null } | null>(null);
   const projectCardId = cardPick && cardPick.projectId === projectId
     ? cardPick.cardId : (project.card_id ?? null);
@@ -1662,14 +1673,30 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 197: who the usage-limit row's one button switches to — only while
   // this conversation still talks to the limited agent and it is limited now.
   const agentAvailability = useAgentAvailability();
-  const limitSwitchFor = useCallback((handle: string) => {
+  // Spec 212: first the same agent's next free account; when every account
+  // is limited, the next agent, each judged by its account in this session.
+  const sessionAccounts = convModels.accounts;
+  const limitSwitchFor = useCallback((handle: string, limitedAccount?: string) => {
     if (pinnedTarget !== handle) return null;
-    const now = Date.now();
-    if (summarizeQuota(agentAvailability[handle]?.quota, now).kind !== 'limited') return null;
-    const slug = switchTarget(pinAgents.map((a) => a.slug), handle, agentAvailability, now);
-    if (!slug) return null;
-    return { slug, name: pinAgents.find((a) => a.slug === slug)?.name ?? slug };
-  }, [pinnedTarget, agentAvailability, pinAgents]);
+    const target = limitSwitch({
+      slugs: pinAgents.map((a) => a.slug), current: handle,
+      availability: agentAvailability, sessionAccounts,
+      limitedAccount: limitedAccount ?? 'home', now: Date.now(),
+    });
+    if (!target) return null;
+    const name = pinAgents.find((a) => a.slug === target.slug)?.name ?? target.slug;
+    if (!target.account) return { slug: target.slug, name };
+    const list = accountsOf(agentAvailability[target.slug]);
+    const unnamed = (n: number) => t('account.unnamed', { n });
+    return {
+      slug: target.slug, name,
+      account: {
+        id: target.account.id,
+        label: shortLabel(target.account, list, unnamed),
+        title: labelText(fullLabel(target.account, list, unnamed)),
+      },
+    };
+  }, [pinnedTarget, agentAvailability, pinAgents, sessionAccounts, t]);
   // One skill per message, scoped to the session it was picked in (a chip
   // must not follow the user into another conversation). Seeded from
   // `initialSkill` (the Tasks page's "New automation" doorway).
@@ -4754,7 +4781,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         target !== undefined &&
         (recordedPin ?? null) !== target
       ) {
-        persistPin(sid, target);
+        const picked = accountPickRef.current;
+        persistPin(sid, target, picked && picked.slug === target ? picked.accountId : undefined);
       }
       // Spec 195: the pinned message waits behind the worker's current task
       // (Orbital's, a worker's, or the user's own earlier one). Held (its chat
@@ -5361,7 +5389,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   name={agents.find((a) => a.slug === item.handle)?.name ?? item.handle}
                   resetsAt={item.limit.resetsAt}
                   vendorText={item.error ?? ''}
-                  switchTo={index === lastLimitIndex ? limitSwitchFor(item.handle) : null}
+                  switchTo={index === lastLimitIndex ? limitSwitchFor(item.handle, item.limit.account) : null}
                   onSwitch={handlePinChange}
                 />
               ) : (
@@ -5927,10 +5955,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               runningSlugs={runningSubAgents}
               managerReady={managerReady}
               onChange={handlePinChange}
+              sessionAccounts={sessionAccounts}
             />}
             {/* The pinned worker's week (2026-11-30): renders nothing for
                 Orbital or without a current weekly reading. */}
-            {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} />}
+            {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} sessionAccounts={sessionAccounts} />}
             {/* Safe mode speaks for Orbital's own agent only; a pinned worker
                 keeps its own permission system, so this steps aside. */}
             {!bareAsk && !pinnedTarget && (

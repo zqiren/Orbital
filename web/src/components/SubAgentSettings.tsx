@@ -12,7 +12,14 @@ import NotDetectedRow, { installCommandOf } from './NotDetectedRow';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { LabelWithHint } from './SettingsSection';
-import type { WebSocketEvent } from '../types';
+import type { SettingsAccount, WebSocketEvent } from '../types';
+import {
+  AccountList,
+  AddAccountButton,
+  AddingLine,
+  isAccountLoginEvent,
+  useAccountJobs,
+} from './SubAgentAccounts';
 import Select from './Select';
 import { pickLoginUrl } from '../utils/loginUrl';
 import LoginCodeField from './LoginCodeField';
@@ -152,6 +159,11 @@ interface SubAgentEntry {
    *  daemon. */
   not_ready?: NotReady | null;
   companion_app?: CompanionAppInfo | null;
+  /** Spec 212 (Claude Code, Codex): `home` (the normal login) first; one
+   *  element on an install that never added one. Absent elsewhere. */
+  accounts?: SettingsAccount[];
+  /** False while the normal login is signed out (add it there first). */
+  can_add_account?: boolean;
 }
 
 /** Reasons the card already says in its own place (the sign-in pill, the
@@ -369,7 +381,12 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
         .catch(() => { /* the next update or Refresh tries again */ });
     };
     ws.on('sub_agents.updated', onUpdated);
-    return () => { ws.off('sub_agents.updated', onUpdated); };
+    // Spec 212: an account added, signed in again, removed or made default.
+    ws.on('agent.accounts_updated', onUpdated);
+    return () => {
+      ws.off('sub_agents.updated', onUpdated);
+      ws.off('agent.accounts_updated', onUpdated);
+    };
   }, [ws]);
 
   // 1018 bench item 5: an update that took the CLI with it. Held here, not in
@@ -720,6 +737,8 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     const onLoginProgress = (event: WebSocketEvent) => {
       if (event.type !== 'login.progress') return;
       if (event.slug !== entry.slug) return;
+      // Spec 212: an added account's sign-in is that row's (SubAgentAccounts).
+      if (isAccountLoginEvent(event)) return;
       if (event.kind === 'update') return; // updater output carries no sign-in URL
       const url = pickLoginUrl(event.line);
       if (url) setLoginUrl(prev => prev ?? url);
@@ -727,6 +746,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     const onLoginComplete = (event: WebSocketEvent) => {
       if (event.type !== 'login.complete') return;
       if (event.slug !== entry.slug) return;
+      if (isAccountLoginEvent(event)) return;
       if (event.kind === 'update') {
         setUpdating(false);
         // D3: `verified` is the re-probed version reaching the floor. An
@@ -745,6 +765,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     const onLoginFailed = (event: WebSocketEvent) => {
       if (event.type !== 'login.failed') return;
       if (event.slug !== entry.slug) return;
+      if (isAccountLoginEvent(event)) return;
       if (event.kind === 'update') {
         setUpdating(false);
         // 1018 bench item 5: an update that left no runnable CLI is reported
@@ -869,26 +890,41 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     }
   };
 
+  // The normal login's logout (today's route). Spec 212: also the `home`
+  // row's 退出登录 on a card with several accounts.
+  const homeLogout = async (): Promise<{ ok: boolean; error?: string }> => {
+    const result = await api<{ return_code: number; stderr?: string }>(
+      `/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/logout`,
+      { method: 'POST' },
+    );
+    await onChanged();
+    // The route answers 200 with the CLI's exit code, so a refused logout
+    // only shows up here.
+    return result.return_code !== 0
+      ? { ok: false, error: result.stderr?.trim() || t('subAgentCard.logoutFailed') }
+      : { ok: true };
+  };
+
   const handleLogout = async () => {
     setLogoutBusy(true);
     setActionError(null);
     try {
-      const result = await api<{ return_code: number; stderr?: string }>(
-        `/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/logout`,
-        { method: 'POST' },
-      );
-      await onChanged();
-      // The route answers 200 with the CLI's exit code, so a refused logout
-      // only shows up here.
-      if (result.return_code !== 0) {
-        setActionError(result.stderr?.trim() || t('subAgentCard.logoutFailed'));
-      }
+      const r = await homeLogout();
+      if (!r.ok) setActionError(r.error ?? t('subAgentCard.logoutFailed'));
     } catch (e) {
       setActionError(e instanceof Error ? e.message : String(e));
     } finally {
       setLogoutBusy(false);
     }
   };
+
+  // Spec 212: accounts. Several = one row each in place of Login/Logout;
+  // one = today's card plus 添加账号 while the normal login is signed in.
+  const accountJobs = useAccountJobs(entry.slug, onChanged);
+  const accounts = entry.accounts ?? [];
+  const severalAccounts = accounts.length >= 2;
+  const canAddAccount = entry.can_add_account === true && entry.installed && !updateNeeded;
+  const anySignedIn = accounts.some((a) => a.signed_in && !a.auth_expired);
 
   // The locate card's Clear: forget the pasted location; detection runs on
   // its own again (the row may come back as "not detected").
@@ -951,10 +987,13 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
               <StatusPill
                 label={usesManagedCredentials
                   ? (entry.credentials_configured ? t('subAgentCard.keySaved') : t('subAgentCard.keyNeeded'))
-                  : authExpired
-                    ? t('subAgentCard.authExpired')
-                    : (entry.credentials_configured ? t('subAgentCard.loggedIn') : t('subAgentCard.notLoggedIn'))}
-                variant={entry.credentials_configured && !authExpired ? 'success' : 'warning'}
+                  : severalAccounts
+                    // Spec 212: one pill per agent — at least one account signed in.
+                    ? (anySignedIn ? t('subAgentCard.loggedIn') : t('subAgentCard.notLoggedIn'))
+                    : authExpired
+                      ? t('subAgentCard.authExpired')
+                      : (entry.credentials_configured ? t('subAgentCard.loggedIn') : t('subAgentCard.notLoggedIn'))}
+                variant={(severalAccounts ? anySignedIn : entry.credentials_configured && !authExpired) ? 'success' : 'warning'}
               />
             )}
             {issue && entry.installed && !ISSUE_SHOWN_ELSEWHERE.has(issue.reason) && (
@@ -1107,7 +1146,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
         </div>
       )}
 
-      {authExpired && supportsLogin && (
+      {authExpired && supportsLogin && !severalAccounts && (
         <p
           data-testid={`sub-agent-auth-expired-${entry.slug}`}
           className="text-caption text-warning-text mt-2"
@@ -1186,7 +1225,24 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
         </p>
       )}
 
-      {/* Login / Logout */}
+      {/* Login / Logout. Spec 212: several accounts = one row each. */}
+      {severalAccounts && (
+        <AccountList
+          slug={entry.slug}
+          accounts={accounts}
+          canAdd={canAddAccount}
+          jobs={accountJobs}
+          home={{
+            start: () => void handleLogin(),
+            busy: loginBusy,
+            url: loginUrl,
+            failed: false,
+            logout: homeLogout,
+          }}
+          onChanged={onChanged}
+        />
+      )}
+      {!severalAccounts && (
       <div className="flex flex-wrap items-center gap-2 mt-3 mb-3">
         {(!entry.credentials_configured || authExpired) && supportsLogin && !updateNeeded && (
           <button
@@ -1217,11 +1273,18 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
             {logoutBusy ? t('subAgentCard.loggingOut') : t('subAgentCard.logout')}
           </button>
         )}
+        {canAddAccount && entry.credentials_configured && !authExpired && !usesManagedCredentials && !credentialState && (
+          <AddAccountButton jobs={accountJobs} />
+        )}
       </div>
+      )}
+      {!severalAccounts && (accountJobs.adding || accountJobs.failed.new) && (
+        <div className="-mt-1 mb-3"><AddingLine slug={entry.slug} jobs={accountJobs} /></div>
+      )}
 
       {/* The CLI opens the browser itself and finishes the handshake without
           any input from us; this link is the fallback for when it cannot. */}
-      {loginUrl && (
+      {loginUrl && !severalAccounts && (
         <p className="text-micro text-secondary mb-3">
           {t('subAgentCard.loginBrowserHint')}{' '}
           <a

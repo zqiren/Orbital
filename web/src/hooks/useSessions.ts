@@ -296,7 +296,9 @@ export function useSessions(projectId: string | null) {
   // PATCH body — the backend treats absence as "leave untouched"). Same
   // optimistic shape as pinSession; a failure refetches authoritative state.
   const pinAgent = useCallback(
-    async (sessionId: string, slug: string | null): Promise<string | null> => {
+    // Spec 212: `accountId` (an agent with two or more accounts) rides the
+    // same PATCH, valid only with a non-null pin.
+    async (sessionId: string, slug: string | null, accountId?: string): Promise<string | null> => {
       if (!projectId) throw new Error('No project selected');
       setSessions((prev) => {
         const next = prev.map((s) =>
@@ -310,7 +312,9 @@ export function useSessions(projectId: string | null) {
           `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`,
           {
             method: 'PATCH',
-            body: JSON.stringify({ pinned_target: slug }),
+            body: JSON.stringify(slug !== null && accountId !== undefined
+              ? { pinned_target: slug, account_id: accountId }
+              : { pinned_target: slug }),
           },
         );
         return slug;
