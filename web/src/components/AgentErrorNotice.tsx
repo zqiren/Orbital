@@ -36,6 +36,7 @@ import { issueLabelKey, notReadyOf } from '../utils/agentIssue';
 import HintSign from './HintSign';
 import { isInternalError, providerErrorKey, readableProviderDetail } from '../utils/providerError';
 import LoginCodeField from './LoginCodeField';
+import LoginLink from './LoginLink';
 import { SendFeedbackDialog } from './SendFeedback';
 
 export interface AgentErrorNoticeProps {
@@ -72,9 +73,12 @@ function SignInButton({ agent, onSignedIn }: { agent: string; onSignedIn: () => 
         {login.busy ? t('subAgentCard.startingLogin') : t('wizard.agents.signIn')}
       </button>
       {login.busy && login.url && (
-        <a href={login.url} target="_blank" rel="noreferrer" className="self-center text-caption text-accent-text underline">
-          {t('subAgentCard.loginOpenLink')}
-        </a>
+        <LoginLink
+          url={login.url}
+          data-testid="agent-error-notice-login-url"
+          className="self-center"
+          linkClassName="text-caption text-accent-text underline"
+        />
       )}
       {login.failed && <span className="self-center text-caption text-error-text" role="alert">{login.failed}</span>}
       {/* A login that asks for the code its browser page shows (Antigravity):

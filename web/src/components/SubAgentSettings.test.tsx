@@ -302,6 +302,10 @@ describe('SubAgentSettings', () => {
   }
 
   it('renders the streamed sign-in URL as a link', async () => {
+    // jsdom has no clipboard; without one the copy button renders nothing.
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: vi.fn(async () => undefined) }, configurable: true, writable: true,
+    });
     await renderClaudeCodeLoginCard();
 
     emit('login.progress', {
@@ -313,6 +317,11 @@ describe('SubAgentSettings', () => {
     expect(screen.getByTestId('sub-agent-login-url-claude-code')).toHaveAttribute(
       'href',
       'https://claude.com/cai/oauth/authorize?code=true',
+    );
+    // Spec 204: when no browser window appears, the link can be copied.
+    expect(screen.getByTestId('sub-agent-login-url-claude-code-copy')).toHaveAttribute(
+      'aria-label',
+      'Copy sign-in link',
     );
   });
 
