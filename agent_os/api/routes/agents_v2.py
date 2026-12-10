@@ -10,12 +10,15 @@ All endpoints use /api/v2/ prefix. No v1 routes. snake_case in request/response.
 import asyncio
 import inspect
 import hashlib
+import ipaddress
 import json
 import logging
 import os
 import re
 import shutil
 import socket
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -5833,8 +5836,123 @@ async def update_sub_agent_memory(
 
 # ---- Network utilities ----
 
+#: Interface names that are tunnels / virtual switches, where flags do not say
+#: so (Windows reports none): a phone on the Wi-Fi never reaches them.
+_TUNNEL_NAME_PREFIXES = ("utun", "tun", "tap", "ppp", "ipsec", "wg", "gif", "stf", "awdl",
+                         "llw", "anpi", "vmnet", "vboxnet", "docker", "veth", "virbr", "br-",
+                         "zt", "tailscale", "bridge1")
+_TUNNEL_NAME_WORDS = ("clash", "wintun", "vpn", "virtual", "vmware", "hyper-v", "vethernet",
+                      "loopback", "tailscale", "zerotier", "wireguard", "sing-box", "singbox",
+                      "v2ray", "mihomo")
+#: 198.18.0.0/15: what Clash-style proxies hand their TUN interface (fake-ip).
+_PROXY_TUN_NET = ipaddress.ip_network("198.18.0.0/15")
+
+
+def _looks_like_tunnel(name: str) -> bool:
+    low = name.lower()
+    return low.startswith(_TUNNEL_NAME_PREFIXES) or any(w in low for w in _TUNNEL_NAME_WORDS)
+
+
+def _default_route_interface() -> str | None:
+    """The interface that carries the default route (macOS, Linux); None when
+    unknown. A proxy's TUN mode routes 0/1 + 128/1 through its tunnel but
+    leaves the default route on the Wi-Fi."""
+    try:
+        if sys.platform == "darwin":
+            from agent_os.utils.subprocess_flags import win_no_window_flags
+            out = subprocess.run(["route", "-n", "get", "default"], capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=2,
+                                 check=False, creationflags=win_no_window_flags()).stdout
+            for line in out.splitlines():
+                key, _, value = line.strip().partition(":")
+                if key == "interface" and value.strip():
+                    return value.strip()
+        elif sys.platform.startswith("linux"):
+            best = None
+            with open("/proc/net/route", encoding="utf-8") as f:
+                for line in f.readlines()[1:]:
+                    parts = line.split()
+                    if len(parts) > 6 and parts[1] == "00000000":
+                        metric = int(parts[6])
+                        if best is None or metric < best[0]:
+                            best = (metric, parts[0])
+            return best[1] if best else None
+    except Exception:
+        logger.debug("default route lookup failed", exc_info=True)
+    return None
+
+
+def _udp_route_ip() -> str | None:
+    """The address the system would send internet traffic from (no packet is
+    sent). Through a proxy's TUN mode this is the tunnel's address."""
+    import socket as _sock
+    try:
+        s = _sock.socket(_sock.AF_INET, _sock.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+        finally:
+            s.close()
+    except Exception:
+        return None
+
+
+def _lan_rank(ip: ipaddress.IPv4Address) -> int:
+    if ip in ipaddress.ip_network("192.168.0.0/16"):
+        return 0
+    if ip in ipaddress.ip_network("172.16.0.0/12"):
+        return 1
+    if ip in ipaddress.ip_network("10.0.0.0/8"):
+        return 2
+    return 3 if ip.is_private else 4
+
+
 def _get_lan_ip() -> str | None:
-    """Get LAN IP, preferring local network (192.168/172.16) over VPN (10.x)."""
+    """The address a phone on the same Wi-Fi opens: an address on the
+    interface carrying the default route, never a point-to-point / tunnel
+    interface (a proxy tool's TUN address is unreachable from the phone).
+    Without a default-route answer (Windows), the interface the system sends
+    from, then a private LAN address (192.168 / 172.16 before 10.x)."""
+    import socket as _sock
+    try:
+        import psutil
+        stats = psutil.net_if_stats()
+        found: list[tuple[str, ipaddress.IPv4Address]] = []
+        for name, entries in psutil.net_if_addrs().items():
+            st = stats.get(name)
+            if st is not None and not getattr(st, "isup", True):
+                continue
+            flags = str(getattr(st, "flags", "") or "")
+            if "pointopoint" in flags or "loopback" in flags or _looks_like_tunnel(name):
+                continue
+            for entry in entries:
+                if getattr(entry, "family", None) != _sock.AF_INET:
+                    continue
+                try:
+                    ip = ipaddress.IPv4Address(entry.address)
+                except ValueError:
+                    continue
+                if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip in _PROXY_TUN_NET:
+                    continue
+                found.append((name, ip))
+    except Exception:
+        logger.debug("interface listing failed; falling back", exc_info=True)
+        found = []
+    if found:
+        route_iface = _default_route_interface()
+        route_ip = _udp_route_ip()
+
+        def rank(item):
+            index, (name, ip) = item
+            return (0 if name == route_iface else 1, 0 if str(ip) == route_ip else 1,
+                    _lan_rank(ip), index)
+
+        return str(min(enumerate(found), key=rank)[1][1])
+    return _get_lan_ip_by_hostname()
+
+
+def _get_lan_ip_by_hostname() -> str | None:
+    """The pre-210 lookup, kept for when interfaces cannot be listed."""
     import socket as _sock
     candidates: list[str] = []
     try:

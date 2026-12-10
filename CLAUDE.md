@@ -116,18 +116,27 @@ After making frontend changes, ALWAYS set up mobile testing so the user can test
    cd web && npx vite --host 0.0.0.0 --port 5173
    ```
 
-3. **Print a QR code** for the frontend LAN URL so the user can scan it:
+3. **Print a QR code of a pairing link** so the user can scan it. The daemon
+   answers only this computer and paired phones (spec 210), so the bare LAN
+   address shows the phone a scan screen. Mint a one-time grant from this
+   computer (5 minutes, single use) and put it in the link; the phone is paired
+   when it opens it, and stays paired until removed in Settings → Phone Pairing:
    ```bash
    PYTHONIOENCODING=utf-8 python -c "
-   import io, sys, qrcode
+   import io, sys, json, urllib.request, qrcode
+   req = urllib.request.Request('http://127.0.0.1:8000/api/v2/pairing/wifi-grant', method='POST')
+   g = json.load(urllib.request.urlopen(req))
+   url = 'http://%s:5173/#pair=%s' % (g['ip'], g['grant'])
+   print(url, flush=True)
    qr = qrcode.QRCode(border=1)
-   qr.add_data('http://<LAN-IP>:5173')
+   qr.add_data(url)
    qr.make()
    f = io.StringIO()
    qr.print_ascii(out=f, invert=True)
    sys.stdout.buffer.write(f.getvalue().encode('utf-8'))
    "
    ```
+   (Or open Settings → Phone Pairing on the computer's own window and scan its QR.)
 
 The cloud relay is deployed on Railway at `agentos-relay-production.up.railway.app`. Do NOT start a local relay — always use the production deployment. The user tests UI changes on a real mobile device via LAN. Always provide the QR code before claiming frontend work is done.
 

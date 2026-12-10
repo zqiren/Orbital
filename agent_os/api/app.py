@@ -276,8 +276,22 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
     caller_rules = local_callers.rules_from_env()
     local_callers.add_cors(app, caller_rules)
 
-    # 0a. Relay redaction middleware (strips api_key from relay-proxied responses)
+    # 0a. Relay redaction middleware (strips api_key from responses to a
+    # paired phone or a relayed request)
     app.add_middleware(RelayRedactionMiddleware)
+
+    # 0a'. Spec 210: who is calling. This computer gets everything, a paired
+    # phone everything but the computer-only actions, anyone else the app's
+    # static files and the grant-redeem call. Inside the Host/Origin guard
+    # below, outside everything else. The paired phones live in the data
+    # folder; v0.27.0 and earlier kept relay phones in ~/orbital.
+    from agent_os.api import paired_phones
+    from pathlib import Path as _Path
+    paired_phones.configure(paired_phones.PhoneStore(
+        os.path.join(data_dir or "orbital-data", "paired_devices.json"),
+        legacy_path=_Path.home() / "orbital" / "paired_devices.json",
+    ))
+    app.add_middleware(paired_phones.PairingGuard)
 
     # 0b. The local-callers guard, added last so it is outermost: every HTTP
     # request and every WebSocket handshake (/ws, the live browser view,
@@ -950,7 +964,7 @@ def _assemble_app(app: FastAPI, data_dir: str | None) -> FastAPI:
             )
 
     # 7f. Pairing routes
-    pairing_routes.configure(getattr(app.state, "relay_client", None))
+    pairing_routes.configure(getattr(app.state, "relay_client", None), ws_manager=ws_manager)
     app.include_router(pairing_routes.router)
 
     # 8. WebSocket endpoint

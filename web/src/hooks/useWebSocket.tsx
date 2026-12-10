@@ -11,7 +11,8 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { WS_URL, isRelayMode } from '../config';
+import { BASE_URL, WS_URL, isRelayMode } from '../config';
+import { CLOSE_REMOVED, notifyNotPaired } from '../pairing';
 import type { WebSocketEvent } from '../types';
 
 export type ConnectionState = 'connected' | 'connecting' | 'disconnected';
@@ -128,13 +129,33 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       if (!mountedRef.current) return;
       wsRef.current = null;
       setConnectionState('disconnected');
+      // Spec 210: this phone was removed on the computer. No retry; the
+      // pairing gate shows the scan screen.
+      if (e?.code === CLOSE_REMOVED) {
+        notifyNotPaired();
+        return;
+      }
       const delay = backoffRef.current;
       backoffRef.current = Math.min(delay * 2, 30000);
-      reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = setTimeout(async () => {
+        if (!mountedRef.current) return;
+        // A refused upgrade looks like any dropped socket. Ask before
+        // retrying: an unpaired device stops here instead of retrying forever.
+        if (!isRelayMode) {
+          try {
+            const r = await fetch(`${BASE_URL}/api/v2/pairing/me`, { cache: 'no-store' });
+            if (r.status === 401) {
+              notifyNotPaired();
+              return;
+            }
+          } catch {
+            // daemon unreachable: keep retrying
+          }
+        }
         if (mountedRef.current) connect();
       }, delay);
     };

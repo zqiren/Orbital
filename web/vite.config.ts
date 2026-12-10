@@ -80,13 +80,18 @@ export default defineConfig({
       // `ws: true` because the live browser view (spec 078) opens a WebSocket
       // under /api/v2/agents/{id}/browser/live; without it the dev proxy never
       // upgrades the connection and the view sits on "Connecting".
+      // `xfwd: true` (spec 210): the daemon sees who is behind the proxy
+      // (X-Forwarded-For), so a phone on the Wi-Fi reaching this dev server
+      // is a phone that must pair, not "this computer".
       '/api': {
         target: `http://localhost:${process.env.ORBITAL_DEV_API_PORT || 8000}`,
         ws: true,
+        xfwd: true,
       },
       '/ws': {
         target: `ws://localhost:${process.env.ORBITAL_DEV_API_PORT || 8000}`,
         ws: true,
+        xfwd: true,
       },
     },
   },

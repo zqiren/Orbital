@@ -27,6 +27,11 @@ _BACKOFF_BASE = 1.0
 _BACKOFF_MAX = 30.0
 _HEARTBEAT_INTERVAL = 30  # seconds
 
+#: Phone-supplied headers a replay never carries (lower-case).
+_PHONE_HEADERS_DROPPED = frozenset({
+    "x-forwarded-for", "x-real-ip", "forwarded", "host", "x-via-relay",
+})
+
 
 def local_daemon_base_url() -> str:
     """Where this daemon serves: ``AGENT_OS_PORT``, which the packaged app
@@ -196,7 +201,13 @@ class RelayClient:
         body = msg.get("body")
         multipart = msg.get("multipart")
 
-        # Mark request as coming through relay
+        # Spec 210: the replay arrives on 127.0.0.1, so nothing the phone sent
+        # may make it look like this computer. Its forwarding and Host headers
+        # are dropped (uvicorn would rewrite the caller's address from
+        # X-Forwarded-For), and X-Via-Relay marks it relayed: the daemon then
+        # lets it in only on the phone's own device cookie, which passes.
+        headers = {k: v for k, v in (headers or {}).items()
+                   if k.lower() not in _PHONE_HEADERS_DROPPED}
         headers["X-Via-Relay"] = "true"
 
         # Strip stale content-type/content-length for multipart

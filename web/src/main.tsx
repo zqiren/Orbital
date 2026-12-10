@@ -7,6 +7,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import { WebSocketProvider } from './hooks/useWebSocket'
+import PairingGate from './components/PairingGate'
 import { LocaleProvider } from './i18n/LocaleContext'
 import { devI18nEditorEnabled } from './i18n/devEditor/enabled'
 
@@ -29,9 +30,13 @@ const DevI18nEditor = import.meta.env.DEV && devI18nEditorEnabled()
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <LocaleProvider>
-      <WebSocketProvider>
-        <App />
-      </WebSocketProvider>
+      {/* Spec 210: a device this computer has not paired sees one scan
+          screen; nothing below it (the event stream included) starts. */}
+      <PairingGate>
+        <WebSocketProvider>
+          <App />
+        </WebSocketProvider>
+      </PairingGate>
       {DevI18nEditor && <Suspense fallback={null}><DevI18nEditor /></Suspense>}
     </LocaleProvider>
   </StrictMode>,

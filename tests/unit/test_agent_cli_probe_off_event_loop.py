@@ -189,9 +189,45 @@ async def test_two_concurrent_starts_of_one_worker_spawn_it_once():
 @pytest.mark.asyncio
 async def test_lan_url_lookup_does_not_block_other_requests(monkeypatch):
     """``getaddrinfo(gethostname())`` blocked a fresh VM's daemon for ~34 s
-    per call. The lookup runs in a thread, so a request arriving meanwhile
-    is still answered; the answer and its preference order are unchanged."""
+    per call; spec 210's default-route lookup runs ``route``. The lookup runs
+    in a thread, so a request arriving meanwhile is still answered."""
     import socket
+    from types import SimpleNamespace
+
+    import psutil
+
+    from agent_os.api.routes import agents_v2
+
+    seen: list[int] = []
+
+    def slow_default_route():
+        seen.append(threading.get_ident())
+        time.sleep(0.5)
+        return "en0"
+
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {
+        "utun6": [SimpleNamespace(family=socket.AF_INET, address="192.168.255.10")],
+        "en0": [SimpleNamespace(family=socket.AF_INET, address="10.64.33.105")]})
+    monkeypatch.setattr(psutil, "net_if_stats", lambda: {
+        "utun6": SimpleNamespace(isup=True, flags="up,pointopoint,running"),
+        "en0": SimpleNamespace(isup=True, flags="up,broadcast,running")})
+    monkeypatch.setattr(agents_v2, "_default_route_interface", slow_default_route)
+    monkeypatch.setattr(agents_v2, "_udp_route_ip", lambda: None)
+    lookup = asyncio.create_task(agents_v2.get_lan_url())
+    started = time.monotonic()
+    await asyncio.sleep(0.05)          # another request's turn on the loop
+    assert time.monotonic() - started < 0.3, "the event loop was blocked"
+    assert await lookup == {"ip": "10.64.33.105"}
+    _assert_off_loop(seen)
+
+
+@pytest.mark.asyncio
+async def test_lan_url_hostname_fallback_keeps_its_order_and_runs_off_loop(monkeypatch):
+    """When interfaces cannot be listed, the old hostname lookup answers,
+    still in a thread and still preferring 192.168 over 10.x."""
+    import socket
+
+    import psutil
 
     from agent_os.api.routes import agents_v2
 
@@ -203,10 +239,14 @@ async def test_lan_url_lookup_does_not_block_other_requests(monkeypatch):
         return [(socket.AF_INET, None, None, "", ("10.8.0.2", 0)),
                 (socket.AF_INET, None, None, "", ("192.168.1.20", 0))]
 
+    def no_interfaces():
+        raise OSError("no interface listing")
+
+    monkeypatch.setattr(psutil, "net_if_stats", no_interfaces)
     monkeypatch.setattr(socket, "getaddrinfo", slow_getaddrinfo)
     lookup = asyncio.create_task(agents_v2.get_lan_url())
     started = time.monotonic()
-    await asyncio.sleep(0.05)          # another request's turn on the loop
+    await asyncio.sleep(0.05)
     assert time.monotonic() - started < 0.3, "the event loop was blocked"
     assert await lookup == {"ip": "192.168.1.20"}
     _assert_off_loop(seen)

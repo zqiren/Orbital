@@ -100,22 +100,27 @@ def test_credential_meta_interrupted_write_keeps_old_file(tmp_path, monkeypatch)
 
 
 def test_paired_devices_interrupted_write_keeps_old_file(tmp_path, monkeypatch):
-    from agent_os.api.routes import pairing
+    """Spec 210: the paired phones live in the data folder. A write that
+    fails keeps the old file AND the phone in memory, so a Remove that did not
+    reach the disk is not shown as done (the phone would return on restart)."""
+    from agent_os.api.paired_phones import PhoneStore
 
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path))
-    devices = [{"phone_id": "ph_1", "paired_at": "2026-11-16T00:00:00+00:00"}]
-    pairing._save_devices(devices)
-    path = str(pairing._devices_file())
-    assert path.startswith(str(tmp_path))
-    assert _text(path) == json.dumps(devices, indent=2)
-    assert pairing._load_devices() == devices
+    store = PhoneStore(tmp_path / "paired_devices.json")
+    store.add_relay_phone("ph_1")
+    path = str(store.path)
+    rows = json.loads(_text(path))
+    assert [r["phone_id"] for r in rows] == ["ph_1"]
     before = open(path, "rb").read()
 
     _break_replace(monkeypatch)
     with pytest.raises(OSError):
-        pairing._save_devices([])
+        store.remove("ph_1")
     _assert_untouched(path, before)
+    assert [r["phone_id"] for r in store.list_public()] == ["ph_1"]
+    with pytest.raises(OSError):
+        store.redeem(store.issue_grant(), name="iPhone")
+    _assert_untouched(path, before)
+    assert len(store.list_public()) == 1
 
 
 # -- connectors.json ----------------------------------------------------------

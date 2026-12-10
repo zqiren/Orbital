@@ -118,3 +118,26 @@ def _no_real_sandbox_grant_refresh():
     """Keep create_app()'s startup hook off the real Windows ACLs (spec 109 D2)."""
     with patch("agent_os.api.app.schedule_sandbox_grant_refresh"):
         yield
+
+
+# Spec 210: the daemon tells this computer from a phone by the caller's
+# address. Starlette's TestClient reports itself as "testclient", which is no
+# address at all, so every in-process client here states the address of the
+# caller it stands for: 127.0.0.1, the desktop window. The guard itself is not
+# weakened; a test that plays a phone or another device on the Wi-Fi passes
+# ``client=("192.168.1.50", 50000)`` explicitly (tests/unit/test_phone_pairing_210.py).
+def _loopback_test_clients():
+    from starlette.testclient import TestClient
+
+    if getattr(TestClient.__init__, "_orbital_loopback", False):
+        return
+    original = TestClient.__init__
+
+    def __init__(self, app, *args, client=("127.0.0.1", 50000), **kwargs):
+        original(self, app, *args, client=client, **kwargs)
+
+    __init__._orbital_loopback = True
+    TestClient.__init__ = __init__
+
+
+_loopback_test_clients()
