@@ -34,8 +34,11 @@ def configure(
     data_dir: str | Path,
     is_enabled: Callable[[], bool],
     endpoint: str = DEFAULT_ENDPOINT,
+    ui_language: Callable[[], object] | None = None,
 ) -> TelemetrySender:
-    """Wire the process singletons. Returns the sender for lifecycle control."""
+    """Wire the process singletons. Returns the sender for lifecycle control.
+    ``ui_language`` reads the interface language the app last reported (spec
+    216)."""
     global _identity, _spool, _sender, _is_enabled, _fresh_install
     data_dir = Path(data_dir)
     _fresh_install = not (data_dir / "telemetry" / "install.json").exists()
@@ -43,9 +46,18 @@ def configure(
     _spool = Spool(data_dir)
     _is_enabled = is_enabled
     _sender = TelemetrySender(
-        data_dir, _identity, _spool, is_enabled=is_enabled, endpoint=endpoint
+        data_dir, _identity, _spool, is_enabled=is_enabled, endpoint=endpoint,
+        ui_language=ui_language,
     )
     return _sender
+
+
+def record_environment() -> None:
+    """Spool the interface language + UTC offset if the day or either value
+    changed (spec 216). No-op until configured or while the toggle is off."""
+    if _sender is None:
+        return
+    _sender.record_environment()
 
 
 def emit(event: str, fields: dict | None = None, *, always_spool: bool = False) -> None:

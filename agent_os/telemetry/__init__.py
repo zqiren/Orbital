@@ -14,6 +14,7 @@ from .runtime import (  # noqa: F401
     emit,
     get_sender,
     latch,
+    record_environment,
     reset_for_tests,
     was_fresh_install,
 )

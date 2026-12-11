@@ -52,6 +52,27 @@ class Spool:
                 if isinstance(row, dict) and str(row.get("ts", "")).startswith(day):
                     yield row
 
+    def last_before(self, event: str, day: str) -> dict | None:
+        """The newest ``event`` row on a UTC day before ``day``, or None.
+        Rows are appended in time order, so the last match read wins."""
+        found: dict | None = None
+        for path in (self._path.with_name(self._path.name + ".1"), self._path):
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except Exception:
+                continue
+            for line in lines:
+                try:
+                    row = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(row, dict) or row.get("event") != event:
+                    continue
+                ts = str(row.get("ts", ""))
+                if len(ts) >= 10 and ts[:10] < day:
+                    found = row
+        return found
+
     def days(self) -> list[str]:
         """Sorted distinct UTC days (YYYY-MM-DD) that still have events in
         the spool, across both rotations. Corrupt lines are skipped. This is

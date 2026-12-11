@@ -47,6 +47,7 @@ from typing import Awaitable, Callable
 
 from agent_os.version import get_version
 
+from . import environment
 from .identity import InstallIdentity
 from .rollup import build_ping
 from .spool import Spool
@@ -128,8 +129,15 @@ class TelemetrySender:
         is_enabled: Callable[[], bool],
         endpoint: str = DEFAULT_ENDPOINT,
         post: PostFn | None = None,
+        ui_language: Callable[[], object] | None = None,
+        utc_offset: Callable[[], timedelta | None] = environment.local_utc_offset,
     ) -> None:
         self._data_dir = Path(data_dir)
+        # Spec 216: where the interface language and the UTC offset are read
+        # from; ``_last_environment`` is the (day, values) last spooled.
+        self._ui_language = ui_language or (lambda: None)
+        self._utc_offset = utc_offset
+        self._last_environment: tuple[str, dict] | None = None
         self._pending_dir = self._data_dir / "telemetry" / "pending"
         self._identity = identity
         self._spool = spool
@@ -160,6 +168,10 @@ class TelemetrySender:
             if not self._is_enabled():
                 return
             async with self._cycle_lock:
+                # Spec 216: the first cycle of a UTC day (or one after the
+                # values changed) spools today's environment row first, so
+                # today's ping below carries it.
+                await asyncio.to_thread(self.record_environment)
                 # Both rebuild from the spool and write pending/*.json: file
                 # I/O that once held the event loop 17.8 s (spec 171 A1).
                 # The cycle lock still keeps them from interleaving.
@@ -168,6 +180,24 @@ class TelemetrySender:
                 await self._flush_pending()
         except Exception:
             logger.debug("telemetry cycle failed", exc_info=True)
+
+    def record_environment(self) -> None:
+        """Spool an ``environment`` row (spec 216): the interface language
+        and the whole-hour UTC offset, when the UTC day or either value has
+        changed since the last row this process wrote. Called at daemon
+        start, by every send cycle and on an interface-language report.
+        Nothing is recorded while the toggle is off. Never raises."""
+        try:
+            if not self._is_enabled():
+                return
+            values = environment.snapshot(self._ui_language(), self._utc_offset())
+            today = datetime.now(timezone.utc).date().isoformat()
+            if self._last_environment == (today, values):
+                return
+            self._spool.append(environment.EVENT, values)
+            self._last_environment = (today, values)
+        except Exception:
+            logger.debug("telemetry environment record failed", exc_info=True)
 
     async def flush_now(self, timeout: float = 3.0) -> str:
         """Bounded send-what-you-have for the exit paths (spec 111 A2).

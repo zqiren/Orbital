@@ -658,6 +658,7 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
             store_dir,
             is_enabled=lambda: settings_store.get().telemetry_enabled,
             endpoint=os.environ.get("AGENT_OS_TELEMETRY_URL", DEFAULT_ENDPOINT),
+            ui_language=lambda: settings_store.get().ui_language,
         )
         telemetry.emit(
             "app_start",
@@ -667,6 +668,9 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
                 "fresh_install": telemetry.was_fresh_install(),
             },
         )
+        # Spec 216: the interface language + whole-hour UTC offset as of
+        # this start (the guards below suppress sending, not this row).
+        telemetry.record_environment()
         sender.start()
 
     @app.on_event("shutdown")

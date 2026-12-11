@@ -4,13 +4,14 @@
 """Daily rollup: spool events → one aggregate ping (spec 046 §5).
 
 The ping is the ONLY thing that ever leaves the machine. Counters, enums,
-booleans, and ISO dates — no content, no paths, no per-project or per-session
-identifiers. The schema is published in the README; the settings payload
-viewer renders this exact JSON.
+booleans, ISO dates and a whole-hour UTC offset — no content, no paths, no
+per-project or per-session identifiers. The schema is published in the
+README; the settings payload viewer renders this exact JSON.
 """
 
 from __future__ import annotations
 
+from . import environment
 from .diagnostics import (
     FAILURE_EVENTS,
     LOGIN_FAILURE_REASONS,
@@ -189,7 +190,14 @@ def build_ping(
         # agent can read, as the wizard row shows it — the day's latest count
         # per agent (allowlisted slugs). A count only, never the notes.
         "notes_found": {},
+        # Spec 216: a coarse region signal — the interface language
+        # (``zh``/``en``) and the whole-hour UTC offset, from the day's last
+        # ``environment`` row (the nearest earlier day's when it has none),
+        # so a rebuilt past day carries that day's values. Null when unknown.
+        "ui_lang": None,
+        "tz_offset": None,
     }
+    env_row: dict | None = None
     recent: list[dict] = []
     for row in spool.read_day(day):
         event = row.get("event")
@@ -288,10 +296,17 @@ def build_ping(
             counters["agent_switch_after_open"] += 1
         elif event == "notes_found":
             counters["notes_found"][_subagent_bucket(row.get("agent"))] = _count(row.get("n"))
+        elif event == environment.EVENT:
+            env_row = row
         if event in FAILURE_EVENTS:
             recent.append(sanitize_failure_row(row, agent_bucket=_subagent_bucket))
     # Bounded and newest-last: the spool is append-only in time order.
     counters["recent_failures"] = recent[-RECENT_FAILURES_LIMIT:]
+    if env_row is None:
+        env_row = spool.last_before(environment.EVENT, day)
+    if env_row is not None:
+        counters["ui_lang"] = environment.ui_lang(env_row.get("ui_lang"))
+        counters["tz_offset"] = environment.tz_offset(env_row.get("tz_offset"))
 
     milestones = identity.milestones
     return {
