@@ -40,6 +40,9 @@ import HomeSessionColumn from './components/HomeSessionColumn';
 import ImportProjectsDialog from './components/ImportProjectsDialog';
 import { markFreshSession } from './utils/freshSession';
 import { isFirstRun, needsSetupWizard, wizardLandingProjectId } from './utils/firstRun';
+import {
+  OPEN_PROJECT_EVENT, firstRoute, launchProjectMissing, projectIdOfEvent, takeLaunchProject,
+} from './utils/launchProject';
 import FirstJourneyTour from './tour/FirstJourneyTour';
 import ProjectDetail from './components/ProjectDetail';
 import QueueTab from './components/QueueTab';
@@ -88,6 +91,10 @@ function mapConnectionState(
 /** How often the project list is refetched while the first-run import runs. */
 const IMPORT_POLL_MS = 2500;
 
+/** The install command's folder (`?project=<id>` from the desktop shell),
+ *  read once per page load: the first route (utils/launchProject). */
+const LAUNCH_PROJECT_ID = takeLaunchProject(window.location, window.history);
+
 export default function App() {
   const t = useT();
   const platform = usePlatform();
@@ -104,7 +111,7 @@ export default function App() {
 
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
   const [needsWizard, setNeedsWizard] = useState<boolean | null>(null);
-  const [route, setRoute] = useState<Route>({ name: 'list' });
+  const [route, setRoute] = useState<Route>(() => firstRoute(LAUNCH_PROJECT_ID));
   // One-shot deep link into Global Settings (the `open-global-settings`
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
@@ -548,6 +555,34 @@ export default function App() {
     window.addEventListener('open-global-settings', onOpenGlobalSettings);
     return () => window.removeEventListener('open-global-settings', onOpenGlobalSettings);
   }, []);
+
+  // The install command run while Orbital is open: the desktop shell names
+  // the project the daemon just opened (utils/launchProject). The daemon has
+  // also marked the first run done, so an open Welcome page gives way.
+  useEffect(() => {
+    async function onOpenProject(e: Event) {
+      const projectId = projectIdOfEvent(e);
+      if (!projectId) return;
+      const loaded = await listProjects();
+      if (!loaded.some((p) => p.project_id === projectId)) return;
+      setNeedsWizard(false);
+      setRoute({ name: 'project', projectId, sessionId: undefined });
+      setMobileView('content');
+    }
+    window.addEventListener(OPEN_PROJECT_EVENT, onOpenProject);
+    return () => window.removeEventListener(OPEN_PROJECT_EVENT, onOpenProject);
+  }, [listProjects]);
+
+  // A launch that named a project the list does not hold (deleted since):
+  // home, not an empty page.
+  const launchCheckedRef = useRef(false);
+  useEffect(() => {
+    if (launchCheckedRef.current || projects.length === 0) return;
+    launchCheckedRef.current = true;
+    if (launchProjectMissing(LAUNCH_PROJECT_ID, projects)) {
+      setRoute((r) => (r.name === 'project' && r.projectId === LAUNCH_PROJECT_ID ? { name: 'list' } : r));
+    }
+  }, [projects]);
 
   // Leaving Global Settings re-reads the project rows: a key saved there flips
   // `manager_ready` (the composer's "API key required" pill) and can change

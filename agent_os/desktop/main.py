@@ -1313,7 +1313,39 @@ def webview_storage_kwargs(data_dir: str) -> dict:
             "storage_path": os.path.join(data_dir, "webview")}
 
 
-def open_window(port: int):
+def _take_agent_hold() -> bool:
+    """The install command run by the user's agent (``--project``): read
+    (and delete) ``~/orbital/agent-setup.json``. True = start with the window
+    hidden and the app not brought forward, so the agent keeps the screen
+    while it asks the user one question (agent_os/desktop/open_project.py).
+    False, and a launch exactly as without it, on anything wrong."""
+    try:
+        from agent_os.desktop import open_project
+
+        held = open_project.take_hold()
+        if held:
+            _boot_logger().info("agent setup: starting with the window held back")
+        return held
+    except Exception:
+        _boot_logger().exception("agent setup: hold file unreadable; starting as usual")
+        return False
+
+
+def _bring_to_front() -> None:
+    """macOS: make Orbital the active app (pywebview's own call is ignored
+    on macOS 14+; see ``_activate_macos``). A no-op elsewhere: on Windows
+    ``window.show`` activates it."""
+    if sys.platform != "darwin":
+        return
+    try:
+        import AppKit
+        AppKit.NSRunningApplication.currentApplication().activateWithOptions_(
+            AppKit.NSApplicationActivateIgnoringOtherApps)
+    except Exception:
+        pass
+
+
+def open_window(port: int, held: bool = False):
     global _window
     import webview
 
@@ -1326,6 +1358,7 @@ def open_window(port: int):
     if _window is not None:
         try:
             _window.show()
+            _close_state["hidden"] = False
         except Exception:
             pass
         return
@@ -1539,9 +1572,15 @@ def open_window(port: int):
         # serve the same bundle and never see it.
         app_url += "/?chrome=mac-inline"
 
+    from agent_os.desktop import open_project
+
     _window = webview.create_window(
         title="Orbital",
         url=app_url,
+        # Started by the install command for the user's agent: hidden until
+        # the daemon shows the project the user chose, or the user opens
+        # Orbital (Dock, Cmd+Tab, tray, a second launch: the Welcome page).
+        hidden=held,
         width=1200,
         height=800,
         min_size=(800, 600),
@@ -1555,6 +1594,18 @@ def open_window(port: int):
         easy_drag=False,
     )
     window = _window
+    if held:
+        # The close state's "hidden" is what the Dock / Cmd+Tab restore reads.
+        _close_state["hidden"] = True
+    # The daemon shows a project here (the agent's install command): a held
+    # window is reloaded on it before it is shown (open_project.Reveal).
+    reveal = open_project.Reveal(
+        window, app_url,
+        is_hidden=lambda: _close_state["hidden"],
+        mark_shown=lambda: _close_state.__setitem__("hidden", False),
+        activate=_bring_to_front)
+    window.events.loaded += reveal.on_loaded
+    open_project.register_window(reveal)
     window.events.closing += _on_closing
     window.events.loaded += _on_loaded
     # Also on `loaded` — that is the first moment the WKWebView is the
@@ -1587,7 +1638,9 @@ def open_window(port: int):
     # outside debug mode). Also before webview.start(), which builds the view.
     from agent_os.desktop.context_menu import install_context_menu
     install_context_menu()
-    webview.start(icon=resolve_window_icon_path(), func=_activate_macos, **start_kwargs)
+    # Held for the agent: the terminal keeps the screen (no activation).
+    webview.start(icon=resolve_window_icon_path(),
+                  func=None if held else _activate_macos, **start_kwargs)
 
 
 def run_sandbox_setup():
@@ -2131,7 +2184,7 @@ def main():
         )
         tray_thread.start()
 
-    open_window(port)
+    open_window(port, held=_take_agent_hold())
 
     if sys.platform == "darwin":
         # macOS: no system tray, so window close = app close.
