@@ -1332,13 +1332,36 @@ def _take_agent_hold() -> bool:
 
 
 def _bring_to_front() -> None:
-    """macOS: make Orbital the active app (pywebview's own call is ignored
-    on macOS 14+; see ``_activate_macos``). A no-op elsewhere: on Windows
-    ``window.show`` activates it."""
+    """macOS: make Orbital the active app, its window in front (the daemon
+    showed a project: open_project.Reveal). A no-op elsewhere: on Windows
+    ``window.show`` activates it.
+
+    The packaged app asks LaunchServices to open its own bundle, which is
+    what ``open Orbital.app`` does. Asking WindowServer directly
+    (``activateWithOptions_``, or pywebview's ``activateIgnoringOtherApps_``)
+    is refused for an app started in the background (``open -g``, the held
+    start) that has never been active and has no window on screen at that
+    moment: "CPS: ... presents 0 windows ... Denying the request" and
+    "Rejecting the request ... due to the activation count being 0" in the
+    system log (macOS 15). ``window.show`` only queues the show on the main
+    thread, so a request from the daemon's thread always got there first and
+    the window stayed behind the terminal. LaunchServices activates the app
+    whatever its windows; its reopen event is a no-op here because the
+    window is already marked shown. A dev run (python, no Orbital bundle)
+    keeps the direct call: opening python's bundle could start another
+    program."""
     if sys.platform != "darwin":
         return
     try:
         import AppKit
+        from agent_os.update_macos import BUNDLE_ID
+        bundle = AppKit.NSBundle.mainBundle()
+        if bundle.bundleIdentifier() == BUNDLE_ID:
+            config = AppKit.NSWorkspaceOpenConfiguration.configuration()
+            config.setActivates_(True)
+            AppKit.NSWorkspace.sharedWorkspace().openApplicationAtURL_configuration_completionHandler_(
+                bundle.bundleURL(), config, None)
+            return
         AppKit.NSRunningApplication.currentApplication().activateWithOptions_(
             AppKit.NSApplicationActivateIgnoringOtherApps)
     except Exception:
