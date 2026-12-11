@@ -472,7 +472,15 @@ class TestDshManifest:
         [key] = [c for c in _load_dsh().setup.credentials if c.key == "DEEPSEEK_API_KEY"]
         assert key.agent_store == {
             "file": "~/.dsh/.credentials.yaml", "home_env": "DSH_HOME",
-            "key": "refs.DEEPSEEK_API_KEY", "label": "DeepSeek Harness"}
+            "key": "refs.DEEPSEEK_API_KEY", "label": "DeepSeek Harness",
+            # 1211: the rest of dsh's own store a turn can run on.
+            "satisfied_by": [
+                "refs.*",
+                "records.llm-pi-ai/*.key",
+                "records.llm-pi-ai/*.env.*",
+                "records.deepseek-account-platform/default.payload.token",
+            ],
+            "env_file": ".env"}
 
     def test_does_not_claim_orbital_governs_its_egress(self):
         """Transport-backed sub-agents spawn outside the project sandbox, so a

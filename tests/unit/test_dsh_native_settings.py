@@ -90,18 +90,24 @@ def _load_dsh():
 
 
 # ---------------------------------------------------------------------------
-# The manifest says where the user's setup lives, and does not gate on a key
+# The manifest says where the user's setup lives, and what meets its key
 # ---------------------------------------------------------------------------
 
 def test_manifest_mirrors_the_desktop_profile_provider_rows():
     assert _load_dsh().runtime.config_mirror == MIRROR
 
 
-def test_a_deepseek_key_is_not_required():
-    """dsh may run on the DeepSeek account, OpenAI, a gateway…: whether a
-    task can be served is dsh's call, not a missing-key gate in Orbital."""
+def test_a_key_is_required_but_anything_dsh_runs_on_meets_it():
+    """1211: with no key from any source dsh read Ready and became the
+    default agent. The key is required, and dsh's own sign-ins meet it: it
+    may run on the DeepSeek account, OpenAI, a gateway… (see
+    test_dsh_ready_needs_key_1211.py)."""
     [key] = [c for c in _load_dsh().setup.credentials if c.key == "DEEPSEEK_API_KEY"]
-    assert key.required is False
+    assert key.required is True
+    assert key.agent_store["key"] == "refs.DEEPSEEK_API_KEY"
+    assert "records.deepseek-account-platform/default.payload.token" in (
+        key.agent_store["satisfied_by"])
+    assert key.agent_store["env_file"] == ".env"
 
 
 # ---------------------------------------------------------------------------

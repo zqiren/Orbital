@@ -233,22 +233,95 @@ def agent_store_has(store: dict, env: dict | None = None) -> bool:
     Presence only: the value is never returned or logged. Unreadable,
     malformed or absent → False, and the Orbital-held key / env decide.
     """
-    path = agent_store_path(store, env)
     key = (store or {}).get("key")
-    if not path or not key or not os.path.isfile(path):
+    if not key:
         return False
+    return _store_holds_any(_read_agent_store(store, env), [key])
+
+
+def _read_agent_store(store: dict, env: dict | None = None):
+    """The agent's credential document, or None (absent, unreadable,
+    malformed). Never logs its contents."""
+    path = agent_store_path(store, env)
+    if not path or not os.path.isfile(path):
+        return None
     try:
         import yaml
         with open(path, "r", encoding="utf-8") as f:
-            node = yaml.safe_load(f)
+            return yaml.safe_load(f)
     except Exception:  # noqa: BLE001 — never surface a parse error with secrets in it
         logger.warning("agent credential store unreadable: %s", path)
-        return False
-    for part in key.split("."):
+        return None
+
+
+def _store_holds_any(document, paths: list[str]) -> bool:
+    """Whether any dotted ``path`` leads to a non-empty string in
+    ``document``. A segment may hold ``*`` / ``?`` (fnmatch) to match any
+    key at that level: ``records.llm-pi-ai/*.key``."""
+    import fnmatch
+
+    def walk(node, parts) -> bool:
+        if not parts:
+            return isinstance(node, str) and bool(node.strip())
         if not isinstance(node, dict):
             return False
-        node = node.get(part)
-    return isinstance(node, str) and bool(node.strip())
+        head, rest = parts[0], parts[1:]
+        if any(ch in head for ch in "*?["):
+            return any(walk(child, rest) for name, child in node.items()
+                       if fnmatch.fnmatchcase(str(name), head))
+        return walk(node.get(head), rest)
+
+    return any(walk(document, [p for p in path.split(".") if p])
+               for path in paths if path)
+
+
+def agent_store_env_file(store: dict, env: dict | None = None) -> str | None:
+    """The agent's own dotenv fallback (``agent_store.env_file``), in the
+    same folder as its credential file, or None when the manifest names none."""
+    name = (store or {}).get("env_file")
+    path = agent_store_path(store, env)
+    if not name or not path:
+        return None
+    return os.path.join(os.path.dirname(path), name)
+
+
+def _env_file_has(path: str | None, var: str) -> bool:
+    """Whether a dotenv file sets ``var`` to a non-empty value. Presence
+    only; a value is never returned or logged."""
+    if not path or not var or not os.path.isfile(path):
+        return False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        name, sep, value = line.partition("=")
+        if not sep or name.strip() != var:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        if value.strip():
+            return True
+    return False
+
+
+def agent_store_satisfies(store: dict, env_var: str | None,
+                          env: dict | None = None) -> bool:
+    """Whether the agent can run on what it keeps itself, with no key from
+    Orbital: the credential at ``key``, any entry ``satisfied_by`` names
+    (another provider's key, an account sign-in), or ``env_var`` in its own
+    dotenv fallback (``env_file``). File reads only, never the agent."""
+    if not store:
+        return False
+    paths = [store.get("key")] + list(store.get("satisfied_by") or [])
+    if _store_holds_any(_read_agent_store(store, env), [p for p in paths if p]):
+        return True
+    return _env_file_has(agent_store_env_file(store, env), env_var or "")
 
 
 def invalidate_with_cause(engine, cause: str) -> None:
@@ -1497,7 +1570,8 @@ class SetupEngine:
         for cred in manifest.setup.credentials:
             if cred.agent_store:
                 parts.append(("agent_store", cred.key,
-                              stamp(agent_store_path(cred.agent_store))))
+                              stamp(agent_store_path(cred.agent_store)),
+                              stamp(agent_store_env_file(cred.agent_store))))
         return tuple(parts)
 
     def _record_file_mark(self, slug: str) -> None:
@@ -2092,8 +2166,11 @@ class SetupEngine:
                     missing.append(cred.key)
                 continue
             # The agent's own store wins over anything Orbital injects
-            # (DSH Desktop's credentials file) — a key there is configured.
-            if cred.agent_store and agent_store_has(cred.agent_store):
+            # (DSH Desktop's credentials file) — a key there is configured,
+            # and so is anything else in it the agent can run on (another
+            # provider's key, its account sign-in, its own dotenv file).
+            if cred.agent_store and agent_store_satisfies(
+                    cred.agent_store, cred.env_var or cred.key):
                 continue
             # Check credential store
             if self._credential_store is not None:

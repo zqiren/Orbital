@@ -964,8 +964,13 @@ def _credential_configured(cred, missing: list[str]) -> bool:
     them off that list would report every unset optional credential as
     configured. Resolve those the way the spawn env does, minus the
     subprocess: the sub-agent store, then the environment.
+
+    A required credential the agent can also do without (``agent_store``
+    with ``satisfied_by``: dsh signed in to its DeepSeek account) is not
+    "missing" while it is unset, so it is resolved the same direct way: the
+    field says whether THIS key is held, not whether the agent is ready.
     """
-    if cred.required:
+    if cred.required and not (getattr(cred, "agent_store", None) or {}).get("satisfied_by"):
         return cred.key not in missing
     if getattr(cred, "agent_store", None) and agent_store_has(cred.agent_store):
         return True
