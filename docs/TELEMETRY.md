@@ -11,8 +11,13 @@ machine. The exact outbound JSON is also inspectable in-app, verbatim, under
   (`{data_dir}/telemetry/events.jsonl`) records coarse product events; only
   the daily aggregate below is transmitted.
 - **No content, ever.** No prompts, no file paths, no model output, no
-  project/session identifiers, no free text. Counters, enums, booleans, and
-  ISO dates only.
+  project/session identifiers, no free text. Counters, enums, booleans, ISO
+  dates, and whole-hour UTC offsets only.
+- **No location beyond a coarse region.** The ping carries the interface
+  language (`zh` / `en`) and the UTC offset in whole hours, nothing finer: no
+  IP address, no time-zone name (such as `Asia/Shanghai`), no city or country,
+  and not the device's list of preferred languages (that list, which the app
+  reports to Orbital for onboarding, stays on the machine).
 - **Random identity, resettable.** `install_id` is a random token minted at
   first run (`{data_dir}/telemetry/install.json`). It fingerprints nothing;
   deleting that file mints a new one.
@@ -114,7 +119,9 @@ machine. The exact outbound JSON is also inspectable in-app, verbatim, under
       "interrupted": 0, "no_reply": 0
     },
     "agent_switch_after_open": 1,
-    "notes_found": { "claude-code": 145 }
+    "notes_found": { "claude-code": 145 },
+    "ui_lang": "en",
+    "tz_offset": -5
   }
 }
 ```
@@ -165,6 +172,8 @@ machine. The exact outbound JSON is also inspectable in-app, verbatim, under
 | `counters.unfinished_opened_by_cause` | map | Opened "Didn't finish" cards by why the conversation stopped (fixed enum: `usage_limit`, `model_unavailable`, `network_auth`, `interrupted`, `no_reply`). Never the error text. |
 | `counters.agent_switch_after_open` | int | Times the user picked a different agent after opening a card. |
 | `counters.notes_found` | map | Private notes each coding agent keeps on this computer that no other agent can read (today only Claude Code's `memory/` notes), as the setup wizard's agent row counts them: `{agent: n}`, the day's latest count per agent. Keys follow the `subagent_by_agent` allowlist. A count only — never the notes, their titles or the folders they are about. |
+| `counters.ui_lang` | enum or null | The language Orbital's interface is shown in: `zh` or `en`; `null` until the app has reported one. The day's latest value. |
+| `counters.tz_offset` | int or null | This computer's current offset from UTC in whole hours, `-12` … `14`. Half-hour zones are rounded down (India, +5:30 → `5`; Newfoundland, −3:30 → `-4`); daylight saving moves it twice a year. `null` when it cannot be read. The day's latest value. Together with `ui_lang` it tells regions apart (for example the Americas from East Asia); it cannot tell a country or city. |
 
 `counters.sessions` counts sessions at the point they are minted, so every
 path produces one: the "+ New session" button, the first-run cold-start scan,
@@ -204,7 +213,9 @@ never came back.
 - Past days are re-aggregated from the local event spool at the next send and
   re-sent until the server acknowledges them (`telemetry/acks.json`), so a
   session closed between two sends, or one that crossed UTC midnight, still
-  lands in its day's counters. The spool keeps roughly the last 5–10 MB of
+  lands in its day's counters. A re-sent day carries the `ui_lang` and
+  `tz_offset` recorded on that day (or on the nearest earlier day), not
+  today's. The spool keeps roughly the last 5–10 MB of
   events; a day older than that is sent as whatever snapshot it last had.
 - Server-side, raw daily rows are kept for 13 months, then rolled into
   monthly aggregates.

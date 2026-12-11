@@ -756,6 +756,9 @@ async def set_ui_language(req: UiLanguageRequest):
     # 2026-11-16 settings wipe.
     with _settings_write():
         current = await asyncio.to_thread(_settings_store.mutate, apply)
+    # Spec 216: a changed interface language goes into today's telemetry
+    # (a repeat report of the same language records nothing).
+    await asyncio.to_thread(telemetry.record_environment)
     return {"ui_language": current.ui_language, "ui_languages": current.ui_languages}
 
 
