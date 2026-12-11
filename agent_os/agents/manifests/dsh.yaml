@@ -90,11 +90,15 @@ setup:
     - key: "DEEPSEEK_API_KEY"
       label: "DeepSeek API Key"
       type: secret
-      # Not required: dsh can run on any provider the user set up in DSH
-      # Desktop (DeepSeek account sign-in, OpenAI, a gateway…), so whether a
-      # dispatch can be served is dsh's call, in its own words — Orbital does
-      # not gate on a DeepSeek key.
-      required: false
+      # Required, so dsh reads ready only when a turn could run (1211: a
+      # fresh Mac with no key anywhere read Ready and became the default
+      # agent). It is met by any source dsh itself reads
+      # (@deepseek-ai/dsh-credentials-local, 0.2.2): its credentials file,
+      # then the environment (Orbital's key arrives here), then
+      # $DSH_HOME/.env — and by anything else in that file a turn can run
+      # on, since dsh may route to any provider the user set up in DSH
+      # Desktop (DeepSeek account sign-in, OpenAI, a gateway…).
+      required: true
       env_var: "DEEPSEEK_API_KEY"     # a credential without env_var is silently dropped
       # DSH Desktop's Models page saves the key here, and dsh resolves this
       # file BEFORE the environment: with a key in it, the one Orbital
@@ -105,6 +109,18 @@ setup:
         home_env: "DSH_HOME"
         key: "refs.DEEPSEEK_API_KEY"
         label: "DeepSeek Harness"
+        # Also ready on: any stored key reference (a pi-ai route's
+        # apiKeyEnv), a provider key record (pi-ai routes keep these under
+        # llm-pi-ai/<provider>), and the DeepSeek account sign-in. The
+        # device id and browser-session records DSH Desktop writes on first
+        # launch are not credentials and are not listed.
+        satisfied_by:
+          - "refs.*"
+          - "records.llm-pi-ai/*.key"
+          - "records.llm-pi-ai/*.env.*"
+          - "records.deepseek-account-platform/default.payload.token"
+        # dsh's last fallback for the key, beside the credentials file.
+        env_file: ".env"
     - key: "DEEPSEEK_BASE_URL"
       label: "DeepSeek API Base URL"
       type: secret
