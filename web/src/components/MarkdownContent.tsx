@@ -2,14 +2,21 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { ReactNode } from 'react';
-import { isValidElement, memo, useMemo } from 'react';
+import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
+import {
+  isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef,
+  useState, useSyncExternalStore,
+} from 'react';
+import { createPortal } from 'react-dom';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, PanelRightOpen } from 'lucide-react';
-import { detectWorkspacePath } from '../utils/pathDetection';
+import { detectWorkspacePath, type PathKind } from '../utils/pathDetection';
+import { pathCheckKey, pathCheckStore, type PathCheckAnswer } from '../utils/pathCheckStore';
+import { useFilesSession } from '../hooks/filesSession';
 import { useT } from '../i18n/useT';
 import CopyButton from './CopyButton';
+import { PathProjectContext } from './filePreviewContext';
 
 interface MarkdownContentProps {
   content: string;
@@ -61,24 +68,41 @@ export function renderAnchor(href: string | undefined, children: ReactNode) {
   return <span title={href}>{children}</span>;
 }
 
-/** Inline clickable chip for a workspace path (source files + inline-code spans). */
-function PathChip({
-  path,
-  label,
-  onOpen,
-}: {
+/** What a path link's button needs beyond its look: the click, and the menu it may own. */
+interface PathButtonProps {
   path: string;
   label: ReactNode;
-  onOpen: (p: string) => void;
-}) {
+  onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  /** Set when the click opens a menu of matches (spec 213 §6.3). */
+  menu?: { open: boolean; id: string };
+}
+
+function menuAttrs(menu: PathButtonProps['menu']) {
+  if (!menu) return {};
+  return {
+    'aria-haspopup': 'menu' as const,
+    'aria-expanded': menu.open,
+    'aria-controls': menu.open ? menu.id : undefined,
+  };
+}
+
+/**
+ * Inline clickable chip for a workspace path (source files + inline-code
+ * spans). It replaces a plain code span once the check answers (spec 213), so
+ * its box matches one: `leading-[1.3]` keeps the button (an inline-block) from
+ * growing the line by ~2px, which moved the text when the span became a link
+ * (measured in WebKit and Chromium).
+ */
+function PathChip({ path, label, onClick, menu }: PathButtonProps) {
   const t = useT();
   return (
     <button
       type="button"
-      onClick={() => onOpen(path)}
+      onClick={onClick}
       title={t('chat.path.openAria', { path })}
       aria-label={t('chat.path.openAria', { path })}
-      className="font-mono text-[0.85em] text-accent bg-sidebar rounded px-[0.35em] py-[0.15em] hover:underline cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      {...menuAttrs(menu)}
+      className="font-mono text-[0.85em] leading-[1.3] text-accent bg-sidebar rounded px-[0.35em] py-[0.15em] hover:underline cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
       {label}
     </button>
@@ -86,22 +110,15 @@ function PathChip({
 }
 
 /** Block card for a previewable artifact link (.html, images, .csv, .md, .json). */
-function PathCard({
-  path,
-  label,
-  onOpen,
-}: {
-  path: string;
-  label: ReactNode;
-  onOpen: (p: string) => void;
-}) {
+function PathCard({ path, label, onClick, menu }: PathButtonProps) {
   const t = useT();
   const filename = path.split('/').pop() || path;
   return (
     <button
       type="button"
-      onClick={() => onOpen(path)}
+      onClick={onClick}
       aria-label={t('chat.path.openAria', { path })}
+      {...menuAttrs(menu)}
       className="my-2 flex w-full cursor-pointer items-center gap-3 surface-float surface-float-nested px-3 py-2.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
       <FileText size={18} className="shrink-0 text-secondary" />
@@ -114,6 +131,190 @@ function PathCard({
         {t('chat.path.open')}
       </span>
     </button>
+  );
+}
+
+/**
+ * Spec 213 §6.3: the files a path with several matches stands for, at the
+ * chip that was clicked; choosing one opens it. Portaled and fixed under the
+ * chip, because the message body clips horizontally (overflow-x) and would
+ * clip or scroll a menu inside it. A WAI-ARIA menu like PanelMoreMenu:
+ * arrows / Home / End move, Escape or a choice closes it and returns focus,
+ * a press outside or a scroll closes it.
+ */
+function PathMatchMenu({
+  id, name, matches, anchor, onPick, onClose,
+}: {
+  id: string;
+  name: string;
+  matches: string[];
+  anchor: HTMLElement;
+  onPick: (path: string) => void;
+  onClose: (refocus: boolean) => void;
+}) {
+  const t = useT();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Placed under the chip before the first paint, kept inside the window.
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!menu) return;
+    const rect = anchor.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8));
+    menu.style.top = `${rect.bottom + 4}px`;
+    menu.style.left = `${left}px`;
+    menu.style.visibility = 'visible';
+  }, [anchor]);
+
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    const inside = (target: EventTarget | null) =>
+      target instanceof Node && (menuRef.current?.contains(target) || anchor.contains(target));
+    const onMouseDown = (e: MouseEvent) => {
+      if (!inside(e.target)) onClose(false);
+    };
+    const onScroll = (e: Event) => {
+      if (!inside(e.target)) onClose(false);
+    };
+    const onResize = () => onClose(false);
+    document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [anchor, onClose]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    let next: number;
+    switch (e.key) {
+      case 'ArrowDown':
+        next = (current + 1) % items.length;
+        break;
+      case 'ArrowUp':
+        next = current <= 0 ? items.length - 1 : current - 1;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = items.length - 1;
+        break;
+      case 'Escape':
+        e.preventDefault();
+        e.stopPropagation();
+        onClose(true);
+        return;
+      case 'Tab':
+        onClose(false);
+        return;
+      default:
+        return;
+    }
+    e.preventDefault();
+    items[next]?.focus();
+  };
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      id={id}
+      role="menu"
+      aria-label={t('chat.path.pickAria', { name })}
+      onKeyDown={onKeyDown}
+      style={{ top: 0, left: 0, visibility: 'hidden' }}
+      className="fixed z-[120] min-w-[12rem] max-w-[min(32rem,calc(100vw-16px))] max-h-64 overflow-y-auto surface-float-pop py-1"
+    >
+      {matches.map((match) => (
+        <button
+          key={match}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          title={match}
+          onClick={() => {
+            onClose(true);
+            onPick(match);
+          }}
+          className="block w-full truncate px-3 py-1.5 text-left font-mono text-caption text-primary hover:bg-card-hover focus:outline-none focus-visible:bg-card-hover"
+        >
+          {match}
+        </button>
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
+/** The store's answer for `key`, asked for once when there is none yet. */
+function usePathCheck(key: string): PathCheckAnswer | undefined {
+  const answer = useSyncExternalStore(pathCheckStore.subscribe, () => pathCheckStore.get(key));
+  useEffect(() => {
+    if (!answer) pathCheckStore.request(key);
+  }, [key, answer]);
+  return answer;
+}
+
+/**
+ * Spec 213: a detected path, drawn as a link only once the daemon confirms a
+ * click opens a file. Before the answer, and when it is `none`, `plain` (the
+ * same code span or inert text any other span is).
+ */
+function CheckedPath({
+  checkKey, path, kind, label, onOpen, plain,
+}: {
+  checkKey: string;
+  path: string;
+  kind: PathKind;
+  label: ReactNode;
+  onOpen: (p: string) => void;
+  plain: ReactNode;
+}) {
+  const answer = usePathCheck(checkKey);
+  const menuId = useId();
+  // The chip whose menu is open (null = closed).
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  const closeMenu = useCallback((refocus: boolean) => {
+    setMenuAnchor((anchor) => {
+      if (refocus) anchor?.focus({ preventScroll: true });
+      return null;
+    });
+  }, []);
+  if (!answer || answer.status === 'none') return <>{plain}</>;
+
+  const ambiguous = answer.status === 'ambiguous';
+  const Button = kind === 'card' ? PathCard : PathChip;
+  return (
+    <>
+      <Button
+        path={path}
+        label={label}
+        onClick={ambiguous
+          ? (event) => {
+              const chip = event.currentTarget;
+              setMenuAnchor((open) => (open ? null : chip));
+            }
+          : () => onOpen(path)}
+        menu={ambiguous ? { open: menuAnchor !== null, id: menuId } : undefined}
+      />
+      {ambiguous && menuAnchor && (
+        <PathMatchMenu
+          id={menuId}
+          name={path.split('/').pop() || path}
+          matches={answer.matches}
+          anchor={menuAnchor}
+          onPick={onOpen}
+          onClose={closeMenu}
+        />
+      )}
+    </>
   );
 }
 
@@ -171,6 +372,10 @@ export default memo(function MarkdownContent({
   remarkPlugins,
   relativeLink,
 }: MarkdownContentProps) {
+  // Spec 213: a detected path is checked against this project (and, in a
+  // worktree session, its worktree) before it is drawn as a link.
+  const projectId = useContext(PathProjectContext);
+  const filesSession = useFilesSession();
   // Kind-aware path renderers are installed ONLY when a workspace + open
   // handler are supplied (i.e. in chat) — without them, react-markdown falls
   // back to the original bare behavior for paths, so reused surfaces
@@ -207,19 +412,27 @@ export default memo(function MarkdownContent({
     }
     const open = onOpenPath;
     const ws = workspace;
+    // No project, nothing to check against: nothing is linked.
+    const checkKeyOf = (path: string) => (projectId ? pathCheckKey(projectId, filesSession, path) : null);
     return {
       a({ href, children }) {
         const detected = href ? detectWorkspacePath(href, ws) : null;
-        if (!detected) {
-          // Non-workspace link → plain anchor, externalized if external.
-          return renderAnchor(href, children);
-        }
+        const checkKey = detected && checkKeyOf(detected.relativePath);
+        // Non-workspace link, or one not confirmed yet → plain anchor,
+        // externalized if external.
+        const plain = renderAnchor(href, children);
+        if (!detected || !checkKey) return plain;
         // The markdown link text is the label (always present); the card also
         // shows the filename as a subtitle, so an empty label degrades cleanly.
-        return detected.kind === 'card' ? (
-          <PathCard path={detected.relativePath} label={children} onOpen={open} />
-        ) : (
-          <PathChip path={detected.relativePath} label={children} onOpen={open} />
+        return (
+          <CheckedPath
+            checkKey={checkKey}
+            path={detected.relativePath}
+            kind={detected.kind}
+            label={children}
+            onOpen={open}
+            plain={plain}
+          />
         );
       },
       code({ className, children }) {
@@ -229,17 +442,26 @@ export default memo(function MarkdownContent({
         const isFenced = !!className && /\blanguage-/.test(className);
         const isInline = !isFenced && !text.includes('\n');
         const detected = isInline ? detectWorkspacePath(text, ws) : null;
-        if (!detected) {
-          return <code className={className}>{children}</code>;
-        }
+        const checkKey = detected && checkKeyOf(detected.relativePath);
+        const plain = <code className={className}>{children}</code>;
+        if (!detected || !checkKey) return plain;
         // Inline code always renders as a chip (never a card mid-sentence).
-        return <PathChip path={detected.relativePath} label={children} onOpen={open} />;
+        return (
+          <CheckedPath
+            checkKey={checkKey}
+            path={detected.relativePath}
+            kind="chip"
+            label={children}
+            onOpen={open}
+            plain={plain}
+          />
+        );
       },
       pre({ children }) {
         return <CodeBlock>{children}</CodeBlock>;
       },
     };
-  }, [workspace, onOpenPath, relativeLink]);
+  }, [workspace, onOpenPath, relativeLink, projectId, filesSession]);
 
   return (
     <div className="markdown-content">

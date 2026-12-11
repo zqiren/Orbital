@@ -163,6 +163,22 @@ describe('detectWorkspacePath — non-paths and false-positive guards', () => {
       kind: 'card',
     });
   });
+
+  // Spec 213 §6.4: an extension with no letter is a version or a model name,
+  // never a file — dropped before any server check.
+  it.each(['v0.26.0', 'm2.7', 'release/v0.23.0', 'gpt-4.1', 'node-v20.11', 'deepseek-v4.1'])(
+    'does NOT treat %s (an extension with no letter) as a path',
+    (s) => {
+      expect(detectWorkspacePath(s, WS)).toBeNull();
+    },
+  );
+
+  it.each(['2024.csv', 'archive.7z', 'clip.mp4', 'src/v2.py', 'notes.md:12'])(
+    'keeps %s (its extension has a letter)',
+    (s) => {
+      expect(detectWorkspacePath(s, WS)).not.toBeNull();
+    },
+  );
 });
 
 describe('detectWorkspacePath — :line / :line:col suffixes (spec 076)', () => {

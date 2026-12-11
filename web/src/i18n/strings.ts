@@ -347,6 +347,7 @@ export const STRINGS = {
   "chat.path.notFound": { en: "File not found in this workspace", zh: "在此工作区中未找到该文件" },
   "chat.path.open": { en: "Open", zh: "打开" },
   "chat.path.openAria": { en: "Open {path} in the preview panel", zh: "在预览面板中打开 {path}" },
+  "chat.path.pickAria": { en: "Files named {name}", zh: "名为 {name} 的文件" },
   "chat.previousSession": { en: "Previous session", zh: "上一个会话" },
   "chat.ask.title": { en: "Needs your call", zh: "需要你拍板" },
   "chat.ask.due": { en: "by {date}", zh: "{date} 前" },

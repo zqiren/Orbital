@@ -5,6 +5,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import AskCard from './AskCard';
+import { PathProjectContext } from './filePreviewContext';
+
+// Spec 213: a file link is drawn once the daemon's check confirms the file.
+vi.mock('../config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../config')>()),
+  api: vi.fn(async (url: string, opts?: { body?: string }) => {
+    if (!url.endsWith('/files/check-paths')) return [];
+    const { paths } = JSON.parse(opts?.body ?? '{}') as { paths: string[] };
+    return { results: Object.fromEntries(paths.map((p) => [p, { status: 'exact', matches: [p] }])) };
+  }),
+}));
 import type { SessionAsk } from '../hooks/useSessionAsks';
 import { formatAskAnswer, parseAskAnswer } from '../utils/askAnswer';
 
@@ -110,14 +121,16 @@ describe('AskCard — spec 169 D: the goals file is a file card', () => {
     detail: '[project_goals.md](orbital/instructions/project_goals.md)\n\n1. Ship the deck',
   };
 
-  it('with workspace + onOpenPath, the link renders as a file card that opens the right panel', () => {
+  it('with workspace + onOpenPath, the link renders as a file card that opens the right panel', async () => {
     const onOpenPath = vi.fn();
     render(
-      <AskCard ask={GOALS} workspace="/ws/a" onOpenPath={onOpenPath}
-        onOption={vi.fn()} onDone={vi.fn()} onNotNeeded={vi.fn()} onLater={vi.fn()} />,
+      <PathProjectContext.Provider value="p-askcard">
+        <AskCard ask={GOALS} workspace="/ws/a" onOpenPath={onOpenPath}
+          onOption={vi.fn()} onDone={vi.fn()} onNotNeeded={vi.fn()} onLater={vi.fn()} />
+      </PathProjectContext.Provider>,
     );
     const detail = screen.getByTestId('ask-card-detail');
-    const card = within(detail).getByRole('button', { name: /orbital\/instructions\/project_goals\.md/ });
+    const card = await within(detail).findByRole('button', { name: /orbital\/instructions\/project_goals\.md/ });
     expect(card).toHaveTextContent('project_goals.md');
     // The next steps still follow, as markdown.
     expect(detail.querySelector('ol li')?.textContent).toBe('Ship the deck');

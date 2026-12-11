@@ -167,6 +167,11 @@ vi.mock('../config', () => ({
     if (!opts?.method && path === '/api/v2/settings/sub-agents') return subAgentSettingsResponse;
     if (!opts?.method && path === '/api/v2/settings') return settingsResponse;
     if (!opts?.method && path.endsWith('/context')) return contextResponse;
+    // Spec 213: every chat path is a file here.
+    if (opts?.method === 'POST' && path.endsWith('/files/check-paths')) {
+      const { paths } = JSON.parse(opts.body ?? '{}') as { paths: string[] };
+      return { results: Object.fromEntries(paths.map((p) => [p, { status: 'exact', matches: [p] }])) };
+    }
     // Anything else → empty list.
     return [];
   }),
@@ -395,7 +400,7 @@ import { useAgent } from '../hooks/useAgent';
 import type { DisplayItem } from '../utils/chatTransform';
 import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import type { Project } from '../types';
-import { OpenPathContext } from './filePreviewContext';
+import { OpenPathContext, PathProjectContext } from './filePreviewContext';
 import { LocaleProvider } from '../i18n/LocaleContext';
 // Producer↔renderer parity fixture (backlog #23 D2 / #27) — the same file the
 // transform tests and the pytest read. See the marker-row tests at the end.
@@ -2426,11 +2431,15 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     await act(async () => {
       root.render(
         <OpenPathContext.Provider value={onOpenPath}>
-          <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={[]} sessionId="s1" />
+          <PathProjectContext.Provider value="p1">
+            <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={[]} sessionId="s1" />
+          </PathProjectContext.Provider>
         </OpenPathContext.Provider>,
       );
     });
     await flushEffects();
+    // The link waits for the batch check (spec 213): one 50 ms window.
+    await act(async () => { await new Promise((r) => setTimeout(r, 80)); });
     const detail = container.querySelector('[data-testid="ask-card-detail"]')!;
     const card = [...detail.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('project_goals.md'));
     expect(card).toBeTruthy();

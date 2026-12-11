@@ -16,7 +16,7 @@ import { PROJECT_PAGES } from './projectPages';
 import { withViewTransition } from '../utils/viewTransition';
 import BudgetCorner from './BudgetCorner';
 import FilePreviewDrawer from './FilePreviewDrawer';
-import { OpenPathContext } from './filePreviewContext';
+import { OpenPathContext, PathProjectContext } from './filePreviewContext';
 import { useQueue } from '../hooks/useQueue';
 import { useFiles } from '../hooks/useFiles';
 import {
@@ -31,6 +31,7 @@ import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../util
 import type { SessionListEntry } from '../types';
 import { shownFilesSession } from '../hooks/filesSession';
 import { fetchPathWithFallback } from '../utils/openPathWithFallback';
+import { pathCheckKey, pathCheckStore } from '../utils/pathCheckStore';
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
@@ -214,6 +215,9 @@ export default function ProjectDetail({
             ? t('chat.path.ambiguous', { name: path })
             : t('chat.path.notFound'),
         );
+        // Spec 213: the link's check is out of date (the file went away, or
+        // another file of that name appeared): check it again.
+        pathCheckStore.drop(pathCheckKey(project.project_id, filesSession, path));
         return;
       }
       const data = outcome.content;
@@ -428,6 +432,7 @@ export default function ProjectDetail({
       className={`flex-1 project-body-clip min-h-0 relative ${phone ? 'vt-project-body' : ''}`}
     >
       <OpenPathContext.Provider value={handleOpenPath}>
+      <PathProjectContext.Provider value={project.project_id}>
         {pageDef
           ? pageDef.render({
               project,
@@ -455,6 +460,7 @@ export default function ProjectDetail({
             shownFilesSession(project.project_id))}
           historyProjectId={project.project_id}
         />
+      </PathProjectContext.Provider>
       </OpenPathContext.Provider>
       {previewToast && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-primary text-background text-body shadow-lg max-w-[90%] text-center pointer-events-none">
