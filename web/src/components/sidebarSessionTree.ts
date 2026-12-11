@@ -3,19 +3,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * The project list's session tree (2026-12-10): up to five live sessions
- * across all projects, each one line under its own project row, so a session
- * in another project is one click from the list.
+ * The project list's session tree: up to five sessions that have something
+ * going on, across all projects, each one line under its own project row, so
+ * a session in another project is one click from the list.
  *
  * Which sessions, by priority: waiting on the user (an ask, an approval, a
- * stop the user must fix) → a finished reply nobody checked → running → the
- * most recently active. At most SIDEBAR_SESSION_CAP in total. The session open
- * in the chat is never listed. Project order is the list's own; within a
- * project, rows keep the priority order.
+ * stop the user must fix) → a finished reply nobody checked → running. A
+ * session with none of these is not listed: an unread reply leaves once the
+ * user opens it, a running one once it finishes (it is unread until opened),
+ * and a project with nothing going on has no rows. At most SIDEBAR_SESSION_CAP
+ * in total. The session open in the chat is never listed. Project order is
+ * the list's own; within a project, rows keep the priority order.
  *
- * Every state comes from the Workbench's own model (feedModel's groups and
- * recentModel's 最近), so the list and the Workbench can never disagree about
- * what is waiting, unread, running or recent.
+ * Every state comes from the Workbench's own model (feedModel's groups), so
+ * the list and the Workbench can never disagree about what is waiting, unread
+ * or running.
  *
  * The project row reads what its children do not say:
  *  - its coloured dot turns neutral only when EVERY running / waiting /
@@ -32,12 +34,11 @@ import { getStatusDisplay, rowDisplayStatus } from './sessionStatus';
 import { isRunning, isUnchecked } from '../utils/waitingOnYou';
 import { classifySessionName } from '../lib/sessionLabel';
 import type { FeedGroups, FeedItem } from './workbench/feedModel';
-import type { RecentItem } from './workbench/recentModel';
 
 export const SIDEBAR_SESSION_CAP = 5;
 
-/** need = waiting on the user; unread = a reply not checked; running; recent. */
-export type TreeKind = 'need' | 'unread' | 'running' | 'recent';
+/** need = waiting on the user; unread = a reply not checked; running. */
+export type TreeKind = 'need' | 'unread' | 'running';
 
 export interface TreeSession {
   key: string;
@@ -67,8 +68,6 @@ export interface SessionTreeInput {
   /** The phone keeps today's list: no tree at all. */
   phone?: boolean;
   groups: FeedGroups;
-  /** recentModel's 最近 (already without anything live), newest first. */
-  recent: readonly RecentItem[];
   /** Projects that draw a row and may hold children (Quick Tasks excluded:
    *  project-less sessions are not in the tree). */
   projectIds: readonly string[];
@@ -101,7 +100,7 @@ function itemIds(item: FeedItem): { pid: string | null; sid: string | null } {
 
 export function buildSessionTree(input: SessionTreeInput): SessionTree {
   if (input.phone) return EMPTY_TREE;
-  const { groups, recent, open, dotOf } = input;
+  const { groups, open, dotOf } = input;
   const statuses = input.sessionStatuses ?? {};
   const now = input.now ?? Date.now();
   const cap = input.cap ?? SIDEBAR_SESSION_CAP;
@@ -138,12 +137,6 @@ export function buildSessionTree(input: SessionTreeInput): SessionTree {
   for (const item of groups.waiting) if (item.dot === 'need') fromItem(item, 'need');
   for (const item of groups.waiting) if (item.dot !== 'need') fromItem(item, 'unread');
   for (const item of groups.running) fromItem(item, 'running');
-  for (const r of recent) {
-    take({
-      key: sessionKeyOf(r.projectId, r.sessionId), projectId: r.projectId, sessionId: r.sessionId,
-      title: r.title, kind: 'recent', status: liveStatusOf(r.projectId, r.sessionId), marked: false,
-    });
-  }
 
   // 2. Per project, in priority order.
   const byProject: Record<string, TreeSession[]> = {};

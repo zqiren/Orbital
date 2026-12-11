@@ -60,7 +60,6 @@ import { useHomeShortcut } from './hooks/useHomeShortcut';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
-import { buildRecent } from './components/workbench/recentModel';
 import { buildSessionTree, type TreeSession } from './components/sidebarSessionTree';
 import { projectDisplayName } from './utils/projectDisplayName';
 import { useT } from './i18n/useT';
@@ -391,27 +390,23 @@ export default function App() {
   const projectUnreadCounts = useMemo(() => unreadCounts(feedGroups), [feedGroups]);
   const anythingWaiting = feedGroups.waiting.length > 0;
 
-  // 2026-12-10: the project list's session tree — up to five live sessions
-  // under their own projects, chosen from the same feed, groups and 最近 the
-  // Workbench draws (sidebarSessionTree). Desktop only: the phone list is
+  // The project list's session tree: up to five sessions waiting on the user,
+  // unread or running, under their own projects, chosen from the same groups
+  // the Workbench draws (sidebarSessionTree). Desktop only: the phone list is
   // unchanged. Quick Tasks' sessions (no project) are not in the tree.
   const openSessionId = route.name === 'project' ? route.sessionId : undefined;
   const openProjectId = route.name === 'project' ? route.projectId : undefined;
   const sessionTree = useMemo(() => {
     if (isMobile) return undefined;
-    const recent = buildRecent(
-      feed, feedGroups, projects.map((p) => ({ project_id: p.project_id, name: p.name })), Infinity,
-    );
     return buildSessionTree({
       groups: feedGroups,
-      recent,
       projectIds: projects.filter((p) => !p.is_scratch).map((p) => p.project_id),
       open: openProjectId && openSessionId ? { projectId: openProjectId, sessionId: openSessionId } : null,
       sessionStatuses,
       dotOf: (pid) => getProjectDotColor(pid, agentStatuses, pendingApprovals, subAgentsRunning),
     });
   }, [
-    isMobile, feed, feedGroups, projects, openProjectId, openSessionId,
+    isMobile, feedGroups, projects, openProjectId, openSessionId,
     sessionStatuses, agentStatuses, pendingApprovals, subAgentsRunning,
   ]);
 

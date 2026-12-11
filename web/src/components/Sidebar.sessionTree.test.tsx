@@ -42,7 +42,7 @@ function s(projectId: string, sessionId: string, kind: TreeSession['kind'], over
 const TREE: SessionTree = {
   byProject: {
     'p-a': [s('p-a', 'a-need', 'need'), s('p-a', 'a-run', 'running')],
-    'p-c': [s('p-c', 'c-new', 'unread'), s('p-c', 'c-old', 'recent', { title: null })],
+    'p-c': [s('p-c', 'c-new', 'unread'), s('p-c', 'c-err', 'running', { title: null, status: 'error' })],
   },
   carried: new Set(['p-a']),
   pill: { 'p-c': 2 },
@@ -95,7 +95,7 @@ describe('Sidebar — session rows under their projects', () => {
     ]);
     const c = screen.getByTestId('project-sessions-p-c');
     expect(within(c).getAllByRole('button').map((b) => b.dataset.testid)).toEqual([
-      'sidebar-session-c-new', 'sidebar-session-c-old',
+      'sidebar-session-c-new', 'sidebar-session-c-err',
     ]);
     expect(screen.queryByTestId('project-sessions-p-b')).toBeNull();
     // The group follows its own project row in document order.
@@ -104,12 +104,12 @@ describe('Sidebar — session rows under their projects', () => {
     expect(a.compareDocumentPosition(screen.getByText('Beta')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('shows the unread dot for an unread row and nothing for a plain recent one', () => {
+  it('every row carries a mark: the unread dot, or the live status glyph', () => {
     renderSidebar({ sessionTree: TREE, onOpenSession });
     const unreadRow = screen.getByTestId('sidebar-session-c-new');
     expect(within(unreadRow).getByTestId('sidebar-session-unread-dot')).toBeInTheDocument();
-    const recentRow = screen.getByTestId('sidebar-session-c-old');
-    expect(recentRow.textContent).toBe('Untitled task');
+    const erroredRow = screen.getByTestId('sidebar-session-c-err');
+    expect(erroredRow.textContent).toBe('⚠Untitled task');
   });
 
   it('names the project and the state in each row\'s label', () => {
@@ -117,7 +117,7 @@ describe('Sidebar — session rows under their projects', () => {
     expect(screen.getByRole('button', { name: 'Title a-need, waiting on you, in Alpha' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Title a-run, running, in Alpha' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Title c-new, unread reply, in Gamma' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Untitled task, in Gamma' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Untitled task, error, in Gamma' })).toBeInTheDocument();
   });
 
   it('a click on a session row opens that session in its project, not the project', () => {

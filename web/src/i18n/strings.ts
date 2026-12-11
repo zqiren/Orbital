@@ -1510,7 +1510,6 @@ export const STRINGS = {
   "sidebar.projects": { en: "Projects", zh: "项目" },
   "sidebar.reorder.handleAria": { en: "Drag to reorder {name}", zh: "拖动以调整 {name} 的顺序" },
   "sidebar.session.aria": { en: "{title}, {state}, in {project}", zh: "{project}：{title}，{state}" },
-  "sidebar.session.ariaPlain": { en: "{title}, in {project}", zh: "{project}：{title}" },
   "sidebar.session.state.error": { en: "error", zh: "出错" },
   "sidebar.session.state.need": { en: "waiting on you", zh: "等你处理" },
   "sidebar.session.state.running": { en: "running", zh: "运行中" },

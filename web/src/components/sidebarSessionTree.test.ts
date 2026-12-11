@@ -45,11 +45,11 @@ const PROJECTS = ['p1', 'p2', 'p3', 'p4'];
 function tree(
   f: FeedState,
   over: Partial<SessionTreeInput> = {},
+  marks: Map<string, string> = new Map(),
 ) {
-  const groups = buildFeedGroups(f, new Map(), NOW);
-  const recent = buildRecent(f, groups, [...PROJECTS, 'qt'].map((id) => ({ project_id: id, name: id })), Infinity);
+  const groups = buildFeedGroups(f, marks, NOW);
   return buildSessionTree({
-    groups, recent, projectIds: PROJECTS, open: null, dotOf: () => 'bg-idle', now: NOW, ...over,
+    groups, projectIds: PROJECTS, open: null, dotOf: () => 'bg-idle', now: NOW, ...over,
   });
 }
 const ids = (t: ReturnType<typeof tree>, pid: string) => (t.byProject[pid] ?? []).map((s) => s.sessionId);
@@ -57,13 +57,13 @@ const all = (t: ReturnType<typeof tree>) =>
   Object.values(t.byProject).flat().map((s) => `${s.kind}:${s.sessionId}`);
 
 describe('buildSessionTree — which sessions, in which order', () => {
-  it('ranks waiting on you, then unread, then running, then recent', () => {
+  it('ranks waiting on you, then unread, then running, and lists nothing else', () => {
     const t = tree(feed(
-      [running('p1', 'run', 1), unread('p1', 'new', 5), approval('p1', 'need', 30)],
+      [running('p1', 'run', 1), unread('p1', 'new', 5), approval('p1', 'need', 30), row({ session_id: 'done' })],
       [recentRow('p1', 'old', 120)],
     ));
-    expect(ids(t, 'p1')).toEqual(['need', 'new', 'run', 'old']);
-    expect(t.byProject.p1.map((s) => s.kind)).toEqual(['need', 'unread', 'running', 'recent']);
+    expect(ids(t, 'p1')).toEqual(['need', 'new', 'run']);
+    expect(t.byProject.p1.map((s) => s.kind)).toEqual(['need', 'unread', 'running']);
   });
 
   it('caps the tree at five in total across projects, dropping the lowest priority', () => {
@@ -77,7 +77,7 @@ describe('buildSessionTree — which sessions, in which order', () => {
     expect(all(t)).toHaveLength(5);
     expect(all(t)).toEqual(expect.arrayContaining(['need:a1', 'unread:u1', 'unread:u2', 'running:r1', 'running:r2']));
     expect(all(t)).not.toContain('running:r3');
-    expect(all(t)).not.toContain('recent:old');
+    expect(ids(t, 'p3')).not.toContain('old');
   });
 
   it('never lists the session open in the chat', () => {
@@ -93,13 +93,50 @@ describe('buildSessionTree — which sessions, in which order', () => {
     expect(ids(t, 'p2')).toEqual(['mine']);
   });
 
-  it('newest first inside a priority, and recent sessions fill what is left', () => {
+  it('newest first inside a priority; recently active sessions do not fill the room left', () => {
     const t = tree(feed(
       [unread('p1', 'older', 30), unread('p1', 'newer', 3)],
       [recentRow('p2', 'r-new', 60), recentRow('p2', 'r-old', 600)],
     ));
     expect(ids(t, 'p1')).toEqual(['newer', 'older']);
-    expect(ids(t, 'p2')).toEqual(['r-new', 'r-old']);
+    expect(t.byProject.p2).toBeUndefined();
+    expect(all(t)).toHaveLength(2);
+  });
+
+  it('with nothing waiting, unread or running, no project has rows', () => {
+    const t = tree(feed(
+      [row({ project_id: 'p1', session_id: 'checked' }), row({ project_id: 'p2', session_id: 'idle2' })],
+      [recentRow('p1', 'checked', 1), recentRow('p3', 'old', 30)],
+    ));
+    expect(t.byProject).toEqual({});
+  });
+
+  it('an unread session, once checked, is gone for good — though it is the most recently active and there is room', () => {
+    const f = feed(
+      [unread('p1', 'read-me', 1), running('p2', 'busy', 10)],
+      [recentRow('p3', 'older', 120)],
+    );
+    expect(all(tree(f))).toEqual(['unread:read-me', 'running:busy']);
+
+    // The user opens it (its reply is checked here), then opens something else.
+    const checked = new Map([[`p1\u0000read-me`, new Date(NOW).toISOString()]]);
+    const groups = buildFeedGroups(f, checked, NOW);
+    expect(groups.waiting).toHaveLength(0);
+    // The Workbench's 最近 brings it straight back, at the top…
+    const recent = buildRecent(f, groups, PROJECTS.map((id) => ({ project_id: id, name: id })), Infinity);
+    expect(recent[0]).toEqual(expect.objectContaining({ projectId: 'p1', sessionId: 'read-me' }));
+    // …but the tree does not: only the running session is left.
+    const t = tree(f, { open: { projectId: 'p2', sessionId: 'elsewhere' } }, checked);
+    expect(all(t)).toEqual(['running:busy']);
+    expect(t.byProject.p1).toBeUndefined();
+  });
+
+  it('a running session that finishes becomes unread, and leaves once checked', () => {
+    expect(all(tree(feed([running('p1', 'job', 1)])))).toEqual(['running:job']);
+    const finished = unread('p1', 'job', 0);
+    expect(all(tree(feed([finished])))).toEqual(['unread:job']);
+    const checked = new Map([[`p1\u0000job`, new Date(NOW).toISOString()]]);
+    expect(all(tree(feed([finished]), {}, checked))).toEqual([]);
   });
 
   it('a pending send with a session is listed as running', () => {
@@ -167,12 +204,22 @@ describe('buildSessionTree — the project dot', () => {
   });
 
   it('an errored session listed under the project carries the red dot', () => {
-    const t = tree(feed([], [recentRow('p1', 'broke', 5)]), {
+    // The feed still says running; the live map already says error.
+    const t = tree(feed([running('p1', 'broke', 5)]), {
       dotOf: () => 'bg-error-text',
       ...statuses({ p1: { broke: 'error' } }),
     });
-    expect(t.byProject.p1[0]).toEqual(expect.objectContaining({ sessionId: 'broke', status: 'error' }));
+    expect(t.byProject.p1[0]).toEqual(expect.objectContaining({ sessionId: 'broke', kind: 'running', status: 'error' }));
     expect(t.carried.has('p1')).toBe(true);
+  });
+
+  it('an errored session with nothing waiting is not listed, and the red dot stays', () => {
+    const t = tree(feed([row({ session_id: 'broke', status: 'error' })], [recentRow('p1', 'broke', 5)]), {
+      dotOf: () => 'bg-error-text',
+      ...statuses({ p1: { broke: 'error' } }),
+    });
+    expect(t.byProject.p1).toBeUndefined();
+    expect(t.carried.has('p1')).toBe(false);
   });
 
   it('keeps a red dot when no listed child explains it', () => {
@@ -180,8 +227,8 @@ describe('buildSessionTree — the project dot', () => {
     expect(t.carried.has('p1')).toBe(false);
   });
 
-  it('a project with only unread / recent children and an idle dot is not touched', () => {
-    const t = tree(feed([unread('p1', 'u', 1)], [recentRow('p1', 'old', 90)]));
+  it('a project with only unread children and an idle dot is not touched', () => {
+    const t = tree(feed([unread('p1', 'u', 1)]));
     expect(t.carried.size).toBe(0);
   });
 });

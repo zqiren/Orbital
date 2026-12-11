@@ -163,7 +163,7 @@ function SortableProjectRow({
 
 /** A session row's mark, in the 12px slot under the project name's start:
  *  the session column's own marks (⚠ waiting on you, the 6px blue unread
- *  dot, the status glyph while it runs); nothing for a plain recent one. */
+ *  dot, the status glyph while it runs). */
 function TreeGlyph({ session }: { session: TreeSession }) {
   if (session.kind === 'need') {
     return <span style={{ color: 'var(--color-warning-text)' }}>⚠</span>;
@@ -405,21 +405,20 @@ export default function Sidebar({
       >
         {kids.map((s) => {
           const title = s.title || t('workbench.card.untitled');
+          // Every listed row has a state: a running row always carries a
+          // live status (sidebarSessionTree draws held / pending as running).
           const state =
             s.kind === 'need' || s.status === 'pending_approval' ? t('sidebar.session.state.need')
               : s.kind === 'unread' ? t('sidebar.session.state.unread')
                 : s.status === 'error' ? t('sidebar.session.state.error')
-                  : s.status ? t('sidebar.session.state.running')
-                    : null;
+                  : t('sidebar.session.state.running');
           return (
             <button
               key={s.key}
               type="button"
               data-testid={`sidebar-session-${s.sessionId}`}
               data-kind={s.kind}
-              aria-label={state
-                ? t('sidebar.session.aria', { title, project: projectName, state })
-                : t('sidebar.session.ariaPlain', { title, project: projectName })}
+              aria-label={t('sidebar.session.aria', { title, project: projectName, state })}
               onClick={() => onOpenSession?.(s)}
               className="ml-6 flex w-[calc(100%-24px)] items-center gap-2 rounded-sm px-3 py-0.5 text-left text-micro text-secondary transition-colors duration-150 hover:bg-chrome-chip/60 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
