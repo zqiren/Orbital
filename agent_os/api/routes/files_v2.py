@@ -23,7 +23,7 @@ from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.history import rules as history_rules
@@ -131,6 +131,13 @@ def _resolve_path(project_id: str, path: str, session_id: str | None = None):
         raise HTTPException(status_code=404, detail="Project not found")
 
     workspace = _session_root(project_id, project["workspace"], session_id)
+    return workspace, _contained_target(workspace, path)
+
+
+def _contained_target(workspace: str, path: str) -> str:
+    """``path`` joined onto ``workspace``, or HTTPException(400) when it
+    leaves it. The containment half of ``_resolve_path``, also run per path
+    by the batch check (spec 213), which looks the workspace up once."""
     # 2026-12-02: a UNC or device path is refused on its spelling, before any
     # filesystem call. On Windows ``realpath`` below opens the path, and for
     # ``\\host\share\x`` that is an SMB connection to ``host`` (a stall of
@@ -155,7 +162,7 @@ def _resolve_path(project_id: str, path: str, session_id: str | None = None):
     if real_target != real_ws and not real_target.startswith(real_ws + os.sep):
         raise HTTPException(status_code=400, detail="Path outside workspace")
 
-    return workspace, target
+    return target
 
 
 @router.get("/projects/{project_id}/files")
@@ -308,11 +315,26 @@ def _resolve_file_sync(project_id: str, path: str, session_id: str | None = None
     suffix_parts = [p for p in rel.split("/") if p]
     if not suffix_parts:
         return {"path": path, "matches": []}
-    basename = suffix_parts[-1]
 
     matches: list[str] = []
+    for rel_file in _walk_named_files(workspace, {suffix_parts[-1]}):
+        if rel_file.split("/")[-len(suffix_parts):] == suffix_parts:
+            matches.append(rel_file)
+            if len(matches) >= MAX_RESOLVE_MATCHES:
+                break
+
+    return {"path": path, "matches": sorted(matches)}
+
+
+def _walk_named_files(workspace: str, names: set[str]):
+    """Yield the workspace-relative path of every file whose name is in
+    ``names``: one bounded walk, shared by the click-time resolve and the
+    batch check (spec 213). Skips dot-folders and ``_RESOLVE_SKIP_DIRS``,
+    stops after ``MAX_RESOLVE_SCAN`` files seen, and never yields a file
+    whose real path leaves the workspace (a symlink out: the content route
+    refuses it, so a click could not open it)."""
+    real_ws = os.path.realpath(workspace)
     scanned = 0
-    capped = False
     for dirpath, dirnames, filenames in os.walk(workspace):
         dirnames[:] = [
             d for d in dirnames
@@ -320,20 +342,77 @@ def _resolve_file_sync(project_id: str, path: str, session_id: str | None = None
         ]
         for name in filenames:
             scanned += 1
-            if scanned > MAX_RESOLVE_SCAN or len(matches) >= MAX_RESOLVE_MATCHES:
-                capped = True
-                break
-            if name != basename:
+            if scanned > MAX_RESOLVE_SCAN:
+                return
+            if name not in names:
                 continue
-            rel_file = os.path.relpath(
-                os.path.join(dirpath, name), workspace
-            ).replace(os.sep, "/")
-            if rel_file.split("/")[-len(suffix_parts):] == suffix_parts:
-                matches.append(rel_file)
-        if capped:
-            break
+            full = os.path.join(dirpath, name)
+            real = os.path.realpath(full)
+            if not real.startswith(real_ws + os.sep) or not os.path.isfile(real):
+                continue
+            yield os.path.relpath(full, workspace).replace(os.sep, "/")
 
-    return {"path": path, "matches": sorted(matches)}
+
+# Spec 213: one check answers at most this many paths (a reply's worth).
+MAX_CHECK_PATHS = 200
+
+
+class CheckPathsRequest(BaseModel):
+    paths: list[str] = Field(default_factory=list, max_length=MAX_CHECK_PATHS)
+    session_id: str | None = None  # a worktree session: its working folder
+
+
+@router.post("/projects/{project_id}/files/check-paths")
+async def check_paths(project_id: str, req: CheckPathsRequest):
+    """Spec 213: which of these chat spans would open a file on click.
+
+    Each path answers, keyed as sent: ``exact`` (it is a file), ``unique`` or
+    ``ambiguous`` (files ending with it on a segment boundary, the resolve
+    rule; ``matches`` lists them, at most ``MAX_RESOLVE_MATCHES``), or
+    ``none``. A path that fails containment answers ``none`` without failing
+    the batch. Everything not exact is answered from one walk, off the loop.
+    """
+    return await asyncio.to_thread(_check_paths_sync, project_id, req.paths, req.session_id)
+
+
+def _check_paths_sync(project_id: str, paths: list[str], session_id: str | None = None):
+    workspace, _root = _resolve_path(project_id, "", session_id)
+    results: dict[str, dict] = {}
+    # Base name -> the (path as sent, its segments) waiting on the walk.
+    wanted: dict[str, list[tuple[str, list[str]]]] = {}
+    for path in paths:
+        if path in results:
+            continue
+        results[path] = {"status": "none", "matches": []}
+        try:
+            target = _contained_target(workspace, path)
+        except HTTPException:
+            continue
+        if os.path.isfile(target):
+            rel_exact = os.path.relpath(target, workspace).replace(os.sep, "/")
+            results[path] = {"status": "exact", "matches": [rel_exact]}
+            continue
+        rel = path.replace("\\", "/")
+        while rel.startswith("./"):
+            rel = rel[2:]
+        parts = [p for p in rel.split("/") if p]
+        if parts:
+            wanted.setdefault(parts[-1], []).append((path, parts))
+
+    if wanted:
+        found: dict[str, list[str]] = {}
+        for rel_file in _walk_named_files(workspace, set(wanted)):
+            segments = rel_file.split("/")
+            for path, parts in wanted[segments[-1]]:
+                hits = found.setdefault(path, [])
+                if len(hits) < MAX_RESOLVE_MATCHES and segments[-len(parts):] == parts:
+                    hits.append(rel_file)
+        for path, hits in found.items():
+            if hits:
+                status = "unique" if len(hits) == 1 else "ambiguous"
+                results[path] = {"status": status, "matches": sorted(hits)}
+
+    return {"results": results}
 
 
 def _read_text_capped(target: str) -> str:

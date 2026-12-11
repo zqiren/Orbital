@@ -25,9 +25,11 @@ import { useT } from '../../i18n/useT';
 import { useFiles } from '../../hooks/useFiles';
 import { useCoverWindow } from '../../hooks/useWindowCover';
 import { fetchPathWithFallback } from '../../utils/openPathWithFallback';
+import { pathCheckKey, pathCheckStore } from '../../utils/pathCheckStore';
+import { useFilesSession } from '../../hooks/filesSession';
 import ChatView from '../ChatView';
 import FilePreview from '../FilePreview';
-import { OpenPathContext } from '../filePreviewContext';
+import { OpenPathContext, PathProjectContext } from '../filePreviewContext';
 import type { CardDot } from './feedModel';
 
 export interface WorkbenchPaneProps {
@@ -53,6 +55,8 @@ export default function WorkbenchPane({
   const t = useT();
   const projectId = project.project_id;
   const { getFileContent, resolvePath, saveFileContent } = useFiles();
+  // The files scope useFiles reads here (the chat's links are checked in it).
+  const filesSession = useFilesSession();
 
   // The document over the pane, if any. Keyed by session, so selecting
   // another card never shows the previous one's document.
@@ -78,11 +82,13 @@ export default function WorkbenchPane({
         setToast(outcome.status === 'ambiguous'
           ? t('chat.path.ambiguous', { name: path })
           : t('chat.path.notFound'));
+        // Spec 213: the link's check is out of date: check it again.
+        pathCheckStore.drop(pathCheckKey(projectId, filesSession, path));
         return;
       }
       setDoc({ session: sessionId, path: outcome.path, content: outcome.content });
     },
-    [getFileContent, resolvePath, projectId, sessionId, t],
+    [getFileContent, resolvePath, projectId, filesSession, sessionId, t],
   );
 
   const closeDoc = useCallback(() => {
@@ -153,6 +159,7 @@ export default function WorkbenchPane({
       </div>
       <div className="wb-pbody">
         <OpenPathContext.Provider value={openPath}>
+          <PathProjectContext.Provider value={projectId}>
           <ChatView
             key={`${projectId}:${sessionId}`}
             projectId={projectId}
@@ -165,6 +172,7 @@ export default function WorkbenchPane({
             checksOnView={false}
             onUserSend={onUserSend}
           />
+          </PathProjectContext.Provider>
         </OpenPathContext.Provider>
       </div>
       {shownDoc && (

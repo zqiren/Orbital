@@ -12,8 +12,9 @@
  * form). Anything outside the workspace is unreachable via the files API
  * (`_resolve_path` rejects it server-side) and must NOT be linked.
  *
- * This is detection only: the renderer decides card-vs-chip from `kind`, and a
- * lazy on-click probe (not done here) confirms existence before opening.
+ * This is detection only: the renderer decides card-vs-chip from `kind`, and
+ * draws a link only once the daemon's batch check (`pathCheckStore`, spec 213)
+ * confirms a file.
  */
 
 export type PathKind = 'card' | 'chip';
@@ -117,6 +118,10 @@ export function detectWorkspacePath(raw: string, workspace: string): DetectedPat
   if (!RELATIVE_PATH_RE.test(candidate)) return null;
 
   const ext = candidate.slice(candidate.lastIndexOf('.') + 1).toLowerCase();
+  // Spec 213 §6.4: an extension with no letter is a version or a model name
+  // (`v0.26.0`, `m2.7`, `release/v0.23.0`), never a file. Dropped here, before
+  // the server check; the check is the rule for everything else.
+  if (!/[a-z]/.test(ext)) return null;
   const kind: PathKind = CARD_EXTENSIONS.has(ext) ? 'card' : 'chip';
   return { relativePath: candidate, kind };
 }

@@ -12,3 +12,11 @@ import { createContext } from 'react';
  * out-of-scope `ChatTab`. Default `null` keeps non-chat consumers inert.
  */
 export const OpenPathContext = createContext<((path: string) => void) | null>(null);
+
+/**
+ * Spec 213: the project a chat path link is checked against (the daemon's
+ * batch check) and opened in. Provided beside `OpenPathContext` by the
+ * surfaces that open chat paths (ProjectDetail, the Workbench pane). With no
+ * project, nothing in chat is linked.
+ */
+export const PathProjectContext = createContext<string | null>(null);

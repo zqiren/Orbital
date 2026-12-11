@@ -16,6 +16,7 @@ import {
   projectAgents,
 } from './hooks/useAgentAvailability';
 import { useWebSocket, type ConnectionState } from './hooks/useWebSocket';
+import { listenForPathCheckInvalidation } from './utils/pathCheckStore';
 import { bumpPricingVersion } from './budget/pricingVersion';
 import UpdatePill from './components/UpdatePill';
 import type {
@@ -251,6 +252,10 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Spec 213: a chat path checked as "not a file" is asked again once a
+  // turn ends or a file may have changed in its project.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => listenForPathCheckInvalidation(ws.on, ws.off), []);
   useEffect(() => {
     // First load failed → settle on empty (the @-dropdown shows no matches).
     fetchAgentAvailability().catch(settleInstalledAgents);

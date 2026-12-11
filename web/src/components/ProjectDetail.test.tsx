@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectDetail from './ProjectDetail';
 import type { Project, SessionListEntry, Trigger } from '../types';
 import { useContext } from 'react';
-import { OpenPathContext } from './filePreviewContext';
+import { OpenPathContext, PathProjectContext } from './filePreviewContext';
+import { pathCheckKey, pathCheckStore } from '../utils/pathCheckStore';
 import type { Route } from '../route';
 import { __resetPanelState, usePanelState } from '../hooks/usePanelState';
 import { renderHook } from '@testing-library/react';
@@ -1116,6 +1117,42 @@ describe('ProjectDetail — links inside the preview drawer', () => {
     });
     // No worktree session here: no session scope (undefined revision, undefined session).
     expect(filesMock.getFileContent).toHaveBeenLastCalledWith('proj-42', 'orbital/imported/claude-code/deploy-rig.md', undefined, undefined);
+  });
+});
+
+// Spec 213: the chat's path links are checked against this project, and a
+// link whose file has gone since its check toasts and is checked again.
+describe('ProjectDetail — chat path links (spec 213)', () => {
+  afterEach(() => {
+    filesMock.on = false;
+    filesMock.getFileContent.mockReset();
+    vi.restoreAllMocks();
+  });
+
+  function Chat() {
+    const open = useContext(OpenPathContext);
+    const projectId = useContext(PathProjectContext);
+    return (
+      <button type="button" onClick={() => open?.('gone.md')}>
+        chat-in-{projectId}
+      </button>
+    );
+  }
+
+  it('hands the chat its project, and a click on a file gone since its check toasts and drops the answer', async () => {
+    filesMock.on = true;
+    filesMock.getFileContent.mockResolvedValue(null);
+    const drop = vi.spyOn(pathCheckStore, 'drop');
+    render(
+      <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={vi.fn()}>
+        <Chat />
+      </ProjectDetail>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText('chat-in-proj-42'));
+    });
+    expect(await screen.findByText('File not found in this workspace')).toBeInTheDocument();
+    expect(drop).toHaveBeenCalledWith(pathCheckKey('proj-42', undefined, 'gone.md'));
   });
 });
 
