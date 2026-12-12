@@ -52,7 +52,7 @@ vi.mock('../hooks/useWebSocket', () => ({
 const apiMock = vi.fn(async (..._args: unknown[]) => ({ status: 'ok' }));
 vi.mock('../config', () => ({
   api: (...args: unknown[]) => apiMock(...args),
-  isRelayMode: false,
+  isRemotePhone: false,
 }));
 
 import { SessionRail, SessionSidebar } from './SessionSidebar';

@@ -11,7 +11,7 @@
  * error text.
  */
 import { useCallback, useState } from 'react';
-import { BASE_URL, isRelayMode } from '../config';
+import { BASE_URL } from '../config';
 import { useT } from '../i18n/useT';
 import { useFilesSession } from './filesSession';
 import { withFilesSession } from './useFiles';
@@ -56,18 +56,8 @@ export function useWorkspaceUpload(projectId: string, sessionId?: string): Works
       try {
         const formData = new FormData();
         formData.append('file', file);
-        const baseUrl = isRelayMode ? window.location.origin : BASE_URL;
-        const url = withFilesSession(`${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload`, filesSession);
-        const headers: Record<string, string> = {};
-        if (isRelayMode) {
-          try {
-            const token = localStorage.getItem('relay_jwt');
-            if (token) headers['Authorization'] = `Bearer ${token}`;
-          } catch {
-            // ignore
-          }
-        }
-        const response = await fetch(url, { method: 'POST', body: formData, headers });
+        const url = withFilesSession(`${BASE_URL}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload`, filesSession);
+        const response = await fetch(url, { method: 'POST', body: formData });
         if (!response.ok) {
           const body = await response.text();
           let detail: string;

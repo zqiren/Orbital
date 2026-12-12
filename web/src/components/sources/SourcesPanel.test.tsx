@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../../config', async (orig) => {
   const actual = await orig<typeof import('../../config')>();
-  return { ...actual, api: apiMock, isRelayMode: false, BASE_URL: '' };
+  return { ...actual, api: apiMock, isRemotePhone: false, BASE_URL: '' };
 });
 vi.mock('../../hooks/useWebSocket', () => ({
   useWebSocket: () => ({ on: vi.fn(), off: vi.fn(), connectionState: 'connected', subscribe: vi.fn() }),

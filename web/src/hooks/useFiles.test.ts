@@ -191,16 +191,14 @@ describe('useFileBytes (spec 090)', () => {
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/api\/v2\/projects\/p1\/files\/preview\?path=a\.pdf$/);
   });
 
-  it('decodes the base64 envelope a relayed request gets', async () => {
+  it('hands a JSON file over as its own bytes (no relay envelope any more, spec 211)', async () => {
+    const raw = JSON.stringify({ encoding: 'base64', content: 'AIA=' });
     fetchMock.mockResolvedValue(
-      new Response(
-        JSON.stringify({ encoding: 'base64', content: btoa(String.fromCharCode(0, 128, 255)) }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      ),
+      new Response(raw, { status: 200, headers: { 'content-type': 'application/json' } }),
     );
     const { result } = renderHook(() => useFileBytes(URL_A));
     await waitFor(() => expect(result.current.status).toBe('ready'));
-    expect(new Uint8Array(result.current.bytes!)).toEqual(new Uint8Array([0, 128, 255]));
+    expect(new TextDecoder().decode(result.current.bytes!)).toBe(raw);
   });
 
   it('reports an HTTP failure with its status and detail', async () => {

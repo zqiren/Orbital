@@ -17,7 +17,7 @@ const apiMock = vi.fn(async (..._args: unknown[]) => ({ status: 'ok' }));
 vi.mock('../config', () => ({
   api: (...args: unknown[]) => apiMock(...args),
   ApiError: class ApiError extends Error {},
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: 'http://localhost:8000',
   WS_URL: 'ws://localhost:8000/ws',
 }));

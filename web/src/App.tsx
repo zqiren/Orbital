@@ -24,7 +24,6 @@ import type {
   ApprovalRequestEvent,
   ApprovalResolvedEvent,
   AgentStatusEvent,
-  DeviceStatusEvent,
   StatusSummaryEvent,
   ProjectCreateRequest,
   WebSocketEvent,
@@ -63,7 +62,10 @@ import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel'
 import { buildSessionTree, type TreeSession } from './components/sidebarSessionTree';
 import { projectDisplayName } from './utils/projectDisplayName';
 import { useT } from './i18n/useT';
-import { api, isRelayMode } from './config';
+import { api, isRemotePhone } from './config';
+import PhoneOffer from './components/PhoneOffer';
+import ComputerAway from './components/ComputerAway';
+import { readNotificationTarget, withoutNotificationTarget } from './phone/phonePush';
 import {
   SUB_AGENTS_RUNNING_EVENTS,
   aggregateProjectStatus,
@@ -75,13 +77,10 @@ import {
 
 function mapConnectionState(
   state: ConnectionState,
-  daemonOnline: boolean,
 ): 'connected' | 'reconnecting' | 'disconnected' | 'daemon_offline' {
   if (state !== 'connected') {
     return state === 'connecting' ? 'reconnecting' : 'disconnected';
   }
-  // WebSocket is connected; in remote mode, also check daemon tunnel status
-  if (isRelayMode && !daemonOnline) return 'daemon_offline';
   return 'connected';
 }
 
@@ -104,7 +103,18 @@ export default function App() {
 
   const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
   const [needsWizard, setNeedsWizard] = useState<boolean | null>(null);
-  const [route, setRoute] = useState<Route>({ name: 'list' });
+  // A notification tap opens `/?project=<id>[&session=<id>]` (spec 211): land
+  // there, then take the target out of the address.
+  const [route, setRoute] = useState<Route>(() => {
+    const target = readNotificationTarget(window.location.search);
+    if (!target) return { name: 'list' };
+    try {
+      window.history.replaceState(window.history.state, '', withoutNotificationTarget(window.location.href));
+    } catch {
+      // the route still opens
+    }
+    return { name: 'project', projectId: target.projectId, sessionId: target.sessionId };
+  });
   // One-shot deep link into Global Settings (the `open-global-settings`
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
@@ -166,7 +176,6 @@ export default function App() {
         ),
     ),
   );
-  const [daemonOnline, setDaemonOnline] = useState(true);
   // Project-level agent availability. Lifted out of ChatView so a Files->Chat
   // tab switch doesn't block on the daemon's /agents/available cache miss
   // (cold call can take up to 8s). null = not yet loaded.
@@ -283,7 +292,7 @@ export default function App() {
   // Check platform status on mount
   // Remote (phone) clients skip platform setup — it's a desktop-only concern
   useEffect(() => {
-    if (isRelayMode || (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')) {
+    if (isRemotePhone || (window.location.hostname !== 'localhost' && window.location.hostname !== '127.0.0.1')) {
       setSetupComplete(true);
       setNeedsWizard(false);
       // Fetch projects with retry — daemon tunnel may not be ready on page load
@@ -488,15 +497,17 @@ export default function App() {
     });
   }, []);
 
-  const handleDeviceStatus = useCallback((event: WebSocketEvent) => {
-    const e = event as DeviceStatusEvent;
-    const online = e.status === 'online';
-    setDaemonOnline(online);
-    // Re-fetch projects when daemon comes back online
-    if (online) {
-      listProjects();
+  // The event stream came back after a drop (a phone whose computer was
+  // away, a restarted daemon): the project list may have moved meanwhile.
+  const wasDisconnectedRef = useRef(false);
+  useEffect(() => {
+    if (ws.connectionState === 'disconnected') {
+      wasDisconnectedRef.current = true;
+    } else if (ws.connectionState === 'connected' && wasDisconnectedRef.current) {
+      wasDisconnectedRef.current = false;
+      void listProjects();
     }
-  }, [listProjects]);
+  }, [ws.connectionState, listProjects]);
 
   // Register/unregister WS listeners
   useEffect(() => {
@@ -504,15 +515,13 @@ export default function App() {
     ws.on('agent.status_summary', handleStatusSummary);
     ws.on('approval.request', handleApprovalRequest);
     ws.on('approval.resolved', handleApprovalResolved);
-    ws.on('device.status', handleDeviceStatus);
     return () => {
       ws.off('agent.status', handleAgentStatus);
       ws.off('agent.status_summary', handleStatusSummary);
       ws.off('approval.request', handleApprovalRequest);
       ws.off('approval.resolved', handleApprovalResolved);
-      ws.off('device.status', handleDeviceStatus);
     };
-  }, [ws, handleAgentStatus, handleStatusSummary, handleApprovalRequest, handleApprovalResolved, handleDeviceStatus]);
+  }, [ws, handleAgentStatus, handleStatusSummary, handleApprovalRequest, handleApprovalResolved]);
 
   // Fix 2B: Listen for status poll overrides from ChatView
   useEffect(() => {
@@ -577,59 +586,17 @@ export default function App() {
     void refreshFeed();
   }, [bgImport.finished, listProjects]);
 
-  // Service worker registration + push subscription (remote mode only)
-  useEffect(() => {
-    if (!isRelayMode) return;
-    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
-
-    async function setupPush() {
-      try {
-        const registration = await navigator.serviceWorker.register('/sw.js');
-
-        const existing = await registration.pushManager.getSubscription();
-        if (existing) return;
-
-        if (Notification.permission === 'denied') return;
-        if (Notification.permission === 'default') {
-          const result = await Notification.requestPermission();
-          if (result !== 'granted') return;
-        }
-
-        // Get VAPID key from relay
-        const vapidResp = await fetch(window.location.origin + '/api/v1/push/vapid-key');
-        if (!vapidResp.ok) return;
-        const { key: vapidKey } = await vapidResp.json();
-        if (!vapidKey) return;
-
-        const subscription = await registration.pushManager.subscribe({
-          userVisibleOnly: true,
-          applicationServerKey: vapidKey,
-        });
-
-        const subJson = subscription.toJSON();
-        await fetch(window.location.origin + '/api/v1/push/subscribe', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${localStorage.getItem('relay_jwt') || ''}`,
-          },
-          body: JSON.stringify({ type: 'web_push', ...subJson }),
-        });
-      } catch (err) {
-        console.warn('Push subscription failed:', err);
-      }
-    }
-
-    setupPush();
-  }, []);
-
   // Listen for service worker navigation messages
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
 
     function handleMessage(event: MessageEvent) {
       if (event.data?.type === 'navigate' && event.data.projectId) {
-        setRoute({ name: 'project', projectId: event.data.projectId, sessionId: undefined });
+        setRoute({
+          name: 'project',
+          projectId: event.data.projectId,
+          sessionId: typeof event.data.sessionId === 'string' ? event.data.sessionId : undefined,
+        });
         setMobileView('content');
       }
     }
@@ -804,7 +771,7 @@ export default function App() {
     pendingApprovals,
     subAgentsRunning,
     route,
-    connectionState: mapConnectionState(ws.connectionState, daemonOnline),
+    connectionState: mapConnectionState(ws.connectionState),
     onSelectProject: handleSelectProject,
     onSelectHome: handleGoHome,
     waiting: anythingWaiting,
@@ -832,6 +799,10 @@ export default function App() {
   return (
     <div className="flex h-dvh overflow-hidden">
       <UpdatePill connectionState={sidebarProps.connectionState} />
+      {/* Spec 211, on a phone: one-time offers, and the screen for a
+          computer that cannot be reached. */}
+      <PhoneOffer />
+      <ComputerAway connectionState={ws.connectionState} />
       {/* Desktop, a project open (any tab): the 260px Sidebar hides behind a
           20px EdgeStrip that floats it over the session column on hover and
           docks it on click (spec 078 D1-D3 + the pin amendment). Every other

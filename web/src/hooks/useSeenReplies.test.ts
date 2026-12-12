@@ -17,7 +17,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 let apiFn = vi.fn();
 vi.mock('../config', () => ({
   api: (...args: unknown[]) => apiFn(...args),
-  isRelayMode: false,
+  isRemotePhone: false,
 }));
 
 import {

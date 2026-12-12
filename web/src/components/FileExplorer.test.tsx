@@ -16,7 +16,7 @@ const { apiMock, relay, previewProps } = vi.hoisted(() => ({
 vi.mock('../config', () => ({
   api: apiMock,
   BASE_URL: '',
-  get isRelayMode() {
+  get isRemotePhone() {
     return relay.value;
   },
 }));
@@ -215,7 +215,7 @@ describe('FileExplorer — reveal in the file manager (spec 093)', () => {
     expect(screen.getByText("Couldn't open the browser")).toBeInTheDocument();
   });
 
-  it('offers nothing through the relay', async () => {
+  it('offers nothing on a phone', async () => {
     relay.value = true;
     await renderTree();
     expect(screen.queryByRole('button', { name: 'Reveal in Finder' })).toBeNull();
@@ -238,7 +238,7 @@ describe('FileExplorer — reveal in the file manager (spec 093)', () => {
   });
 });
 
-describe('FileExplorer — upload is for the phone (relay) only', () => {
+describe('FileExplorer — upload is for the phone only', () => {
   async function renderEmpty() {
     let container!: HTMLElement;
     await act(async () => {
@@ -263,7 +263,7 @@ describe('FileExplorer — upload is for the phone (relay) only', () => {
     expect(treePane.children).toHaveLength(1);
   });
 
-  it('keeps upload through the relay', async () => {
+  it('keeps upload on a phone', async () => {
     relay.value = true;
     const container = await renderEmpty();
     expect(screen.getByRole('button', { name: 'Upload File' })).toBeInTheDocument();

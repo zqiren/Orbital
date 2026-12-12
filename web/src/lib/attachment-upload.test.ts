@@ -145,7 +145,6 @@ describe('uploadFile', () => {
       projectId: 'proj_1',
       file,
       baseUrl: 'http://localhost:8000',
-      isRelayMode: false,
     });
 
     expect(result).toEqual({ path: 'uploads/x.txt', size: 5 });
@@ -157,11 +156,11 @@ describe('uploadFile', () => {
     );
     // FormData should carry a file with the timestamped name.
     expect(capture.formFilename).toMatch(/^\d{4}-\d{2}-\d{2}T\d{6}-hello\.txt$/);
-    // No Authorization header in non-relay mode.
+    // No Authorization header: the cookie is the login.
     expect(capture.headers['Authorization']).toBeUndefined();
   });
 
-  it('attaches the relay JWT in Authorization when isRelayMode is true', async () => {
+  it('never sends a bearer token, even with a leftover relay_jwt in storage (spec 211)', async () => {
     window.localStorage.setItem('relay_jwt', 'fake.jwt.token');
     const capture: MockXhrEvent = {
       url: '',
@@ -181,11 +180,11 @@ describe('uploadFile', () => {
     await uploadFile({
       projectId: 'proj_2',
       file,
-      baseUrl: 'https://relay.example.com',
-      isRelayMode: true,
+      baseUrl: 'https://k7q2.orbphone.net',
     });
 
-    expect(capture.headers['Authorization']).toBe('Bearer fake.jwt.token');
+    expect(capture.url.startsWith('https://k7q2.orbphone.net/api/v2/projects/proj_2/')).toBe(true);
+    expect(capture.headers['Authorization']).toBeUndefined();
   });
 
   it('rejects with a useful message on a 413 response', async () => {
@@ -211,8 +210,7 @@ describe('uploadFile', () => {
         projectId: 'proj_3',
         file,
         baseUrl: 'http://localhost:8000',
-        isRelayMode: false,
-      }),
+        }),
     ).rejects.toThrowError(/413.*file too large/);
   });
 });

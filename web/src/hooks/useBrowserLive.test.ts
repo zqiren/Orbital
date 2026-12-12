@@ -9,7 +9,7 @@ import { act, renderHook } from '@testing-library/react';
 
 vi.mock('../config', () => ({
   BASE_URL: 'http://localhost:8000',
-  isRelayMode: false,
+  isRemotePhone: false,
 }));
 
 import { useBrowserLive } from './useBrowserLive';
@@ -321,19 +321,37 @@ describe('useBrowserLive reconnection backoff', () => {
   });
 });
 
-describe('useBrowserLive relay token', () => {
-  it('appends the relay JWT as a query param when in relay mode', async () => {
-    vi.resetModules();
-    vi.doMock('../config', () => ({ BASE_URL: 'http://localhost:8000', isRelayMode: true }));
+describe('useBrowserLive login', () => {
+  it('never puts a token in the address, even with a leftover relay_jwt (spec 211)', () => {
     localStorage.setItem('relay_jwt', 'tok-123');
-    const { useBrowserLive: useBrowserLiveRelay } = await import('./useBrowserLive');
+    renderHook(() => useBrowserLive('p1', true));
+    expect(FakeWebSocket.instances[0].url).toBe('ws://localhost:8000/api/v2/agents/p1/browser/live?dpr=1');
+    localStorage.removeItem('relay_jwt');
+  });
+});
 
-    renderHook(() => useBrowserLiveRelay('p1', true));
-
-    expect(FakeWebSocket.instances[0].url).toBe(
-      'ws://localhost:8000/api/v2/agents/p1/browser/live?dpr=1&token=tok-123',
-    );
-    vi.doUnmock('../config');
+describe('useBrowserLive — paused while the page is hidden (spec 211)', () => {
+  function setVisibility(v: 'visible' | 'hidden') {
+    Object.defineProperty(document, 'visibilityState', { value: v, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+  it('tells the computer when the page hides and shows again', () => {
+    renderHook(() => useBrowserLive('p1', true));
+    const ws = FakeWebSocket.instances[0];
+    act(() => ws.simulateOpen());
+    act(() => setVisibility('hidden'));
+    act(() => setVisibility('visible'));
+    const vis = ws.sent.map((m) => JSON.parse(m)).filter((m) => m.type === 'visibility');
+    expect(vis).toEqual([
+      { type: 'visibility', visible: false },
+      { type: 'visibility', visible: true },
+    ]);
+  });
+  it('says nothing when the view is not active', () => {
+    renderHook(() => useBrowserLive('p1', false));
+    act(() => setVisibility('hidden'));
+    act(() => setVisibility('visible'));
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 });
 

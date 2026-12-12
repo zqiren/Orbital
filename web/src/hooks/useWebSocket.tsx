@@ -11,7 +11,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { BASE_URL, WS_URL, isRelayMode } from '../config';
+import { BASE_URL, WS_URL } from '../config';
 import { CLOSE_REMOVED, notifyNotPaired } from '../pairing';
 import type { WebSocketEvent } from '../types';
 
@@ -75,18 +75,7 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
     }
 
     setConnectionState('connecting');
-    let wsUrl = WS_URL;
-    if (isRelayMode) {
-      try {
-        const token = localStorage.getItem('relay_jwt');
-        if (token) {
-          wsUrl += (wsUrl.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
-        }
-      } catch {
-        // localStorage unavailable — proceed without token
-      }
-    }
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(WS_URL);
 
     ws.onopen = () => {
       if (!mountedRef.current) return;
@@ -142,19 +131,18 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
       const delay = backoffRef.current;
       backoffRef.current = Math.min(delay * 2, 30000);
       reconnectTimerRef.current = setTimeout(async () => {
+        reconnectTimerRef.current = null;
         if (!mountedRef.current) return;
         // A refused upgrade looks like any dropped socket. Ask before
         // retrying: an unpaired device stops here instead of retrying forever.
-        if (!isRelayMode) {
-          try {
-            const r = await fetch(`${BASE_URL}/api/v2/pairing/me`, { cache: 'no-store' });
-            if (r.status === 401) {
-              notifyNotPaired();
-              return;
-            }
-          } catch {
-            // daemon unreachable: keep retrying
+        try {
+          const r = await fetch(`${BASE_URL}/api/v2/pairing/me`, { cache: 'no-store' });
+          if (r.status === 401) {
+            notifyNotPaired();
+            return;
           }
+        } catch {
+          // daemon unreachable: keep retrying
         }
         if (mountedRef.current) connect();
       }, delay);
@@ -166,6 +154,24 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
 
     wsRef.current = ws;
   }, [dispatch, sendSubscribe]);
+
+  // Back on the network, or back on screen (a phone wakes, the computer may
+  // be back): try now instead of waiting out the backoff (up to 30 s).
+  useEffect(() => {
+    const retryNow = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (!mountedRef.current || wsRef.current || reconnectTimerRef.current === null) return;
+      clearReconnectTimer();
+      backoffRef.current = 1000;
+      connect();
+    };
+    window.addEventListener('online', retryNow);
+    document.addEventListener('visibilitychange', retryNow);
+    return () => {
+      window.removeEventListener('online', retryNow);
+      document.removeEventListener('visibilitychange', retryNow);
+    };
+  }, [connect, clearReconnectTimer]);
 
   useEffect(() => {
     mountedRef.current = true;

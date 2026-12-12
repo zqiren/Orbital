@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState, type ReactNode } from 'react';
-import { BASE_URL, isRelayMode } from '../config';
+import { BASE_URL } from '../config';
 import { useT } from '../i18n/useT';
 import OrbitalMark from './OrbitalMark';
 import {
@@ -53,10 +53,9 @@ export function _resetPairingBoot(): void {
 }
 
 export default function PairingGate({ children }: { children: ReactNode }) {
-  const [state, setState] = useState<GateState>(isRelayMode ? 'open' : 'checking');
+  const [state, setState] = useState<GateState>('checking');
 
   useEffect(() => {
-    if (isRelayMode) return;
     let live = true;
     let booted = false;
     // A 401 may answer a call sent before this page's grant was redeemed, so

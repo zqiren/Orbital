@@ -10,7 +10,7 @@ import { useUpdateInstall, type InstallState } from '../hooks/useUpdateInstall';
 import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import { regionForLocale, type Locale } from '../i18n/locales';
-import { isRelayMode } from '../config';
+import { isRemotePhone } from '../config';
 
 /**
  * Bottom-left "new version" pill.
@@ -142,7 +142,7 @@ export default function UpdatePill({
   if (!shown) return null;
 
   const href = updateHref(update ?? { url: '' }, locale);
-  const inApp = !!install?.can_install && !isRelayMode && !refused;
+  const inApp = !!install?.can_install && !isRemotePhone && !refused;
 
   function handleDismiss() {
     try {
