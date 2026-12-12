@@ -82,8 +82,9 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(pageFromNetwork(request));
     return;
   }
-  // Build output: hashed names, never changed in place.
-  if (url.pathname.startsWith("/assets/")) {
+  // Build output (hashed names) and the self-hosted fonts; both are dropped
+  // with the old page when a new build arrives.
+  if (url.pathname.startsWith("/assets/") || url.pathname.startsWith("/fonts/")) {
     event.respondWith(assetCacheFirst(request));
   }
 });

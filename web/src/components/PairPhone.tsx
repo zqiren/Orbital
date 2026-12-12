@@ -144,21 +144,6 @@ export default function PairPhone() {
 
   return (
     <div>
-      {/* ---- Section header ---- */}
-      <div className="flex items-center gap-2.5 mb-5">
-        <div className="w-8 h-8 rounded-lg bg-accent/10 flex items-center justify-center">
-          <Smartphone className="w-4 h-4 text-accent" />
-        </div>
-        <div>
-          <h3 className="text-body font-semibold text-primary ">
-            {t('pairPhone.lan.header')}
-          </h3>
-          <p className="text-caption text-secondary">
-            {t('pairPhone.lan.subhead')}
-          </p>
-        </div>
-      </div>
-
       {who === 'computer' && (
         <AnywhereSwitch anywhere={anywhere} busy={busy} onChange={(v) => void setEnabled(v)} />
       )}
