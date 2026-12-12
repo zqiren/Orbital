@@ -439,6 +439,96 @@ class TestPipe:
         await _until(lambda: _frames(ws, pipe_mod.END, 1))
 
 
+class TestPipeAgainstARealSocket:
+    """Found in the merged integrated run (2026-12-13): every clean close of
+    the tunnel logged ``AttributeError: 'ClientConnection' object has no
+    attribute 'close_rcvd'`` (websockets >= 13 asyncio API) instead of the
+    relay's close code, and a send on a closed tunnel escaped a stream task
+    ("Task exception was never retrieved")."""
+
+    @pytest.mark.asyncio
+    async def test_the_relays_close_code_is_kept(self, tmp_path):
+        import websockets
+        cert, key, ca = _make_cert(tmp_path / "relay", "relay.phone.test")
+        ident = identity_mod.MachineIdentity.from_seed(SEED)
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ctx.load_cert_chain(str(cert), str(key))
+
+        async def relay(conn):
+            await conn.send(json.dumps({"type": "challenge", "nonce": "n1", "relay": "relay.phone.test"}))
+            await conn.recv()
+            await conn.send(json.dumps({"type": "ready", "id": ident.id}))
+            await conn.close(4409, "replaced by a newer connection")
+
+        async with websockets.serve(relay, "127.0.0.1", 0, ssl=ctx) as server:
+            port = server.sockets[0].getsockname()[1]
+            pipe = pipe_mod.RelayPipe("relay.phone.test", ident, PairEndpoint(), relay_port=port,
+                                      connect_addr=("127.0.0.1", port), ca_file=str(ca))
+            pipe.start()
+            try:
+                await _until(lambda: pipe.last_error is not None, timeout=10)
+            finally:
+                await pipe.stop()
+        assert pipe.last_error == "relay closed the tunnel: 4409 replaced by a newer connection"
+
+    @pytest.mark.asyncio
+    async def test_a_clean_close_is_not_an_error(self, tmp_path, caplog):
+        import logging
+        import websockets
+        cert, key, ca = _make_cert(tmp_path / "relay", "relay.phone.test")
+        ident = identity_mod.MachineIdentity.from_seed(SEED)
+        ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        ctx.load_cert_chain(str(cert), str(key))
+        sessions = []
+
+        async def relay(conn):
+            sessions.append(conn)
+            await conn.send(json.dumps({"type": "challenge", "nonce": "n1", "relay": "relay.phone.test"}))
+            await conn.recv()
+            await conn.send(json.dumps({"type": "ready", "id": ident.id}))
+            await conn.close(1001, "going away")
+
+        caplog.set_level(logging.INFO, logger="agent_os.relay.client")
+        async with websockets.serve(relay, "127.0.0.1", 0, ssl=ctx) as server:
+            port = server.sockets[0].getsockname()[1]
+            pipe = pipe_mod.RelayPipe("relay.phone.test", ident, PairEndpoint(), relay_port=port,
+                                      connect_addr=("127.0.0.1", port), ca_file=str(ca))
+            pipe.start()
+            try:
+                await _until(lambda: sessions and not pipe.connected and
+                             any("connected to the relay" in r.getMessage() for r in caplog.records), timeout=10)
+                await asyncio.sleep(0.1)
+            finally:
+                await pipe.stop()
+        assert "AttributeError" not in (pipe.last_error or "")
+        assert not any("AttributeError" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_a_send_on_a_closed_tunnel_ends_the_stream_quietly(self):
+        from websockets.exceptions import ConnectionClosedError
+
+        class ClosedWS(FakeWS):
+            async def send(self, data):
+                raise ConnectionClosedError(None, None)
+
+        ident = identity_mod.MachineIdentity.from_seed(SEED)
+        ep = PairEndpoint()
+        pipe = pipe_mod.RelayPipe("relay.phone.test", ident, ep)
+        pipe._ws = ClosedWS()
+        with pytest.raises(ConnectionError):
+            await pipe._send(b"x")
+        pipe._on_frame(pipe_mod.frame(pipe_mod.OPEN, 3))
+        await _until(lambda: ep.peers)
+        stream = pipe._streams[3]
+        pipe._on_frame(pipe_mod.window_frame(3, pipe_mod.WINDOW))
+        ep.peers[0][1].write(b"hello from the endpoint")
+        await _until(lambda: 3 not in pipe._streams)
+        await asyncio.sleep(0.05)
+        for task in stream.tasks:
+            if task.done() and not task.cancelled():
+                assert task.exception() is None, task
+
+
 # ── never readable ──────────────────────────────────────────────────────────
 
 

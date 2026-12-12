@@ -156,8 +156,17 @@ class RelayPipe:
         except Exception:
             return ssl.create_default_context()
 
+    def _note_relay_close(self, code, reason) -> bool:
+        """The relay closed the tunnel with its own code (4000-4999): keep it
+        as the reason. True when noted."""
+        if code is not None and 4000 <= code < 5000:
+            self.last_error = f"relay closed the tunnel: {code} {reason or ''}".rstrip()
+            return True
+        return False
+
     async def _run(self) -> None:
         import websockets
+        from websockets.exceptions import ConnectionClosed
         backoff = 1.0
         while self._running:
             url = f"wss://{self.relay_host}" + (f":{self.relay_port}" if self.relay_port != 443 else "") + "/v1/tunnel"
@@ -180,15 +189,23 @@ class RelayPipe:
                             self._on_frame(message)
                         else:
                             self._on_control(message)
-                    rcvd = ws.close_rcvd
-                    if rcvd is not None and 4000 <= rcvd.code < 5000:
-                        self.last_error = f"relay closed the tunnel: {rcvd.code} {rcvd.reason}"
+                    # A clean close (1000/1001) ends the loop; the close
+                    # frame is read from the connection, not ``close_rcvd``
+                    # (absent from websockets' asyncio API, websockets >= 13).
+                    self._note_relay_close(getattr(ws, "close_code", None),
+                                           getattr(ws, "close_reason", None))
             except asyncio.CancelledError:
                 raise
             except RelayRefused as exc:
                 self.last_error = str(exc)
                 self.refused = True
                 logger.warning("anywhere: the relay refused this machine: %s", exc)
+            except ConnectionClosed as exc:
+                # Any other close code raises out of the loop.
+                rcvd = exc.rcvd
+                if not self._note_relay_close(rcvd.code if rcvd else None, rcvd.reason if rcvd else None):
+                    self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+                logger.info("anywhere: relay connection lost: %s", self.last_error)
             except Exception as exc:
                 self.last_error = f"{type(exc).__name__}: {exc}"[:300]
                 logger.info("anywhere: relay connection lost: %s", self.last_error)
@@ -251,10 +268,17 @@ class RelayPipe:
     # -- streams ------------------------------------------------------------
 
     async def _send(self, data: bytes) -> None:
+        """Send on the tunnel. A closed tunnel is a ``ConnectionError`` (the
+        stream tasks handle that); websockets' own ``ConnectionClosed`` is
+        not one and would escape them."""
+        from websockets.exceptions import ConnectionClosed
         ws = self._ws
         if ws is None:
             raise ConnectionError("relay connection lost")
-        await ws.send(data)
+        try:
+            await ws.send(data)
+        except ConnectionClosed as exc:
+            raise ConnectionError("relay connection lost") from exc
 
     def _on_frame(self, raw: bytes) -> None:
         if len(raw) < HEADER:
