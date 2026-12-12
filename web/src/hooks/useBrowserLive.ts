@@ -5,7 +5,7 @@
 /**
  * Spec 078 §5.6 — live view of the agent's browser over one WS route.
  * CONTRACT FILE (protocol below is shared with the backend route):
- *   WS  /api/v2/agents/{project_id}/browser/live[?token=<relay jwt>]
+ *   WS  /api/v2/agents/{project_id}/browser/live
  *   WS query: session_id?, token?, dpr (this display's device-pixel ratio)
  *   server → client: {type:"frame", jpeg:<base64>, width, height, title, url}
  *                    {type:"state", status:"no_browser"|"open"|"closed", title?, url?,
@@ -25,7 +25,7 @@
  * Workstream D implements.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BASE_URL, isRelayMode } from '../config';
+import { BASE_URL } from '../config';
 import { CLOSE_REMOVED, notifyNotPaired } from '../pairing';
 
 export type LiveStatus = 'idle' | 'connecting' | 'open' | 'no_browser' | 'closed' | 'error';
@@ -76,16 +76,6 @@ function buildWsUrl(projectId: string, sessionId?: string, dpr?: number): string
   // The frame resolution this display can use, known before the first
   // size message so the screencast starts at it.
   if (dpr) url += (url.includes('?') ? '&' : '?') + 'dpr=' + encodeURIComponent(String(dpr));
-  if (isRelayMode) {
-    try {
-      const token = localStorage.getItem('relay_jwt');
-      if (token) {
-        url += (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token);
-      }
-    } catch {
-      // localStorage unavailable — proceed without token
-    }
-  }
   return url;
 }
 
@@ -246,6 +236,20 @@ export function useBrowserLive(projectId: string, active: boolean, sessionId?: s
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, projectId, sessionId, connect, closeSocket, clearReconnectTimer]);
+
+  // Spec 211: frames cost data on a phone away from home, so the computer
+  // pauses them while this page is hidden and sends the newest on return.
+  useEffect(() => {
+    if (!active) return;
+    const onVisibility = () => {
+      const ws = wsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'visibility', visible: document.visibilityState !== 'hidden' }));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [active]);
 
   const send = useCallback((msg: Record<string, unknown>) => {
     const ws = wsRef.current;

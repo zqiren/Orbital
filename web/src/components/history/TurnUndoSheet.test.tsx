@@ -18,7 +18,7 @@ vi.mock('../../config', () => ({
     if (path.includes('/files/history/status')) return { status: 'watching', has_changes: true };
     return {};
   }),
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: 'http://localhost:8000',
 }));
 

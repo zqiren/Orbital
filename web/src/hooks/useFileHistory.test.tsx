@@ -21,7 +21,7 @@ vi.mock('../config', () => ({
     }
     return {};
   }),
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: '',
 }));
 

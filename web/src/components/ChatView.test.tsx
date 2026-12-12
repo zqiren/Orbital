@@ -199,7 +199,7 @@ vi.mock('../config', () => ({
       this.name = 'ApiError';
     }
   },
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: 'http://localhost:8000',
   WS_URL: 'ws://localhost:8000/ws',
 }));

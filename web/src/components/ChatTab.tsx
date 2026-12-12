@@ -53,7 +53,7 @@ import { useAnnotations } from '../hooks/useAnnotations';
 import { usePanelDockable, usePanelMobile, usePanelState } from '../hooks/usePanelState';
 import SessionHeading from './SessionHeading';
 import { useWorkspaceUpload } from '../hooks/useWorkspaceUpload';
-import { isRelayMode } from '../config';
+import { isRemotePhone } from '../config';
 import {
   eventAsMessage,
   isFailedToolResult,
@@ -502,7 +502,7 @@ export default function ChatTab({
   // affordance. A landed file bumps `filesRefresh`, which FilesView re-lists on.
   // Phone (relay) only: on the desktop the folder is one click away and the
   // composer takes attachments.
-  const canUpload = isRelayMode;
+  const canUpload = isRemotePhone;
   const { upload, uploading, error: uploadError, clearError: clearUploadError } =
     useWorkspaceUpload(projectId, filesSession);
   const uploadInputRef = useRef<HTMLInputElement>(null);

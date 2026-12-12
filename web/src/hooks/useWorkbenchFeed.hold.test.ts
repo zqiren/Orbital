@@ -13,7 +13,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiMock = vi.hoisted(() => vi.fn());
-vi.mock('../config', () => ({ api: apiMock, isRelayMode: false, BASE_URL: '' }));
+vi.mock('../config', () => ({ api: apiMock, isRemotePhone: false, BASE_URL: '' }));
 
 import {
   HOLD_SAFETY_MS, __resetWorkbenchFeed, getFeedState, holdCard, refreshFeed, releaseCard,

@@ -996,6 +996,23 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     pairing_routes.configure(ws_manager=ws_manager)
     app.include_router(pairing_routes.router)
 
+    # 7f'. Spec 211: the Mac sends phone notifications itself (web push to
+    # the phone vendor's service, its VAPID key in the data folder). Hooked
+    # to the same broadcast pipeline the relay's push path used.
+    from agent_os.phone_push.sender import PhonePush
+    from agent_os.phone_push.store import PushSubscriptions
+    from agent_os.phone_push.webpush import VapidKey
+    from agent_os.api.routes import phone_push as phone_push_routes
+    phone_push = PhonePush(
+        PushSubscriptions(os.path.join(store_dir, "phone_push_subscriptions.json")),
+        VapidKey.load_or_create(os.path.join(store_dir, "phone_push_vapid.pem")),
+        phones=paired_phones.get_store, projects=project_store,
+    )
+    app.state.phone_push = phone_push
+    ws_manager.add_broadcast_hook(phone_push.on_event)
+    phone_push_routes.configure(phone_push)
+    app.include_router(phone_push_routes.router)
+
     # 8. WebSocket endpoint
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):

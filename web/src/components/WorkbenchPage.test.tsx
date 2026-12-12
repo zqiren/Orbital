@@ -15,7 +15,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiMock = vi.hoisted(() => vi.fn());
-vi.mock('../config', () => ({ api: apiMock, isRelayMode: false, BASE_URL: '' }));
+vi.mock('../config', () => ({ api: apiMock, isRemotePhone: false, BASE_URL: '' }));
 
 // The reading pane embeds the real ChatView and FilePreview; here they are
 // stubs (the daemon smoke drives the real ones). The ChatView stub opens a

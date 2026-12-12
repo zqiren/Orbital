@@ -53,7 +53,7 @@ vi.mock('../config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../config')>();
   return {
     ...actual,
-    get isRelayMode() {
+    get isRemotePhone() {
       return relay.value;
     },
   };
@@ -1368,7 +1368,7 @@ describe('ChatTab — upload from the docked Files view (gap 2)', () => {
     expect(view.container.querySelector('[data-testid="panel-upload-input"]')).toBeNull();
   });
 
-  it('through the relay, Upload picks a file, posts it, and refreshes the tree', async () => {
+  it('on a phone, Upload picks a file, posts it, and refreshes the tree', async () => {
     relay.value = true;
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

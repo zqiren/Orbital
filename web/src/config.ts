@@ -7,26 +7,19 @@ import { isNotPairedBody, notifyNotPaired } from './pairing';
 declare global {
   interface Window {
     __AGENT_OS_LOCAL__?: boolean;
+    __ORBITAL_REMOTE__?: boolean;
   }
 }
 
 /**
- * True ONLY when served by the cloud relay (not daemon).
- * - Daemon serves index.html with __AGENT_OS_LOCAL__=true (both localhost and LAN).
- * - Relay serves index.html without this flag.
- * - Vite dev server: VITE_LOCAL_MODE env var as fallback (defaults to true).
+ * True when this page runs on a device other than the computer: a paired
+ * phone on the Wi-Fi or away from home (spec 211). The daemon sets the flag in
+ * the page it serves to a non-local caller. Such a device may upload from its
+ * own storage, is offered notifications, and is refused the computer-only
+ * actions (reveal in Finder, in-app update), which the daemon also refuses.
  */
-export const isRelayMode: boolean = (() => {
-  // Daemon-injected flag is authoritative
-  if (window.__AGENT_OS_LOCAL__) return false;
-  // Vite dev server fallback (no flag injected since daemon isn't serving)
-  if (import.meta.env.VITE_LOCAL_MODE === 'true') return false;
-  // Localhost is always local
-  const host = window.location.hostname;
-  if (host === 'localhost' || host === '127.0.0.1' || host === '') return false;
-  // No flag + non-localhost = relay
-  return true;
-})();
+export const isRemotePhone: boolean =
+  typeof window !== 'undefined' && window.__ORBITAL_REMOTE__ === true;
 
 export const BASE_URL: string =
   import.meta.env.VITE_API_URL || window.location.origin;
@@ -34,31 +27,13 @@ export const BASE_URL: string =
 export const WS_URL: string =
   BASE_URL.replace(/^http/, 'ws') + '/ws';
 
-function getAuthToken(): string | null {
-  try {
-    return localStorage.getItem('relay_jwt');
-  } catch {
-    return null;
-  }
-}
-
 export async function api<T = unknown>(
   path: string,
   options?: RequestInit,
 ): Promise<T> {
-  const url = isRelayMode
-    ? window.location.origin + path
-    : BASE_URL + path;
   const headers: Record<string, string> = {
     ...(options?.headers as Record<string, string>),
   };
-
-  if (isRelayMode) {
-    const token = getAuthToken();
-    if (token) {
-      headers['Authorization'] = `Bearer ${token}`;
-    }
-  }
 
   if (
     options?.body &&
@@ -68,23 +43,11 @@ export async function api<T = unknown>(
     headers['Content-Type'] = 'application/json';
   }
 
-  // Cache-bust in remote mode to prevent Safari ETag/304 hangs
-  let finalUrl = url;
-  if (isRelayMode) {
-    const sep = finalUrl.includes('?') ? '&' : '?';
-    finalUrl += `${sep}_t=${Date.now()}`;
-  }
-
-  const fetchOptions: RequestInit = { ...options, headers };
-  if (isRelayMode) {
-    fetchOptions.cache = 'no-store';
-  }
-
-  const response = await fetch(finalUrl, fetchOptions);
+  const response = await fetch(BASE_URL + path, { ...options, headers });
 
   if (!response.ok) {
     const body = await response.text();
-    if (!isRelayMode && isNotPairedBody(response.status, body)) notifyNotPaired();
+    if (isNotPairedBody(response.status, body)) notifyNotPaired();
     let detail: string;
     try {
       const parsed = JSON.parse(body);
@@ -124,24 +87,10 @@ export async function apiWithTotal<T = unknown>(
   path: string,
   options?: { signal?: AbortSignal },
 ): Promise<{ data: T; total: number }> {
-  const url = isRelayMode ? window.location.origin + path : BASE_URL + path;
-  const headers: Record<string, string> = {};
-  if (isRelayMode) {
-    const token = getAuthToken();
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-  }
-  let finalUrl = url;
-  if (isRelayMode) {
-    const sep = finalUrl.includes('?') ? '&' : '?';
-    finalUrl += `${sep}_t=${Date.now()}`;
-  }
-  const fetchOpts: RequestInit = { headers, signal: options?.signal };
-  if (isRelayMode) fetchOpts.cache = 'no-store';
-
-  const response = await fetch(finalUrl, fetchOpts);
+  const response = await fetch(BASE_URL + path, { signal: options?.signal });
   if (!response.ok) {
     const body = await response.text();
-    if (!isRelayMode && isNotPairedBody(response.status, body)) notifyNotPaired();
+    if (isNotPairedBody(response.status, body)) notifyNotPaired();
     throw new ApiError(response.status, body);
   }
   const total = parseInt(response.headers.get('X-Total-Count') ?? '0', 10);
@@ -155,34 +104,15 @@ export async function apiWithTotal<T = unknown>(
   }
 }
 
-/**
- * Fetch raw bytes (spec 090 document preview) under the same URL/auth rules
- * as `api`. The relay tunnel re-serialises response bodies as text, which
- * destroys binary data, so the daemon answers a relayed request with a base64
- * JSON envelope instead; it is decoded here so callers always get bytes.
- */
+/** Fetch raw bytes (spec 090 document preview) under the same URL rules as `api`. */
 export async function apiBytes(
   path: string,
   options?: { signal?: AbortSignal },
 ): Promise<ArrayBuffer> {
-  const url = isRelayMode ? window.location.origin + path : BASE_URL + path;
-  const headers: Record<string, string> = {};
-  if (isRelayMode) {
-    const token = getAuthToken();
-    if (token) headers['Authorization'] = `Bearer ${token}`;
-  }
-  let finalUrl = url;
-  if (isRelayMode) {
-    const sep = finalUrl.includes('?') ? '&' : '?';
-    finalUrl += `${sep}_t=${Date.now()}`;
-  }
-  const fetchOpts: RequestInit = { headers, signal: options?.signal };
-  if (isRelayMode) fetchOpts.cache = 'no-store';
-
-  const response = await fetch(finalUrl, fetchOpts);
+  const response = await fetch(BASE_URL + path, { signal: options?.signal });
   if (!response.ok) {
     const body = await response.text();
-    if (!isRelayMode && isNotPairedBody(response.status, body)) notifyNotPaired();
+    if (isNotPairedBody(response.status, body)) notifyNotPaired();
     let detail = body;
     try {
       const parsed = JSON.parse(body);
@@ -191,16 +121,6 @@ export async function apiBytes(
       // not JSON — keep the raw body
     }
     throw new ApiError(response.status, detail);
-  }
-  if ((response.headers.get('content-type') ?? '').includes('application/json')) {
-    const envelope = (await response.json()) as { encoding?: string; content?: string };
-    if (envelope.encoding !== 'base64' || typeof envelope.content !== 'string') {
-      throw new ApiError(0, 'Unexpected preview response');
-    }
-    const binary = atob(envelope.content);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-    return bytes.buffer;
   }
   return response.arrayBuffer();
 }

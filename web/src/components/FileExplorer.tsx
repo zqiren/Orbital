@@ -14,7 +14,7 @@ import {
   FolderOpen,
   SquareArrowOutUpRight,
 } from 'lucide-react';
-import { api, isRelayMode } from '../config';
+import { api, isRemotePhone } from '../config';
 import type { FileEntry, DirectoryListing, FileContent } from '../types';
 import FilePreview from './FilePreview';
 import { fileContentPath, openInBrowser, revealPath, withFilesSession } from '../hooks/useFiles';
@@ -69,7 +69,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
   // Upload is the phone's way in: through the relay the computer's disk is
   // out of reach. On the desktop the folder is one click away (footer), so
   // the explorer offers no upload there.
-  const canUpload = isRelayMode;
+  const canUpload = isRemotePhone;
   const { upload, uploading, error: uploadError, clearError: clearUploadError } = useWorkspaceUpload(projectId);
   const fileInputRef = useRef<HTMLInputElement>(null);
 

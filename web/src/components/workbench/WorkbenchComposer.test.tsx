@@ -15,7 +15,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../config', () => ({ api: vi.fn(() => Promise.resolve([])), isRelayMode: false, BASE_URL: '' }));
+vi.mock('../../config', () => ({ api: vi.fn(() => Promise.resolve([])), isRemotePhone: false, BASE_URL: '' }));
 
 import WorkbenchComposer, { fitAgentMenu } from './WorkbenchComposer';
 import { LocaleProvider } from '../../i18n/LocaleContext';

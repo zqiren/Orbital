@@ -9,7 +9,7 @@
  * client and the daemon are the same machine, so the client's OS names the
  * file manager that will open.
  */
-import { isRelayMode } from '../config';
+import { isRemotePhone } from '../config';
 import type { StringKey } from '../i18n/strings';
 
 export type ClientOS = 'mac' | 'windows' | 'other';
@@ -70,5 +70,5 @@ export function notDetectedHintKey(nav?: NavigatorLike): StringKey {
  * where the daemon answers 501).
  */
 export function canRevealInFileManager(nav?: NavigatorLike): boolean {
-  return !isRelayMode && clientOS(nav) !== 'other';
+  return !isRemotePhone && clientOS(nav) !== 'other';
 }

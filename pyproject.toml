@@ -14,9 +14,10 @@ dependencies = [
     "httpx>=0.24",
     # ChatGPT sign-in verifies the ID token signature (RS256).
     "pyjwt[crypto]>=2.8",
-    # Spec 211 uses it directly (already present through pyjwt[crypto]): the
-    # machine key, the ACME account and certificate keys, CSRs. 42 for
-    # Certificate.not_valid_before_utc.
+    # Used directly by spec 211: the machine key, the ACME account and
+    # certificate keys, CSRs (42 for Certificate.not_valid_before_utc), and the
+    # phone notifications (RFC 8291 web push encryption, the Mac's VAPID
+    # signature). Already installed through pyjwt[crypto].
     "cryptography>=42",
     "trafilatura>=1.6",
     "keyring>=24.0",
