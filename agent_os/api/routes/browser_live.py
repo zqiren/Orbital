@@ -28,6 +28,13 @@ Protocol (shared contract — mirrored in ``web/src/hooks/useBrowserLive.ts``)::
       {"type":"mouse","action":"move"|"down"|"up"|"wheel","x":n,"y":n,
        "button":"left"|"right"|"middle","clickCount":1,"deltaX":n,"deltaY":n,"modifiers":n}
       {"type":"key","action":"down"|"up","key":"Enter","code":"Enter","text":"a","modifiers":n}
+      {"type":"visibility","visible":bool}  — the view is off screen: no frames
+                                             until it is visible again (then
+                                             the newest frame at once)
+
+    Through the anywhere address (spec 211) frames are capped at
+    ``REMOTE_MAX_FPS``: an animated page streams ~166 MB a minute uncapped,
+    and every byte crosses the relay.
       {"type":"text","text":"pasted or IME-composed text"}
       {"type":"nav","action":"back"|"forward"|"reload"|"stop"|"goto"|"reopen","url":"https://…"}
       {"type":"viewport","width":<css px>,"height":<css px>,"dpr":n}
@@ -165,6 +172,9 @@ SCREENCAST_PARAMS = {
     "maxHeight": 1280,
     "everyNthFrame": 1,
 }
+
+#: Frames per second for a viewer through the anywhere address (spec 211).
+REMOTE_MAX_FPS = 5.0
 
 #: The page's size when nobody is watching: the browser context's default,
 #: the size the agent has always browsed at.
@@ -459,8 +469,12 @@ class _LiveStream:
     """
 
     def __init__(self, websocket, project_id, session_id,
-                 browser_manager, agent_manager, dpr=None):
+                 browser_manager, agent_manager, dpr=None, remote=False):
         self._ws = websocket
+        #: Through the anywhere address: frames capped at REMOTE_MAX_FPS.
+        self._min_frame_gap = (1.0 / REMOTE_MAX_FPS) if remote else 0.0
+        #: The viewer said its view is off screen: hold frames.
+        self._hidden = False
         self._project_id = project_id
         self._session_id = session_id
         self._bm = browser_manager
@@ -1050,12 +1064,23 @@ class _LiveStream:
     # -- background tasks -----------------------------------------------
 
     async def _sender(self) -> None:
+        loop = asyncio.get_running_loop()
+        last = -1e9
         while not self._closed:
             await self._frame_ready.wait()
             self._frame_ready.clear()
+            if self._hidden:
+                continue  # the newest frame stays pending until visible
+            gap = self._min_frame_gap - (loop.time() - last)
+            if gap > 0:
+                # Frames arriving meanwhile replace the pending one.
+                await asyncio.sleep(gap)
+                if self._closed or self._hidden:
+                    continue
             frame, self._pending_frame = self._pending_frame, None
             if frame is None:
                 continue
+            last = loop.time()
             await self._send(frame)
 
     async def _attach_to(self, page) -> bool:
@@ -1521,6 +1546,10 @@ class _LiveStream:
             await self._handle_nav(msg)
         elif msg_type == "viewport":
             await self._handle_viewport(msg)
+        elif msg_type == "visibility":
+            self._hidden = msg.get("visible") is False
+            if not self._hidden and self._pending_frame is not None:
+                self._frame_ready.set()
         elif msg_type in ("ping", "pong"):
             pass
         else:
@@ -1560,7 +1589,8 @@ class _LiveStream:
 
 
 async def serve(websocket, project_id: str, session_id: str | None = None, *,
-                browser_manager=None, agent_manager=None, dpr=None) -> None:
+                browser_manager=None, agent_manager=None, dpr=None,
+                remote: bool = False) -> None:
     """Run one live-view session on an already-accepted socket.
 
     Split out from the route so tests can drive it with fakes. ``dpr`` is
@@ -1574,6 +1604,7 @@ async def serve(websocket, project_id: str, session_id: str | None = None, *,
         browser_manager if browser_manager is not None else _browser_manager,
         agent_manager if agent_manager is not None else _agent_manager,
         dpr=dpr,
+        remote=remote,
     )
     await stream.run()
 
@@ -1585,13 +1616,11 @@ async def browser_live(websocket: WebSocket, project_id: str,
                        dpr: float | None = None):
     """Live view of the project's browser page.
 
-    Auth mirrors the daemon's existing ``/ws`` endpoint exactly: the socket is
-    accepted unconditionally. The daemon binds loopback and the relay
-    terminates device auth upstream, so there is no socket-layer check to
-    mirror. ``token`` is accepted so the client can send the relay JWT on the
-    query string the way the rest of the surface does, and is deliberately
-    not inspected here — introducing a check on this route alone would be a
-    new scheme, which §5.6 does not ask for.
+    Who may open it is decided before the route by the spec 210 guard (this
+    computer, or a paired phone's cookie). ``token`` is accepted and ignored
+    (older clients send it). Through the anywhere address the frame rate is
+    capped (``REMOTE_MAX_FPS``).
     """
     await websocket.accept()
-    await serve(websocket, project_id, session_id, dpr=dpr)
+    await serve(websocket, project_id, session_id, dpr=dpr,
+                remote=bool(websocket.scope.get("orbital.remote")))

@@ -360,53 +360,6 @@ async def test_loop_trip_emitted_via_ledger_append(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Relay-client push routing: both event types are Tier-1.
-# ---------------------------------------------------------------------------
-
-def _relay_client():
-    from agent_os.relay.client import RelayClient
-    return RelayClient(
-        relay_url="https://relay.example",
-        device_id="dev",
-        device_secret="secret",
-    )
-
-
-def test_relay_threshold_is_tier1_push():
-    client = _relay_client()
-    push = client._should_push(
-        {"type": EVENT_THRESHOLD, "pct": 80, "spend": 8.5, "limit": 10.0,
-         "currency": "USD", "window": "daily"},
-        "proj1",
-    )
-    assert push is not None
-    assert "title" in push and "body" in push
-
-
-def test_relay_trip_is_tier1_push():
-    client = _relay_client()
-    push = client._should_push(
-        {"type": EVENT_TRIP, "spend": 12.0, "limit": 10.0, "currency": "USD",
-         "window": "daily"},
-        "proj1",
-    )
-    assert push is not None
-    assert "title" in push and "body" in push
-
-
-def test_relay_threshold_push_not_rate_limited():
-    """Tier-1 budget pushes bypass the per-project sliding-window rate limit
-    (mirrors approval.request / budget.exhausted)."""
-    client = _relay_client()
-    # Even after many calls, a Tier-1 budget event still pushes.
-    for _ in range(10):
-        push = client._should_push(
-            {"type": EVENT_THRESHOLD, "pct": 80}, "proj1",
-        )
-        assert push is not None
-
-
-# ---------------------------------------------------------------------------
 # Guard-trip emission site (coordinator ruling): the trip fires at whichever
 # happens first — crossing append OR guard trip — exactly once per window.
 # ---------------------------------------------------------------------------

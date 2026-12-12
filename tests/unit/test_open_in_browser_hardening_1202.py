@@ -148,14 +148,17 @@ class TestOrigin:
 
 
 class TestRelayHeader:
-    @pytest.mark.parametrize("value", ["true", "TRUE", "True", " true ", "false, true"])
-    def test_relayed_in_any_spelling_is_403(self, client, spawned, value):
-        resp = _post(client, **{"X-Via-Relay": value})
+    """Spec 211: "through the relay" is an in-process flag, never a header."""
+
+    def test_through_the_anywhere_address_is_403(self, client, spawned):
+        from tests.unit.remote_flag import remote_client
+        resp = _post(remote_client(client, raise_server_exceptions=False), **{"X-Via-Relay": "false"})
         assert resp.status_code == 403
         assert spawned == []
 
-    def test_not_relayed_opens(self, client, spawned):
-        assert _post(client, **{"X-Via-Relay": "false"}).status_code == 200
+    @pytest.mark.parametrize("value", ["true", "false"])
+    def test_the_old_relay_header_means_nothing_on_this_computer(self, client, spawned, value):
+        assert _post(client, **{"X-Via-Relay": value}).status_code == 200
         assert len(spawned) == 1
 
 

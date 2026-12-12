@@ -240,19 +240,23 @@ def test_the_allowlist_names_more_hosts_and_origins():
     assert _post(client, host=LOCAL, origin="http://ui.example.com.evil.example").status_code == 403
 
 
-def test_the_configured_relay_is_one_of_ours():
-    """A phone's page is served by the relay; should the relay pass the
-    phone's own Host / Origin along, the request is still the user's."""
+def test_the_old_relay_url_allowlists_nothing():
+    """Spec 211: the old relay (and AGENT_OS_RELAY_URL) is gone; a phone on the
+    anywhere address reaches the daemon in process, its Host checked there."""
     env = {"AGENT_OS_RELAY_URL": "https://relay.example.app"}
+    assert lc.rules_from_env(env).hosts == frozenset()
     client = TestClient(_app(env), base_url=f"http://{LOCAL}")
-    relayed = {"x-via-relay": "true"}
-    assert _get(client, host="relay.example.app", **relayed).status_code == 200
-    assert _post(client, host="relay.example.app", origin="https://relay.example.app", **relayed).status_code == 200
-    assert _post(client, host=LOCAL, origin="https://relay.example.app", **relayed).status_code == 200
-    assert _post(client, host=LOCAL, **relayed).status_code == 200
-    # the header alone opens nothing: any page can send it
-    assert _post(client, host=LOCAL, origin="http://evil.example", **relayed).status_code == 403
-    assert _get(client, host="evil.example", **relayed).status_code == 403
+    assert _get(client, host="relay.example.app", **{"x-via-relay": "true"}).status_code == 403
+
+
+def test_a_request_through_the_anywhere_address_has_its_host_checked_already():
+    from tests.unit.remote_flag import RemoteFlag
+    client = TestClient(RemoteFlag(_app({})), base_url=f"http://{LOCAL}")
+    host = "k7q2m4x9p1c8d3f6h5j2n7r4t0.phone.test"
+    assert _get(client, host=host).status_code == 200
+    assert _post(client, host=host, origin=f"https://{host}").status_code == 200
+    # the Origin is still checked: a foreign page through the relay is refused
+    assert _post(client, host=host, origin="https://evil.example").status_code == 403
 
 
 def test_without_the_env_nothing_is_allowlisted():

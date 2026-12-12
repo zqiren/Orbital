@@ -15,13 +15,16 @@ CORS, no ``Origin`` on a GET. Its requests still say ``Host: evil.example``.
 Let through: no Host at all (no browser sends that), ``localhost`` and
 ``*.localhost``, any IP literal (a re-pointed page's Host is always a name),
 and the names in ``AGENT_OS_ALLOWED_HOSTS`` (comma separated; a bare name,
-``name:port`` or a full origin, of which the name is kept) plus the host of
-``AGENT_OS_RELAY_URL`` when a relay is configured.
+``name:port`` or a full origin, of which the name is kept). A request through
+the anywhere address (spec 211, ``scope["orbital.remote"]``) has already had
+its ``Host`` checked against this machine's own anywhere name by
+``agent_os.relay.endpoint`` (421 otherwise); its ``Origin`` is checked here
+like any other.
 
 **Origin** (the cross-site check). A browser states the page in ``Origin`` on
 every cross-origin fetch, every POST and every WebSocket handshake. Let
 through: no ``Origin`` (curl, scripts, the desktop shell's own probes, the
-workers' calls to ``/mcp``, the relay client's httpx call); a loopback origin
+workers' calls to ``/mcp``); a loopback origin
 (the packaged window at ``http://127.0.0.1:<port>``, Vite on
 ``127.0.0.1:5173``); an origin equal to the request's own ``Host`` (the dev
 UI opened by this machine's LAN address: Vite's proxy passes ``Host``
@@ -62,7 +65,6 @@ from starlette.middleware.cors import CORSMiddleware
 logger = logging.getLogger(__name__)
 
 ALLOWED_HOSTS_ENV = "AGENT_OS_ALLOWED_HOSTS"
-RELAY_URL_ENV = "AGENT_OS_RELAY_URL"
 
 # The Host that in-process test clients state (Starlette's TestClient, and
 # the suite's httpx clients). Let through only while pytest is running a
@@ -96,16 +98,13 @@ def _name_of(entry: str) -> str | None:
 
 
 def rules_from_env(environ=None) -> Rules:
-    """``AGENT_OS_ALLOWED_HOSTS`` and the configured relay's host."""
+    """``AGENT_OS_ALLOWED_HOSTS``."""
     environ = os.environ if environ is None else environ
     names = set()
     for entry in (environ.get(ALLOWED_HOSTS_ENV) or "").split(","):
         name = _name_of(entry)
         if name:
             names.add(name)
-    relay = _name_of(environ.get(RELAY_URL_ENV) or "")
-    if relay:
-        names.add(relay)
     return Rules(hosts=frozenset(names))
 
 
@@ -196,9 +195,10 @@ def origin_allowed(origin: str, host_header: str | None, rules: Rules) -> bool:
     return own[0] == host and (own[1] or default) == (port or default)
 
 
-def check(headers, rules: Rules) -> tuple[bool, str]:
+def check(headers, rules: Rules, host_verified: bool = False) -> tuple[bool, str]:
     """``(allowed, reason)`` for a request's raw ASGI headers (``[(name,
-    value), …]`` in bytes, names lower-case)."""
+    value), …]`` in bytes, names lower-case). ``host_verified``: the Host was
+    already matched to this machine's anywhere name (spec 211)."""
     hosts: list[str] = []
     origins: list[str] = []
     site = mode = ""
@@ -214,7 +214,7 @@ def check(headers, rules: Rules) -> tuple[bool, str]:
     if len(hosts) > 1:
         return False, "more than one Host"
     host = hosts[0] if hosts else None
-    if not host_allowed(host, rules):
+    if not host_verified and not host_allowed(host, rules):
         return False, "Host is not this machine"
     for origin in origins:
         if not origin_allowed(origin, host, rules):
@@ -251,7 +251,7 @@ class LocalCallersMiddleware:
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         headers = scope.get("headers") or []
-        ok, why = check(headers, self.rules)
+        ok, why = check(headers, self.rules, host_verified=bool(scope.get("orbital.remote")))
         if ok:
             return await self.app(scope, receive, send)
         _note(scope, headers, why)

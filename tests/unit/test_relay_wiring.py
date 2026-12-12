@@ -247,58 +247,25 @@ class TestWsDrainPinnedAtStartup:
             assert ws_manager._drain_task.get_loop() is ws_manager._loop
 
 
-class TestRelayOptIn:
-    """Relay is only activated when AGENT_OS_RELAY_URL is set."""
+class TestAnywhereOptIn:
+    """Spec 211: reach-from-anywhere exists only with a relay and a phone
+    domain configured, and never connects while the switch is off."""
 
-    def test_no_relay_without_env(self):
-        """Without AGENT_OS_RELAY_URL, app.state.relay_client is None."""
-        env = os.environ.copy()
-        env.pop("AGENT_OS_RELAY_URL", None)
-        with patch.dict(os.environ, env, clear=True):
-            from agent_os.api.app import create_app
-            app = create_app(data_dir="orbital-test-data")
-            assert app.state.relay_client is None
-
-    def test_relay_initialized_with_env(self, tmp_path, monkeypatch):
-        """With AGENT_OS_RELAY_URL set, relay_client is created."""
-        monkeypatch.setenv("AGENT_OS_RELAY_URL", "https://relay.example.com")
-        # Use tmp_path for device identity to avoid touching real ~/orbital
-        monkeypatch.setattr(
-            "agent_os.relay.device.get_or_create_device_identity",
-            lambda: {"device_id": "dev_test", "device_secret": "secret"},
-        )
-
+    def test_absent_without_env(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("AGENT_OS_PHONE_RELAY", raising=False)
+        monkeypatch.delenv("AGENT_OS_PHONE_DOMAIN", raising=False)
         from agent_os.api.app import create_app
-        app = create_app(data_dir="orbital-test-data")
+        app = create_app(data_dir=str(tmp_path / "data"))
+        snap = app.state.anywhere.snapshot()
+        assert (snap["available"], snap["state"], snap["reason"]) == (False, "off", "not_configured")
+        assert app.state.anywhere.pipe is None
 
-        assert app.state.relay_client is not None
-        assert app.state.relay_client.relay_url == "https://relay.example.com"
-        assert app.state.relay_client.device_id == "dev_test"
-
-    def test_relay_proxies_to_the_port_this_daemon_serves_on(self, monkeypatch):
-        """Batch 1114: the relay client was built without the daemon's base
-        URL and defaulted to :8000, so a daemon on any other port (a
-        relaunch that lost 8000) sent the paired phone to a dead port.
-        ``AGENT_OS_PORT`` is exported by the packaged app (start_daemon,
-        before create_app) and the scripts."""
-        monkeypatch.setenv("AGENT_OS_RELAY_URL", "https://relay.example.com")
-        monkeypatch.setenv("AGENT_OS_PORT", "8793")
-        monkeypatch.setattr(
-            "agent_os.relay.device.get_or_create_device_identity",
-            lambda: {"device_id": "dev_test", "device_secret": "secret"},
-        )
-
+    def test_available_with_env_but_off_and_unconnected(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("AGENT_OS_PHONE_RELAY", "relay.phone.test")
+        monkeypatch.setenv("AGENT_OS_PHONE_DOMAIN", "phone.test")
         from agent_os.api.app import create_app
-        app = create_app(data_dir="orbital-test-data")
-
-        assert app.state.relay_client.daemon_base_url == "http://127.0.0.1:8793"
-
-    @pytest.mark.parametrize("value", [None, "", "not-a-port"])
-    def test_relay_base_url_keeps_the_old_default_without_a_port(self, monkeypatch, value):
-        from agent_os.relay.client import local_daemon_base_url
-
-        if value is None:
-            monkeypatch.delenv("AGENT_OS_PORT", raising=False)
-        else:
-            monkeypatch.setenv("AGENT_OS_PORT", value)
-        assert local_daemon_base_url() == "http://localhost:8000"
+        app = create_app(data_dir=str(tmp_path / "data"))
+        snap = app.state.anywhere.snapshot()
+        assert (snap["available"], snap["enabled"], snap["state"]) == (True, False, "off")
+        assert app.state.anywhere.pipe is None
+        assert snap["host"] is None          # no key until the first switch-on

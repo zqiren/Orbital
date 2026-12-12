@@ -14,8 +14,8 @@ import logging.handlers
 import os
 import sys
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import PlainTextResponse
 
 from agent_os.api.ws import WebSocketManager
 from agent_os.api import local_callers
@@ -924,37 +924,25 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     from agent_os.api.routes import feedback as feedback_routes
     app.include_router(feedback_routes.router)
 
-    # 7d. Cloud relay (opt-in via AGENT_OS_RELAY_URL env var)
-    relay_url = os.environ.get("AGENT_OS_RELAY_URL")
-    if relay_url:
-        from agent_os.relay.device import get_or_create_device_identity, register_device
-        from agent_os.relay.client import RelayClient, local_daemon_base_url
-
-        identity = get_or_create_device_identity()
-        relay_client = RelayClient(
-            relay_url, identity["device_id"], identity["device_secret"],
-            daemon_base_url=local_daemon_base_url(),
-            project_store=project_store,
-        )
-        app.state.relay_client = relay_client
-
-        # Hook relay event forwarding into the WS broadcast pipeline
-        ws_manager.add_broadcast_hook(relay_client.forward_event)
-
-        @app.on_event("startup")
-        async def _start_relay():
-            import asyncio
-            try:
-                await register_device(relay_url, identity["device_id"], identity["device_secret"])
-            except Exception:
-                pass  # registration is best-effort; device may already exist
-            asyncio.create_task(relay_client.start())
-
-        @app.on_event("shutdown")
-        async def _stop_relay():
-            await relay_client.stop()
-    else:
-        app.state.relay_client = None
+    # 7d. Spec 211: reach this machine from anywhere (Settings -> Phone).
+    # Absent unless AGENT_OS_PHONE_RELAY + AGENT_OS_PHONE_DOMAIN are set (the
+    # desktop shell sets them from its built-in values); the relay is only
+    # contacted while the user's switch is on. Requests through it end TLS on
+    # this machine and are always remote (agent_os/relay/endpoint.py).
+    from agent_os.relay.anywhere import AnywhereConfig, AnywhereManager
+    from agent_os.api.routes import phone_anywhere as phone_anywhere_routes
+    if os.environ.get("AGENT_OS_RELAY_URL"):
+        logger.warning("AGENT_OS_RELAY_URL is no longer used: the old relay is gone (spec 211). "
+                       "Set AGENT_OS_PHONE_RELAY and AGENT_OS_PHONE_DOMAIN instead.")
+    anywhere = AnywhereManager(
+        store_dir, app, AnywhereConfig.from_env(),
+        notify=lambda snap: ws_manager.broadcast_global({"type": "phone.anywhere.changed", "state": snap}),
+    )
+    app.state.anywhere = anywhere
+    phone_anywhere_routes.configure(anywhere)
+    app.include_router(phone_anywhere_routes.router)
+    app.router.on_startup.append(anywhere.startup)
+    app.router.on_shutdown.append(anywhere.shutdown)
 
     # 7e. Browser shutdown
     @app.on_event("shutdown")
@@ -1005,7 +993,7 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
             )
 
     # 7f. Pairing routes
-    pairing_routes.configure(getattr(app.state, "relay_client", None), ws_manager=ws_manager)
+    pairing_routes.configure(ws_manager=ws_manager)
     app.include_router(pairing_routes.router)
 
     # 8. WebSocket endpoint
@@ -1059,8 +1047,11 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     )
     _cached_index_html: str | None = None
     if os.path.isdir(spa_dir):
+        from agent_os.api import spa_static
+        from agent_os.api.paired_phones import caller_of
+
         @app.get("/{full_path:path}")
-        async def spa_fallback(full_path: str):
+        async def spa_fallback(full_path: str, request: Request):
             nonlocal _cached_index_html
             # Any-file-read guard: the packaged app listens on every
             # interface without auth. Text check first, so no filesystem
@@ -1072,17 +1063,15 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
             if file_path is None:
                 return PlainTextResponse("Not Found", status_code=404)
             if os.path.isfile(file_path):
-                return FileResponse(file_path)
-            # Serve index.html with injected __AGENT_OS_LOCAL__ flag
+                # gzip + long cache for /assets/* (spec 211: phones load
+                # this build through the relay).
+                return await spa_static.file_response(request, file_path, full_path)
+            # index.html with the page flags (__AGENT_OS_LOCAL__, and
+            # __ORBITAL_REMOTE__ / __ORBITAL_ANYWHERE__ for a phone).
             if _cached_index_html is None:
                 index_path = os.path.join(spa_dir, "index.html")
                 with open(index_path, "r", encoding="utf-8") as f:
-                    raw = f.read()
-                _cached_index_html = raw.replace(
-                    "<head>",
-                    "<head><script>window.__AGENT_OS_LOCAL__=true;</script>",
-                    1,
-                )
-            return HTMLResponse(_cached_index_html)
+                    _cached_index_html = f.read()
+            return spa_static.index_html(_cached_index_html, caller_of(request))
 
     return app

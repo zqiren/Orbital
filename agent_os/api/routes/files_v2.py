@@ -796,10 +796,8 @@ async def preview_file(
     revalidates to a 304. Above the download ceiling it is a 413 and the client
     shows its download card.
 
-    Relay: the tunnel client re-serialises every proxied body as text
-    (``resp.text``), which replaces non-UTF-8 bytes with U+FFFD. A relayed
-    request (``X-Via-Relay``, set by that client) therefore gets the bytes
-    base64-wrapped in JSON, the one encoding that survives it.
+    Through the anywhere address (spec 211) the bytes pass untouched, so the
+    old relay's base64 envelope is gone.
     """
     _workspace, target = _resolve_path(project_id, path, session_id)
     if not os.path.isfile(target):
@@ -813,23 +811,6 @@ async def preview_file(
     stat = os.stat(target)
     if stat.st_size > MAX_DOWNLOAD_BYTES:
         raise HTTPException(status_code=413, detail="preview_unavailable: too_large")
-
-    if request.headers.get("x-via-relay") == "true":
-        try:
-            with open(target, "rb") as f:
-                data = f.read(MAX_DOWNLOAD_BYTES + 1)
-        except OSError as e:
-            raise HTTPException(status_code=400, detail=f"Cannot read file: {e}")
-        if len(data) > MAX_DOWNLOAD_BYTES:  # grew after the stat
-            raise HTTPException(status_code=413, detail="preview_unavailable: too_large")
-        return {
-            "path": path,
-            "format": doc_format,
-            "mime": doc_mime,
-            "size": len(data),
-            "encoding": "base64",
-            "content": base64.b64encode(data).decode("ascii"),
-        }
 
     etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
     headers = {
@@ -905,10 +886,9 @@ def _spawn_reveal(target: str, is_root: bool, platform: str) -> None:
 async def reveal_path(project_id: str, req: RevealRequest, request: Request):
     """Show a workspace file or folder in Finder / File Explorer.
 
-    The file manager opens on the machine running the daemon, so a request
-    that came through the relay (the phone) is refused outright. The relay
-    client ADDS ``X-Via-Relay: true`` to whatever headers the phone sent, so
-    every value is checked, not just the first. The target goes through
+    The file manager opens on the machine running the daemon, so a paired
+    phone (on Wi-Fi or through the anywhere address) is refused outright. The
+    target goes through
     ``_resolve_path``: realpath containment on both sides with a trailing
     separator, so ``..``, absolute paths, symlinks pointing out and sibling
     prefixes are all a 400 before anything is spawned.
@@ -981,8 +961,9 @@ def _is_html_name(path: str) -> bool:
 
 
 def _via_relay(request: Request) -> bool:
-    """A paired phone (spec 210) or a relayed request, whatever the relay
-    header's case, padding or repetition: the computer-only actions refuse it."""
+    """Not this computer: a paired phone (spec 210), on Wi-Fi or through the
+    anywhere address (spec 211, the in-process flag). The computer-only
+    actions refuse it."""
     from agent_os.api.paired_phones import caller_is_remote
     return caller_is_remote(request)
 

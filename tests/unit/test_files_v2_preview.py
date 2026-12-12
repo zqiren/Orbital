@@ -321,22 +321,20 @@ class TestPreviewRoute:
 
 
 class TestRelayTransport:
-    """The relay tunnel re-serialises every body as text (``resp.text``), which
-    replaces non-UTF-8 bytes with U+FFFD. Relayed preview requests therefore get
-    the bytes base64-wrapped in JSON — the only encoding that survives it."""
+    """Through the anywhere address (spec 211) the bytes pass untouched, so the
+    old relay's base64 envelope is gone: a remote request gets the raw PDF."""
 
-    def test_relayed_request_gets_a_base64_envelope(self, client):
-        resp = _preview(client, "report.pdf", headers={"X-Via-Relay": "true"})
+    def test_relayed_request_gets_the_raw_bytes(self, client):
+        from tests.unit.remote_flag import remote_client
+        resp = _preview(remote_client(client), "report.pdf", headers={"X-Via-Relay": "true"})
         assert resp.status_code == 200
-        assert resp.headers["content-type"].startswith("application/json")
-        data = resp.json()
-        assert data["encoding"] == "base64"
-        assert data["size"] == len(PDF_BYTES)
-        assert base64.b64decode(data["content"]) == PDF_BYTES
+        assert resp.headers["content-type"] == "application/pdf"
+        assert resp.content == PDF_BYTES
 
     def test_relayed_over_ceiling_is_413(self, client, monkeypatch):
+        from tests.unit.remote_flag import remote_client
         monkeypatch.setattr(files_v2, "MAX_DOWNLOAD_BYTES", 10)
-        resp = _preview(client, "report.pdf", headers={"X-Via-Relay": "true"})
+        resp = _preview(remote_client(client), "report.pdf")
         assert resp.status_code == 413
 
     def test_local_request_is_never_base64(self, client):

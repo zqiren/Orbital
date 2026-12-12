@@ -205,22 +205,18 @@ class TestRevealRoute:
         assert spawned == []
 
     def test_relayed_request_is_refused(self, client, spawned):
-        """The phone reaches the daemon through the relay; Finder would open on
-        the desktop, so the daemon refuses rather than acting remotely."""
-        resp = client.post(URL, json={"path": "notes.md"}, headers={"X-Via-Relay": "true"})
+        """A phone through the anywhere address (spec 211, the in-process
+        flag): the file manager / browser would open on the computer, so the
+        daemon refuses rather than acting remotely."""
+        from tests.unit.remote_flag import remote_client
+        resp = remote_client(client).post(URL, json={"path": "notes.md"})
         assert resp.status_code == 403
         assert spawned == []
 
-    def test_relay_refusal_survives_a_second_forged_header(self, client, spawned):
-        """The relay client ADDS X-Via-Relay: true to the phone's headers; a
-        phone that also sends its own value must not mask it."""
-        resp = client.post(
-            URL,
-            json={"path": "notes.md"},
-            headers=[("x-via-relay", "false"), ("X-Via-Relay", "true")],
-        )
-        assert resp.status_code == 403
-        assert spawned == []
+    def test_the_old_relay_header_alone_changes_nothing(self, client, spawned):
+        resp = client.post(URL, json={"path": "notes.md"}, headers={"X-Via-Relay": "true"})
+        assert resp.status_code == 200
+        assert len(spawned) == 1
 
     def test_unsupported_platform_is_501(self, client, spawned, monkeypatch):
         monkeypatch.setattr(files_v2.sys, "platform", "linux")

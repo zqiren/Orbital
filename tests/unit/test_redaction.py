@@ -46,10 +46,17 @@ def client(app):
     return TestClient(app)
 
 
+@pytest.fixture
+def remote(client):
+    """Through the anywhere address (spec 211): the in-process flag."""
+    from tests.unit.remote_flag import remote_client
+    return remote_client(client)
+
+
 class TestRedactionMiddleware:
-    def test_relay_request_redacts_api_key(self, client):
-        """Requests with X-Via-Relay: true have api_key replaced with ***."""
-        resp = client.get("/test/project", headers={"X-Via-Relay": "true"})
+    def test_relay_request_redacts_api_key(self, remote):
+        """Requests through the anywhere address have api_key replaced with ***."""
+        resp = remote.get("/test/project")
         assert resp.status_code == 200
         data = resp.json()
         assert data["api_key"] == "***"
@@ -57,15 +64,15 @@ class TestRedactionMiddleware:
         assert data["model"] == "gpt-4"
 
     def test_non_relay_request_preserves_api_key(self, client):
-        """Requests without X-Via-Relay header keep api_key intact."""
-        resp = client.get("/test/project")
+        """This computer's requests keep api_key intact, whatever header they send."""
+        resp = client.get("/test/project", headers={"X-Via-Relay": "true"})
         assert resp.status_code == 200
         data = resp.json()
         assert data["api_key"] == "sk-abcdef1234567890"
 
-    def test_relay_request_redacts_list_items(self, client):
+    def test_relay_request_redacts_list_items(self, remote):
         """api_key is redacted in list responses too."""
-        resp = client.get("/test/projects", headers={"X-Via-Relay": "true"})
+        resp = remote.get("/test/projects")
         data = resp.json()
         for item in data:
             assert item["api_key"] == "***"
@@ -76,8 +83,8 @@ class TestRedactionMiddleware:
         assert data[0]["api_key"] == "key1"
         assert data[1]["api_key"] == "key2"
 
-    def test_response_without_api_key_unchanged(self, client):
+    def test_response_without_api_key_unchanged(self, remote):
         """Responses without api_key are not modified."""
-        resp = client.get("/test/no-key", headers={"X-Via-Relay": "true"})
+        resp = remote.get("/test/no-key")
         data = resp.json()
         assert data == {"name": "safe", "value": 42}

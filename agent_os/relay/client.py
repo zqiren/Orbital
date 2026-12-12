@@ -2,507 +2,361 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""RelayClient — WebSocket tunnel client for cloud relay.
+"""The tunnel to the relay: a byte pipe (spec 211).
 
-Maintains a persistent WSS connection to the relay server, proxying
-REST requests to the local daemon and forwarding real-time events
-(with optional push notifications) to paired mobile clients.
+One WebSocket to ``wss://<relay>/v1/tunnel``. This machine proves it holds
+the key behind its address by signing the relay's fresh challenge; the relay
+derives the address from the key. Every phone connection the relay routes
+here (by the TLS server name, which it cannot see past) arrives as a stream
+of encrypted bytes and is joined to :class:`~agent_os.relay.endpoint.TlsEndpoint`,
+where TLS ends on this machine. The relay only ever carries ciphertext.
+
+Framing: binary messages ``[type:1][stream:4][payload]`` (see the relay's
+``frames.ts``). Flow control is per stream and credit based, in both
+directions: at most ``WINDOW`` unacknowledged bytes per stream and direction,
+``MAX_DATA`` bytes per frame, credit granted back only after the bytes were
+handed on (written into the TLS endpoint and drained, or written to the
+phone's socket on the relay). That settles spec 211 §6.5:
+
+* a 10 MB upload and the chat stream sharing the tunnel: each is its own
+  stream (its own TCP connection from the phone), frames are 16 KB and
+  interleave, and a stream can have at most 256 KB queued ahead of another's
+  frame; the upload runs in the relay -> machine direction and the chat stream
+  in the other, so they do not even share a direction;
+* pacing of live-view frames: a slow phone stops granting credit, the stream
+  stalls here, uvicorn's WebSocket send waits, and the live view's
+  latest-frame sender drops the frames it cannot send. With the 5 fps cap
+  for callers through the relay, nothing queues anywhere.
+
+Also carries the one control message the certificate needs: the DNS-01 TXT
+value for this machine's own name (``acme_txt``).
 """
 
+from __future__ import annotations
+
 import asyncio
-import base64
 import json
 import logging
-import os
-import time
-from urllib.parse import urlencode
-
-import httpx
-import websockets
+import random
+import ssl
+from contextlib import suppress
 
 logger = logging.getLogger(__name__)
 
-# Reconnect back-off parameters
-_BACKOFF_BASE = 1.0
-_BACKOFF_MAX = 30.0
-_HEARTBEAT_INTERVAL = 30  # seconds
-
-#: Phone-supplied headers a replay never carries (lower-case).
-_PHONE_HEADERS_DROPPED = frozenset({
-    "x-forwarded-for", "x-real-ip", "forwarded", "host", "x-via-relay",
-})
+OPEN, DATA, END, WINDOW_T = 1, 2, 3, 4
+HEADER = 5
+MAX_DATA = 16 * 1024
+WINDOW = 256 * 1024
+ACK_EVERY = WINDOW // 4
+_MAX_MESSAGE = 64 * 1024
+BACKOFF_MAX = 30.0
 
 
-def local_daemon_base_url() -> str:
-    """Where this daemon serves: ``AGENT_OS_PORT``, which the packaged app
-    (before create_app) and the scripts export. Without it, the old default.
-    """
-    port = (os.environ.get("AGENT_OS_PORT") or "").strip()
-    if port.isdigit():
-        return f"http://127.0.0.1:{port}"
-    return "http://localhost:8000"
+def frame(t: int, sid: int, payload: bytes = b"") -> bytes:
+    return bytes([t]) + sid.to_bytes(4, "big") + payload
 
 
-class RelayClient:
-    """Connects to a cloud relay via WSS and tunnels daemon traffic."""
+def window_frame(sid: int, credit: int) -> bytes:
+    return frame(WINDOW_T, sid, credit.to_bytes(4, "big"))
 
-    def __init__(
-        self,
-        relay_url: str,
-        device_id: str,
-        device_secret: str,
-        daemon_base_url: str = "http://localhost:8000",
-        project_store=None,
-    ):
-        self.relay_url = relay_url.rstrip("/")
-        self.device_id = device_id
-        self.device_secret = device_secret
-        self.daemon_base_url = daemon_base_url.rstrip("/")
+
+class RelayRefused(Exception):
+    """The relay closed the tunnel on purpose (bad signature, full, ...)."""
+
+
+class _Stream:
+    __slots__ = ("sid", "credit", "credit_ok", "inbox", "queued", "unacked",
+                 "reader", "writer", "tasks", "closed")
+
+    def __init__(self, sid: int):
+        self.sid = sid
+        self.credit = WINDOW
+        self.credit_ok = asyncio.Event()
+        self.credit_ok.set()
+        self.inbox: asyncio.Queue = asyncio.Queue()
+        self.queued = 0
+        self.unacked = 0
+        self.reader = None
+        self.writer = None
+        self.tasks: list[asyncio.Task] = []
+        self.closed = False
+
+
+class RelayPipe:
+    """Keeps the tunnel up while running; reconnects with backoff."""
+
+    def __init__(self, relay_host: str, identity, endpoint, *, relay_port: int = 443,
+                 connect_addr: tuple[str, int] | None = None, ca_file: str | None = None,
+                 on_change=None):
+        self.relay_host = relay_host
+        self.relay_port = relay_port
+        self.identity = identity
+        self.endpoint = endpoint
+        self.connect_addr = connect_addr
+        self.ca_file = ca_file
+        self.on_change = on_change or (lambda: None)
         self._ws = None
+        self._streams: dict[int, _Stream] = {}
+        self._task: asyncio.Task | None = None
         self._running = False
-        self._backoff = _BACKOFF_BASE
-        self._pending_requests: dict[str, asyncio.Future] = {}
-        self._project_store = project_store
-        self._push_counts: dict[str, list[float]] = {}
-        self._tunnel_semaphore = asyncio.Semaphore(20)
-        self._tunnel_tasks: set[asyncio.Task] = set()
+        self._ready = asyncio.Event()
+        self._txt_lock = asyncio.Lock()
+        self._txt_waiter: asyncio.Future | None = None
+        self.last_error: str | None = None
+        self.refused = False
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
+    # -- lifecycle ------------------------------------------------------------
 
-    async def start(self):
-        """Connect to relay and run the message loop (with auto-reconnect)."""
-        self._running = True
-        while self._running:
-            try:
-                await self._connect_and_run()
-            except Exception as exc:
-                logger.warning("Relay connection lost: %s", exc)
-                if self._running:
-                    await self._backoff_sleep()
+    @property
+    def connected(self) -> bool:
+        return self._ready.is_set()
 
-    async def stop(self):
-        """Gracefully disconnect from the relay."""
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._running = True
+            self._task = asyncio.ensure_future(self._run())
+
+    async def stop(self) -> None:
         self._running = False
-        if self._ws:
-            try:
-                await self._ws.close()
-            except Exception:
-                pass
-            self._ws = None
+        ws = self._ws
+        if ws is not None:
+            with suppress(Exception):
+                await ws.close()
+        if self._task is not None:
+            self._task.cancel()
+            with suppress(BaseException):
+                await self._task
+        self._task = None
+        self._close_streams()
+        self._set_ready(False)
 
-    # ------------------------------------------------------------------
-    # Connection
-    # ------------------------------------------------------------------
-
-    async def _connect_and_run(self):
-        """Single connection lifecycle: register, connect, authenticate, loop."""
-        # Re-register device before each connection attempt.
-        # The relay stores device registrations in memory, so after a relay
-        # restart the device entry is gone and WSS auth will fail.
+    async def wait_connected(self, timeout: float) -> bool:
         try:
-            from agent_os.relay.device import register_device
-            await register_device(self.relay_url, self.device_id, self.device_secret)
-        except Exception as exc:
-            logger.warning("Device re-registration failed: %s", exc)
-
-        params = urlencode({
-            "device_id": self.device_id,
-            "secret": self.device_secret,
-        })
-        # Convert http(s) scheme to ws(s)
-        ws_url = self.relay_url.replace("https://", "wss://").replace("http://", "ws://")
-        url = f"{ws_url}/relay/tunnel?{params}"
-
-        logger.info("Connecting to relay: %s", url)
-        async with websockets.connect(url) as ws:
-            self._ws = ws
-            self._backoff = _BACKOFF_BASE  # reset on successful connect
-            logger.info("Relay tunnel connected")
-
-            # Run heartbeat and message loop concurrently
-            heartbeat_task = asyncio.create_task(self._heartbeat_loop(ws))
-            try:
-                async for raw in ws:
-                    try:
-                        msg = json.loads(raw)
-                    except json.JSONDecodeError:
-                        logger.warning("Non-JSON message from relay: %s", raw[:200])
-                        continue
-                    task = asyncio.create_task(self._handle_tunnel_message_bounded(msg))
-                    self._tunnel_tasks.add(task)
-                    task.add_done_callback(self._tunnel_tasks.discard)
-            finally:
-                heartbeat_task.cancel()
-                try:
-                    await heartbeat_task
-                except asyncio.CancelledError:
-                    pass
-                for t in self._tunnel_tasks:
-                    t.cancel()
-                self._tunnel_tasks.clear()
-                self._ws = None
-
-    async def _heartbeat_loop(self, ws):
-        """Send periodic heartbeats to keep the tunnel alive."""
-        while True:
-            try:
-                await ws.send(json.dumps({"type": "device.status", "status": "online"}))
-            except Exception:
-                break
-            await asyncio.sleep(_HEARTBEAT_INTERVAL)
-
-    async def _backoff_sleep(self):
-        """Exponential back-off between reconnect attempts."""
-        logger.info("Reconnecting in %.1fs ...", self._backoff)
-        await asyncio.sleep(self._backoff)
-        self._backoff = min(self._backoff * 2, _BACKOFF_MAX)
-
-    # ------------------------------------------------------------------
-    # Message dispatch
-    # ------------------------------------------------------------------
-
-    async def _handle_tunnel_message_bounded(self, msg: dict):
-        """Process a tunnel message with concurrency limit."""
-        async with self._tunnel_semaphore:
-            await self._handle_tunnel_message(msg)
-
-    async def _handle_tunnel_message(self, msg: dict):
-        """Dispatch incoming relay messages by type."""
-        msg_type = msg.get("type", "")
-
-        if msg_type == "rest.request":
-            await self._tunnel_rest_request(msg)
-        elif msg_type == "pairing.code":
-            self._resolve_pending(msg.get("request_id"), msg)
-        elif msg_type == "pairing.complete":
-            # Notification (not request/response) — persist the paired device
-            phone_id = msg.get("phone_id")
-            if phone_id:
-                from agent_os.api.routes.pairing import add_paired_device
-                add_paired_device(phone_id)
-                logger.info("Paired phone registered: %s", phone_id)
-        elif msg_type == "error":
-            logger.error("Relay error: %s", msg.get("message", ""))
-        else:
-            logger.debug("Unhandled relay message type: %s", msg_type)
-
-    # ------------------------------------------------------------------
-    # REST tunnelling
-    # ------------------------------------------------------------------
-
-    async def _tunnel_rest_request(self, msg: dict):
-        """Proxy a REST request from the relay to the local daemon."""
-        request_id = msg.get("request_id", "")
-        method = msg.get("method", "GET").upper()
-        path = msg.get("path", "/")
-        headers = msg.get("headers", {})
-        body = msg.get("body")
-        multipart = msg.get("multipart")
-
-        # Spec 210: the replay arrives on 127.0.0.1, so nothing the phone sent
-        # may make it look like this computer. Its forwarding and Host headers
-        # are dropped (uvicorn would rewrite the caller's address from
-        # X-Forwarded-For), and X-Via-Relay marks it relayed: the daemon then
-        # lets it in only on the phone's own device cookie, which passes.
-        headers = {k: v for k, v in (headers or {}).items()
-                   if k.lower() not in _PHONE_HEADERS_DROPPED}
-        headers["X-Via-Relay"] = "true"
-
-        # Strip stale content-type/content-length for multipart
-        if multipart:
-            headers.pop("content-type", None)
-            headers.pop("content-length", None)
-
-        url = f"{self.daemon_base_url}{path}"
-
-        try:
-            async with httpx.AsyncClient() as client:
-                if multipart:
-                    file_info = multipart["file"]
-                    file_data = base64.b64decode(file_info["data"])
-                    files = {
-                        file_info["fieldname"]: (
-                            file_info["filename"],
-                            file_data,
-                            file_info["mimetype"],
-                        )
-                    }
-                    fields = multipart.get("fields", {})
-                    resp = await client.request(
-                        method, url, headers=headers, files=files, data=fields, timeout=30,
-                    )
-                else:
-                    resp = await client.request(
-                        method, url, headers=headers, json=body, timeout=30,
-                    )
-                response_body = resp.text
-                try:
-                    response_body = resp.json()
-                except Exception:
-                    pass
-
-                # Filter out hop-by-hop and content-length headers:
-                # the relay re-serialises the body so the original
-                # Content-Length would be wrong.
-                skip = {"content-length", "transfer-encoding", "connection"}
-                fwd_headers = {
-                    k: v for k, v in resp.headers.items()
-                    if k.lower() not in skip
-                }
-
-                await self._send({
-                    "type": "rest.response",
-                    "request_id": request_id,
-                    "status": resp.status_code,
-                    "headers": fwd_headers,
-                    "body": response_body,
-                })
-        except Exception as exc:
-            logger.error("Tunnel REST error: %s", exc)
-            await self._send({
-                "type": "rest.response",
-                "request_id": request_id,
-                "status": 502,
-                "headers": {},
-                "body": {"detail": str(exc)},
-            })
-
-    # ------------------------------------------------------------------
-    # Event forwarding
-    # ------------------------------------------------------------------
-
-    async def forward_event(self, project_id: str, payload: dict):
-        """Forward a WebSocket event through the relay tunnel.
-
-        Called by the WebSocketManager integration hook.
-        Wraps the event in an event.forward envelope and optionally
-        attaches push notification metadata.
-        """
-        if not self._ws:
-            logger.warning(
-                "relay_forward_drop_no_ws type=%s project=%s",
-                payload.get("type"),
-                project_id,
-            )
-            return
-
-        event_forward = {
-            "type": "event.forward",
-            "event": {"project_id": project_id, **payload},
-        }
-        push = self._should_push(payload, project_id)
-        if push:
-            event_forward["push"] = push
-
-        await self._send(event_forward)
-
-    def _should_push(self, event: dict, project_id: str) -> dict | None:
-        """Return {title, body} for push-worthy events, else None.
-
-        Three tiers:
-        - Tier 1 (always push): approval.request, budget.exhausted,
-          budget.threshold
-        - Tier 2 (check prefs): agent.status, agent.notify
-        - Tier 3 (never push): everything else
-
-        ``budget.threshold`` (80% warning) and ``budget.exhausted`` (the trip)
-        are the producer side of Budget Piece 2 — Task E. Their bodies are built
-        from the event's CODES/NUMBERS (pct/spend/limit/currency) — the payload
-        itself carries no display strings (i18n rule); the title/body here are
-        the push-notification chrome, not part of the forwarded event.
-        """
-        event_type = event.get("type", "")
-        is_scheduled = event.get("trigger_source") == "schedule"
-
-        # Tier 1: always push, never rate-limited
-        if event_type == "approval.request":
-            title = "(scheduled) Agent needs approval" if is_scheduled else "Agent needs approval"
-            return {
-                "title": title,
-                "body": self._approval_body(event),
-            }
-        if event_type == "budget.exhausted":
-            return {
-                "title": "Budget exhausted",
-                "body": "Agent paused — budget limit reached",
-            }
-        if event_type == "budget.threshold":
-            pct = event.get("pct", 80)
-            return {
-                "title": "Budget warning",
-                "body": f"Agent has used {pct}% of the budget limit",
-            }
-
-        # Tier 3: never push
-        if event_type not in ("agent.status", "agent.notify"):
-            return None
-
-        # Tier 2: check project notification_prefs
-        prefs = self._get_notification_prefs(project_id)
-
-        if event_type == "agent.status":
-            status = event.get("status", "")
-
-            # Trigger started: cron-triggered run began
-            if status == "running" and is_scheduled and prefs.get("trigger_started", False):
-                return {
-                    "title": "(scheduled) Run started",
-                    "body": "A scheduled task has begun",
-                }
-
-            if status == "error" and prefs.get("errors", True):
-                title = "(scheduled) Agent error" if is_scheduled else "Agent error"
-                return {
-                    "title": title,
-                    "body": (event.get("reason") or "")[:100],
-                }
-            if status in ("completed", "idle") and event.get("had_activity") and prefs.get("task_completed", True):
-                title = "(scheduled) Task completed" if is_scheduled else "Task completed"
-                return {
-                    "title": title,
-                    "body": (event.get("summary") or "Agent finished")[:100],
-                }
-            return None
-
-        if event_type == "agent.notify":
-            urgency = event.get("urgency", "normal")
-            if urgency == "low":
-                return None
-            if urgency == "normal" and not prefs.get("agent_messages", True):
-                return None
-            # urgency == "high" bypasses pref check
-            if self._is_rate_limited(project_id):
-                return None
-            title = event.get("title", "Agent notification")
-            if is_scheduled:
-                title = f"(scheduled) {title}"
-            return {
-                "title": title,
-                "body": (event.get("body") or "")[:200],
-            }
-
-        return None
-
-    def _get_notification_prefs(self, project_id: str) -> dict:
-        """Read notification_prefs from project_store, falling back to defaults."""
-        from agent_os.daemon_v2.project_store import DEFAULT_NOTIFICATION_PREFS
-        if self._project_store is None:
-            return dict(DEFAULT_NOTIFICATION_PREFS)
-        project = self._project_store.get_project(project_id)
-        if project is None:
-            return dict(DEFAULT_NOTIFICATION_PREFS)
-        return project.get("notification_prefs", dict(DEFAULT_NOTIFICATION_PREFS))
-
-    def _is_rate_limited(self, project_id: str) -> bool:
-        """Sliding-window rate limit: max 5 pushes per hour per project."""
-        now = time.time()
-        window = 3600.0  # 1 hour
-        max_pushes = 5
-
-        timestamps = self._push_counts.get(project_id, [])
-        # Prune old entries
-        timestamps = [t for t in timestamps if now - t < window]
-        self._push_counts[project_id] = timestamps
-
-        if len(timestamps) >= max_pushes:
+            await asyncio.wait_for(self._ready.wait(), timeout)
             return True
+        except asyncio.TimeoutError:
+            return False
 
-        timestamps.append(now)
-        return False
-
-    def _approval_body(self, event: dict) -> str:
-        """Extract a readable body from an approval.request event."""
-        what = event.get("what")
-        if what:
-            return str(what)[:100]
-        return str(event.get("tool_args", ""))[:100]
-
-    # ------------------------------------------------------------------
-    # Pairing helpers
-    # ------------------------------------------------------------------
-
-    async def send_pairing_create(self, timeout: float = 30.0) -> dict:
-        """Send pairing.create and wait for the relay to return a code."""
-        future = asyncio.get_running_loop().create_future()
-        request_id = f"pair_{int(time.time() * 1000)}"
-        self._pending_requests[request_id] = future
-
-        await self._send({
-            "type": "pairing.create",
-            "request_id": request_id,
-        })
-
-        try:
-            return await asyncio.wait_for(future, timeout=timeout)
-        finally:
-            self._pending_requests.pop(request_id, None)
-
-    async def send_pairing_revoke(self, phone_id: str):
-        """Revoke a paired phone through the relay tunnel."""
-        await self._send({
-            "type": "pairing.revoke",
-            "phone_id": phone_id,
-        })
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    def _resolve_pending(self, request_id: str | None, msg: dict):
-        """Resolve a pending future by request_id."""
-        if request_id and request_id in self._pending_requests:
-            future = self._pending_requests.pop(request_id)
-            if not future.done():
-                future.set_result(msg)
-
-    async def _send(self, payload: dict):
-        """Send a JSON message through the tunnel WebSocket.
-
-        For event.forward messages, retries up to 3 times with exponential
-        backoff on failure.  Other message types (rest.response, pairing)
-        are sent once — they are request-scoped and stale retries would
-        confuse the receiver.
-        """
-        if not self._ws:
-            logger.warning(
-                "relay_send_drop_no_ws type=%s",
-                payload.get("type", "unknown"),
-            )
+    def _set_ready(self, value: bool) -> None:
+        if value == self._ready.is_set():
             return
+        if value:
+            self._ready.set()
+        else:
+            self._ready.clear()
+        with suppress(Exception):
+            self.on_change()
 
-        msg_type = payload.get("type", "")
-        event = payload.get("event", {})
-        event_type = event.get("type", "") if isinstance(event, dict) else ""
-        seq = event.get("seq", "") if isinstance(event, dict) else ""
+    def _ssl(self) -> ssl.SSLContext:
+        if self.ca_file:
+            return ssl.create_default_context(cafile=self.ca_file)
+        try:
+            import certifi
+            return ssl.create_default_context(cafile=certifi.where())
+        except Exception:
+            return ssl.create_default_context()
 
-        retryable = msg_type == "event.forward"
-        max_attempts = 3 if retryable else 1
-        delays = (0.5, 1.0, 2.0)
-
-        for attempt in range(max_attempts):
+    async def _run(self) -> None:
+        import websockets
+        backoff = 1.0
+        while self._running:
+            url = f"wss://{self.relay_host}" + (f":{self.relay_port}" if self.relay_port != 443 else "") + "/v1/tunnel"
+            kwargs = dict(ssl=self._ssl(), server_hostname=self.relay_host, max_size=_MAX_MESSAGE,
+                          ping_interval=20, ping_timeout=20, compression=None, open_timeout=15,
+                          close_timeout=5)
+            if self.connect_addr:
+                kwargs.update(host=self.connect_addr[0], port=self.connect_addr[1], proxy=None)
             try:
-                await self._ws.send(json.dumps(payload))
-                if retryable:
-                    logger.info(
-                        "relay_send type=%s seq=%s", event_type, seq,
-                    )
-                return
+                async with websockets.connect(url, **kwargs) as ws:
+                    self._ws = ws
+                    await self._handshake(ws)
+                    backoff = 1.0
+                    self.last_error = None
+                    self.refused = False
+                    self._set_ready(True)
+                    logger.info("anywhere: connected to the relay as %s", self.identity.id)
+                    async for message in ws:
+                        if isinstance(message, bytes):
+                            self._on_frame(message)
+                        else:
+                            self._on_control(message)
+                    rcvd = ws.close_rcvd
+                    if rcvd is not None and 4000 <= rcvd.code < 5000:
+                        self.last_error = f"relay closed the tunnel: {rcvd.code} {rcvd.reason}"
+            except asyncio.CancelledError:
+                raise
+            except RelayRefused as exc:
+                self.last_error = str(exc)
+                self.refused = True
+                logger.warning("anywhere: the relay refused this machine: %s", exc)
             except Exception as exc:
-                if retryable:
-                    logger.warning(
-                        "relay_send_fail type=%s seq=%s attempt=%d err=%s",
-                        event_type, seq, attempt + 1, exc,
-                    )
-                else:
-                    logger.warning("Failed to send relay message: %s", exc)
-                    return  # non-retryable — give up immediately
+                self.last_error = f"{type(exc).__name__}: {exc}"[:300]
+                logger.info("anywhere: relay connection lost: %s", self.last_error)
+            finally:
+                self._ws = None
+                self._close_streams()
+                self._set_ready(False)
+                waiter, self._txt_waiter = self._txt_waiter, None
+                if waiter is not None and not waiter.done():
+                    waiter.set_exception(ConnectionError("relay connection lost"))
+            if not self._running:
+                break
+            await asyncio.sleep(backoff * (0.75 + random.random() / 2))
+            backoff = min(backoff * 2, BACKOFF_MAX)
 
-                if attempt < max_attempts - 1:
-                    await asyncio.sleep(delays[attempt])
+    async def _handshake(self, ws) -> None:
+        from websockets.exceptions import ConnectionClosed
+        try:
+            first = json.loads(await asyncio.wait_for(ws.recv(), 15))
+            if first.get("type") != "challenge" or first.get("relay") != self.relay_host:
+                raise RelayRefused("unexpected challenge")
+            await ws.send(json.dumps({
+                "type": "hello", "public_key": self.identity.public_b64,
+                "signature": self.identity.sign_challenge(self.relay_host, str(first.get("nonce", ""))),
+            }))
+            ready = json.loads(await asyncio.wait_for(ws.recv(), 15))
+        except ConnectionClosed as exc:
+            rcvd = exc.rcvd
+            raise RelayRefused(f"{rcvd.code} {rcvd.reason}" if rcvd else "closed during sign-in") from exc
+        if ready.get("type") != "ready" or ready.get("id") != self.identity.id:
+            raise RelayRefused("the relay did not confirm this machine's address")
 
-        logger.error(
-            "relay_send_drop type=%s seq=%s — exhausted %d retries",
-            event_type, seq, max_attempts,
-        )
+    # -- control ------------------------------------------------------------
+
+    def _on_control(self, text: str) -> None:
+        try:
+            msg = json.loads(text)
+        except ValueError:
+            return
+        waiter = self._txt_waiter
+        if msg.get("type") in ("acme_txt_ok", "acme_txt_error") and waiter is not None and not waiter.done():
+            if msg["type"] == "acme_txt_ok":
+                waiter.set_result(msg)
+            else:
+                waiter.set_exception(RuntimeError(f"relay refused the TXT value: {msg.get('code')}"))
+
+    async def set_txt(self, values: list[str], timeout: float = 15.0) -> None:
+        """Publish the DNS-01 TXT value(s) for this machine's own name."""
+        async with self._txt_lock:
+            if not await self.wait_connected(timeout):
+                raise ConnectionError("not connected to the relay")
+            ws = self._ws
+            self._txt_waiter = asyncio.get_running_loop().create_future()
+            try:
+                await ws.send(json.dumps({"type": "acme_txt", "values": values}))
+                await asyncio.wait_for(self._txt_waiter, timeout)
+            finally:
+                self._txt_waiter = None
+
+    # -- streams ------------------------------------------------------------
+
+    async def _send(self, data: bytes) -> None:
+        ws = self._ws
+        if ws is None:
+            raise ConnectionError("relay connection lost")
+        await ws.send(data)
+
+    def _on_frame(self, raw: bytes) -> None:
+        if len(raw) < HEADER:
+            return
+        t, sid, payload = raw[0], int.from_bytes(raw[1:5], "big"), raw[5:]
+        if t == OPEN:
+            if sid in self._streams:
+                return
+            s = _Stream(sid)
+            self._streams[sid] = s
+            s.tasks.append(asyncio.ensure_future(self._open_stream(s)))
+            return
+        s = self._streams.get(sid)
+        if s is None:
+            return
+        if t == DATA:
+            s.queued += len(payload)
+            if s.queued > 2 * WINDOW:
+                logger.warning("anywhere: relay overran stream %d; closing it", sid)
+                self._end(s, notify=True)
+                return
+            s.inbox.put_nowait(payload)
+        elif t == WINDOW_T and len(payload) == 4:
+            s.credit += int.from_bytes(payload, "big")
+            if s.credit > 0:
+                s.credit_ok.set()
+        elif t == END:
+            self._end(s, notify=False)
+
+    async def _open_stream(self, s: _Stream) -> None:
+        opened = await self.endpoint.open()
+        if opened is None or s.closed:
+            if opened is not None:
+                opened[1].close()
+            self._end(s, notify=True)
+            return
+        s.reader, s.writer, handshake = opened
+        s.tasks += [handshake, asyncio.ensure_future(self._to_endpoint(s)),
+                    asyncio.ensure_future(self._to_relay(s))]
+
+    async def _to_endpoint(self, s: _Stream) -> None:
+        """Relay -> TLS endpoint, granting credit back as the bytes drain."""
+        try:
+            while True:
+                data = await s.inbox.get()
+                if data is None:
+                    break
+                s.writer.write(data)
+                await s.writer.drain()
+                s.queued -= len(data)
+                s.unacked += len(data)
+                if s.unacked >= ACK_EVERY:
+                    credit, s.unacked = s.unacked, 0
+                    await self._send(window_frame(s.sid, credit))
+        except (ConnectionError, OSError):
+            self._end(s, notify=True)
+        except asyncio.CancelledError:
+            pass
+
+    async def _to_relay(self, s: _Stream) -> None:
+        """TLS endpoint -> relay, never more than the credit the relay gave."""
+        try:
+            while True:
+                await s.credit_ok.wait()
+                data = await s.reader.read(min(MAX_DATA, max(s.credit, 1)))
+                if not data:
+                    break
+                s.credit -= len(data)
+                if s.credit <= 0:
+                    s.credit_ok.clear()
+                await self._send(frame(DATA, s.sid, data))
+        except (ConnectionError, OSError):
+            pass
+        except asyncio.CancelledError:
+            return
+        self._end(s, notify=True)
+
+    def _end(self, s: _Stream, notify: bool) -> None:
+        if s.closed:
+            return
+        s.closed = True
+        self._streams.pop(s.sid, None)
+        s.inbox.put_nowait(None)
+        if s.writer is not None:
+            with suppress(Exception):
+                s.writer.close()
+        current = asyncio.current_task()
+        for task in s.tasks:
+            if task is not current and not task.done():
+                task.cancel()
+        if notify and self._ws is not None:
+            asyncio.ensure_future(self._send_quiet(frame(END, s.sid)))
+
+    async def _send_quiet(self, data: bytes) -> None:
+        with suppress(Exception):
+            await self._send(data)
+
+    def _close_streams(self) -> None:
+        for s in list(self._streams.values()):
+            self._end(s, notify=False)
+        self._streams.clear()
+
+    @property
+    def open_streams(self) -> int:
+        return len(self._streams)
