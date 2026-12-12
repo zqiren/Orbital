@@ -192,8 +192,9 @@ class RelayPipe:
                     # A clean close (1000/1001) ends the loop; the close
                     # frame is read from the connection, not ``close_rcvd``
                     # (absent from websockets' asyncio API, websockets >= 13).
-                    self._note_relay_close(getattr(ws, "close_code", None),
-                                           getattr(ws, "close_reason", None))
+                    code = getattr(ws, "close_code", None)
+                    self._note_relay_close(code, getattr(ws, "close_reason", None))
+                    logger.info("anywhere: the relay closed the tunnel (%s)", code)
             except asyncio.CancelledError:
                 raise
             except RelayRefused as exc:
