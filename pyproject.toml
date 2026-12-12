@@ -14,6 +14,10 @@ dependencies = [
     "httpx>=0.24",
     # ChatGPT sign-in verifies the ID token signature (RS256).
     "pyjwt[crypto]>=2.8",
+    # Spec 211 phone notifications: web push encryption (RFC 8291) and the
+    # Mac's VAPID signature. Already installed through pyjwt[crypto]; named
+    # here because agent_os.phone_push imports it directly.
+    "cryptography>=42",
     "trafilatura>=1.6",
     "keyring>=24.0",
     "python-multipart>=0.0.5",
