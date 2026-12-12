@@ -5,9 +5,9 @@
 """Budget threshold/trip emitter — the producer side of the relay's Tier-1
 ``budget.exhausted`` push (Budget Piece 2 — Task E, the E17 fix).
 
-The relay client (``agent_os/relay/client.py::_should_push``) already DEFINES a
-Tier-1 push for an event of type ``budget.exhausted`` but nothing ever emitted
-one. This module is the missing producer. It detects two crossings within the
+The phone notification choice (``agent_os/phone_push/choice.py``, spec 211;
+before it the relay client's ``_should_push``) DEFINES a Tier-1 push for an
+event of type ``budget.exhausted``, but nothing ever emitted one. This module is the missing producer. It detects two crossings within the
 project's CURRENT budget window and emits AT MOST ONCE each per
 (project, window-identity):
 
@@ -60,10 +60,9 @@ logger = logging.getLogger(__name__)
 # Threshold crossing, fixed at 80% for v1 — no config knob (per spec).
 THRESHOLD_PCT = 80
 
-# Event types. The TRIP type is the EXISTING relay-registered Tier-1 type so it
-# routes through ``_should_push`` unchanged; the THRESHOLD type is its sibling
-# (registered alongside it in relay/client.py). These are the ``type`` field on
-# the emitted payload — the relay receiver keys its push tier on it.
+# Event types. The TRIP type is the EXISTING Tier-1 push type; the THRESHOLD
+# type is its sibling (both Tier-1 in agent_os/phone_push/choice.py). These are
+# the ``type`` field on the emitted payload — the push choice keys on it.
 EVENT_TRIP = "budget.exhausted"
 EVENT_THRESHOLD = "budget.threshold"
 

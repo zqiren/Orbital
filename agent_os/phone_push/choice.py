@@ -4,8 +4,9 @@
 
 """Which events buzz the phone, and with what words (spec 211).
 
-Copied from ``RelayClient._should_push`` (``agent_os/relay/client.py``, the
-relay-era push path that never fired), unchanged except for one thing: "Task
+Copied from ``RelayClient._should_push`` (the old ``agent_os/relay/client.py``
+before spec 211 rewrote it as a byte pipe; the relay-era push path that never
+fired), unchanged except for one thing: "Task
 completed" needed an ``had_activity`` field nothing in the daemon emits, so it
 could never fire. Here a run's end is read directly: a management run
 started (``agent.status`` ``running``) and later the same session went
