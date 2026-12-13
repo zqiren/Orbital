@@ -19,7 +19,8 @@ The relay is contacted only while the switch is on.
 Everything lives in ``<data dir>/phone_anywhere/``: ``machine_key.pem``
 (the identity), ``acme_account.pem``, ``cert.pem`` + ``cert_key.pem`` (0600),
 ``state.json`` (switch position, the serials this machine requested, a
-certificate-log warning).
+certificate-log warning, consecutive failed renewals and when the last one
+failed, so the retry backoff survives a restart).
 """
 
 from __future__ import annotations
@@ -46,6 +47,13 @@ CERT_KEY_FILE = "cert_key.pem"
 
 OFF, TURNING_ON, ON, FAILED = "off", "turning_on", "on", "failed"
 
+# Wait after the 1st, 2nd, 3rd, 4th-and-later consecutive failed renewal
+# (Let's Encrypt's integration guide: back off, at most once a day).
+RENEW_RETRY_S: tuple[float, ...] = (60.0, 600.0, 6000.0, 86400.0)
+_DEFAULT_RENEW_CHECK_S = 12 * 3600.0
+
+_sleep = asyncio.sleep      # the renew loop's sleep (tests run it on a fake clock)
+
 
 def _env(name: str) -> str:
     return (os.environ.get(name) or "").strip()
@@ -69,7 +77,8 @@ class AnywhereConfig:
     acme_directory: str = acme_mod.LETS_ENCRYPT
     acme_verify: bool | str = True
     ct_url: str | None = None
-    renew_check_s: float = 12 * 3600
+    renew_check_s: float = _DEFAULT_RENEW_CHECK_S
+    renew_retry_s: tuple[float, ...] = RENEW_RETRY_S
     ct_check_s: float = 6 * 3600
     connect_timeout_s: float = 25.0
 
@@ -87,6 +96,15 @@ class AnywhereConfig:
         host, port = _host_port(relay.removeprefix("wss://").removeprefix("https://").rstrip("/"), 443)
         connect = _env("AGENT_OS_PHONE_RELAY_CONNECT")
         ct = _env("AGENT_OS_PHONE_CT_URL")
+        check_env = _env("AGENT_OS_PHONE_RENEW_CHECK_S")
+        renew_check = float(check_env or _DEFAULT_RENEW_CHECK_S)
+        retry = RENEW_RETRY_S
+        if check_env:
+            # Test seam: scale the schedule with the shortened check, never
+            # slower than the old fixed retry under the same override.
+            old = min(3600.0, max(30.0, renew_check / 4))
+            scale = renew_check / _DEFAULT_RENEW_CHECK_S
+            retry = tuple(min(old, max(1.0, s * scale)) for s in RENEW_RETRY_S)
         return cls(
             relay_host=host, relay_port=port, zone=zone,
             connect_addr=_host_port(connect, port) if connect else None,
@@ -94,7 +112,8 @@ class AnywhereConfig:
             acme_directory=_env("AGENT_OS_ACME_DIRECTORY") or acme_mod.LETS_ENCRYPT,
             acme_verify=_env("AGENT_OS_ACME_CA_BUNDLE") or True,
             ct_url=None if ct == "off" else (ct or "https://crt.sh/"),
-            renew_check_s=float(_env("AGENT_OS_PHONE_RENEW_CHECK_S") or 12 * 3600),
+            renew_check_s=renew_check,
+            renew_retry_s=retry,
             ct_check_s=float(_env("AGENT_OS_PHONE_CT_CHECK_S") or 6 * 3600),
         )
 
@@ -249,6 +268,7 @@ class AnywhereManager:
             self.cert = self._load_cert()
             if self.cert is None or time.time() >= _epoch(self.cert["not_after"]) - 60:
                 await self._obtain(first_time=True)
+                self._clear_renew_failures()     # a new certificate starts a new schedule
             self._serve_cert()
             self.state = ON
             logger.info("anywhere: on at %s", self.address)
@@ -317,32 +337,74 @@ class AnywhereManager:
     def _serve_cert(self) -> None:
         self.endpoint.set_certificate(str(self.folder / CERT_FILE), str(self.folder / CERT_KEY_FILE), self.host)
 
+    # -- renewal backoff (persisted in state.json as "renew_failures") -------
+
+    def _renew_failures(self) -> tuple[int, float]:
+        rec = self._saved.get("renew_failures")
+        try:
+            return max(0, int(rec["count"])), float(rec["last_at"])
+        except (TypeError, KeyError, ValueError):
+            return 0, 0.0
+
+    def _record_renew_failure(self) -> None:
+        count, _ = self._renew_failures()
+        self._saved["renew_failures"] = {"count": count + 1, "last_at": time.time()}
+        self._write_state()
+
+    def _clear_renew_failures(self) -> None:
+        if self._saved.pop("renew_failures", None) is not None:
+            self._write_state()
+
+    def _next_renew_attempt(self) -> float:
+        """Epoch seconds of the next renewal attempt: the certificate's renewal
+        point, pushed back by the backoff after consecutive failures."""
+        cfg = self.config
+        assert cfg is not None
+        due = acme_mod.renew_after(self.cert["not_before"], self.cert["not_after"])
+        count, last_at = self._renew_failures()
+        if count <= 0 or not cfg.renew_retry_s:
+            return due
+        last_at = min(last_at, time.time())     # a clock set back must not stall renewal
+        wait = cfg.renew_retry_s[min(count, len(cfg.renew_retry_s)) - 1]
+        return max(due, last_at + wait)
+
+    async def _expired(self, reason: str) -> None:
+        # Expired and not renewed: stop serving; never anything readable.
+        self.endpoint.clear_certificate()
+        await self._stop_pipe()
+        self._fail(reason, "the certificate expired: " + (self.renew_error or "renewal kept failing"))
+        self._changed()
+
     async def _renew_loop(self) -> None:
         cfg = self.config
         assert cfg is not None
-        retry = cfg.renew_check_s
         while True:
-            due = acme_mod.renew_after(self.cert["not_before"], self.cert["not_after"])
-            await asyncio.sleep(max(1.0, min(retry, due - time.time())))
-            if time.time() < due:
+            attempt_at = self._next_renew_attempt()
+            expires = _epoch(self.cert["not_after"])
+            wake = min(attempt_at, expires)
+            await _sleep(max(1.0, min(cfg.renew_check_s, wake - time.time())))
+            now = time.time()
+            if now < attempt_at:
+                if now >= expires:
+                    # The backoff runs past expiry: stop serving rather than
+                    # retry early.
+                    await self._expired("certificate_refused")
+                    return
                 continue
             try:
                 await self._obtain(first_time=False)
                 self._serve_cert()
                 self.renew_error = None
-                retry = cfg.renew_check_s
+                self._clear_renew_failures()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self.renew_error = f"{getattr(exc, 'reason', type(exc).__name__)}: {exc}"[:300]
-                logger.warning("anywhere: renewal failed: %s", self.renew_error)
-                retry = min(3600.0, max(30.0, cfg.renew_check_s / 4))
-                if time.time() >= _epoch(self.cert["not_after"]):
-                    # Expired and not renewed: stop serving; never anything readable.
-                    self.endpoint.clear_certificate()
-                    await self._stop_pipe()
-                    self._fail(getattr(exc, "reason", "certificate_refused"), "the certificate expired: " + self.renew_error)
-                    self._changed()
+                self._record_renew_failure()
+                logger.warning("anywhere: renewal failed (%d in a row): %s",
+                               self._renew_failures()[0], self.renew_error)
+                if time.time() >= expires:
+                    await self._expired(getattr(exc, "reason", "certificate_refused"))
                     return
             self._changed()
 

@@ -609,6 +609,134 @@ class TestAcmeAndCt:
         assert await unknown_certificates(HOST, [], "https://ct.example/") is None
 
 
+# ── renewal backoff (Let's Encrypt: 1 min, 10 min, 100 min, then daily) ────
+
+
+NB = "2026-01-01T00:00:00+00:00"
+NA = "2026-04-01T00:00:00+00:00"          # 90 days; renewal due at day 60
+DUE = renew_after(NB, NA)
+
+
+class _Clock:
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+def _renewing_manager(tmp_path, monkeypatch, clock, outcomes, attempts, **cfg_kw):
+    """A manager whose renew loop runs on a fake clock; each renewal attempt
+    pops the next outcome (True = success, False = failure) and records when."""
+    from agent_os.relay import anywhere as anywhere_mod
+    from agent_os.relay.anywhere import AnywhereConfig, AnywhereManager
+
+    import types
+    monkeypatch.setattr(anywhere_mod, "time", types.SimpleNamespace(time=clock.time))
+    real_sleep = asyncio.sleep
+
+    async def fake_sleep(s):
+        clock.now += s
+        await real_sleep(0)
+
+    monkeypatch.setattr(anywhere_mod, "_sleep", fake_sleep)
+    cfg = AnywhereConfig(relay_host="relay.phone.test", relay_port=1, zone=ZONE, ct_url=None, **cfg_kw)
+    mgr = AnywhereManager(tmp_path, _app(), cfg)
+    mgr.cert = {"not_before": NB, "not_after": NA, "serial": "1"}
+
+    async def fake_obtain(first_time):
+        attempts.append(clock.now)
+        if not outcomes:
+            raise asyncio.CancelledError()       # ends the loop in the test
+        if not outcomes.pop(0):
+            raise RuntimeError("boom")
+        # a fresh 90-day certificate from "now"
+        nb = datetime.datetime.fromtimestamp(clock.now, datetime.timezone.utc)
+        mgr.cert = {"not_before": nb.isoformat(),
+                    "not_after": (nb + datetime.timedelta(days=90)).isoformat(), "serial": "2"}
+        mgr._saved.setdefault("issued", []).append(mgr.cert)
+
+    monkeypatch.setattr(mgr, "_obtain", fake_obtain)
+    monkeypatch.setattr(mgr, "_serve_cert", lambda: None)
+    return mgr
+
+
+async def _run_loop(mgr):
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(mgr._renew_loop(), 5)
+
+
+class TestRenewBackoff:
+    @pytest.mark.asyncio
+    async def test_failures_back_off_1m_10m_100m_then_daily(self, tmp_path, monkeypatch):
+        clock = _Clock(DUE - 3600)
+        attempts = []
+        mgr = _renewing_manager(tmp_path, monkeypatch, clock, [False] * 6, attempts)
+        await _run_loop(mgr)
+        gaps = [round(b - a) for a, b in zip(attempts, attempts[1:])]
+        assert attempts[0] >= DUE and attempts[0] - DUE < 2
+        assert gaps == [60, 600, 6000, 86400, 86400, 86400]
+        assert mgr._saved["renew_failures"]["count"] == 6
+
+    @pytest.mark.asyncio
+    async def test_a_success_resets_the_schedule(self, tmp_path, monkeypatch):
+        clock = _Clock(DUE)
+        attempts = []
+        mgr = _renewing_manager(tmp_path, monkeypatch, clock, [False, False, True, False], attempts)
+        await _run_loop(mgr)
+        assert [round(b - a) for a, b in zip(attempts, attempts[1:3])] == [60, 600]
+        new_due = renew_after(mgr.cert["not_before"], mgr.cert["not_after"])
+        # after the success the next attempt waits for the new certificate's
+        # renewal point, and its first failure retries after one minute again
+        assert attempts[3] >= new_due and attempts[3] - new_due < 2
+        assert round(attempts[4] - attempts[3]) == 60
+        on_disk = json.loads((tmp_path / "phone_anywhere" / "state.json").read_text())
+        assert on_disk["renew_failures"]["count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_the_count_and_last_failure_survive_a_restart(self, tmp_path, monkeypatch):
+        clock = _Clock(DUE)
+        attempts = []
+        mgr = _renewing_manager(tmp_path, monkeypatch, clock, [False, False, False], attempts)
+        await _run_loop(mgr)
+        last_failure = attempts[2]
+        assert json.loads((tmp_path / "phone_anywhere" / "state.json").read_text())["renew_failures"] == {
+            "count": 3, "last_at": pytest.approx(last_failure)}
+
+        # the app restarts ten minutes after the third failure
+        clock.now = last_failure + 600
+        attempts2 = []
+        mgr2 = _renewing_manager(tmp_path, monkeypatch, clock, [False], attempts2)
+        await _run_loop(mgr2)
+        # third failure -> next try 6000 s after it, not one minute after the restart
+        assert round(attempts2[0] - last_failure) == 6000
+        assert round(attempts2[1] - attempts2[0]) == 86400
+
+    @pytest.mark.asyncio
+    async def test_an_expired_certificate_is_not_served_while_waiting(self, tmp_path, monkeypatch):
+        expires = datetime.datetime.fromisoformat(NA).timestamp()
+        clock = _Clock(expires - 3600)
+        attempts = []
+        mgr = _renewing_manager(tmp_path, monkeypatch, clock, [False], attempts)
+        mgr._saved["renew_failures"] = {"count": 4, "last_at": expires - 7200}
+        mgr.state = "on"
+        await asyncio.wait_for(mgr._renew_loop(), 5)
+        assert attempts == []                       # no early attempt
+        assert mgr.state == "failed" and not mgr.endpoint.ready
+        assert clock.now >= expires
+
+    def test_the_test_override_shrinks_the_schedule_but_never_slows_it(self, monkeypatch):
+        from agent_os.relay.anywhere import AnywhereConfig, RENEW_RETRY_S
+        monkeypatch.setenv("AGENT_OS_PHONE_RELAY", "relay.phone.test")
+        monkeypatch.setenv("AGENT_OS_PHONE_DOMAIN", ZONE)
+        monkeypatch.delenv("AGENT_OS_PHONE_RENEW_CHECK_S", raising=False)
+        assert AnywhereConfig.from_env().renew_retry_s == RENEW_RETRY_S == (60.0, 600.0, 6000.0, 86400.0)
+        monkeypatch.setenv("AGENT_OS_PHONE_RENEW_CHECK_S", "20")
+        sched = AnywhereConfig.from_env().renew_retry_s
+        assert len(sched) == 4 and all(1.0 <= s <= 30.0 for s in sched)
+        assert list(sched) == sorted(sched) and sched[-1] == 30.0
+
+
 # ── live view ───────────────────────────────────────────────────────────────
 
 
