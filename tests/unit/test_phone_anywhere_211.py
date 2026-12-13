@@ -73,8 +73,9 @@ class TestIdentity:
         a = identity_mod.load_or_create(tmp_path / "pa")
         b = identity_mod.load_or_create(tmp_path / "pa")
         assert a.id == b.id
-        mode = stat.S_IMODE(os.stat(tmp_path / "pa" / identity_mod.KEY_FILE).st_mode)
-        assert mode == 0o600
+        if os.name != "nt":     # Windows has no owner-only mode bits; the user profile's ACL applies
+            mode = stat.S_IMODE(os.stat(tmp_path / "pa" / identity_mod.KEY_FILE).st_mode)
+            assert mode == 0o600
         assert identity_mod.load(tmp_path / "none") is None
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import os
 import time
 
 import pytest
@@ -82,7 +83,8 @@ class TestVapid:
         b = webpush.VapidKey.load_or_create(path)
         assert a.public_key_b64u == b.public_key_b64u
         assert len(b64u(a.public_key_b64u)) == 65
-        assert (path.stat().st_mode & 0o777) == 0o600
+        if os.name != "nt":     # Windows has no owner-only mode bits; the user profile's ACL applies
+            assert (path.stat().st_mode & 0o777) == 0o600
 
     def test_header_is_a_valid_es256_jwt_for_the_endpoint_origin(self, tmp_path):
         key = webpush.VapidKey.load_or_create(tmp_path / "vapid.pem")
