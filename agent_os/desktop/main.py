@@ -304,8 +304,8 @@ def _disable_app_nap():
 #: feature is absent (no switch in Settings -> Phone, no connection ever).
 #: Fill in once the relay server and domain exist (relay/DEPLOY.md). The
 #: daemon contacts the relay only while the user's switch is on.
-PHONE_RELAY_HOST = ""
-PHONE_DOMAIN = ""
+PHONE_RELAY_HOST = "relay.orbitalanywhere.com"
+PHONE_DOMAIN = "orbitalanywhere.com"
 
 
 def _phone_relay_env() -> None:
