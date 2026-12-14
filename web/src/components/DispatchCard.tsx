@@ -111,6 +111,14 @@ function DispatchCard({ card, name, needsYou = false, open = false, onOpen }: Di
         >
           <AgentMarkWithDot handle={card.handle} dot={cardDot(card.status, needsYou)} name={name} />
           <span className="min-w-0 flex-1 truncate text-caption font-medium text-primary">{label}</span>
+          {card.model && (
+            <span
+              data-testid="dispatch-card-model"
+              className="min-w-0 max-w-[40%] shrink truncate font-mono text-micro text-secondary"
+            >
+              {card.model}
+            </span>
+          )}
           <span data-testid="dispatch-card-time" className="shrink-0 font-mono text-micro text-secondary tabular-nums">
             {elapsed}
           </span>

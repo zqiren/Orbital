@@ -60,6 +60,12 @@ TOKEN_ENV = "ORBITAL_DISPATCH_TOKEN"
 TOP_INITIATORS = ("user_pinned", "queue_item")
 #: ``initiator`` prefix for a dispatch a worker made (the parent's handle follows).
 WORKER_INITIATOR_PREFIX = "worker:"
+#: Orbital's own agent on the seat-holder's list: the built-in manifest's slug
+#: (``agents/manifests/built_in.yaml``). A call naming it starts one one-shot
+#: native worker (``SubAgentManager.dispatch_orbital_worker``), never a send.
+ORBITAL_AGENT = "built-in"
+#: What a model may also call it (the product name); matched case-insensitively.
+_ORBITAL_ALIASES = frozenset({ORBITAL_AGENT, "orbital"})
 
 _DESCRIPTION = (
     "Hand a task to another agent in this project. Use it whenever the user "
@@ -81,6 +87,8 @@ _TASK_PARAM = ("The task text itself goes in this `task` argument (there is no "
                "on it without seeing this conversation.")
 _FRESH_PARAM = ("true starts the agent over without its earlier conversation. "
                 "Leave false to continue it.")
+_MODEL_PARAM = (f"Only for {ORBITAL_AGENT}: one of its model names, exactly as listed. "
+                "Leave it out for the project's model.")
 
 
 @dataclass(frozen=True)
@@ -98,6 +106,15 @@ class DispatchContext:
     # The connectors this worker got at spawn (connected, enabled for the
     # project, allowed for this agent); re-checked on every list and call.
     connectors: tuple[str, ...] = ()
+    # Batch 1214: the names of the saved models (credential cards) an Orbital
+    # worker can run on, when the project resolves one; None (a keyless
+    # project) leaves ``ORBITAL_AGENT`` off the list. Fixed at spawn, like
+    # ``agents``; a call re-checks it live.
+    orbital_models: tuple[str, ...] | None = None
+
+
+def is_orbital_agent(agent: str) -> bool:
+    return (agent or "").strip().lower() in _ORBITAL_ALIASES
 
 
 def dispatch_url() -> str | None:
@@ -109,25 +126,43 @@ def dispatch_url() -> str | None:
     return f"http://127.0.0.1:{port}/mcp"
 
 
-def _agents_text(others: list[str]) -> tuple[str, bool]:
+def _orbital_text(models: tuple[str, ...]) -> str:
+    """The built-in agent's entry: what a call to it is, and its models."""
+    names = ", ".join(f'"{m}"' for m in models)
+    return (f"{ORBITAL_AGENT} (Orbital's own agent: each call starts a new one-shot "
+            "worker, so a follow-up needs a new call with the full brief; calls run "
+            "in parallel" + (f"; `model`: {names}" if names else "") + ")")
+
+
+def _agents_text(others: list[str],
+                 orbital_models: tuple[str, ...] | None = None) -> tuple[str, bool]:
     """``"claude-code (its own connectors: Figma, Gmail), codex"`` and
     whether any agent named connectors: the connectors each other agent
     holds itself (``agent_connectors``), so a task needing one is handed to
-    it. An agent with nothing known is its bare id, as before."""
+    it. An agent with nothing known is its bare id, as before. Orbital's own
+    agent comes last when a model resolves for it (batch 1214)."""
     from agent_os.daemon_v2.agent_connectors import roster_names
     parts, any_own = [], False
     for a in others:
         own = roster_names(a)
         any_own = any_own or bool(own)
         parts.append(f"{a} (its own connectors: {own})" if own else a)
+    if orbital_models is not None:
+        parts.append(_orbital_text(orbital_models))
     return ", ".join(parts), any_own
 
 
+def _others(ctx: DispatchContext) -> list[str]:
+    return [a for a in ctx.agents if a != ctx.handle and not is_orbital_agent(a)]
+
+
 def tool_description(ctx: DispatchContext | None) -> str:
-    others = [a for a in (ctx.agents if ctx else ()) if a != (ctx.handle if ctx else None)]
-    if not others:
+    if ctx is None:
         return _DESCRIPTION
-    return f"{_DESCRIPTION} Agents: {_agents_text(others)[0]}."
+    others = _others(ctx)
+    if not others and ctx.orbital_models is None:
+        return _DESCRIPTION
+    return f"{_DESCRIPTION} Agents: {_agents_text(others, ctx.orbital_models)[0]}."
 
 
 def seat_note(ctx: DispatchContext) -> str | None:
@@ -136,10 +171,10 @@ def seat_note(ctx: DispatchContext) -> str | None:
     ``ALL_TOOLS`` and Claude Code may defer them behind ToolSearch, so a
     tool's own description is not enough for the model to reach for it.
     None when there is no one to hand work to."""
-    others = [a for a in ctx.agents if a != ctx.handle]
-    if not others:
+    others = _others(ctx)
+    if not others and ctx.orbital_models is None:
         return None
-    agents, any_own = _agents_text(others)
+    agents, any_own = _agents_text(others, ctx.orbital_models)
     when = ("asks for one of them, or for a task that needs one of their own "
             "connectors," if any_own else "asks for one of them,")
     return (f"Other agents in this project: {agents}. When the user "
@@ -202,8 +237,12 @@ def _holds_seat_now(sub_agent_manager, ctx: DispatchContext) -> bool:
 
 
 async def dispatch(sub_agent_manager, ctx: DispatchContext, agent: str, task: str,
-                   fresh: bool = False) -> str:
-    """Send ``task`` to ``agent`` on behalf of the seat-holder ``ctx``."""
+                   fresh: bool = False, model: str | None = None) -> str:
+    """Send ``task`` to ``agent`` on behalf of the seat-holder ``ctx``.
+
+    ``agent`` naming Orbital's own agent starts one one-shot worker on
+    ``model`` (a saved card's name; None = the project's worker model);
+    ``fresh`` means nothing there. ``model`` means nothing for a CLI agent."""
     agent = (agent or "").strip()
     if agent == ctx.handle:
         return f"You are {agent}; do this task yourself."
@@ -211,6 +250,14 @@ async def dispatch(sub_agent_manager, ctx: DispatchContext, agent: str, task: st
         logger.info("dispatch from %s/%s refused: its current turn is not the "
                     "top of the session", ctx.project_id, ctx.handle)
         return NO_DISPATCH_TEXT
+    if is_orbital_agent(agent):
+        ack = await sub_agent_manager.dispatch_orbital_worker(
+            ctx.project_id, task, session_id=ctx.session_id, parent=ctx.handle,
+            model=(model or "").strip() or None)
+        if isinstance(ack, str) and ack.startswith("Error"):
+            return ack
+        return (f"{ack} Its result will arrive as its own message. End your turn "
+                f"now and wait for it.")
     ack = await sub_agent_manager.send(
         ctx.project_id, agent, task, session_id=ctx.session_id, depth=1,
         fresh=fresh, initiator=f"{WORKER_INITIATOR_PREFIX}{ctx.handle}")
@@ -258,6 +305,14 @@ class DispatchServer:
                 for tool in tools:
                     if tool.name == TOOL_NAME:
                         tool.description = tool_description(ctx)
+                        if ctx is None or ctx.orbital_models is None:
+                            # No Orbital worker here: the argument that picks
+                            # its model is not offered either.
+                            schema = dict(tool.inputSchema or {})
+                            props = dict(schema.get("properties") or {})
+                            props.pop("model", None)
+                            schema["properties"] = props
+                            tool.inputSchema = schema
                 if ctx is not None and not ctx.can_dispatch:
                     tools = [t for t in tools if t.name != TOOL_NAME]
                 tools = tools + server_self._session_tool_list(ctx)
@@ -292,13 +347,15 @@ class DispatchServer:
             task: Annotated[str, Field(description=_TASK_PARAM)],
             ctx: Context,
             fresh: Annotated[bool, Field(description=_FRESH_PARAM)] = False,
+            model: Annotated[str | None, Field(description=_MODEL_PARAM)] = None,
         ) -> str:
             dctx = server_self._context_of(ctx)
             if dctx is None:
                 return ("Error: this dispatch link is no longer valid (the agent "
                         "was restarted). Tell the user the task was not handed on.")
             try:
-                return await dispatch(server_self._sam, dctx, agent, task, fresh=fresh)
+                return await dispatch(server_self._sam, dctx, agent, task, fresh=fresh,
+                                      model=model)
             except Exception as exc:  # noqa: BLE001 — the model gets text, never a trace
                 logger.warning("dispatch from %s to %s failed", dctx.handle, agent,
                                exc_info=True)

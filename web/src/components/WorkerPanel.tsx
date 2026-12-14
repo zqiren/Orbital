@@ -26,6 +26,7 @@ import type { DispatchCardItem } from '../utils/dispatchCards';
 import { useSubAgentStatus } from '../hooks/useSubAgentStatus';
 import { AgentMarkWithDot } from './DispatchCard';
 import { cardDot } from '../utils/dispatchCards';
+import { isWorkerHandle } from '../utils/subAgentHandle';
 import { WorkerSteps } from './ChatView';
 import { StopGlyph } from './StopGlyph';
 import StopWorkerConfirm from './StopWorkerConfirm';
@@ -45,6 +46,8 @@ function useTargetCard(projectId: string, sessionId: string | undefined, target:
 }
 
 function nameOf(agents: Common['agents'], handle: string): string {
+  // An Orbital worker (batch 1214) is Orbital's own agent.
+  if (isWorkerHandle(handle)) return 'Orbital';
   return agents.find((a) => a.slug === handle)?.name ?? handle;
 }
 
