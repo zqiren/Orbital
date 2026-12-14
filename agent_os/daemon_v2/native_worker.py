@@ -550,6 +550,24 @@ class NativeWorkerAdapter:
     # Internal
     # ------------------------------------------------------------------
 
+    def partial_text(self) -> str:
+        """The text the worker wrote in its turn so far (every assistant row
+        after the brief, think blocks stripped), for a worker cut off before
+        it finished; "" when it wrote none. Never raises."""
+        parts: list[str] = []
+        try:
+            for msg in self._session.get_messages():
+                if msg.get("role") == "user":
+                    parts = []          # only the turn that is running
+                elif msg.get("role") == "assistant":
+                    content = msg.get("content")
+                    if isinstance(content, str) and content.strip():
+                        parts.append(_strip_inline_think(content).strip())
+        except Exception:  # noqa: BLE001 — a cut-off must still report
+            logger.debug("partial text of %s unreadable", self.handle, exc_info=True)
+            return ""
+        return "\n\n".join(p for p in parts if p)
+
     def _read_final_response(self) -> str:
         """Return the worker's final assistant text, or an ``Error: ...``
         description derived from the loop's completion state when the turn

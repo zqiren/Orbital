@@ -42,15 +42,45 @@ PID, SID, PARENT = "p1", "s1", "claude-code"
 MODELS = ("OpenCode Go · deepseek-v4.1-flash", "Kimi · k2")
 
 
-def test_the_built_in_agent_id_is_the_built_in_manifest_slug():
+def test_the_shown_id_is_orbital_and_built_in_stays_an_alias():
+    """Round 2: the model sees ``orbital`` (a pinned Claude Code told the user
+    it "started three built-in workers"); ``built-in``, the manifest slug and
+    the round-1 id, is still accepted."""
     import os
 
     import agent_os.agents as agents_pkg
     from agent_os.agents.registry import AgentRegistry
+    from agent_os.daemon_v2.dispatch_tools import is_orbital_agent
+    assert ORBITAL_AGENT == "orbital"
+    for name in ("orbital", "Orbital", "built-in", "Built-In", " orbital "):
+        assert is_orbital_agent(name), name
+    assert not is_orbital_agent("codex")
+    # The alias is the built-in manifest's slug.
     registry = AgentRegistry()
     registry.load_directory(os.path.join(os.path.dirname(agents_pkg.__file__), "manifests"))
-    manifest = registry.get(ORBITAL_AGENT)
+    manifest = registry.get("built-in")
     assert manifest is not None and manifest.runtime.adapter == "built_in"
+
+
+def test_no_text_the_model_reads_says_built_in():
+    ctx = DispatchContext(PID, SID, PARENT, agents=(PARENT, "codex", "built-in"),
+                          orbital_models=MODELS)
+    from agent_os.daemon_v2.dispatch_tools import _MODEL_PARAM
+    for text in (tool_description(ctx), seat_note(ctx), _MODEL_PARAM):
+        assert "built-in" not in text.lower(), text
+        assert "orbital" in text
+    # A peer slug spelled either way is never listed as a CLI agent.
+    assert tool_description(ctx).count("orbital (") == 1
+
+
+def test_the_orbital_entry_is_short():
+    from agent_os.daemon_v2.dispatch_tools import _orbital_text
+    entry = _orbital_text(())
+    assert entry.startswith("orbital (")
+    # Says each call is a new one-shot worker, calls run in parallel, and a
+    # follow-up is a new call with the full brief, in few words.
+    assert "one-shot" in entry and "parallel" in entry and "full brief" in entry
+    assert len(entry.split()) <= 26, entry
 
 
 # ---------------------------------------------------------------------------
@@ -72,14 +102,15 @@ def test_description_lists_the_built_in_agent_and_its_model_names():
 def test_a_keyless_project_does_not_list_the_built_in_agent():
     ctx = DispatchContext(PID, SID, PARENT, agents=(PARENT, "codex"),
                           orbital_models=None)
-    assert ORBITAL_AGENT not in tool_description(ctx)
-    assert ORBITAL_AGENT not in (seat_note(ctx) or "")
+    # (The bare word is also the MCP server's name, so look for the entry.)
+    assert f"{ORBITAL_AGENT} (" not in tool_description(ctx)
+    assert f"{ORBITAL_AGENT} (" not in (seat_note(ctx) or "")
 
 
 def test_seat_note_names_the_built_in_agent_even_with_no_other_cli_agent():
     ctx = DispatchContext(PID, SID, PARENT, agents=(PARENT,), orbital_models=MODELS)
     note = seat_note(ctx)
-    assert note is not None and ORBITAL_AGENT in note
+    assert note is not None and f"{ORBITAL_AGENT} (" in note
     # Prompt text paid on every turn: keep it short.
     assert len(note.split()) < 110
 
@@ -101,7 +132,7 @@ CTX = DispatchContext(PID, SID, PARENT, agents=(PARENT, "codex"), orbital_models
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", [ORBITAL_AGENT, "orbital", "Orbital"])
+@pytest.mark.parametrize("name", [ORBITAL_AGENT, "Orbital", "built-in"])
 async def test_naming_the_built_in_agent_starts_an_orbital_worker(name):
     sam = _sam()
     out = await dispatch(sam, CTX, name, "write a.txt", fresh=True, model="Kimi · k2")
@@ -454,7 +485,7 @@ async def test_a_top_spawn_records_the_orbital_models_on_its_context(tmp_path):
     ctx = mgr.dispatch_context(transport.dispatch_mcp["token"])
     assert ctx.orbital_models == MODELS
     # The first-turn note names it.
-    assert ORBITAL_AGENT in adapter._orbital_first_turn_note
+    assert f"{ORBITAL_AGENT} (" in adapter._orbital_first_turn_note
 
 
 @pytest.mark.asyncio
@@ -465,7 +496,7 @@ async def test_a_keyless_top_spawn_has_no_orbital_models(tmp_path):
     adapter, transport, _ = await _spawn(mgr, "claude-code", "user_pinned")
     ctx = mgr.dispatch_context(transport.dispatch_mcp["token"])
     assert ctx.orbital_models is None
-    assert ORBITAL_AGENT not in (adapter._orbital_first_turn_note or "")
+    assert f"{ORBITAL_AGENT} (" not in (adapter._orbital_first_turn_note or "")
 
 
 # ---------------------------------------------------------------------------
@@ -504,10 +535,12 @@ async def test_the_model_argument_is_listed_only_with_orbital_models(monkeypatch
             props, desc = await props_for(client, "with")
             assert set(props) == {"agent", "task", "fresh", "model"}
             assert props["model"].get("description")
+            assert "orbital" in props["model"]["description"]
+            assert "built-in" not in props["model"]["description"]
             assert MODELS[0] in desc
             props, desc = await props_for(client, "without")
             assert set(props) == {"agent", "task", "fresh"}
-            assert ORBITAL_AGENT not in desc
+            assert f"{ORBITAL_AGENT} (" not in desc
             # A call through the endpoint reaches dispatch_orbital_worker.
             resp = await client.post(
                 "/mcp", headers={**headers, "Authorization": "Bearer with"},
@@ -519,3 +552,218 @@ async def test_the_model_argument_is_listed_only_with_orbital_models(monkeypatch
                 PID, "x", session_id=SID, parent=PARENT, model=MODELS[1])
     finally:
         await server.stop()
+
+
+# ---------------------------------------------------------------------------
+# Round 2: the fanout watchdog's limits apply to every Orbital worker. A cut-off
+# worker's result says so (with its partial text), its card ends in error, and
+# its slot is freed. Short timings through the class-level seam.
+# ---------------------------------------------------------------------------
+
+class _HangingToolProvider:
+    """Says something, then calls a tool that never returns: the worst hang,
+    since cancelling the turn cannot interrupt a running tool."""
+
+    def __init__(self, text="Found alpha so far."):
+        self.provider, self.model, self.sdk = "stub", "flash-model", "stub-sdk"
+        self._text = text
+
+    async def stream(self, messages, tools=None):
+        yield StreamChunk(text=self._text, tool_calls_delta=[{
+            "index": 0, "id": "tc1", "type": "function",
+            "function": {"name": "slow_tool", "arguments": "{}"}}])
+        yield StreamChunk(is_final=True, usage=TokenUsage(input_tokens=3, output_tokens=2))
+
+
+class _HangingRegistry(_Registry):
+    def schemas(self):
+        return [{"type": "function", "function": {
+            "name": "slow_tool", "description": "x",
+            "parameters": {"type": "object", "properties": {}}}}]
+
+    def is_async(self, name):
+        return True
+
+    async def execute_async(self, name, arguments):
+        await asyncio.sleep(3600)
+        return ToolResult(content="never")
+
+    def tool_names(self):
+        return ["slow_tool"]
+
+
+def _limited(tmp_path, *, max_runtime_s=60.0, stall_s=60.0, provider=None, registry=None):
+    mgr, rec, obs, _ = _manager(tmp_path)
+    mgr.ORBITAL_WORKER_MAX_RUNTIME_S = max_runtime_s
+    mgr.ORBITAL_WORKER_STALL_S = stall_s
+
+    def factory(project_id, session_id, *, card=None):
+        return WorkerDeps(provider=provider, workspace=str(tmp_path), project_id=project_id,
+                          parent_session_id=session_id,
+                          make_tool_registry=lambda a, f, h=None: registry or _Registry())
+    mgr._worker_deps_factory = factory
+    return mgr, rec, obs
+
+
+def _workers(mgr):
+    return [h for h in mgr._adapters.get((PID, SID), {}) if h.startswith("worker:")]
+
+
+def test_orbital_workers_get_the_fanout_limits_by_default():
+    from agent_os.daemon_v2.fanout import FanoutGroup
+    group = FanoutGroup(fanout_id="f", project_id=PID, session_id=SID, tasks={})
+    assert SubAgentManager.ORBITAL_WORKER_MAX_RUNTIME_S == group.max_runtime_s == 3600
+    assert SubAgentManager.ORBITAL_WORKER_STALL_S == group.stall_after_s == 600
+
+
+@pytest.mark.asyncio
+async def test_a_worker_past_the_time_limit_is_stopped_and_the_seat_holder_is_told(tmp_path):
+    mgr, rec, obs = _limited(tmp_path, max_runtime_s=0.3,
+                             provider=_HangingToolProvider(), registry=_HangingRegistry())
+    out = await mgr.dispatch_orbital_worker(PID, "dig", session_id=SID, parent=PARENT)
+    assert not out.startswith("Error"), out
+    [handle] = _workers(mgr)
+    hook = obs.worker_terminal_hook
+    await _until(lambda: hook.call_count >= 1, timeout=5)
+    call = hook.call_args
+    assert call.args[2] == PARENT and call.kwargs["child"] == handle
+    assert call.kwargs["kind"] == "error"
+    text = call.kwargs["content"]
+    assert "time limit" in text
+    assert "Found alpha so far." in text        # whatever partial text exists
+    # The card ends in the error state; the Orbital loop is never woken.
+    errors = [b for b in rec.broadcasts
+              if b.get("type") == "sub_agent.error" and b.get("handle") == handle]
+    assert len(errors) == 1 and "time limit" in errors[0]["error"]
+    terminals = [m for (_, m) in rec.injected if m.get("event") == "sub_agent_terminal"]
+    assert [m["kind"] for m in terminals] == ["error"]
+    assert terminals[0]["suppress_wake"] is True
+    # Its slot is freed.
+    await _until(lambda: not _workers(mgr), timeout=5)
+    # Told exactly once, even after the cancelled turn winds down.
+    await asyncio.sleep(0.4)
+    assert hook.call_count == 1
+    assert len([m for (_, m) in rec.injected if m.get("event") == "sub_agent_terminal"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_silent_worker_is_stopped_as_stalled(tmp_path):
+    mgr, rec, obs = _limited(tmp_path, stall_s=0.3, provider=_Provider("late", delay=3600))
+    await mgr.dispatch_orbital_worker(PID, "think", session_id=SID, parent=PARENT)
+    hook = obs.worker_terminal_hook
+    await _until(lambda: hook.call_count >= 1, timeout=5)
+    text = hook.call_args.kwargs["content"]
+    assert hook.call_args.kwargs["kind"] == "error"
+    assert "no progress" in text
+    assert "no output" in text
+    await _until(lambda: not _workers(mgr), timeout=5)
+    await asyncio.sleep(0.3)
+    assert hook.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_worker_that_finishes_in_time_is_never_cut_off(tmp_path):
+    mgr, rec, obs = _limited(tmp_path, max_runtime_s=0.4, stall_s=0.4,
+                             provider=_Provider("all done", delay=0.05))
+    await mgr.dispatch_orbital_worker(PID, "quick", session_id=SID, parent=PARENT)
+    hook = obs.worker_terminal_hook
+    await _until(lambda: hook.call_count >= 1)
+    await asyncio.sleep(0.8)      # past both limits
+    assert hook.call_count == 1 and hook.call_args.kwargs["kind"] == "completed"
+    assert not [b for b in rec.broadcasts if b.get("type") == "sub_agent.error"]
+    # Nothing is left watching.
+    assert not mgr._orbital_watch
+
+
+@pytest.mark.asyncio
+async def test_a_user_stop_tells_the_seat_holder_once_like_a_cli_child(tmp_path):
+    mgr, rec, obs = _limited(tmp_path, provider=_Provider("late", delay=3600))
+    await mgr.dispatch_orbital_worker(PID, "long", session_id=SID, parent=PARENT)
+    [handle] = _workers(mgr)
+    await asyncio.sleep(0.05)
+    await mgr.stop_for_user(PID, handle, session_id=SID)
+    await asyncio.sleep(0.3)
+    hook = obs.worker_terminal_hook
+    assert hook.call_count == 1, hook.call_args_list
+    assert hook.call_args.kwargs["kind"] == "stopped"
+    assert "stopped by user" in hook.call_args.kwargs["content"]
+    assert not _workers(mgr)
+    assert not mgr._orbital_watch
+
+
+class _TickingProvider:
+    """Calls a quick tool ``n`` times (each call is activity), then answers."""
+
+    def __init__(self, n):
+        self.provider, self.model, self.sdk = "stub", "flash-model", "stub-sdk"
+        self._n, self._i = n, 0
+
+    async def stream(self, messages, tools=None):
+        self._i += 1
+        if self._i <= self._n:
+            yield StreamChunk(tool_calls_delta=[{
+                "index": 0, "id": f"tc{self._i}", "type": "function",
+                # Distinct arguments: the loop's repetition guard ends a turn
+                # that repeats one identical call.
+                "function": {"name": "slow_tool", "arguments": f'{{"i": {self._i}}}'}}])
+        else:
+            yield StreamChunk(text="ticked")
+        yield StreamChunk(is_final=True, usage=TokenUsage(input_tokens=3, output_tokens=2))
+
+
+class _QuickToolRegistry(_HangingRegistry):
+    async def execute_async(self, name, arguments):
+        await asyncio.sleep(0.1)
+        return ToolResult(content="tick")
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_worker_leaves_the_others_running(tmp_path):
+    mgr, rec, obs = _limited(tmp_path, stall_s=0.3)
+    deps_for = iter([(_Provider("late", delay=3600), _Registry()),
+                     (_TickingProvider(8), _QuickToolRegistry())])
+
+    def factory(project_id, session_id, *, card=None):
+        provider, registry = next(deps_for)
+        return WorkerDeps(provider=provider, workspace=str(tmp_path),
+                          project_id=project_id, parent_session_id=session_id,
+                          make_tool_registry=lambda a, f, h=None: registry)
+    mgr._worker_deps_factory = factory
+    await mgr.dispatch_orbital_worker(PID, "hang", session_id=SID, parent=PARENT)
+    await mgr.dispatch_orbital_worker(PID, "tick", session_id=SID, parent=PARENT)
+    hung, busy = _workers(mgr)
+    hook = obs.worker_terminal_hook
+    await _until(lambda: hook.call_count >= 1, timeout=5)
+    assert hook.call_args.kwargs["child"] == hung
+    assert hook.call_args.kwargs["kind"] == "error"
+    # The busy one is still working (its own clock keeps moving).
+    assert _workers(mgr) == [busy]
+    await _until(lambda: hook.call_count >= 2, timeout=5)
+    assert hook.call_args.kwargs["child"] == busy
+    assert hook.call_args.kwargs["kind"] == "completed"
+    await _until(lambda: not _workers(mgr))
+
+
+# ---------------------------------------------------------------------------
+# Round 2: the card's stop button reaches an Orbital worker. The route used to
+# answer 400 for every ``worker:`` handle (found live), so no worker could be
+# stopped from its card.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_the_stop_route_accepts_an_orbital_worker_handle(monkeypatch):
+    from fastapi import HTTPException
+
+    from agent_os.api.routes import agents_v2
+    sam = MagicMock()
+    sam.stop_for_user = AsyncMock(return_value={"handle": "worker:abcd1234-0",
+                                                "status": "stopped"})
+    monkeypatch.setattr(agents_v2, "_sub_agent_manager", sam)
+    out = await agents_v2.stop_sub_agent(PID, "worker:abcd1234-0", session_id=SID)
+    sam.stop_for_user.assert_awaited_once_with(PID, "worker:abcd1234-0", session_id=SID)
+    assert out["status"] == "stopped"
+    # Still a path guard: nothing else with a colon, no dots or slashes.
+    for bad in ("worker:../x", "../claude-code", "foo:bar", "worker:ab/cd-0"):
+        with pytest.raises(HTTPException) as exc:
+            await agents_v2.stop_sub_agent(PID, bad, session_id=SID)
+        assert exc.value.status_code == 400

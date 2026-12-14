@@ -27,7 +27,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +42,14 @@ _TERMINAL_STATUS = {
 }
 
 _NON_TERMINAL_STATUSES = {"running"}
+
+#: The two limits every Orbital worker runs under (spec 009 §0.5-5): a hard
+#: ceiling from its start, and a stall cut-off measured from its last activity
+#: (turn start/end and every tool call, see ``WorkerDeps.on_activity``). A
+#: fanout group carries them per group; a single Orbital worker a seat-holder
+#: starts (batch 1214) gets the same values through ``watch_limits``.
+MAX_RUNTIME_S = 3600
+STALL_AFTER_S = 600
 
 
 @dataclass
@@ -75,8 +83,8 @@ class FanoutGroup:
     project_id: str
     session_id: str
     tasks: dict[str, FanoutTask]   # keyed by handle
-    max_runtime_s: int = 3600
-    stall_after_s: int = 600
+    max_runtime_s: int = MAX_RUNTIME_S
+    stall_after_s: int = STALL_AFTER_S
     resolved: bool = False
     created_at: float = field(default_factory=time.monotonic)
     _watchdog_task: "asyncio.Task | None" = field(default=None, repr=False)
@@ -230,35 +238,18 @@ class FanoutRegistry:
         )
 
     async def _watchdog_loop(self, group: FanoutGroup) -> None:
-        # Poll interval scales with the group's own stall threshold (1/20th
-        # of it, clamped to [5ms, 5s]) so a test override of stall_after_s
-        # gets fast detection without production runs (stall_after_s=600)
-        # busy-polling every few milliseconds for up to an hour.
-        interval_s = max(0.005, min(5.0, group.stall_after_s / 20))
         try:
-            while not group.resolved:
-                await asyncio.sleep(interval_s)
-                if group.resolved:
-                    return
-                now = time.monotonic()
-                stalled: list[FanoutTask] = []
-                for task in group.tasks.values():
-                    if task.status not in _NON_TERMINAL_STATUSES:
-                        continue
-                    if now - task.last_activity >= group.stall_after_s:
-                        stalled.append(task)
-                if stalled:
-                    # Status flip + stop_worker for every non-terminal task
-                    # (not just the ones that literally tripped the stall
-                    # check — a stall resolves the WHOLE group) now happens
-                    # once, inside resolve_group's own reap loop below —
-                    # see that loop's docstring for why this consolidation
-                    # matters (avoids double stop_worker calls).
-                    await self.resolve_group(group, reason="stalled")
-                    return
-                if now - group.created_at >= group.max_runtime_s:
-                    await self.resolve_group(group, reason="max_runtime")
-                    return
+            reason = await watch_limits(
+                lambda: group.tasks.values(), created_at=group.created_at,
+                stall_after_s=group.stall_after_s,
+                max_runtime_s=group.max_runtime_s,
+                done=lambda: group.resolved)
+            if reason is not None:
+                # Status flip + stop_worker for every non-terminal task (not
+                # just the ones that literally tripped the stall check — a
+                # stall resolves the WHOLE group) happens once, inside
+                # resolve_group's own reap loop (avoids double stop_worker).
+                await self.resolve_group(group, reason=reason)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -446,6 +437,33 @@ class FanoutRegistry:
         self._groups.pop(
             (group.project_id, group.session_id, group.fanout_id), None,
         )
+
+
+async def watch_limits(tasks: Callable[[], "Iterable[FanoutTask]"], *,
+                       created_at: float, stall_after_s: float,
+                       max_runtime_s: float,
+                       done: Callable[[], bool]) -> str | None:
+    """The worker watchdog's clock: poll until ``done()`` (None) or a limit
+    trips — ``"stalled"`` when a still-running task's ``last_activity`` is
+    ``stall_after_s`` old, ``"max_runtime"`` once ``max_runtime_s`` has passed
+    since ``created_at`` (all ``time.monotonic()``). The caller acts on the
+    reason: a fanout group resolves, a single Orbital worker is cut off.
+
+    The poll interval scales with the shorter limit (1/20th of it, clamped to
+    [5ms, 5s]) so a test override gets fast detection without production
+    runs (600 s / 3600 s) busy-polling for up to an hour."""
+    interval_s = max(0.005, min(5.0, min(stall_after_s, max_runtime_s) / 20))
+    while not done():
+        await asyncio.sleep(interval_s)
+        if done():
+            return None
+        now = time.monotonic()
+        if any(t.status in _NON_TERMINAL_STATUSES
+               and now - t.last_activity >= stall_after_s for t in tasks()):
+            return "stalled"
+        if now - created_at >= max_runtime_s:
+            return "max_runtime"
+    return None
 
 
 def _fanout_id_from_handle(handle: str) -> str:

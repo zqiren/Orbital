@@ -5796,7 +5796,9 @@ async def stop_sub_agent(project_id: str, handle: str,
     the raw-detach limitation. ``session_id`` defaults to the holder."""
     if _sub_agent_manager is None:
         raise HTTPException(status_code=503, detail="Sub-agent manager not available")
-    if not _AGENT_SLUG_RE.match(handle):
+    # A native worker (``worker:<id>-<n>``, an Orbital worker's card) is
+    # stoppable too (batch 1214 round 2); still no dots or slashes.
+    if not (_AGENT_SLUG_RE.match(handle) or _WORKER_HANDLE_RE.match(handle)):
         raise HTTPException(status_code=400, detail="Invalid agent handle")
     sid = session_id or _agent_manager.current_holder_session_id(project_id)
     if sid is None:
@@ -6000,6 +6002,8 @@ async def list_sub_agent_memory(project_id: str):
 
 
 _AGENT_SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
+# ``native_worker.make_worker_handle``: ``worker:<id>-<index>``.
+_WORKER_HANDLE_RE = re.compile(r"^worker:[A-Za-z0-9_]+-[0-9]+$")
 
 
 @router.put("/projects/{project_id}/sub-agent-memory/{agent_slug}")

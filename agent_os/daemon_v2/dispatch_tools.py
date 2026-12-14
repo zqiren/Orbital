@@ -60,12 +60,15 @@ TOKEN_ENV = "ORBITAL_DISPATCH_TOKEN"
 TOP_INITIATORS = ("user_pinned", "queue_item")
 #: ``initiator`` prefix for a dispatch a worker made (the parent's handle follows).
 WORKER_INITIATOR_PREFIX = "worker:"
-#: Orbital's own agent on the seat-holder's list: the built-in manifest's slug
-#: (``agents/manifests/built_in.yaml``). A call naming it starts one one-shot
-#: native worker (``SubAgentManager.dispatch_orbital_worker``), never a send.
-ORBITAL_AGENT = "built-in"
-#: What a model may also call it (the product name); matched case-insensitively.
-_ORBITAL_ALIASES = frozenset({ORBITAL_AGENT, "orbital"})
+#: Orbital's own agent as the seat-holder's list names it. A call naming it
+#: starts one one-shot native worker (``SubAgentManager.dispatch_orbital_worker``),
+#: never a send. The product name, because the model repeats it to the user.
+ORBITAL_AGENT = "orbital"
+#: Also accepted, case-insensitively: ``built-in``, the built-in manifest's slug
+#: (``agents/manifests/built_in.yaml``) and the id round 1 of batch 1214 showed.
+#: Both are reserved names (``agents_v2`` refuses them for a user agent), so
+#: neither can be a CLI peer.
+_ORBITAL_ALIASES = frozenset({ORBITAL_AGENT, "built-in"})
 
 _DESCRIPTION = (
     "Hand a task to another agent in this project. Use it whenever the user "
@@ -129,9 +132,9 @@ def dispatch_url() -> str | None:
 def _orbital_text(models: tuple[str, ...]) -> str:
     """The built-in agent's entry: what a call to it is, and its models."""
     names = ", ".join(f'"{m}"' for m in models)
-    return (f"{ORBITAL_AGENT} (Orbital's own agent: each call starts a new one-shot "
-            "worker, so a follow-up needs a new call with the full brief; calls run "
-            "in parallel" + (f"; `model`: {names}" if names else "") + ")")
+    return (f"{ORBITAL_AGENT} (each call starts a new one-shot worker; calls run in "
+            "parallel; a follow-up is a new call with the full brief"
+            + (f"; `model`: {names}" if names else "") + ")")
 
 
 def _agents_text(others: list[str],
