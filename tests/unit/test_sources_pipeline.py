@@ -473,6 +473,36 @@ async def test_check_commands_only_through_register(rig):
     assert e.value.status == 422
 
 
+async def test_an_agent_registered_check_command_routes_its_items_with_its_instruction(rig, tmp_path):
+    """The custom-source path end to end (1214): the skill's Recipe 2 body
+    with an ``instruction``, the real check-command adapter running a real
+    script, and the routed task's text carrying that instruction."""
+    import sys
+    feed = tmp_path / "items.json"
+    feed.write_text(json.dumps([{"id": "v1", "title": "Claude Code 1.0"}]), encoding="utf-8")
+    script = tmp_path / "check.py"
+    script.write_text("import sys;print(open(sys.argv[1],encoding='utf-8').read())", encoding="utf-8")
+    out = await rig.core.register({
+        "type": "command", "name": "Claude Code releases",
+        "command": {"run": f'"{sys.executable}" "{script}" "{feed}"', "interval_s": 900},
+        "instruction": "写一份更新简报",
+        "registered_by": {"project_id": "proj_a", "agent": "claude-code"}})
+    assert out["on"] is False and out["is_new"] is True
+    assert out["instruction"] == "写一份更新简报"
+    sid = out["id"]
+    await rig.core.patch(sid, {"on": True})
+    await _first_poll(rig, sid)          # what was there at switch-on is recorded silently
+    assert await rig.core.dispatch_once() is False
+    feed.write_text(json.dumps([{"id": "v1", "title": "Claude Code 1.0"},
+                                {"id": "v2", "title": "Claude Code 1.1"}]), encoding="utf-8")
+    await rig.core._poll_one(rig.core.store.get(sid))
+    assert await rig.core.dispatch_once() is True
+    text, project = rig.sender.calls[0]
+    assert project is None
+    assert text.splitlines()[0] == "Claude Code 1.1"
+    assert "Instruction for items from this source:\n写一份更新简报" in text
+
+
 # ── failure ────────────────────────────────────────────────────────────────
 
 async def test_a_revoked_token_fails_without_check_again_and_stops_polling(rig):

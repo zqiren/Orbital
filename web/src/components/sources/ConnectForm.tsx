@@ -49,9 +49,9 @@ export interface ConnectFormProps {
 }
 
 /** 交给 Agent 设置: peek at the prompt, copy it; the page runs nothing. */
-function AgentPromptCard({ prompt }: { prompt: string }) {
+function AgentPromptCard({ prompt, defaultOpen = false, or = true }: { prompt: string; defaultOpen?: boolean; or?: boolean }) {
   const t = useT();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const { copied, copy, supported } = useCopyToClipboard(1800);
   return (
     <>
@@ -75,8 +75,43 @@ function AgentPromptCard({ prompt }: { prompt: string }) {
         </div>
         {open && <div className="ptxt" data-testid="src-agent-prompt">{prompt}</div>}
       </div>
-      <div className="agor"><span>{t('sources.agent.or')}</span></div>
+      {or && <div className="agor"><span>{t('sources.agent.or')}</span></div>}
     </>
+  );
+}
+
+/**
+ * 自定义 / Custom: a check command an agent writes and registers (the
+ * `command` type). The pane is the agent prompt only, open, then a few
+ * examples (not part of the prompt): there is nothing to fill in here.
+ */
+export function CustomPane({ typeDef, onBack, onClose }: { typeDef: CatalogType; onBack: () => void; onClose: () => void }) {
+  const t = useT();
+  const { locale } = useLocale();
+  const p = typeDef.agent_prompt;
+  const prompt = p ? (locale === 'zh' ? p.zh : p.en) || p.en : '';
+  return (
+    <div className="src-view is-in" data-testid="src-custom" data-type={typeDef.type}>
+      <div className="wb-ph hb">
+        <button type="button" className="ib" onClick={onBack} title={t('sources.back')} aria-label={t('sources.back')} data-testid="src-back">
+          <ChevronLeft size={16} strokeWidth={2.2} aria-hidden="true" />
+        </button>
+        <span className="pgl"><SourceMark type={typeDef.type} size="md" /></span>
+        <span className="pt" data-testid="src-title">{t('sources.type.custom')}</span>
+        <button type="button" className="ib" onClick={onClose} title={t('sources.close')} aria-label={t('sources.close')}>
+          <X size={16} strokeWidth={1.9} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="src-body">
+        <div className="sdet">
+          <AgentPromptCard prompt={prompt} defaultOpen or={false} />
+          <div className="cegs" data-testid="src-custom-egs">
+            <div className="kg type-label">{t('sources.custom.eg')}</div>
+            {t('sources.custom.egs').split('\n').map((x) => <div key={x} className="ceg">{x}</div>)}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 

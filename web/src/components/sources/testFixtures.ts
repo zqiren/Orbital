@@ -99,3 +99,14 @@ export const WEBSITE: CatalogType = {
   ] },
   kinds: [{ key: 'down', label_key: 'pick.down', default: true, params: [] }],
 };
+
+/** A check command (registered by an agent): listed as 自定义 / Custom, with its prompt only. */
+export const COMMAND: CatalogType = {
+  ...base, type: 'command', family: 'external',
+  connect: { method: 'none' },
+  kinds: [{ key: 'item', label_key: 'kind.ext', default: true, params: [] }],
+  agent_prompt: {
+    zh: '帮我给 Orbital 加一个自定义任务来源：某件事发生时，让 Agent 去做一件事。\n先读 Orbital 的 orbital-sources 技能：curl -s http://127.0.0.1:8000/api/v2/sources/skill\n我想要的是：……',
+    en: 'Add a custom task source to Orbital: when something happens, an agent does something about it.\nFirst read Orbital\'s orbital-sources skill: curl -s http://127.0.0.1:8000/api/v2/sources/skill\nWhat I want: …',
+  },
+};

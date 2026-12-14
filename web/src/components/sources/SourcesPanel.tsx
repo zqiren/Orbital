@@ -10,8 +10,9 @@
  *
  * Views, one at a time with a back control: the list (or, while nothing is
  * connected, the guide: three beats and what can start right away), the
- * connect list (我的账号 / 我的机器人 / 网站检查, from the catalogue), a connect
- * form, a source, a source's reconnect form. Nothing here runs an agent or
+ * connect list (我的账号 / 我的机器人 / 网站检查 / 其他, from the catalogue), a
+ * connect form (or, for 自定义, the agent prompt alone), a source, a source's
+ * reconnect form. Nothing here runs an agent or
  * takes a prompt: connecting is fixed forms, governing is switches, the
  * instruction and the history.
  */
@@ -23,7 +24,7 @@ import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
 import { projectDisplayName } from '../../utils/projectDisplayName';
 import SourceMark from './SourceMark';
-import ConnectForm from './ConnectForm';
+import ConnectForm, { CustomPane } from './ConnectForm';
 import SourceDetail from './SourceDetail';
 import { Hint, Switch } from './parts';
 import { connectGroups } from './formModel';
@@ -101,6 +102,8 @@ function SourceRow({ s, flash, onOpen }: { s: SourceSummary; flash: boolean; onO
 
 function KindRow({ typeDef, accounts, onPick }: { typeDef: CatalogType; accounts: AccountsResponse | null; onPick: () => void }) {
   const t = useT();
+  // 自定义 / Custom: a check command an agent writes (the `command` type).
+  const custom = typeDef.family === 'external';
   const cli = typeDef.connect.method === 'cli_account';
   const acc = cli && accounts
     ? accounts.state === 'signed_in' ? (accounts.accounts.find((a) => a.active) ?? accounts.accounts[0])?.login ?? ''
@@ -109,9 +112,10 @@ function KindRow({ typeDef, accounts, onPick }: { typeDef: CatalogType; accounts
   return (
     <button type="button" className="kr" onClick={onPick} data-testid="src-kind-row" data-type={typeDef.type}>
       <SourceMark type={typeDef.type} />
-      <span className="nm">{typeName(t, typeDef.type)}</span>
+      <span className="nm">{custom ? t('sources.type.custom') : typeName(t, typeDef.type)}</span>
       {acc && <span className="acc">{acc}</span>}
       {typeDef.type === 'calendar' && <Hint text={t('sources.calendar.hint')} />}
+      {custom && <Hint text={t('sources.custom.hint')} />}
       <span className="sp" />
       <span className="cv"><ChevronRight size={14} strokeWidth={2} aria-hidden="true" /></span>
     </button>
@@ -228,7 +232,9 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
   if (view.v === 'new' || view.v === 're') {
     const s = view.v === 're' ? store.details[view.id] : null;
     const ty = typeOf(view.v === 'new' ? view.type : s?.type ?? '');
-    body = !ty || (view.v === 're' && !s) ? <div className="src-view">{header('', { back: true })}</div> : (
+    body = !ty || (view.v === 're' && !s) ? <div className="src-view">{header('', { back: true })}</div> : view.v === 'new' && ty.family === 'external' ? (
+      <CustomPane typeDef={ty} onBack={back} onClose={onClose} />
+    ) : (
       <ConnectForm
         key={`${view.v}:${ty.type}`}
         typeDef={ty}
@@ -271,6 +277,7 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
             {groups.account.length > 0 && <><div className="kg type-label">{t('sources.group.account')}</div><div className="kc">{groups.account.map(kindRow)}</div></>}
             {groups.bot.length > 0 && <><div className="kg type-label">{t('sources.group.bot')}</div><div className="kc">{groups.bot.map(kindRow)}</div></>}
             {groups.check.length > 0 && <div className="kc kc-solo">{groups.check.map(kindRow)}</div>}
+            {groups.other.length > 0 && <><div className="kg type-label">{t('sources.group.other')}</div><div className="kc">{groups.other.map(kindRow)}</div></>}
           </div>
         </div>
       </div>

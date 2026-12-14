@@ -311,3 +311,66 @@ def test_a_new_check_command_never_runs_until_switched_on(client, tmp_path):
     client.patch(f"/api/v2/sources/{sid}", json={"on": True})
     assert client.post(f"/api/v2/sources/{sid}/check").status_code == 200
     assert marker.exists()
+
+
+# ── custom sources: the agent prompt for a check command (1214) ────────────
+
+CUSTOM_ZH = (
+    "帮我给 Orbital 加一个自定义任务来源：某件事发生时，让 Agent 去做一件事。\n"
+    "先读 Orbital 的 orbital-sources 技能：curl -s {url}\n"
+    "1. 写一个检查脚本，每次运行打印最近的条目；先自己跑一遍确认输出正确。\n"
+    "2. 按技能里“检查命令”的方式注册，检查间隔问我（最短 60 秒）；把要 Agent 做的事写进这个来源的 instruction。\n"
+    "3. 告诉我注册了什么，我去任务来源里打开它。\n"
+    "不要把任何密钥打印到对话里。需要我操作的地方，一步一步告诉我。\n"
+    "我想要的是：……"
+)
+CUSTOM_EN = (
+    "Add a custom task source to Orbital: when something happens, an agent does something about it.\n"
+    "First read Orbital's orbital-sources skill: curl -s {url}\n"
+    "1. Write a check script that prints the latest items each time it runs. Run it once yourself "
+    "first to make sure the output is right.\n"
+    "2. Register it the way the skill's \"check command\" recipe says. Ask me how often to check "
+    "(at least every 60 seconds). Put what the agent should do in the source's instruction.\n"
+    "3. Tell me what you registered, and I'll turn it on in Task sources.\n"
+    "Never print any secret into this chat. Where I have to act, walk me through it step by step.\n"
+    "What I want: …"
+)
+
+
+def test_the_check_command_type_carries_the_custom_prompt_with_the_live_skill_url(client, monkeypatch):
+    monkeypatch.setenv("AGENT_OS_PORT", "8642")
+    types = {t["type"]: t for t in client.get("/api/v2/sources/catalog").json()["types"]}
+    cmd = types["command"]
+    url = "http://127.0.0.1:8642/api/v2/sources/skill"
+    assert cmd["agent_prompt"] == {"zh": CUSTOM_ZH.format(url=url), "en": CUSTOM_EN.format(url=url)}
+    # still registered from outside only: no form, no connect method of its own
+    assert cmd["family"] == "external" and cmd["connect"] == {"method": "none"}
+    assert cmd["available"] is True
+    # the blank the user completes stays the last line
+    assert cmd["agent_prompt"]["zh"].splitlines()[-1] == "我想要的是：……"
+    assert cmd["agent_prompt"]["en"].splitlines()[-1] == "What I want: …"
+
+
+def test_a_page_still_cannot_create_a_check_command_from_a_form(client):
+    r = client.post("/api/v2/sources", json={"type": "command", "command": {"run": "echo []"}})
+    assert r.status_code == 422 and r.json()["detail"]["field"] == "type"
+
+
+def test_skill_recipe_2_documents_the_instruction(client):
+    text = client.get("/api/v2/sources/skill").text
+    recipe2 = text.split("## Recipe 2", 1)[1].split("## After registering", 1)[0]
+    assert '"instruction"' in recipe2
+    # the curl example carries one
+    example = recipe2.split("```bash", 1)[1].split("```", 1)[0]
+    assert '"type": "command"' in example and '"instruction":' in example
+
+
+def test_register_route_keeps_an_agents_instruction(client):
+    r = client.post("/api/v2/sources/register", json={
+        "type": "command", "name": "Claude Code releases",
+        "command": {"run": "echo []", "interval_s": 900},
+        "instruction": "Write me a brief of what changed"})
+    assert r.status_code == 201, r.text
+    src = r.json()["source"]
+    assert src["instruction"] == "Write me a brief of what changed"
+    assert src["on"] is False and src["is_new"] is True
