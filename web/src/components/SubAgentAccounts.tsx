@@ -169,21 +169,6 @@ export function SigningLine({ url, testId }: { url: string | null; testId: strin
   );
 }
 
-/** 添加账号 for the one-account card: a soft button beside 退出登录. */
-export function AddAccountButton({ jobs }: { jobs: AccountJobs }) {
-  const t = useT();
-  return (
-    <button
-      type="button"
-      onClick={() => void jobs.startAdd()}
-      disabled={jobs.adding !== null}
-      className="text-caption bg-sidebar border border-border text-primary rounded px-3 py-1.5 hover:bg-sidebar/80 transition-all duration-150 disabled:opacity-50"
-    >
-      {t('account.add')}
-    </button>
-  );
-}
-
 /** What 添加账号 is doing, under the button (one account) or the rows. */
 export function AddingLine({ slug, jobs }: { slug: string; jobs: AccountJobs }) {
   const t = useT();

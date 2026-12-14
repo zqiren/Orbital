@@ -50,6 +50,25 @@ async function cardListening() {
   await waitFor(() => expect(wsHandlers.get('login.failed')?.size ?? 0).toBeGreaterThanOrEqual(2));
 }
 
+/** Open an agent's row: every row is folded until clicked (2026-12-14
+ *  layout). A row under "Add more" opens that line first. */
+async function openRow(slug: string) {
+  const toggle = await screen.findByTestId(`sub-agent-row-toggle-${slug}`);
+  const addList = screen.queryByTestId('sub-agent-add-list');
+  if (addList && addList.contains(toggle) && addList.hidden) {
+    fireEvent.click(screen.getByTestId('sub-agent-add-more'));
+  }
+  if (toggle.getAttribute('aria-expanded') !== 'true') fireEvent.click(toggle);
+}
+
+/** A long hint lives behind its ⓘ: open it and return the sign with its
+ *  bubble, for a text assertion. */
+function openHint(testId: string): HTMLElement {
+  const sign = screen.getByTestId(testId);
+  fireEvent.click(sign);
+  return sign.parentElement as HTMLElement;
+}
+
 interface InstallInfo {
   supported: boolean;
   state: 'installed' | 'installing' | 'failed' | 'not_installed';
@@ -168,15 +187,131 @@ describe('SubAgentSettings', () => {
     await waitFor(() => {
       expect(screen.getByText('Claude Code')).toBeInTheDocument();
     });
-    // The not-installed agent used to vanish; now it is the locate card:
-    // the paste flow, with no login / config controls.
+    // The not-installed agent used to vanish; now it sits under "Add more"
+    // with a Connect button, and opens to the paste flow — no login or
+    // config controls.
+    const addRow = screen.getByTestId('sub-agent-row-antigravity');
+    expect(screen.getByTestId('sub-agent-add-list')).toContainElement(addRow);
+    expect(within(addRow).getByRole('button', { name: 'Connect', hidden: true })).toBeInTheDocument();
+    await openRow('antigravity');
     const row = screen.getByTestId('sub-agent-not-detected-antigravity');
-    expect(row).toHaveTextContent('Antigravity');
-    expect(row).toHaveTextContent('Not detected');
-    expect(row).toHaveTextContent('Copy a prompt into Antigravity and paste its answer below.');
+    expect(row).toHaveTextContent('Copy prompt');
+    expect(row).toHaveTextContent('Paste into Antigravity');
     expect(within(row).queryByRole('combobox')).not.toBeInTheDocument();
-    expect(within(row).queryByText('Login')).not.toBeInTheDocument();
+    expect(within(row).queryByText('Sign in')).not.toBeInTheDocument();
     expect(within(row).getByTestId('sub-agent-locate-answer-antigravity')).toBeInTheDocument();
+  });
+
+  // ---- 2026-12-14 layout: compact rows, one signal each --------------------
+
+  it('a working row shows its model and no status pills; the rest is folded', async () => {
+    api.mockResolvedValueOnce([
+      makeEntry({
+        credentials_configured: true, missing_credentials: [],
+        config: { model: 'opus' },
+        param_schema: { model: { allowed: ['opus'], default: null, labels: { opus: 'Opus 5.5' } } },
+      }),
+    ]);
+    render(<SubAgentSettings />);
+    const row = await screen.findByTestId('sub-agent-row-claude-code');
+    expect(within(row).getByTestId('sub-agent-row-model-claude-code')).toHaveTextContent('Opus 5.5');
+    expect(row).not.toHaveTextContent('Installed');
+    expect(row).not.toHaveTextContent('Signed in');
+    expect(within(row).queryByRole('button', { name: 'Sign in' })).toBeNull();
+    expect(within(row).queryByRole('combobox')).toBeNull();
+    // Opening it shows the parameters, the account line and the slug line.
+    await openRow('claude-code');
+    expect(within(row).getByRole('combobox')).toBeInTheDocument();
+    expect(row).toHaveTextContent('Signed in');
+    expect(row).toHaveTextContent('claude-code');
+    expect(row).toHaveTextContent('v1.0.0');
+  });
+
+  it('opens one row at a time, in place, and closes it again', async () => {
+    api.mockResolvedValueOnce([
+      makeEntry({ slug: 'a', name: 'Agent A', credentials_configured: true, missing_credentials: [] }),
+      makeEntry({ slug: 'b', name: 'Agent B', credentials_configured: true, missing_credentials: [] }),
+    ]);
+    render(<SubAgentSettings />);
+    await openRow('a');
+    expect(screen.getByTestId('sub-agent-row-a')).toHaveAttribute('data-open', 'true');
+    await openRow('b');
+    expect(screen.getByTestId('sub-agent-row-a')).toHaveAttribute('data-open', 'false');
+    expect(screen.getByTestId('sub-agent-row-b')).toHaveAttribute('data-open', 'true');
+    fireEvent.click(screen.getByTestId('sub-agent-row-toggle-b'));
+    expect(screen.getByTestId('sub-agent-row-b')).toHaveAttribute('data-open', 'false');
+  });
+
+  it('sorts working agents first, then the ones with a button, catalogue order within', async () => {
+    api.mockResolvedValueOnce([
+      makeEntry({ slug: 'a', name: 'Signed out A' }),
+      makeEntry({ slug: 'b', name: 'Working B', credentials_configured: true, missing_credentials: [] }),
+      makeEntry({ slug: 'c', name: 'Old C', credentials_configured: true, missing_credentials: [], update_needed: true }),
+      makeEntry({ slug: 'd', name: 'Working D', credentials_configured: true, missing_credentials: [] }),
+    ]);
+    render(<SubAgentSettings />);
+    await screen.findByTestId('sub-agent-row-a');
+    const order = within(screen.getByTestId('sub-agent-installed-list'))
+      .getAllByTestId(/^sub-agent-row-[a-z]$/).map(el => el.getAttribute('data-testid'));
+    expect(order).toEqual(['sub-agent-row-b', 'sub-agent-row-d', 'sub-agent-row-a', 'sub-agent-row-c']);
+    expect(screen.getByTestId('sub-agent-row-action-a')).toHaveTextContent('Sign in');
+    expect(screen.getByTestId('sub-agent-row-action-c')).toHaveTextContent('Update');
+  });
+
+  it('the row button opens the row and hides while the same action is inside', async () => {
+    api.mockResolvedValue([makeEntry()]);
+    render(<SubAgentSettings />);
+    const button = await screen.findByTestId('sub-agent-row-action-claude-code');
+    expect(button).toHaveTextContent('Sign in');
+    fireEvent.click(button);
+    // It started the sign-in and opened the row; the button inside is the one left.
+    await waitFor(() => expect(api).toHaveBeenCalledWith(
+      '/api/v2/settings/sub-agents/claude-code/login', { method: 'POST' }));
+    expect(screen.getByTestId('sub-agent-row-claude-code')).toHaveAttribute('data-open', 'true');
+    expect(screen.queryByTestId('sub-agent-row-action-claude-code')).toBeNull();
+    expect(screen.getByRole('button', { name: /^(Sign in|Starting login\.\.\.)$/ })).toBeInTheDocument();
+  });
+
+  it('"Add more" is folded under the installed card, absent with nothing to add, open with nothing installed', async () => {
+    api.mockResolvedValueOnce([
+      makeEntry({ credentials_configured: true, missing_credentials: [] }),
+      makeEntry({ slug: 'grok', name: 'Grok Build', installed: false, binary_path: null }),
+    ]);
+    const { unmount } = render(<SubAgentSettings />);
+    const toggle = await screen.findByTestId('sub-agent-add-more');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(toggle).toHaveTextContent('Add more');
+    expect(screen.getByTestId('sub-agent-add-list')).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(screen.getByTestId('sub-agent-add-list')).toBeVisible();
+    unmount();
+
+    api.mockResolvedValueOnce([makeEntry({ credentials_configured: true, missing_credentials: [] })]);
+    const second = render(<SubAgentSettings />);
+    await screen.findByTestId('sub-agent-row-claude-code');
+    expect(screen.queryByTestId('sub-agent-add-more')).toBeNull();
+    second.unmount();
+
+    api.mockResolvedValueOnce([makeEntry({ slug: 'grok', name: 'Grok Build', installed: false, binary_path: null })]);
+    render(<SubAgentSettings />);
+    await screen.findByTestId('sub-agent-row-grok');
+    expect(screen.queryByTestId('sub-agent-installed-list')).toBeNull();
+    expect(screen.getByTestId('sub-agent-add-list')).toBeVisible();
+  });
+
+  it('a not-ready reason with no action shows its short label in place of the model', async () => {
+    api.mockResolvedValueOnce([
+      makeEntry({
+        credentials_configured: true, missing_credentials: [], ready: false,
+        not_ready: { reason: 'missing_dependency', detail: 'node not found' },
+        param_schema: { model: { allowed: ['opus'], default: 'opus' } },
+      }),
+    ]);
+    render(<SubAgentSettings />);
+    const label = await screen.findByTestId('sub-agent-issue-claude-code');
+    expect(label).toHaveTextContent('Missing dependency');
+    expect(screen.queryByTestId('sub-agent-row-model-claude-code')).toBeNull();
+    expect(screen.queryByTestId('sub-agent-row-action-claude-code')).toBeNull();
   });
 
   it('keeps the install helper out of the embedded view, and on the standalone page', async () => {
@@ -220,7 +355,12 @@ describe('SubAgentSettings', () => {
     await waitFor(() => {
       expect(screen.getByText('API Key Only')).toBeInTheDocument();
     });
-    expect(screen.queryByRole('button', { name: /^login$/i })).not.toBeInTheDocument();
+    // The key it needs is the sign-in: the row's button opens the key field
+    // and never starts a CLI login, which this agent does not have.
+    fireEvent.click(screen.getByTestId('sub-agent-row-action-apikey-only'));
+    expect(api).not.toHaveBeenCalledWith('/api/v2/settings/sub-agents/apikey-only/login', expect.anything());
+    expect(screen.getByTestId('sub-agent-cred-input-claude_auth')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^sign in$/i })).not.toBeInTheDocument();
   });
 
   // Spec 193: Antigravity signs in but has no logout command, so the card
@@ -237,8 +377,9 @@ describe('SubAgentSettings', () => {
     ]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('No Logout CLI')).toBeInTheDocument());
-    expect(screen.getByText('Logged in')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^logout$/i })).not.toBeInTheDocument();
+    await openRow('no-logout-cli');
+    expect(screen.getByText('Signed in')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^sign out$/i })).not.toBeInTheDocument();
   });
 
   it('keeps Logout when supports_logout is true or absent (older daemon)', async () => {
@@ -250,7 +391,11 @@ describe('SubAgentSettings', () => {
     ]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Without Flag')).toBeInTheDocument());
-    expect(screen.getAllByRole('button', { name: /^logout$/i })).toHaveLength(2);
+    // One row open at a time: each offers Sign out when opened.
+    await openRow('a');
+    expect(screen.getAllByRole('button', { name: /^sign out$/i })).toHaveLength(1);
+    await openRow('b');
+    expect(screen.getAllByRole('button', { name: /^sign out$/i })).toHaveLength(1);
   });
 
   it('shows the Login button when supports_login is true and not logged in', async () => {
@@ -269,7 +414,10 @@ describe('SubAgentSettings', () => {
     await waitFor(() => {
       expect(screen.getByText('Claude Code')).toBeInTheDocument();
     });
-    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+    // The row's one button, and the same action inside once opened.
+    expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument();
+    await openRow('claude-code');
+    expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument();
   });
 
   // The CLI finishes the OAuth handshake itself (the result travels
@@ -299,6 +447,7 @@ describe('SubAgentSettings', () => {
     // passing locally. The list itself holds one login.failed handler (the
     // CLI-missing watcher), so two means the card is listening.
     await waitFor(() => expect(wsHandlers.get('login.failed')?.size ?? 0).toBeGreaterThanOrEqual(2));
+    await openRow('claude-code');
   }
 
   it('renders the streamed sign-in URL as a link', async () => {
@@ -400,10 +549,11 @@ describe('SubAgentSettings', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('MiniMax Code')).toBeInTheDocument());
+    await openRow('minimax-code');
     expect(screen.getByText(/Verify sign-in in MiniMax Code/)).toBeInTheDocument();
-    expect(screen.getByTestId('sub-agent-host-note-minimax-code')).toHaveTextContent(/mcode login/);
-    expect(screen.getByTestId('sub-agent-model-hint-minimax-code')).toHaveTextContent(/m:minimax:MiniMax-M3:v:thinking/);
-    expect(screen.queryByRole('button', { name: /^login$/i })).toBeNull();
+    expect(openHint('sub-agent-host-note-minimax-code')).toHaveTextContent(/mcode login/);
+    expect(openHint('sub-agent-model-hint-minimax-code')).toHaveTextContent(/m:minimax:MiniMax-M3:v:thinking/);
+    expect(screen.queryByRole('button', { name: /^sign in$/i })).toBeNull();
   });
 
   it('shows the Kimi Code model-alias hint and keeps the login flow', async () => {
@@ -423,9 +573,10 @@ describe('SubAgentSettings', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('Kimi Code')).toBeInTheDocument());
-    expect(screen.getByTestId('sub-agent-model-hint-kimi-code')).toHaveTextContent(/kimi-code\/k3/);
+    await openRow('kimi-code');
+    expect(openHint('sub-agent-model-hint-kimi-code')).toHaveTextContent(/kimi-code\/k3/);
     expect(screen.queryByTestId('sub-agent-host-note-kimi-code')).toBeNull();
-    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument();
   });
 
   it('tags a beta agent\'s name "Beta" and leaves the others untagged', async () => {
@@ -442,11 +593,11 @@ describe('SubAgentSettings', () => {
     await waitFor(() => expect(screen.getByText('Grok Build')).toBeInTheDocument());
     const badges = screen.getAllByTestId('beta-badge');
     expect(badges).toHaveLength(2);
-    // Each tag sits in its own agent's header, next to the name.
+    // Each tag sits on its own agent's row, next to the name.
     expect(badges[0]).toHaveTextContent('Beta');
-    expect(badges[0].parentElement).toHaveTextContent('Grok Build');
-    expect(badges[1].parentElement).toHaveTextContent('Qwen Code');
-    expect(screen.getByTestId('sub-agent-not-detected-grok')).toContainElement(badges[0]);
+    expect(badges[0].parentElement).toHaveTextContent('Qwen Code');
+    expect(badges[1].parentElement).toHaveTextContent('Grok Build');
+    expect(screen.getByTestId('sub-agent-row-grok')).toContainElement(badges[1]);
   });
 
   it('shows the OpenCode and Copilot model hints', async () => {
@@ -461,8 +612,10 @@ describe('SubAgentSettings', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('OpenCode')).toBeInTheDocument());
-    expect(screen.getByTestId('sub-agent-model-hint-opencode')).toHaveTextContent(/opencode models/);
-    expect(screen.getByTestId('sub-agent-model-hint-copilot-cli')).toHaveTextContent(/copilot help config/);
+    await openRow('opencode');
+    expect(openHint('sub-agent-model-hint-opencode')).toHaveTextContent(/opencode models/);
+    await openRow('copilot-cli');
+    expect(openHint('sub-agent-model-hint-copilot-cli')).toHaveTextContent(/copilot help config/);
   });
 
   it('shows no permission row for an agent whose mode lives in the composer', async () => {
@@ -481,6 +634,7 @@ describe('SubAgentSettings', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('Cursor')).toBeInTheDocument());
+    await openRow('cursor');
     expect(screen.queryByText('Permission mode')).toBeNull();
     expect(screen.queryByRole('combobox')).toBeNull();
   });
@@ -491,6 +645,8 @@ describe('SubAgentSettings', () => {
       makeEntry({
         slug: 'cursor',
         name: 'Cursor',
+        credentials_configured: true,
+        missing_credentials: [],
         config: { model: 'cursor-grok-4.5-low' },
         param_schema: {
           model: { allowed: null, default: null },
@@ -505,6 +661,10 @@ describe('SubAgentSettings', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Cursor')).toBeInTheDocument());
+    // The row names the model untranslated; the field holds it too.
+    expect(screen.getByTestId('sub-agent-row-model-cursor')).toHaveTextContent('cursor-grok-4.5-low');
+    await openRow('cursor');
+    expect(screen.getByText('模型')).toBeInTheDocument();
     expect(screen.getByDisplayValue('cursor-grok-4.5-low')).toBeInTheDocument();
   });
 
@@ -533,6 +693,7 @@ describe('SubAgentSettings', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Codex')).toBeInTheDocument());
+    await openRow('codex');
     const select = screen.getByRole('combobox') as HTMLSelectElement;
     expect(select.value).toBe('gpt-5.6');
     expect(screen.getByRole('option', { name: 'gpt-5.6' })).toBeInTheDocument();
@@ -566,6 +727,7 @@ describe('SubAgentSettings', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
+    await openRow('claude-code');
     const opus = screen.getByRole('option', { name: 'Opus 5.5' }) as HTMLOptionElement;
     expect(opus.value).toBe('opus');
     expect(screen.getByRole('option', { name: 'Fable 5.1' })).toBeInTheDocument();
@@ -606,7 +768,20 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
     await cardListening();
+    await openRow('claude-code');
   }
+
+  it('the folded row offers Update and opens to the notice when clicked', async () => {
+    api.mockResolvedValue([oldClaude()]);
+    render(<SubAgentSettings />);
+    const button = await screen.findByTestId('sub-agent-row-action-claude-code');
+    expect(button).toHaveTextContent('Update');
+    api.mockResolvedValueOnce({ job_id: 'upd1', slug: 'claude-code', status: 'running' });
+    fireEvent.click(button);
+    await waitFor(() => expect(api).toHaveBeenCalledWith(
+      '/api/v2/settings/sub-agents/claude-code/update', expect.objectContaining({ method: 'POST' })));
+    expect(screen.getByTestId('sub-agent-update-claude-code')).toBeInTheDocument();
+  });
 
   it('shows the needs-update notice and an Update button, and no Login button', async () => {
     await renderOldClaude();
@@ -614,7 +789,7 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
     expect(block).toHaveTextContent('Claude Code v2.1.100 is too old; Orbital needs 2.1.114 or newer.');
     expect(block).not.toHaveTextContent('(Claude Code) is too old');
     expect(screen.getByRole('button', { name: /^update$/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^login$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^sign in$/i })).not.toBeInTheDocument();
   });
 
   it('clicking Update POSTs the update route and shows the updating state', async () => {
@@ -701,6 +876,7 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
       </LocaleProvider>,
     );
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
+    await openRow('claude-code');
     expect(screen.getByTestId('sub-agent-update-claude-code')).toHaveTextContent(
       'Claude Code 版本过旧（v2.1.100），需要 2.1.114 或更新。',
     );
@@ -712,7 +888,7 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
     expect(screen.queryByTestId('sub-agent-update-claude-code')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument();
   });
 });
 
@@ -743,8 +919,10 @@ describe('SubAgentSettings — update removed the CLI (1018 bench item 5)', () =
     await renderAndFailUpdate();
     await waitFor(() => expect(api).toHaveBeenCalledWith('/api/v2/settings/sub-agents'));
     // The refetched entry is not installed, so the update block is gone, but
-    // the notice must stay: it is the only thing telling the user why.
-    await waitFor(() => expect(screen.getByTestId('sub-agent-not-detected-claude-code')).toBeInTheDocument());
+    // the notice must stay: it is the only thing telling the user why. The
+    // agent moved to "Add more", which starts open with nothing installed.
+    await waitFor(() => expect(screen.getByTestId('sub-agent-add-list')).toContainElement(
+      screen.getByTestId('sub-agent-row-claude-code')));
     const notice = screen.getByTestId('sub-agent-update-missing-claude-code');
     expect(notice).toHaveTextContent(/no longer installed/i);
     expect(notice).toHaveTextContent('npm install -g @anthropic-ai/claude-code@latest');
@@ -753,7 +931,8 @@ describe('SubAgentSettings — update removed the CLI (1018 bench item 5)', () =
 
   it('the notice stays through a still-missing refetch and clears once the CLI is back', async () => {
     await renderAndFailUpdate();
-    await screen.findByTestId('sub-agent-not-detected-claude-code');
+    await waitFor(() => expect(screen.getByTestId('sub-agent-add-list')).toContainElement(
+      screen.getByTestId('sub-agent-row-claude-code')));
     expect(screen.getByTestId('sub-agent-update-missing-claude-code')).toBeInTheDocument();
     // The user reinstalls by hand and clicks Refresh.
     api.mockResolvedValue([makeEntry({ version: '2.1.302', update_needed: false })]);
@@ -793,6 +972,7 @@ describe('SubAgentSettings — update removed the CLI (1018 bench item 5)', () =
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
     await cardListening();
+    await openRow('claude-code');
     emit('login.failed', {
       slug: 'claude-code', job_id: 'upd1', kind: 'update', return_code: 1, reason: 'nonzero_exit',
     });
@@ -815,7 +995,8 @@ describe('SubAgentSettings — honest status (2026-11-25)', () => {
     await waitFor(() => expect(screen.getByText('Antigravity')).toBeInTheDocument());
     const pill = screen.getByTestId('sub-agent-issue-antigravity');
     expect(pill).toHaveTextContent('Not available in your region');
-    expect(screen.getByText('Logged in')).toBeInTheDocument();
+    await openRow('antigravity');
+    expect(screen.getByText('Signed in')).toBeInTheDocument();
     expect(screen.queryByText(REFUSAL)).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('sub-agent-issue-detail-antigravity'));
     expect(screen.getByText(REFUSAL)).toBeInTheDocument();
@@ -856,16 +1037,18 @@ describe('SubAgentSettings — honest status (2026-11-25)', () => {
     expect(screen.queryByTestId('sub-agent-issue-antigravity')).not.toBeInTheDocument();
   });
 
-  it('a not-detected agent with an install command leads with it', async () => {
+  it('a not-detected agent offers its install command on the "Not installed yet?" line', async () => {
     api.mockResolvedValue([makeEntry({
       slug: 'antigravity', name: 'Antigravity', installed: false, binary_path: null,
       setup_actions: [{ action: 'install_agent', label: 'Install Antigravity', command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash', blocking: true }],
     })]);
     render(<SubAgentSettings />);
+    await openRow('antigravity');
     const line = await waitFor(() => screen.getByTestId('sub-agent-install-command-antigravity'));
     expect(line).toHaveTextContent('curl -fsSL https://antigravity.google/cli/install.sh | bash');
-    expect(screen.getByTestId('sub-agent-not-detected-antigravity'))
-      .toHaveTextContent('Already installed? Copy a prompt into Antigravity and paste its answer below.');
+    const panel = screen.getByTestId('sub-agent-not-detected-antigravity');
+    expect(panel).toHaveTextContent('Not installed yet?');
+    expect(panel).toHaveTextContent('Paste into Antigravity');
   });
 });
 
@@ -875,15 +1058,17 @@ describe('SubAgentSettings — expired sign-in (1018 bench item 9)', () => {
     auth_expired: true, ...overrides,
   });
 
-  it('shows "Sign-in expired", a note and the Login button instead of Logged in', async () => {
+  it('offers Sign in on the row, and opens to the expired note instead of Signed in', async () => {
     api.mockResolvedValue([expired()]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
-    expect(screen.getByText('Sign-in expired')).toBeInTheDocument();
-    expect(screen.queryByText('Logged in')).not.toBeInTheDocument();
-    expect(screen.getByTestId('sub-agent-auth-expired-claude-code')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /^logout$/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('sub-agent-row-action-claude-code')).toHaveTextContent('Sign in');
+    await openRow('claude-code');
+    expect(screen.queryByText('Signed in')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sub-agent-auth-expired-claude-code'))
+      .toHaveTextContent('Claude Code rejected its saved sign-in on the last task. Sign in again.');
+    expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^sign out$/i })).not.toBeInTheDocument();
   });
 
   it('renders in Simplified Chinese', async () => {
@@ -895,17 +1080,19 @@ describe('SubAgentSettings — expired sign-in (1018 bench item 9)', () => {
       </LocaleProvider>,
     );
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
-    expect(screen.getByText('登录已过期')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '登录' })).toBeInTheDocument();
+    await openRow('claude-code');
+    expect(screen.getByTestId('sub-agent-auth-expired-claude-code')).toHaveTextContent('上次任务中 Claude Code 的登录已失效');
   });
 
   it('a signed-in agent without the record keeps Logged in and Logout', async () => {
     api.mockResolvedValue([expired({ auth_expired: false })]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
-    expect(screen.getByText('Logged in')).toBeInTheDocument();
+    await openRow('claude-code');
+    expect(screen.getByText('Signed in')).toBeInTheDocument();
     expect(screen.queryByTestId('sub-agent-auth-expired-claude-code')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^logout$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^sign out$/i })).toBeInTheDocument();
   });
 
   it('a logout the CLI refused says so (GitHub #50)', async () => {
@@ -915,7 +1102,8 @@ describe('SubAgentSettings — expired sign-in (1018 bench item 9)', () => {
         : [expired({ auth_expired: false })]
     ));
     render(<SubAgentSettings />);
-    fireEvent.click(await screen.findByRole('button', { name: /^logout$/i }));
+    await openRow('claude-code');
+    fireEvent.click(await screen.findByRole('button', { name: /^sign out$/i }));
     expect(await screen.findByText('not logged in here')).toBeInTheDocument();
   });
 });
@@ -948,12 +1136,14 @@ describe('SubAgentSettings — Pi', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('Pi')).toBeInTheDocument());
-    expect(screen.getByTestId('sub-agent-host-note-pi')).toHaveTextContent(/user account's permissions/);
+    await openRow('pi');
+    expect(screen.getByText("Runs outside Orbital's sandbox")).toBeInTheDocument();
+    expect(openHint('sub-agent-host-note-pi')).toHaveTextContent(/user account's permissions/);
     expect(screen.getByText('Verify sign-in in Pi')).toBeInTheDocument();
-    expect(screen.getByText(/provider\/model/)).toBeInTheDocument();
+    expect(openHint('sub-agent-model-hint-pi')).toHaveTextContent(/provider\/model/);
     // Orbital owns neither a Pi login nor a Pi key field.
-    expect(screen.queryByRole('button', { name: 'Login' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Logout' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign out' })).toBeNull();
     expect(screen.queryByTestId('sub-agent-credentials-pi')).toBeNull();
   });
 
@@ -966,8 +1156,9 @@ describe('SubAgentSettings — Pi', () => {
     ]);
     render(<SubAgentSettings />);
 
+    await openRow('pi');
     await waitFor(() => expect(screen.getByText(label)).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: 'Login' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
   });
 
   it('renders the Pi notes in Simplified Chinese', async () => {
@@ -980,17 +1171,20 @@ describe('SubAgentSettings — Pi', () => {
     );
 
     await waitFor(() => expect(screen.getByText('Pi')).toBeInTheDocument());
-    expect(screen.getByTestId('sub-agent-host-note-pi')).toHaveTextContent(/用户账户权限/);
+    await openRow('pi');
+    expect(screen.getByText('不受 Orbital 沙箱约束')).toBeInTheDocument();
+    expect(openHint('sub-agent-host-note-pi')).toHaveTextContent(/用户账户权限/);
     expect(screen.getByText('请在 Pi 中确认登录状态')).toBeInTheDocument();
     expect(screen.getByText('思考强度')).toBeInTheDocument();
   });
 
-  it('leaves agents without a credential state on their login pill', async () => {
+  it('leaves agents without a credential state on their sign-in line', async () => {
     api.mockResolvedValueOnce([makeEntry({ credentials_configured: true, missing_credentials: [] })]);
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
-    expect(screen.getByText('Logged in')).toBeInTheDocument();
+    await openRow('claude-code');
+    expect(screen.getByText('Signed in')).toBeInTheDocument();
     expect(screen.queryByTestId('sub-agent-host-note-claude-code')).toBeNull();
   });
 });
@@ -1046,8 +1240,10 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
-    // Spec 115 D4: the compact row, not the full card — so no Install.
-    expect(screen.getByTestId('sub-agent-not-detected-antigravity')).toHaveTextContent('Not detected');
+    // Spec 115 D4: Connect, not Install.
+    expect(screen.getByTestId('sub-agent-row-action-antigravity')).toHaveTextContent('Connect');
+    await openRow('antigravity');
+    expect(screen.getByTestId('sub-agent-not-detected-antigravity')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
     expect(screen.queryByTestId('sub-agent-install-unsupported-antigravity')).not.toBeInTheDocument();
   });
@@ -1061,8 +1257,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
 
     render(<SubAgentSettings />);
 
-    // Spec 127 D3 hangs the locate card under this card, so the name is on
-    // the page twice; wait on the card's own line.
+    await openRow('dsh');
     await waitFor(() => expect(screen.getByTestId('sub-agent-install-unsupported-dsh')).toHaveTextContent(
       'Not yet supported on this platform.',
     ));
@@ -1081,13 +1276,15 @@ describe('SubAgentSettings — Orbital-managed install', () => {
 
     render(<SubAgentSettings />);
 
-    // The card stays: its explanation line is still there.
+    await openRow('dsh');
+    // The explanation line stays, with the Connect panel under it.
     await waitFor(() => expect(screen.getByTestId('sub-agent-install-unsupported-dsh')).toBeInTheDocument());
     const row = screen.getByTestId('sub-agent-not-detected-dsh');
-    expect(row).toHaveTextContent(
+    expect(openHint('sub-agent-locate-hint-dsh')).toHaveTextContent(
       'Or point Orbital at a DeepSeek Harness you installed yourself: paste the launcher path (or the YAML an agent returns for it) below.',
     );
-    expect(row).not.toHaveTextContent('Copy a prompt into DeepSeek Harness');
+    // An ACP server cannot answer a prompt: no copy-a-prompt step.
+    expect(row).not.toHaveTextContent('Copy prompt');
     expect(within(row).getByTestId('sub-agent-locate-answer-dsh')).toBeInTheDocument();
   });
 
@@ -1100,8 +1297,9 @@ describe('SubAgentSettings — Orbital-managed install', () => {
 
     render(<SubAgentSettings />);
 
+    await openRow('dsh');
     await waitFor(() => expect(screen.getByTestId('sub-agent-install-error-dsh')).toBeInTheDocument());
-    // Retry stays on the card; the row is the fallback, not a replacement.
+    // Retry stays on the row; the panel is the fallback, not a replacement.
     expect(screen.getByRole('button', { name: 'Retry install' })).toBeInTheDocument();
     expect(screen.getByTestId('sub-agent-not-detected-dsh')).toBeInTheDocument();
   });
@@ -1112,6 +1310,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     render(<SubAgentSettings />);
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Install' })).toBeInTheDocument());
+    await openRow('dsh');
     expect(screen.queryByTestId('sub-agent-not-detected-dsh')).not.toBeInTheDocument();
   });
 
@@ -1245,7 +1444,10 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     emit('sub_agent_install_done', { slug: 'dsh', job_id: 'job-1', version: '1.0.0' });
 
     await waitFor(() => expect(listCallCount()).toBe(2));
-    await waitFor(() => expect(screen.getByText('Installed')).toBeInTheDocument());
+    // It moved up into the installed list, still open where it landed.
+    await waitFor(() => expect(screen.getByTestId('sub-agent-installed-list'))
+      .toContainElement(screen.getByTestId('sub-agent-row-dsh')));
+    expect(screen.getByTestId('sub-agent-row-dsh')).toHaveAttribute('data-open', 'true');
     expect(screen.queryByTestId('sub-agent-install-dsh')).not.toBeInTheDocument();
   });
 
@@ -1277,6 +1479,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
 
     render(<SubAgentSettings />);
 
+    await openRow('dsh');
     await waitFor(() => expect(screen.getByTestId('sub-agent-install-error-dsh')).toHaveTextContent(
       'The last install attempt failed.',
     ));
@@ -1347,6 +1550,7 @@ describe('SubAgentSettings — managed credentials', () => {
     api.mockResolvedValue([installedDsh()]);
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
 
     await waitFor(() => expect(screen.getByTestId('sub-agent-credentials-dsh')).toBeInTheDocument());
     expect(screen.getByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY')).toHaveAttribute(
@@ -1356,7 +1560,7 @@ describe('SubAgentSettings — managed credentials', () => {
     // Required vs optional comes from the manifest, and the region-lock hint
     // rides the base-URL key.
     expect(screen.getByText(/DeepSeek API Base URL/)).toHaveTextContent('(optional)');
-    expect(screen.getByText(/region-locked/)).toBeInTheDocument();
+    expect(openHint('sub-agent-cred-hint-DEEPSEEK_BASE_URL')).toHaveTextContent(/region-locked/);
   });
 
   it('stays hidden for an agent with an interactive login flow', async () => {
@@ -1377,10 +1581,11 @@ describe('SubAgentSettings — managed credentials', () => {
     ]);
 
     render(<SubAgentSettings />);
+    await openRow('claude-code');
 
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
     expect(screen.queryByTestId('sub-agent-credentials-claude-code')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^login$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^sign in$/i })).toBeInTheDocument();
   });
 
   it('leaves out a credential the agent ingests through its own CLI', async () => {
@@ -1394,6 +1599,7 @@ describe('SubAgentSettings — managed credentials', () => {
     })]);
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
 
     await waitFor(() => expect(screen.getByTestId('sub-agent-credentials-dsh')).toBeInTheDocument());
     expect(screen.getByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY')).toBeInTheDocument();
@@ -1407,6 +1613,7 @@ describe('SubAgentSettings — managed credentials', () => {
     })]);
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
 
     await waitFor(() => expect(screen.getByTestId('sub-agent-credentials-dsh')).toBeInTheDocument());
     expect(screen.getByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY')).toBeInTheDocument();
@@ -1423,6 +1630,7 @@ describe('SubAgentSettings — managed credentials', () => {
     });
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
     const input = await screen.findByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY');
     fireEvent.change(input, { target: { value: 'sk-12345678abcdef' } });
     fireEvent.click(screen.getByTestId('sub-agent-cred-save-DEEPSEEK_API_KEY'));
@@ -1447,6 +1655,7 @@ describe('SubAgentSettings — managed credentials', () => {
     });
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
     fireEvent.click(await screen.findByTestId('sub-agent-cred-provider-dsh'));
     // With the provider key selected there is nothing to type.
     expect(screen.getByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY')).toBeDisabled();
@@ -1468,6 +1677,7 @@ describe('SubAgentSettings — managed credentials', () => {
     });
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
     fireEvent.click(await screen.findByTestId('sub-agent-cred-provider-dsh'));
     fireEvent.click(screen.getByTestId('sub-agent-cred-save-DEEPSEEK_API_KEY'));
 
@@ -1487,6 +1697,7 @@ describe('SubAgentSettings — managed credentials', () => {
     })]);
 
     render(<SubAgentSettings />);
+    await openRow('other-agent');
 
     await waitFor(() =>
       expect(screen.getByTestId('sub-agent-credentials-other-agent')).toBeInTheDocument(),
@@ -1513,10 +1724,11 @@ describe('SubAgentSettings — managed credentials', () => {
     });
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
 
     await waitFor(() => expect(screen.getByText('Stored')).toBeInTheDocument());
     // Logout drives the agent's own CLI; dsh has none.
-    expect(screen.queryByRole('button', { name: /logout/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /sign out/i })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByTestId('sub-agent-cred-remove-DEEPSEEK_API_KEY'));
     await waitFor(() => expect(api).toHaveBeenCalledWith(
@@ -1529,6 +1741,7 @@ describe('SubAgentSettings — managed credentials', () => {
     api.mockResolvedValue([installedDsh()]);
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
 
     await waitFor(() => expect(screen.getByTestId('sub-agent-silent-note-dsh')).toHaveTextContent(
       'Runs silently — activity appears only in the final answer.',
@@ -1539,6 +1752,7 @@ describe('SubAgentSettings — managed credentials', () => {
     api.mockResolvedValue([installedDsh({ emits_tool_activity: true })]);
 
     render(<SubAgentSettings />);
+    await openRow('dsh');
 
     await waitFor(() => expect(screen.getByText('DeepSeek Harness')).toBeInTheDocument());
     expect(screen.queryByTestId('sub-agent-silent-note-dsh')).not.toBeInTheDocument();
@@ -1562,11 +1776,12 @@ describe('SubAgentSettings — Codex sign-in', () => {
     ]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Codex')).toBeInTheDocument());
+    await openRow('codex');
   }
 
   it('offers ChatGPT login alongside the API key', async () => {
     await renderSignedOutCodex();
-    expect(screen.getByRole('button', { name: 'Login' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Set API Key' })).toBeInTheDocument();
   });
 
@@ -1601,7 +1816,9 @@ describe('SubAgentSettings — Codex sign-in', () => {
     ]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Codex')).toBeInTheDocument());
-    expect(screen.queryByRole('button', { name: 'Login' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
+    await openRow('codex');
+    expect(screen.queryByRole('button', { name: 'Sign in' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Set API Key' })).not.toBeInTheDocument();
   });
 });
@@ -1651,19 +1868,23 @@ describe('SubAgentSettings — desktop app sources', () => {
       ...({ desktop_app: { label: 'DeepSeek Harness', download_url: DSH_URL } } as Partial<Entry>),
     })]);
     render(<SubAgentSettings />);
+    await openRow('dsh');
     const row = await screen.findByTestId('sub-agent-not-detected-dsh');
     const link = within(row).getByRole('link', { name: 'Install DeepSeek Harness' });
     expect(link).toHaveAttribute('href', DSH_URL);
     expect(link).toHaveAttribute('target', '_blank');
-    expect(row).toHaveTextContent('Orbital finds it on its own once it is installed. Then click Refresh.');
-    // The path fallback is still there, worded for an app.
-    expect(row).toHaveTextContent('Installed somewhere else? Paste the path to DeepSeek Harness');
+    expect(row).toHaveTextContent('Not installed yet?');
+    // The path box is there, its wording for an app behind the ⓘ; an app
+    // cannot answer a prompt, so there is no copy-a-prompt step.
+    expect(openHint('sub-agent-locate-hint-dsh')).toHaveTextContent('Installed somewhere else? Paste the path to DeepSeek Harness');
+    expect(row).not.toHaveTextContent('Copy prompt');
     expect(within(row).getByTestId('sub-agent-locate-answer-dsh')).toBeInTheDocument();
   });
 
   it('names the desktop app a detected agent comes from', async () => {
     mockEntries([desktopDsh()]);
     render(<SubAgentSettings />);
+    await openRow('dsh');
     const chip = await screen.findByTestId('sub-agent-source-dsh');
     expect(chip).toHaveTextContent('From the DeepSeek Harness app');
     expect(chip).toHaveAttribute('title', '/Applications/DeepSeek Harness.app · 0.2.1-rc.3');
@@ -1681,8 +1902,10 @@ describe('SubAgentSettings — desktop app sources', () => {
       ],
     })]);
     render(<SubAgentSettings />);
+    await openRow('dsh');
     const owned = await screen.findByTestId('sub-agent-cred-stored-by-DEEPSEEK_API_KEY');
     expect(owned).toHaveTextContent('Saved in DeepSeek Harness');
+    fireEvent.click(within(owned).getByRole('button'));
     expect(owned).toHaveTextContent('DeepSeek Harness uses its own copy of this key, so change it there.');
     expect(screen.queryByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY')).not.toBeInTheDocument();
     // A key nobody else holds keeps Orbital's field.
@@ -1695,23 +1918,31 @@ describe('SubAgentSettings — desktop app sources', () => {
       handshake: { state: 'failed', detail: 'error: --profile <name> is required' },
     })]);
     render(<SubAgentSettings />);
+    // The row's one signal is Fix; opening it leads with the problem.
+    expect(await screen.findByTestId('sub-agent-row-action-dsh')).toHaveTextContent('Fix');
+    fireEvent.click(screen.getByTestId('sub-agent-row-action-dsh'));
     const note = await screen.findByTestId('sub-agent-handshake-failed-dsh');
     expect(note).toHaveTextContent('DeepSeek Harness was found, but it did not answer Orbital, so it cannot be used yet.');
     expect(note).toHaveTextContent('error: --profile <name> is required');
-    const row = screen.getByTestId('sub-agent-not-detected-dsh');
-    expect(row).toHaveTextContent('Point Orbital at a different copy of DeepSeek Harness');
+    const panel = screen.getByTestId('sub-agent-not-detected-dsh');
+    expect(openHint('sub-agent-locate-hint-dsh')).toHaveTextContent('Point Orbital at a different copy of DeepSeek Harness');
+    // Fix is not an install: no "Not installed yet?" line.
+    expect(panel).not.toHaveTextContent('Not installed yet?');
   });
 
   it('Change location opens the locate row under a working card and closes it again', async () => {
     mockEntries([desktopDsh()]);
     render(<SubAgentSettings />);
+    await openRow('dsh');
     const change = await screen.findByTestId('sub-agent-locate-change-dsh');
     expect(screen.queryByTestId('sub-agent-not-detected-dsh')).not.toBeInTheDocument();
     fireEvent.click(change);
-    expect(screen.getByTestId('sub-agent-not-detected-dsh')).toHaveTextContent(
+    expect(screen.getByTestId('sub-agent-not-detected-dsh')).not.toHaveTextContent('Not installed yet?');
+    expect(openHint('sub-agent-locate-hint-dsh')).toHaveTextContent(
       'Point Orbital at a different copy of DeepSeek Harness');
-    fireEvent.click(change);
+    fireEvent.click(screen.getByTestId('sub-agent-locate-cancel-dsh'));
     expect(screen.queryByTestId('sub-agent-not-detected-dsh')).not.toBeInTheDocument();
+    expect(screen.getByTestId('sub-agent-locate-change-dsh')).toBeInTheDocument();
   });
 
   it('dsh on its own providers: no key pill, a providers note, dsh-labelled models', async () => {
@@ -1737,7 +1968,9 @@ describe('SubAgentSettings — desktop app sources', () => {
       },
     })]);
     render(<SubAgentSettings />);
-    expect(await screen.findByTestId('sub-agent-host-note-dsh')).toHaveTextContent(
+    await openRow('dsh');
+    await screen.findByTestId('sub-agent-host-note-dsh');
+    expect(openHint('sub-agent-host-note-dsh')).toHaveTextContent(
       'Providers, keys and sign-ins are set up in DeepSeek Harness');
     // Whether dsh can serve a task is dsh's call: no "API key needed" pill.
     expect(screen.queryByText('API key needed')).not.toBeInTheDocument();
@@ -1758,6 +1991,7 @@ describe('SubAgentSettings — desktop app sources', () => {
       ],
     })]);
     render(<LocaleProvider><SubAgentSettings /></LocaleProvider>);
+    await openRow('dsh');
     expect(await screen.findByTestId('sub-agent-source-dsh')).toHaveTextContent('来自 DeepSeek Harness 应用');
     expect(screen.getByTestId('sub-agent-cred-stored-by-DEEPSEEK_API_KEY')).toHaveTextContent(
       '已保存在 DeepSeek Harness 中');
@@ -1788,6 +2022,7 @@ describe('SubAgentSettings — desktop app sources', () => {
     Object.assign(navigator, { clipboard: { writeText } });
     mockEntries([kimiMissing()]);
     render(<SubAgentSettings />);
+    await openRow('kimi-code');
     const row = await screen.findByTestId('sub-agent-not-detected-kimi-code');
     const block = within(row).getByTestId('sub-agent-companion-kimi-code');
     expect(block).toHaveTextContent(
@@ -1797,8 +2032,7 @@ describe('SubAgentSettings — desktop app sources', () => {
     fireEvent.click(within(block).getByTestId('sub-agent-companion-copy-kimi-code'));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(KIMI_INSTALL));
     expect(await within(block).findByText('Copied')).toBeInTheDocument();
-    // Still not installed, and the locate fallback stays below.
-    expect(row).toHaveTextContent('Not detected');
+    // Still not installed, and the paste flow stays below.
     expect(within(row).getByTestId('sub-agent-locate-answer-kimi-code')).toBeInTheDocument();
     // No download link: the app is already there.
     expect(within(row).queryByTestId('sub-agent-desktop-install-kimi-code')).not.toBeInTheDocument();
@@ -1807,6 +2041,7 @@ describe('SubAgentSettings — desktop app sources', () => {
   it('without the app the row is the plain locate card', async () => {
     mockEntries([kimiMissing({ companion_app: null })]);
     render(<SubAgentSettings />);
+    await openRow('kimi-code');
     const row = await screen.findByTestId('sub-agent-not-detected-kimi-code');
     expect(within(row).queryByTestId('sub-agent-companion-kimi-code')).not.toBeInTheDocument();
     expect(row).not.toHaveTextContent('app found');
@@ -1816,6 +2051,7 @@ describe('SubAgentSettings — desktop app sources', () => {
     localStorage.setItem('orbital.locale', 'zh');
     mockEntries([kimiMissing()]);
     render(<LocaleProvider><SubAgentSettings /></LocaleProvider>);
+    await openRow('kimi-code');
     expect(await screen.findByTestId('sub-agent-companion-kimi-code')).toHaveTextContent(
       '已找到 Kimi Code 应用，安装命令行组件后即可在这里使用。');
     expect(screen.getByTestId('sub-agent-companion-copy-kimi-code')).toHaveTextContent('复制');
@@ -1844,7 +2080,8 @@ describe('SubAgentSettings — background status updates (spec 136)', () => {
     api.mockResolvedValueOnce([makeEntry({ credentials_configured: false })]);
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
-    expect(screen.getByText('Not logged in')).toBeInTheDocument();
+    await openRow('claude-code');
+    expect(screen.getByText('Not signed in')).toBeInTheDocument();
 
     api.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
     emit('sub_agents.updated', { reason: 'status' });
@@ -1855,7 +2092,7 @@ describe('SubAgentSettings — background status updates (spec 136)', () => {
     await act(async () => {
       settle([makeEntry({ credentials_configured: true, missing_credentials: [] })]);
     });
-    await waitFor(() => expect(screen.getByText('Logged in')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Signed in')).toBeInTheDocument());
   });
 
   it('stops listening when unmounted', async () => {
@@ -1902,6 +2139,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
   }
   const card = async () => {
     await waitFor(() => expect(screen.getByText('Claude Code')).toBeInTheDocument());
+    await openRow('claude-code');
   };
 
   afterEach(() => { posts = []; });
@@ -1909,7 +2147,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
   it("one account: today's card plus Add account, and nothing else", async () => {
     mount(() => signedIn([HOME]));
     await card();
-    expect(screen.getByRole('button', { name: /^logout$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^sign out$/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add account' })).toBeInTheDocument();
     expect(screen.queryByTestId('sub-agent-accounts-claude-code')).toBeNull();
     expect(screen.queryByText('Default')).toBeNull();
@@ -1952,7 +2190,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
     expect(rows[1].textContent).not.toContain('Default');
     expect(within(list).getByRole('button', { name: 'Add account' })).toBeInTheDocument();
     // The card-level Logout gives way to the rows' own.
-    expect(screen.queryByRole('button', { name: /^logout$/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^sign out$/i })).toBeNull();
   });
 
   it('⋯ on an added row: Make default and Logout go to that account', async () => {
@@ -1963,7 +2201,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Make default' }));
     await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/accounts/b/default'));
     fireEvent.click(within(row).getByRole('button', { name: 'More actions' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Logout' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }));
     await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/accounts/b/logout'));
   });
 
@@ -1973,7 +2211,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
     const row = screen.getByTestId('sub-agent-account-row-home');
     fireEvent.click(within(row).getByRole('button', { name: 'More actions' }));
     expect(screen.queryByRole('menuitem', { name: 'Make default' })).toBeNull();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Logout' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Sign out' }));
     await waitFor(() => expect(posts).toContain('/api/v2/settings/sub-agents/claude-code/logout'));
   });
 
@@ -1983,7 +2221,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
     await card();
     const row = screen.getByTestId('sub-agent-account-row-b');
     expect(row.textContent).toContain('Needs login');
-    fireEvent.click(within(row).getByRole('button', { name: 'Login' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in' }));
     await waitFor(() => expect(posts).toEqual(['/api/v2/settings/sub-agents/claude-code/accounts/b/login']));
   });
 
@@ -1992,7 +2230,7 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
     await card();
     const row = screen.getByTestId('sub-agent-account-row-b');
     expect(row.textContent).toContain('Needs login');
-    expect(within(row).getByRole('button', { name: 'Login' })).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: 'Sign in' })).toBeInTheDocument();
   });
 
   it('home signed out with an added account: the row stays, shows Login and keeps Default', async () => {
@@ -2002,12 +2240,13 @@ describe('SubAgentSettings — accounts (spec 212)', () => {
     const row = screen.getByTestId('sub-agent-account-row-home');
     expect(row.textContent).toContain('Needs login');
     expect(row.textContent).toContain('Default');
-    fireEvent.click(within(row).getByRole('button', { name: 'Login' }));
+    fireEvent.click(within(row).getByRole('button', { name: 'Sign in' }));
     // The normal login signs in where it always did.
     await waitFor(() => expect(posts).toEqual(['/api/v2/settings/sub-agents/claude-code/login']));
     expect(screen.queryByRole('button', { name: 'Add account' })).toBeNull();
-    // One account is still signed in, so the card still reads Logged in.
-    expect(screen.getByText('Logged in')).toBeInTheDocument();
+    // One account is still signed in, so the folded row asks for nothing.
+    fireEvent.click(screen.getByTestId('sub-agent-row-toggle-claude-code'));
+    expect(screen.queryByTestId('sub-agent-row-action-claude-code')).toBeNull();
   });
 
   it('an unconfirmed sign-in is a row named "Account {n}" with the unverified line', async () => {
