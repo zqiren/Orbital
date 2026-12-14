@@ -84,6 +84,10 @@ import AccessLevelSelect from './AccessLevelSelect';
 import WorkerModeSelect from './WorkerModeSelect';
 import { shownWorkerMode, type RecentModePick } from '../utils/workerMode';
 import ComposerModelPicker from './ComposerModelPicker';
+import DictationControl from './DictationControl';
+import { useDictation } from '../voice/useDictation';
+import { useVoice } from '../voice/voiceStore';
+import { canRecord } from '../voice/capability';
 import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolderSelect';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
@@ -4626,6 +4630,23 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // detail and options, then one bare text line (no pin, no attach).
   const bareAsk = cardAsk !== null;
 
+  // Dictation (the composer's mic): shown where this page can record and the
+  // daemon has voice; not under an ask (that composer is the answer line
+  // alone) nor while the queue owns the composer. The words land in the
+  // draft at the caret, as typed, and are never sent by themselves.
+  const voice = useVoice();
+  const dictationOn = !!voice && voice.available && canRecord() && !bareAsk && !queueActive;
+  const dictation = useDictation({
+    textareaRef,
+    getValue: () => inputTextRef.current,
+    setValue: (value) => {
+      setInputText(value);
+      slash.onTextChange(value);
+      requestAnimationFrame(() => adjustTextareaHeight());
+    },
+    enabled: dictationOn,
+  });
+
   const askCardNode = cardAsk ? (
     <AskCard
       ask={cardAsk}
@@ -6183,6 +6204,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 targetName={pinnedAgentName}
                 models={composerModels}
               />
+            )}
+            {dictationOn && voice && (
+              <DictationControl dictation={dictation} snapshot={voice} />
             )}
             {/* Send option B (2026-11-24), one slot: while the agent runs an
                 empty box shows Stop (Esc also stops it); with text it shows

@@ -23,6 +23,9 @@ import GlobalSkillsSettings from './GlobalSkillsSettings';
 import TelemetrySettings from './TelemetrySettings';
 import SendFeedback from './SendFeedback';
 import AboutSection from './AboutSection';
+import HintSign from './HintSign';
+import VoiceSettings from './VoiceSettings';
+import { useVoice } from '../voice/voiceStore';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 import SettingsRail, { scrollToSettingsSection, type SettingsRailSection } from './SettingsRail';
 import { useLocale } from '../i18n/LocaleContext';
@@ -81,6 +84,8 @@ export const GLOBAL_SETTINGS_SECTIONS: SettingsRailSection[] = [
   { id: 'connectors', labelKey: 'settingsRail.connectors', groupKey: 'settings.group.capabilities' },
   { id: 'skills', labelKey: 'settings.skills.label', groupKey: 'settings.group.capabilities' },
   { id: 'sub-agents', labelKey: 'global.subAgents.heading', groupKey: 'settings.group.capabilities' },
+  // Rendered only when the daemon has dictation (the rail lists what is present).
+  { id: 'voice', labelKey: 'voice.title', groupKey: 'settings.group.device' },
   { id: 'phone-pairing', labelKey: 'settingsRail.phone', groupKey: 'settings.group.device' },
   { id: 'privacy', labelKey: 'telemetry.heading', groupKey: 'settings.group.device' },
   { id: 'feedback', labelKey: 'feedback.button', groupKey: 'settings.group.device' },
@@ -115,6 +120,7 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
   const [loading, setLoading] = useState(true);
   const { locale, setLocale } = useLocale();
   const t = useT();
+  const voice = useVoice();
   // Scroll container ref — the SettingsRail scopes section discovery,
   // scrollspy, and jump-scrolls to this element.
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -393,6 +399,17 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
             </SettingsGroup>
 
             <SettingsGroup title={t('settings.group.device')}>
+              {/* Dictation's model belongs to this computer: a phone uses it too. */}
+              {voice && voice.available && (
+                <SettingsSection
+                  id="voice"
+                  title={t('voice.title')}
+                  suffix={<HintSign label={t('voice.privacyLabel')}>{t('voice.privacy')}</HintSign>}
+                >
+                  <VoiceSettings />
+                </SettingsSection>
+              )}
+
               <SettingsSection id="phone-pairing" title={t('settingsRail.phone')}>
                 <PairPhone />
               </SettingsSection>

@@ -299,17 +299,33 @@ async def download(entry: FeedEntry, dest_dir: Path, artifact: Artifact, *,
     resume unless it can no longer match), ``hash`` (the file is deleted) or
     ``space``.
     """
+    final, _part, _meta = _download_paths(dest_dir, artifact, entry.version)
+    return await download_file(entry.url, entry.sha256, entry.size, final,
+                               extra_space=artifact.extra_space,
+                               on_progress=on_progress, client_factory=client_factory)
+
+
+async def download_file(url: str, sha256: str, size: int, final: Path, *,
+                        extra_space: float = 0.0,
+                        on_progress: Callable[[int, int], None] | None = None,
+                        client_factory: Callable[[], Any] | None = None) -> Path:
+    """Fetch ``url`` to ``final`` through ``<final>.part`` (+ ``.part.json``):
+    resumed with Range/If-Range, size-checked, sha256-checked, then renamed.
+    ``download`` above and the voice models (``agent_os/voice``) share it.
+    Errors as ``download`` documents."""
     import httpx
 
     progress = on_progress or (lambda _r, _t: None)
     client_factory = client_factory or _default_client_factory
+    dest_dir = final.parent
     dest_dir.mkdir(parents=True, exist_ok=True)
-    final, part, meta_path = _download_paths(dest_dir, artifact, entry.version)
+    part = final.with_name(final.name + ".part")
+    meta_path = final.with_name(final.name + ".part.json")
 
     if final.exists():
-        if final.stat().st_size == entry.size and \
-                await asyncio.to_thread(sha256_file, final) == entry.sha256:
-            progress(entry.size, entry.size)
+        if final.stat().st_size == size and \
+                await asyncio.to_thread(sha256_file, final) == sha256:
+            progress(size, size)
             return final
         _unlink(final)
 
@@ -318,11 +334,11 @@ async def download(entry: FeedEntry, dest_dir: Path, artifact: Artifact, *,
     except (OSError, ValueError):
         meta = {}
     offset = part.stat().st_size if part.exists() else 0
-    if offset and (meta.get("sha256") != entry.sha256 or offset > entry.size):
+    if offset and (meta.get("sha256") != sha256 or offset > size):
         _unlink(part, meta_path)
         offset = 0
 
-    needed = (entry.size - offset) + int(entry.size * artifact.extra_space)
+    needed = (size - offset) + int(size * extra_space)
     try:
         free = shutil.disk_usage(dest_dir).free
     except OSError:
@@ -330,7 +346,7 @@ async def download(entry: FeedEntry, dest_dir: Path, artifact: Artifact, *,
     if free < needed:
         raise UpdateError("space", f"{free} bytes free, {needed} needed")
 
-    if offset < entry.size:
+    if offset < size:
         headers: dict[str, str] = {}
         if offset:
             headers["Range"] = f"bytes={offset}-"
@@ -338,7 +354,7 @@ async def download(entry: FeedEntry, dest_dir: Path, artifact: Artifact, *,
                 headers["If-Range"] = meta["validator"]
         try:
             async with client_factory() as client:
-                async with client.stream("GET", entry.url, headers=headers) as resp:
+                async with client.stream("GET", url, headers=headers) as resp:
                     if resp.status_code == 206 and offset:
                         crange = resp.headers.get("content-range", "")
                         if not crange.startswith(f"bytes {offset}-"):
@@ -352,40 +368,40 @@ async def download(entry: FeedEntry, dest_dir: Path, artifact: Artifact, *,
                             _unlink(part, meta_path)
                         raise UpdateError("download", f"HTTP {resp.status_code}")
                     length = resp.headers.get("content-length")
-                    if length is not None and offset + int(length) != entry.size:
+                    if length is not None and offset + int(length) != size:
                         _unlink(part, meta_path)
                         raise UpdateError("download", "served size differs from the feed")
                     validator = resp.headers.get("etag") or ""
                     if not validator or validator.startswith("W/"):
                         validator = resp.headers.get("last-modified") or ""
                     meta_path.write_text(json.dumps(
-                        {"url": entry.url, "sha256": entry.sha256, "size": entry.size,
+                        {"url": url, "sha256": sha256, "size": size,
                          "validator": validator}), encoding="utf-8")
                     received = offset
-                    progress(received, entry.size)
+                    progress(received, size)
                     with open(part, mode) as fh:
                         # Network-sized chunks: an interrupted download keeps
                         # every byte that arrived (no 256 KiB re-chunk buffer).
                         async for chunk in resp.aiter_bytes():
                             received += len(chunk)
-                            if received > entry.size:
+                            if received > size:
                                 fh.close()
                                 _unlink(part, meta_path)
                                 raise UpdateError("download", "more bytes than the feed size")
                             fh.write(chunk)
-                            progress(received, entry.size)
+                            progress(received, size)
         except UpdateError:
             raise
         except (httpx.HTTPError, OSError) as exc:
             raise UpdateError("download", type(exc).__name__) from None
 
-    size = part.stat().st_size if part.exists() else 0
-    if size != entry.size:
-        raise UpdateError("download", f"incomplete ({size}/{entry.size})")
+    have = part.stat().st_size if part.exists() else 0
+    if have != size:
+        raise UpdateError("download", f"incomplete ({have}/{size})")
     digest = await asyncio.to_thread(sha256_file, part)
-    if digest != entry.sha256:
+    if digest != sha256:
         _unlink(part, meta_path)
-        raise UpdateError("hash", f"sha256 {digest} != {entry.sha256}")
+        raise UpdateError("hash", f"sha256 {digest} != {sha256}")
     os.replace(part, final)
     _unlink(meta_path)
     return final

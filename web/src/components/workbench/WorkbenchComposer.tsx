@@ -68,6 +68,10 @@ import { projectAgents } from '../../hooks/useAgentAvailability';
 import { overUploadCap, useAttachments } from '../../hooks/useAttachments';
 import AttachmentChip from '../AttachmentChip';
 import SendButton from '../SendButton';
+import DictationControl from '../DictationControl';
+import { useDictation } from '../../voice/useDictation';
+import { useVoice } from '../../voice/voiceStore';
+import { canRecord } from '../../voice/capability';
 import SkillChip from '../SkillChip';
 import SlashMenu, { useSlashPicker } from '../SlashMenu';
 import type { SkillCatalogEntry } from '../../lib/skill-catalog';
@@ -194,6 +198,18 @@ export default function WorkbenchComposer({
   const [entries, setEntries] = useState<SubAgentModelEntry[] | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Dictation: the same mic as the chat composer (words land at the caret,
+  // nothing is sent by itself).
+  const textRef = useRef(text);
+  textRef.current = text;
+  const voice = useVoice();
+  const dictationOn = !!voice && voice.available && canRecord();
+  const dictation = useDictation({
+    textareaRef: inputRef,
+    getValue: () => textRef.current,
+    setValue: (value) => { setText(value); slash.onTextChange(value); },
+    enabled: dictationOn,
+  });
   const agentChipRef = useRef<HTMLButtonElement>(null);
   const agentPopRef = useRef<HTMLDivElement>(null);
   const [agentPopFit, setAgentPopFit] = useState<{ above: boolean; maxHeight: number } | null>(null);
@@ -561,6 +577,7 @@ export default function WorkbenchComposer({
             compact
           />
           <span className="flex-1" />
+          {dictationOn && voice && <DictationControl dictation={dictation} snapshot={voice} />}
           {/* The chat composer's send (option B, one size for both). */}
           <SendButton
             label={t('workbench.composer.send')}

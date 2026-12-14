@@ -409,6 +409,7 @@ import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import type { Project } from '../types';
 import { OpenPathContext, PathProjectContext } from './filePreviewContext';
 import { LocaleProvider } from '../i18n/LocaleContext';
+import { __resetVoiceStore, type VoiceSnapshot } from '../voice/voiceStore';
 // Producer↔renderer parity fixture (backlog #23 D2 / #27) — the same file the
 // transform tests and the pytest read. See the marker-row tests at the end.
 import subAgentMarkerFixturesData from '../utils/subAgentMarkerFixtures.json';
@@ -8525,5 +8526,65 @@ describe('1214 B2/B3: a worker turn whose events were lost settles on screen', (
     const out = endWorkerBlocks(items, H) as Array<{ capsule_id: string; status: string }>;
     expect(out.find((i) => i.capsule_id === 'a')!.status).toBe('completed');
     expect(out.find((i) => i.capsule_id === 'b')!.status).toBe('running');
+  });
+});
+
+// --------------------------------------------------------------------------
+// Dictation: the mic sits in the control row only where this page can record
+// (a secure page with getUserMedia) and the daemon has voice.
+// --------------------------------------------------------------------------
+describe('Composer mic (dictation)', () => {
+  const READY_VOICE: VoiceSnapshot = {
+    available: true, max_seconds: 120, active: 'whisper',
+    models: [
+      { id: 'whisper', size: 1, state: 'ready', progress: 100, error: null },
+      { id: 'sensevoice', size: 1, state: 'absent', progress: 0, error: null },
+    ],
+  };
+  const mic = () => container.querySelector('[data-testid="composer-bar"] [data-testid="composer-mic"]');
+  function canRecordHere(on: boolean) {
+    Object.defineProperty(window, 'isSecureContext', { value: on, configurable: true });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: on ? { getUserMedia: () => Promise.reject(new Error('not in tests')) } : undefined,
+      configurable: true,
+    });
+  }
+  afterEach(() => {
+    __resetVoiceStore();
+    canRecordHere(false);
+  });
+
+  it('shows the mic just before send on a page that can record', async () => {
+    __resetVoiceStore(READY_VOICE);
+    canRecordHere(true);
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(mic()).not.toBeNull();
+    const send = container.querySelector('[data-testid="composer-send"]')!;
+    expect(mic()!.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('no mic where the browser cannot record (plain-http Wi-Fi, a web view without getUserMedia)', async () => {
+    __resetVoiceStore(READY_VOICE);
+    canRecordHere(false);
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(mic()).toBeNull();
+  });
+
+  it('no mic on a daemon without voice', async () => {
+    __resetVoiceStore(false);
+    canRecordHere(true);
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(mic()).toBeNull();
+  });
+
+  it('a page that can record shows the mic with no model yet (the click offers one)', async () => {
+    __resetVoiceStore({ ...READY_VOICE, active: null });
+    canRecordHere(true);
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    expect(mic()).not.toBeNull();
   });
 });
