@@ -171,9 +171,12 @@ def watermark(orbital_dir: str) -> datetime | None:
     the marker file's own mtime is when its last successful cleanup ran,
     which is the same moment by the old definition.
     """
-    stamp = _parse_iso(read_marker(orbital_dir).get(WATERMARK_KEY))
+    stored = read_marker(orbital_dir)
+    stamp = _parse_iso(stored.get(WATERMARK_KEY))
     if stamp is not None:
         return stamp
+    if not _records_a_pass(stored):
+        return None     # spec 221: a marker the offered list alone created
     try:
         return datetime.fromtimestamp(
             os.stat(_marker_path(orbital_dir)).st_mtime, tz=timezone.utc)
@@ -215,7 +218,7 @@ _SIZE_KEY = "{}_size"
 def has_delta(orbital_dir: str) -> bool:
     """True if any live file changed since the last successful pass."""
     stored = read_marker(orbital_dir)
-    if not stored:
+    if not _records_a_pass(stored):
         return True
     current = _mtimes(orbital_dir)
     if any(str(stored.get(k)) != str(current.get(k)) for k in LIVE_KEYS):
@@ -257,6 +260,8 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
             data[WATERMARK_KEY] = previous
         if stored.get(OUTCOME_KEY):
             data[OUTCOME_KEY] = stored[OUTCOME_KEY]
+    if isinstance(stored.get(INDEX_OFFERED_KEY), list):
+        data[INDEX_OFFERED_KEY] = stored[INDEX_OFFERED_KEY]
     try:
         os.makedirs(orbital_dir, exist_ok=True)
         tmp = _marker_path(orbital_dir) + ".tmp"
@@ -265,6 +270,54 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
         os.replace(tmp, _marker_path(orbital_dir))
     except OSError as e:
         logger.warning("memory pass: could not write the cleanup marker (%s)", e)
+
+
+# Spec 221: the places (folders ``name/`` or files) INDEX upkeep has offered
+# to an agent, oldest first. Each is offered once, by either route (the record
+# turn or the memory pass). Older daemons read only the keys above and ignore
+# this one; a pass marker they rewrite drops it (places may then be offered
+# once more).
+INDEX_OFFERED_KEY = "index_offered"
+INDEX_OFFERED_MAX = 500
+
+
+def _records_a_pass(stored: dict) -> bool:
+    """The marker says something about a pass (any key but the offered list)."""
+    return bool(set(stored) - {INDEX_OFFERED_KEY})
+
+
+def offered_places(orbital_dir: str) -> list[str]:
+    value = read_marker(orbital_dir).get(INDEX_OFFERED_KEY)
+    return [p for p in value if isinstance(p, str)] if isinstance(value, list) else []
+
+
+def mark_offered(orbital_dir: str, places) -> None:
+    """Add ``places`` to the offered list, keeping every other key as it is
+    (and the file's mtime when it carries no watermark: that mtime is the
+    last pass to the readers of a pre-editor marker). Never raises."""
+    places = [p for p in places or () if isinstance(p, str) and p]
+    if not places:
+        return
+    try:
+        path = _marker_path(orbital_dir)
+        try:
+            st = os.stat(path)
+        except OSError:
+            st = None
+        data = read_marker(orbital_dir)
+        listed = offered_places(orbital_dir)
+        known = set(listed)
+        listed += [p for p in dict.fromkeys(places) if p not in known]
+        data[INDEX_OFFERED_KEY] = listed[-INDEX_OFFERED_MAX:]
+        os.makedirs(orbital_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        if st is not None and WATERMARK_KEY not in data:
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except Exception as e:  # noqa: BLE001 — bookkeeping never fails a turn
+        logger.warning("index upkeep: could not record the offered places (%s)", e)
 
 
 def grown_since_no_change(orbital_dir: str, over_keys) -> bool:
@@ -453,6 +506,19 @@ _DO_POINTERS = (
     "   a file gets its own line only if it is the source of truth for something."
 )
 
+# Spec 221 §4.4: places that existed before INDEX upkeep, or appeared without
+# an agent turn, are offered once here. The smoke run's first wording ("look
+# inside a folder first if you need to") spent all 12 calls reading files and
+# wrote nothing: a name or one folder listing is enough to decide.
+_DO_UNLISTED = (
+    "INDEX.md has no line for these top-level entries, and they were never offered:\n"
+    "   {places}\n"
+    "   Give one a line only if it belongs under this rule; skipping is a valid\n"
+    "   answer. The name, or one read of the folder (its listing), is enough to\n"
+    "   decide: do not open the files inside. Add the lines in one edit.\n"
+    "{rule}"
+)
+
 _DO_FORCED = (
     "This pass was requested explicitly (checkpoint_state); nothing is over its\n"
     "   soft budget. Look for entries that are finished or superseded and retire\n"
@@ -504,14 +570,15 @@ def _minutes(value) -> str:
 def build_task_message(
     *, sizes: dict[str, tuple[int, int, int]], folded: list[str], over: list[str],
     forced: bool, pointer_paths: list[str], last_pass: datetime | None,
-    sessions: list[dict], today: str, tool_cap: int,
+    sessions: list[dict], today: str, tool_cap: int, unlisted=(),
 ) -> str:
     """The daemon-generated user row that starts a Memory turn.
 
     ``sizes`` maps each live file key to ``(now, soft, target)`` tokens;
     ``over`` lists the keys over their soft budget (the trigger reason);
     ``folded`` the filenames whose injected view folds; ``pointer_paths``
-    the paths folded legacy pointers named (prepass). Everything but these
+    the paths folded legacy pointers named (prepass); ``unlisted`` the
+    top-level entries INDEX upkeep offers (spec 221). Everything but these
     fields, the date in RULES, LAST PASS and the session list is fixed
     bytes.
     """
@@ -532,6 +599,10 @@ def build_task_message(
         items.append(_DO_FOLDED.format(filename=filename))
     if pointer_paths:
         items.append(_DO_POINTERS.format(paths=", ".join(pointer_paths)))
+    if unlisted:
+        items.append(_DO_UNLISTED.format(
+            places=", ".join(unlisted),
+            rule="".join("   " + ln + "\n" for ln in _mem.INDEX_LINE_RULE.splitlines())).rstrip("\n"))
     if forced and not over:
         items.append(_DO_FORCED)
     if any(k in over for k in ("decisions", "lessons")) or forced:
@@ -711,6 +782,7 @@ async def run_pass(
     workspace_files, run_turn, *, list_sessions=None, project_id: str = "",
     today: str | None = None, now: datetime | None = None,
     over_keys=(), forced: bool = False, trigger: str = "over_budget",
+    unlisted=(),
 ) -> EditorResult:
     """One pass: backup → prepass → task message → one Memory turn →
     conservation → outcome. Never raises for model/tool trouble — that comes
@@ -739,7 +811,7 @@ async def run_pass(
     task_text = build_task_message(
         sizes=_sizes(workspace_files), folded=_folded(workspace_files), over=over,
         forced=forced, pointer_paths=list(pre.pointer_paths), last_pass=since,
-        sessions=sessions, today=today, tool_cap=EDITOR_MAX_CALLS,
+        sessions=sessions, today=today, tool_cap=EDITOR_MAX_CALLS, unlisted=unlisted,
     )
 
     result = EditorResult(ok=True, outcome="no_change", backup_dir=backup_dir)
@@ -758,6 +830,8 @@ async def run_pass(
         turn = None
     result.turn = turn
     result.calls = turn.llm_calls if turn else 0
+    if turn is not None and unlisted:
+        mark_offered(orbital_dir, unlisted)      # spec 221: the task named them
 
     # Post-pass, whatever happened in the turn: INDEX keeps its archive
     # lines, the archive lines' counts/dates are refreshed, and every id the
@@ -845,3 +919,136 @@ def _write_run_record(backup_dir: str | None, result: EditorResult, *, trigger: 
             }, f, ensure_ascii=False, indent=2)
     except OSError:
         pass
+
+
+# ---------------------------------------------------------------------------
+# Spec 221: INDEX upkeep. The daemon's two checks (memory_entries), shaped
+# for the record turn; the catch-up list for this pass; archive lines kept
+# across a record turn's INDEX edit.
+# ---------------------------------------------------------------------------
+
+# Dead lines named per record turn: the turn has MEMORY_RECORD_MAX_TOOL_CALLS
+# (6) tool calls, one edit per line, and still has to update PROJECT_STATE
+# and maybe add a line. The rest are named on the next turn (no memory).
+INDEX_DEAD_LINES_PER_TURN = 3
+# Places named per record turn, and top-level entries per memory pass.
+INDEX_PLACES_PER_TURN = 5
+INDEX_CATCHUP_PER_PASS = 8
+# A changed-file list longer than this is checked in its first part only.
+_INDEX_CHANGED_MAX = 200
+# The checks run off the event loop; past this the row goes out without them.
+INDEX_NOTES_TIMEOUT_S = 5.0
+
+
+@dataclass
+class IndexNotes:
+    """What the two checks found: ``dead`` is ``[(line verbatim, [missing
+    paths])]``, ``places`` the folders (``name/``) or files to offer."""
+    dead: list = field(default_factory=list)
+    places: list = field(default_factory=list)
+
+    def __bool__(self) -> bool:
+        return bool(self.dead or self.places)
+
+
+def _index_text(workspace: str) -> str | None:
+    return read_text_lenient(os.path.join(workspace, "orbital", FILE_BY_KEY["index"]))
+
+
+def index_notes(workspace: str, changed_files, *, files_root: str | None = None) -> IndexNotes:
+    """Both checks for a record turn. ``changed_files`` are relative to
+    ``files_root`` (the session's worktree, which mirrors the project) or the
+    workspace. Never raises: a failing check contributes nothing."""
+    notes = IndexNotes()
+    if not workspace:
+        return notes
+    try:
+        index = _index_text(workspace)
+    except Exception:  # noqa: BLE001
+        logger.warning("index upkeep: cannot read INDEX.md", exc_info=True)
+        return notes
+    if not index or not index.strip():
+        return notes
+    try:
+        notes.dead = _mem.dead_index_lines(workspace, index)[:INDEX_DEAD_LINES_PER_TURN]
+    except Exception:  # noqa: BLE001 — a check never stops the record turn
+        logger.warning("index upkeep: the dead-line check failed", exc_info=True)
+    try:
+        root = files_root or workspace
+        present = []
+        for path in list(changed_files or [])[:_INDEX_CHANGED_MAX]:
+            if isinstance(path, str) and path.strip() and os.path.exists(
+                    path if os.path.isabs(path) else os.path.join(root, path)):
+                present.append(path)
+        orbital_dir = os.path.join(workspace, "orbital")
+        notes.places = _mem.unlisted_places(
+            root, index, present, offered=offered_places(orbital_dir))[:INDEX_PLACES_PER_TURN]
+    except Exception:  # noqa: BLE001
+        logger.warning("index upkeep: the unlisted-place check failed", exc_info=True)
+    return notes
+
+
+async def index_notes_async(workspace: str, changed_files, *,
+                            files_root: str | None = None) -> IndexNotes | None:
+    """``index_notes`` off the event loop, bounded by ``INDEX_NOTES_TIMEOUT_S``;
+    None on a timeout or any failure (the row then goes out as before).
+    A project without INDEX.md has nothing to check: no thread at all."""
+    try:
+        if not workspace or not os.path.isfile(
+                os.path.join(workspace, "orbital", FILE_BY_KEY["index"])):
+            return IndexNotes()
+        return await asyncio.wait_for(
+            asyncio.to_thread(index_notes, workspace, list(changed_files or []),
+                              files_root=files_root),
+            timeout=INDEX_NOTES_TIMEOUT_S)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 — includes the timeout
+        logger.warning("index upkeep: checks skipped for this record turn", exc_info=True)
+        return None
+
+
+def catchup_places(workspace: str) -> list[str]:
+    """§4.4: top-level entries INDEX has no line for and that were never
+    offered, at most ``INDEX_CATCHUP_PER_PASS``. Never raises."""
+    try:
+        index = _index_text(workspace)
+        offered = offered_places(os.path.join(workspace, "orbital"))
+        return _mem.unlisted_top_level(workspace, index, offered=offered)[:INDEX_CATCHUP_PER_PASS]
+    except Exception:  # noqa: BLE001
+        logger.warning("index upkeep: the catch-up listing failed", exc_info=True)
+        return []
+
+
+def read_index(workspace: str) -> str | None:
+    """INDEX.md as it is now (the "before" of a record turn); None when it
+    cannot be read."""
+    try:
+        return _index_text(workspace) if workspace else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def keep_index_archive_lines(workspace: str, before: str | None) -> bool:
+    """§4.5: after a record turn (manager or pinned worker) changed INDEX,
+    every ``*_ARCHIVE.md`` line ``before`` had is still there — the memory
+    pass's own rule (``_keep_archive_lines``) against the INDEX text from
+    before the turn. Writes through the daemon's write path. Returns True
+    when a line came back. Never raises."""
+    if not workspace or before is None:
+        return False
+    try:
+        from agent_os.agent.workspace_files import WorkspaceFileManager
+        files = WorkspaceFileManager(workspace)
+        current = files.read("index") or ""
+        if current == before:
+            return False
+        kept = _keep_archive_lines(current, before)
+        if kept.strip() == current.strip():
+            return False
+        files.write("index", kept)
+        logger.info("index upkeep: put back the archive line(s) a record turn dropped from INDEX.md")
+        return True
+    except Exception:  # noqa: BLE001
+        logger.warning("index upkeep: could not keep INDEX's archive lines", exc_info=True)
+        return False

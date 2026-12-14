@@ -288,10 +288,12 @@ def test_both_record_texts_carry_the_same_entry_shape_rules(tmp_path):
     assert "one `- ` bullet line that stands on its own" in MEMORY_SHAPE_RULES
     assert "`## ` topic headings" in MEMORY_SHAPE_RULES
     assert "<!--mem--> id comments" in MEMORY_SHAPE_RULES
-    # INDEX is the manager's alone (pinned workers never touch it).
-    flat = " ".join(manager.split())
-    assert "'path — what it is'" in flat and "never a decision, status or lesson there" in flat
-    assert "INDEX" not in worker
+    # Spec 221: both writers get the same INDEX line rule; the pinned
+    # worker may add or fix a line, never rewrite, reorder or trim INDEX.
+    from agent_os.agent.loop import INDEX_LINE_RULE
+    assert INDEX_LINE_RULE in manager and INDEX_LINE_RULE in worker
+    assert "'path — what it is'" in INDEX_LINE_RULE
+    assert "never rewrite, reorder or trim it" in " ".join(worker.split())
 
 
 def test_per_call_memory_section_no_longer_carries_the_shape_rules(tmp_path):

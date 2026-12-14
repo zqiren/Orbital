@@ -330,6 +330,9 @@ class AgentManager:
         # restart in between, or a run whose record turn never ran, still
         # ends with the card.
         self._worker_goals_drafts: set[tuple[str, str | None, str]] = set()
+        # Spec 221 §4.5: INDEX as it was when a reminder turn was sent, keyed
+        # like ``_worker_memory_records``; its terminal keeps the archive lines.
+        self._worker_index_before: dict[tuple[str, str | None, str], str] = {}
         # Spec 129 §5E: one asyncio.Lock per session key around every
         # daemon-internal hydrate of a disk-only session, so the daemon
         # never contends with itself on the session file's advisory lock
@@ -3309,6 +3312,7 @@ class AgentManager:
             self._note_worker_ask_changes(project_id, session_id, session, row)
             meta = row.get("_meta") or {}
             self._maybe_confirm_worker_goals(project_id, session_id, row)
+            self._keep_worker_index_archive_lines(project_id, session_id, row)
             if (not isinstance(meta, dict)
                     or meta.get("event") != "sub_agent_terminal"
                     or meta.get("kind") not in ("completed", "continued")
@@ -3338,15 +3342,16 @@ class AgentManager:
             goals_missing = project_goals_missing(workspace)
             if wrote_memory and not goals_missing:
                 return
-            # A worker in a worktree is told the project's memory by absolute
-            # path: its own relative orbital/ would be the worktree's copy.
-            text = build_worker_memory_record_text(
-                changed, goals_missing=goals_missing,
-                memory_dir=os.path.join(workspace, "orbital") if in_worktree else None)
             if goals_missing:
                 self._stamp_goals_pending(project_id, True)
+            # A worker in a worktree is told the project's memory by absolute
+            # path: its own relative orbital/ would be the worktree's copy.
+            # The text is built in the task, after the INDEX checks (spec 221),
+            # which run off the loop.
             task = asyncio.ensure_future(self._send_worker_memory_record(
-                project_id, session_id, handle, text, goals_draft=goals_missing))
+                project_id, session_id, handle, changed, goals_draft=goals_missing,
+                workspace=workspace, files_root=cwd,
+                memory_dir=os.path.join(workspace, "orbital") if in_worktree else None))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
         except Exception:  # noqa: BLE001 — a reminder must never break a completion
@@ -3354,11 +3359,56 @@ class AgentManager:
                            project_id, session_id, exc_info=True)
 
     async def _send_worker_memory_record(self, project_id: str, session_id: str | None,
-                                         handle: str, text: str, *,
-                                         goals_draft: bool = False) -> None:
-        await self._send_worker_daemon_turn(
+                                         handle: str, changed: list[str], *,
+                                         goals_draft: bool = False, workspace: str = "",
+                                         files_root: str | None = None,
+                                         memory_dir: str | None = None) -> None:
+        """Build the worker's record row and send it. Spec 221: the daemon's
+        INDEX checks run first (off the loop, bounded; the row goes out
+        without them on any trouble); the places it names are remembered as
+        offered once it is sent, and INDEX as it is now is kept so the
+        turn's terminal can put back an archive line the worker dropped."""
+        from agent_os.agent import memory_editor
+        notes = None
+        if workspace:
+            notes = await memory_editor.index_notes_async(
+                workspace, changed, files_root=files_root or workspace)
+        text = build_worker_memory_record_text(
+            changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes)
+        key = (project_id, session_id, handle)
+        before = memory_editor.read_index(workspace) if workspace else None
+        if before is not None:
+            self._worker_index_before[key] = before
+        sent = await self._send_worker_daemon_turn(
             project_id, session_id, handle, text,
             kind=MEMORY_RECORD_KIND, initiator="user_pinned", goals_draft=goals_draft)
+        if not sent:
+            self._worker_index_before.pop(key, None)
+        elif notes is not None and notes.places:
+            memory_editor.mark_offered(os.path.join(workspace, "orbital"), notes.places)
+
+    def _keep_worker_index_archive_lines(self, project_id: str, session_id: str | None,
+                                         row: dict) -> None:
+        """Spec 221 §4.5: a reminder turn's terminal row landed; if the
+        worker's edit dropped an archive line from INDEX, it comes back.
+        Never raises."""
+        try:
+            meta = row.get("_meta") or {}
+            if (not self._worker_index_before or row.get("_kind") != MEMORY_RECORD_KIND
+                    or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal"):
+                return
+            handle = _terminal_handle(meta, row.get("content"))
+            before = self._worker_index_before.pop((project_id, session_id, handle), None)
+            if before is None:
+                return
+            project = self._project_store.get_project(project_id) if self._project_store else None
+            workspace = (project or {}).get("workspace", "") if isinstance(project, dict) else ""
+            if workspace:
+                from agent_os.agent import memory_editor
+                memory_editor.keep_index_archive_lines(workspace, before)
+        except Exception:  # noqa: BLE001 — bookkeeping after a completion
+            logger.warning("index upkeep: archive-line check failed for %s/%s",
+                           project_id, session_id, exc_info=True)
 
     def _maybe_confirm_worker_goals(self, project_id: str, session_id: str | None,
                                     row: dict) -> None:
@@ -3454,7 +3504,7 @@ class AgentManager:
 
     async def _send_worker_daemon_turn(self, project_id: str, session_id: str | None,
                                        handle: str, text: str, *, kind: str,
-                                       initiator: str, goals_draft: bool = False) -> None:
+                                       initiator: str, goals_draft: bool = False) -> bool:
         """A turn the daemon starts on a worker: a hidden ``role: user,
         source: daemon`` row tagged ``kind``, then ``send``. Best-effort: a
         failure is one warning, never a retry (spec 129 §7.2).
@@ -3497,6 +3547,8 @@ class AgentManager:
                 self._worker_memory_records.discard(key)
                 self._worker_goals_drafts.discard(key)
                 logger.warning("%s to %s not sent: %s", label, handle, result)
+                return False
+            return True
         except FileLockError as exc:
             # Spec 129 §7.2: best-effort by contract — dropped, no re-queue;
             # the next quiet terminal asks again (a worker result is on disk
@@ -3511,6 +3563,7 @@ class AgentManager:
             self._worker_memory_records.discard(key)
             self._worker_goals_drafts.discard(key)
             logger.warning("%s to %s failed", label, handle, exc_info=True)
+        return False
 
     def _deliver_worker_result(self, project_id: str, session_id: str | None,
                                parent: str, *, child: str, kind: str,
