@@ -440,19 +440,33 @@ async function legacyAddCard(page, modal, { providerId, key, model }, note) {
   note('card saved (modal closed on its own)');
 }
 
+/** One agent's row in Settings -> Sub-agents (the row and its opened body). */
 function subAgentCard(page, slug) {
-  return page
-    .locator('[data-settings-section="sub-agents"] div.surface-float-static')
-    .filter({ has: page.locator('code', { hasText: new RegExp(`^${slug}$`) }) })
-    .first();
+  return page.locator(`[data-settings-section="sub-agents"] [data-testid="sub-agent-row-${slug}"]`).first();
 }
 
-/** The Sub-agents list can take a long time to load (it probes every CLI). */
+/**
+ * The Sub-agents list can take a long time to load (it probes every CLI).
+ * Returns the agent's row, opened: its settings live inside the fold, and
+ * only one row is open at a time. An agent that is not installed sits under
+ * "Add more", which is unfolded first.
+ */
 async function waitSubAgentCard(page, slug) {
+  const section = page.locator('[data-settings-section="sub-agents"]');
+  await section.scrollIntoViewIfNeeded().catch(() => {});
   const card = subAgentCard(page, slug);
-  await page.locator('[data-settings-section="sub-agents"]').scrollIntoViewIfNeeded().catch(() => {});
-  await card.waitFor({ timeout: 240_000 });
+  const addMore = section.getByTestId('sub-agent-add-more');
+  await waitFor(
+    async () => {
+      if (await card.isVisible()) return true;
+      if ((await addMore.isVisible()) && (await addMore.getAttribute('aria-expanded')) !== 'true') await addMore.click();
+      return false;
+    },
+    { timeoutMs: 240_000, intervalMs: 1000, label: `${slug} row in Settings -> Sub-agents` },
+  );
   await card.scrollIntoViewIfNeeded();
+  if ((await card.getAttribute('data-open')) !== 'true') await card.getByTestId(`sub-agent-row-toggle-${slug}`).click();
+  await page.locator(`[data-testid="sub-agent-row-${slug}"][data-open="true"]`).first().waitFor({ timeout: LONG });
   return card;
 }
 
@@ -470,19 +484,17 @@ export async function setSubAgentCredential(page, slug, key, value, note) {
 /** Settings -> Sub-agents -> <slug> -> Model -> Save. Handles select or free text. */
 export async function setSubAgentModel(page, slug, model, note) {
   const card = await waitSubAgentCard(page, slug);
-  const field = card
-    .locator('div.flex.flex-col.gap-1')
-    .filter({ has: page.locator('label', { hasText: /^Model$/ }) })
-    .first();
-  await field.waitFor({ timeout: LONG });
-  const select = field.locator('select');
-  if (await select.count()) {
+  const control = card.locator(`#sub-agent-param-${slug}-model`);
+  await control.waitFor({ timeout: LONG });
+  const isSelect = await control.evaluate((el) => el.tagName === 'SELECT');
+  if (isSelect) {
+    const select = control;
     await waitFor(async () => select.isEnabled(), { timeoutMs: LONG, intervalMs: 1000, label: `${slug} model select enabled` });
     const values = await select.locator('option').evaluateAll((os) => os.map((o) => o.value));
     if (!values.includes(model)) throw new Error(`${slug} model list has no ${model}: ${values.join(', ')}`);
     await select.selectOption(model);
   } else {
-    await field.locator('input[type="text"]').fill(model);
+    await control.fill(model);
   }
   const save = card.locator('button:not([data-testid])', { hasText: /^Save$/ }).last();
   await save.click();
