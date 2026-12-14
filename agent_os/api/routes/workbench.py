@@ -642,7 +642,7 @@ async def _project_sessions(project_id: str) -> list[dict]:
     from agent_os.daemon_v2.worktrees import live_branches
     sessions = await asyncio.to_thread(
         lambda: live_branches(_agent_manager.list_sessions(project_id)))
-    running = (_sub_agent_manager.running_session_ids(project_id)
+    running = (_sub_agent_manager.running_session_ids(project_id, published=True)
                if _sub_agent_manager is not None else set())
     for entry in sessions:
         entry["worker_running"] = entry.get("session_id") in running

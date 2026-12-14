@@ -105,6 +105,11 @@ class _QueuedPrompt:
     daemon_turn: bool = False
     # The user's chat row, written when this prompt goes out (HeldUserRow).
     held_row: "HeldUserRow | None" = None
+    # A daemon turn the user never sees (the pinned worker's memory record
+    # turn): while it runs the worker is busy inside the daemon (queue, lock,
+    # steer) but reads not-running on every user-facing surface, and its
+    # live output is not broadcast (``_published_status``).
+    hidden: bool = False
 
 
 #: The loopback entries every seat-holder needs in NO_PROXY (spec 184 §5.2).
@@ -2791,7 +2796,8 @@ class SubAgentManager:
                    fresh: bool = False, dispatch_id: str | None = None,
                    initiator: str = "management_agent",
                    daemon_turn: bool = False,
-                   held_row: "HeldUserRow | None" = None) -> str:
+                   held_row: "HeldUserRow | None" = None,
+                   hidden: bool = False) -> str:
         """Dispatch message to adapter, spawning the sub-agent if needed.
 
         Returns immediately with a transcript path acknowledgement.
@@ -2851,6 +2857,12 @@ class SubAgentManager:
         ``held_row`` (the composer queue block) is the user's chat row for
         this send; it is written when the prompt goes out, so a message
         waiting behind another task is not in the chat until it is sent.
+
+        ``hidden`` marks a daemon turn the user never sees (the pinned
+        worker's memory record turn). Inside the daemon it is a turn like
+        any other: it holds the prompt slot, later sends queue behind it.
+        Outside, the worker reads not-running while it runs and its live
+        output is not broadcast (``_published_status``).
         """
         session_id = self._resolve_session_id(session_id)
         if initiator in TOP_INITIATORS and self._project_store is not None:
@@ -2882,7 +2894,8 @@ class SubAgentManager:
                     return await self.send(
                         project_id, handle, message, session_id=session_id,
                         depth=depth, fresh=fresh, dispatch_id=dispatch_id,
-                        initiator=initiator, daemon_turn=daemon_turn)
+                        initiator=initiator, daemon_turn=daemon_turn,
+                        **({"hidden": True} if hidden else {}))
             finally:
                 if not order.locked() and waits.get(prompt_key) is order:
                     del waits[prompt_key]
@@ -3012,6 +3025,7 @@ class SubAgentManager:
                 initiator=initiator,
                 daemon_turn=daemon_turn,
                 held_row=held_row,
+                hidden=hidden,
             )
             if prompt_key in self._prompt_active:
                 # Queue first, for every worker (owner, 2026-12-01): the
@@ -3061,6 +3075,32 @@ class SubAgentManager:
         if (prompt.initiator == "user_pinned" and not prompt.daemon_turn
                 and not self._sends_alone(prompt)):
             owners.append(prompt.dispatch_id)
+
+    def _note_hidden_turn(self, prompt: _QueuedPrompt, project_id: str,
+                          session_id: str, handle: str) -> None:
+        """Remember whether the turn this dispatch starts is a hidden one
+        (``_QueuedPrompt.hidden``), and tell the process manager its
+        dispatch id so the turn's live output is not broadcast."""
+        hidden_turns = self.__dict__.setdefault("_hidden_turns", set())
+        key = (project_id, session_id, handle)
+        if not getattr(prompt, "hidden", False):
+            hidden_turns.discard(key)
+            return
+        hidden_turns.add(key)
+        marker = getattr(self._process_manager, "mark_hidden_dispatch", None)
+        if callable(marker):
+            try:
+                marker(prompt.dispatch_id)
+            except Exception:  # noqa: BLE001 — display only
+                logger.debug("mark_hidden_dispatch failed", exc_info=True)
+
+    def _hidden_turn_running(self, project_id: str, session_id: str,
+                             handle: str) -> bool:
+        """The worker's open turn is a hidden daemon turn (the memory
+        record turn): the prompt slot is held by a hidden dispatch."""
+        key = (project_id, session_id, handle)
+        return (key in self._prompt_active
+                and key in self.__dict__.get("_hidden_turns", ()))
 
     def _running_user_turn(self, project_id: str, session_id: str,
                            handle: str) -> str | None:
@@ -3374,6 +3414,7 @@ class SubAgentManager:
                     session_id=session_id, dispatch_id=item.dispatch_id,
                     initiator=item.initiator, daemon_turn=item.daemon_turn,
                     held_row=getattr(item, "held_row", None),
+                    **({"hidden": True} if getattr(item, "hidden", False) else {}),
                 )
             except Exception:
                 logger.exception("send now to %s/%s raised", project_id, handle)
@@ -3415,6 +3456,7 @@ class SubAgentManager:
                 setter(project_id, handle, prompt.initiator,
                        session_id=session_id)
         self._note_turn_owner(prompt)
+        self._note_hidden_turn(prompt, project_id, session_id, handle)
         self._process_manager.set_active_dispatch(
             project_id, handle, prompt.dispatch_id, session_id=session_id)
         if self._sends_alone(prompt):
@@ -3872,6 +3914,7 @@ class SubAgentManager:
         lock = self._get_lock(project_id, session_id=session_id)
         async with lock:
             self._prompt_active.discard(key)
+            self.__dict__.get("_hidden_turns", set()).discard(key)
             # Before anything reads the queue: a steered message the worker
             # never took in joins it (and its drop markers, if it is dropped).
             await self._requeue_undelivered_steers(
@@ -3978,6 +4021,7 @@ class SubAgentManager:
                     initiator=prompt.initiator,
                     daemon_turn=prompt.daemon_turn,
                     held_row=getattr(prompt, "held_row", None),
+                    **({"hidden": True} if getattr(prompt, "hidden", False) else {}),
                 )
             except Exception:
                 logger.exception("rebuild of %s/%s for a queued prompt failed",
@@ -4825,6 +4869,12 @@ class SubAgentManager:
         """
         if not adapter.is_idle():
             return "running"
+        return self._settled_status(adapter, project_id, session_id, handle)
+
+    def _settled_status(self, adapter, project_id: str, session_id: str,
+                        handle: str) -> str:
+        """The status of a worker with no visible turn open:
+        'background-running' or 'idle' (see ``_adapter_status``)."""
         transport = getattr(adapter, "_transport", None)
         if _transport_background_agents(transport):
             # Claude Code's own background agents, as the CLI reports them
@@ -4840,6 +4890,22 @@ class SubAgentManager:
                     and registry.has_live(project_id, session_id, handle)):
                 return "background-running"
         return "idle"
+
+    def _published_status(self, adapter, project_id: str, session_id: str,
+                          handle: str) -> tuple[str, bool]:
+        """``(status, awaiting_approval)`` as every user-facing surface
+        shows it: ``_adapter_status``, except that a hidden daemon turn (the
+        pinned worker's memory record turn) reads as the status the worker
+        had without it. The daemon's own busy logic (prompt slot, queue,
+        steer, updater) keeps reading the real state. A hidden turn that
+        stops on an approval does show: the user has to answer it."""
+        status = self._adapter_status(adapter, project_id, session_id, handle)
+        awaiting = (status == "running" and self._awaiting_approval(
+            adapter, project_id, session_id, handle))
+        if (status == "running" and not awaiting
+                and self._hidden_turn_running(project_id, session_id, handle)):
+            status = self._settled_status(adapter, project_id, session_id, handle)
+        return status, awaiting
 
     def background_commands(self, project_id: str, session_id: str,
                             handle: str) -> list[str]:
@@ -4940,10 +5006,8 @@ class SubAgentManager:
             else:
                 mode = getattr(getattr(current, "_transport", None), "permission_mode", None)
                 mode = mode if isinstance(mode, str) and mode else None
-                status = self._adapter_status(
+                status, awaiting = self._published_status(
                     current, project_id, session_id, handle)
-                awaiting = (status == "running" and self._awaiting_approval(
-                    current, project_id, session_id, handle))
                 commands = (self.background_commands(
                     project_id, session_id, handle)
                     if status == "background-running" else [])
@@ -5307,8 +5371,13 @@ class SubAgentManager:
             logger.error("SubAgentManager shutdown: a worker process survived the kill")
 
     def list_active(self, project_id: str, *,
-                    session_id: str | None = None) -> list[dict]:
+                    session_id: str | None = None,
+                    published: bool = False) -> list[dict]:
         """Return [{'handle', 'display_name', 'status'}, ...] for a session.
+
+        ``published=True`` reports each status as the user sees it
+        (``_published_status``: a hidden memory record turn is not
+        running); the default is the daemon's own, real view.
 
         Lazily evicts dead adapters: an adapter is otherwise removed only by
         ``stop()``, so a sub-agent process that exits on its own would leave a
@@ -5323,11 +5392,13 @@ class SubAgentManager:
         dead: list[str] = []
         for handle, adapter in adapters.items():
             if adapter.is_alive():
+                status = (self._published_status(
+                    adapter, project_id, session_id, handle)[0] if published
+                    else self._adapter_status(adapter, project_id, session_id, handle))
                 result.append({
                     "handle": handle,
                     "display_name": getattr(adapter, "display_name", handle),
-                    "status": self._adapter_status(
-                        adapter, project_id, session_id, handle),
+                    "status": status,
                     # Additive (an older SPA ignores it and still reads
                     # ``running``): the open turn waits on the user.
                     "awaiting_approval": self._awaiting_approval(
@@ -5356,7 +5427,8 @@ class SubAgentManager:
                 if transport is not None and adapter.is_alive():
                     yield transport
 
-    def running_session_ids(self, project_id: str) -> set[str]:
+    def running_session_ids(self, project_id: str, *,
+                            published: bool = False) -> set[str]:
         """Session ids (the F1 id the sessions list exposes as ``session_id``)
         with work in flight: a worker has an open turn (spec 102) or a
         background job is running (spec 147). Display only; the manager's status
@@ -5369,13 +5441,18 @@ class SubAgentManager:
         Active. Dead adapters are evicted on the way via ``list_active``.
         Mutates ``_adapters`` through that eviction — call it on the event
         loop, never from a worker thread.
+
+        ``published=True`` is the user's view (the session-row glyph, the
+        project dot, the Workbench): a hidden memory record turn does not
+        count. Internal callers keep the default, real view.
         """
         session_ids = [sid for (pid, sid) in self._adapters if pid == project_id]
         running = {
             sid
             for sid in session_ids
             if any(entry["status"] in ("running", "background-running")
-                   for entry in self.list_active(project_id, session_id=sid))
+                   for entry in self.list_active(project_id, session_id=sid,
+                                                 published=published))
         }
         registry = getattr(self, "_job_registry", None)
         if registry is not None:
@@ -5385,7 +5462,8 @@ class SubAgentManager:
             )
         return running
 
-    def has_running_sub_agents(self, project_id: str) -> bool:
+    def has_running_sub_agents(self, project_id: str, *,
+                               published: bool = False) -> bool:
         """True iff ANY session of the project has work in flight: a worker's
         open turn or a running background job (spec 147).
 
@@ -5394,7 +5472,7 @@ class SubAgentManager:
         Delegates to ``running_session_ids`` so the project dot and the
         session rows can never disagree.
         """
-        return bool(self.running_session_ids(project_id))
+        return bool(self.running_session_ids(project_id, published=published))
 
     # User-facing honesty: what the stop button can and cannot reach
     # (Piece 3 Part D; accepted limitation per

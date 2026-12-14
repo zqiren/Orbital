@@ -55,7 +55,7 @@ class FakeSubAgents:
     def __init__(self, running):
         self.running = running  # {pid: {sid}}
 
-    def running_session_ids(self, pid):
+    def running_session_ids(self, pid, **_kw):
         return set(self.running.get(pid, set()))
 
 
