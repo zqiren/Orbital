@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { PanelLeft } from 'lucide-react';
 import { usePlatform } from './hooks/usePlatform';
 import { useProjects } from './hooks/useProjects';
 import { useTriggers } from './hooks/useTriggers';
@@ -43,6 +42,8 @@ import { markFreshSession } from './utils/freshSession';
 import { isFirstRun, needsSetupWizard, wizardLandingProjectId } from './utils/firstRun';
 import FirstJourneyTour from './tour/FirstJourneyTour';
 import ProjectDetail from './components/ProjectDetail';
+import AppPhoneHeader from './components/AppPhoneHeader';
+import { appPhoneHeaderShown } from './utils/appPhoneHeader';
 import QueueTab from './components/QueueTab';
 import SettingsModalPage from './components/SettingsModalPage';
 import PricingEditorPage from './components/PricingEditorPage';
@@ -61,7 +62,6 @@ import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
 import { buildSessionTree, type TreeSession } from './components/sidebarSessionTree';
-import { projectDisplayName } from './utils/projectDisplayName';
 import { useT } from './i18n/useT';
 import { api, isRelayMode } from './config';
 import {
@@ -893,41 +893,10 @@ export default function App() {
           the band only on a phone, where there is no sheet. */}
       <main className={`flex-1 min-w-0 overflow-hidden flex flex-col max-md:pt-titlebar max-md:bg-card ${contentHidden ? 'hidden' : ''}`}>
         {/* Phone header (spec 154 §5.9): the Orbital mark goes home, the
-            right button opens the project list. Replaces the old Back row. */}
-        {isMobile && mobileView === 'content' && (
-          <div
-            data-testid="mobile-header"
-            className={`flex items-center gap-2 pl-4 pr-3 pt-4 pb-2.5 shrink-0 ${
-              onHome ? 'wb-wash-top' : ''
-            }`}
-          >
-            <button
-              type="button"
-              onClick={handleGoHome}
-              aria-label={t('workbench.title')}
-              data-testid="mobile-home"
-              className="flex min-w-0 flex-1 items-center gap-2 min-h-[44px] text-left"
-            >
-              <img src="/icon-192.png" alt="" aria-hidden="true" className="h-6 w-6 shrink-0 rounded-md" />
-              {selectedProject ? (
-                <span className="truncate text-title font-medium text-secondary">
-                  {projectDisplayName(selectedProject, t)}
-                </span>
-              ) : (
-                <span className="text-title font-semibold text-primary">{t('sidebar.wordmark')}</span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={handleMobileProjects}
-              aria-label={t('sidebar.projects')}
-              title={t('sidebar.projects')}
-              data-testid="mobile-projects"
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-secondary hover:text-primary"
-            >
-              <PanelLeft size={17} strokeWidth={1.8} aria-hidden="true" />
-            </button>
-          </div>
+            right button opens the project list. An open project draws its
+            own single row instead (batch 1214). */}
+        {appPhoneHeaderShown(isMobile, mobileView, route, !!selectedProject) && (
+          <AppPhoneHeader wash={onHome} onHome={handleGoHome} onProjects={handleMobileProjects} />
         )}
 
         {platform.status && platform.status.platform !== 'null' && !platform.status.setup_complete && (
@@ -985,6 +954,10 @@ export default function App() {
               globalDefaultModel={defaultModel}
               agentsAvailable={agentsAvailable ?? []}
               projects={projects}
+              // The phone's single project row: Back goes to the project
+              // list, the mark goes home (batch 1214).
+              onHome={handleGoHome}
+              onProjects={handleMobileProjects}
               pageContent={{
                 tasks: (
                   <QueueTab

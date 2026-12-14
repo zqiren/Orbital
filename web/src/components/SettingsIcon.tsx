@@ -15,8 +15,9 @@ interface SettingsIconProps {
    * the phone header has no column and keeps the bare icon.
    */
   selected?: boolean;
-  /** `column`: the 28px icon button of the project column's name row. */
-  size?: 'inline' | 'column';
+  /** `column`: the 28px icon button of the project column's name row.
+   *  `phone`: the 40px touch target of the phone's project row. */
+  size?: 'inline' | 'column' | 'phone';
 }
 
 export default function SettingsIcon({ onClick, title, selected = false, size = 'inline' }: SettingsIconProps) {
@@ -28,7 +29,9 @@ export default function SettingsIcon({ onClick, title, selected = false, size = 
             ? 'bg-card text-primary shadow-[0_1px_2px_rgb(0_0_0/0.06)]'
             : 'text-secondary hover:text-primary hover:bg-card-hover'
         }`
-      : 'p-1 rounded text-secondary hover:text-primary transition-colors';
+      : size === 'phone'
+        ? 'w-10 h-10 rounded-md shrink-0 text-secondary hover:text-primary hover:bg-card-hover transition-colors'
+        : 'p-1 rounded text-secondary hover:text-primary transition-colors';
   return (
     <button
       type="button"
@@ -38,7 +41,7 @@ export default function SettingsIcon({ onClick, title, selected = false, size = 
       title={title ?? t('settingsIcon.aria')}
       className={`flex items-center justify-center duration-150 ${box}`}
     >
-      <Settings size={size === 'column' ? 16 : 14} />
+      <Settings size={size === 'inline' ? 14 : 16} />
     </button>
   );
 }

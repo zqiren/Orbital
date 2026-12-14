@@ -53,7 +53,8 @@ const STEPS: TourStep[] = [
   { id: 'files', anchors: ['panel-maximize', 'panel-button'], titleKey: 'tour.files.title', bodyKey: 'tour.files.body' },
   // The status line under the title is the only way into Tasks; it always
   // renders (a teaching line when nothing is scheduled), so the stop is
-  // always there.
+  // always there on desktop. A phone has no line (2026-12-14): its way into
+  // Tasks is a row inside the closed session sheet, so the stop is skipped.
   { id: 'tasks', anchors: ['status-line'], titleKey: 'tour.tasks.title', bodyKey: 'tour.tasks.body' },
   { id: 'settings', anchors: ['project-settings'], titleKey: 'tour.settings.title', bodyKey: 'tour.settings.body' },
   // Only the Quick Tasks row itself: inside a project the list is usually

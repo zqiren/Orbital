@@ -174,6 +174,11 @@ export interface SessionSidebarProps {
    * file opened from it) shows. Absent under 工作台 and on the phone.
    */
   overview?: { active: boolean; onOpen: () => void };
+  /**
+   * The rows' ⋯ / rename menus (default on). The phone's session sheet turns
+   * them off: there a row only switches sessions.
+   */
+  rowMenus?: boolean;
 }
 
 /** The row's fold-out (workbench.css `.session-row.is-gone`). */
@@ -189,6 +194,7 @@ export function SessionSidebar({
   projects,
   onSessionMoved,
   overview,
+  rowMenus = true,
 }: SessionSidebarProps) {
   const { sessions, loading, renameSession, pinSession, deleteSession, moveSession } =
     useSessions(projectId);
@@ -430,6 +436,7 @@ export function SessionSidebar({
         onMove={projects ? handleMove : undefined}
         moveProjects={projects}
         projectId={projectId}
+        menus={rowMenus}
       />
     );
   }

@@ -101,6 +101,12 @@ export interface SessionListItemProps {
    * timestamps + the per-device seen map). A boolean so `memo` stays effective.
    */
   unread?: boolean;
+  /**
+   * The row's ⋯ menu, its right-click menu and double-click rename. Off in
+   * the phone's session sheet, where the row only switches sessions (a 20px
+   * ⋯ and a dropdown inside a scrolling sheet do not work by touch).
+   */
+  menus?: boolean;
 }
 
 /** i18n key for each machine-session chip; attachment/plain render no chip. */
@@ -125,6 +131,7 @@ function SessionListItemBase({
   hideKindChip = false,
   unread = false,
   wasHere = false,
+  menus = true,
 }: SessionListItemProps) {
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -255,11 +262,11 @@ function SessionListItemBase({
           onSelect(session.session_id);
         }
       }}
-      onContextMenu={(e) => {
+      onContextMenu={menus ? (e) => {
         e.preventDefault();
         e.stopPropagation();
         setMenuOpen(true);
-      }}
+      } : undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
       style={
@@ -360,10 +367,10 @@ function SessionListItemBase({
             <span
               data-testid="session-name"
               className={`text-caption truncate${wasHere ? ' text-secondary font-normal' : ' text-primary'}${unread ? ' font-medium' : ''}`}
-              onDoubleClick={(e) => {
+              onDoubleClick={menus ? (e) => {
                 e.stopPropagation();
                 startRename();
-              }}
+              } : undefined}
             >
               {label}
             </span>
@@ -393,7 +400,7 @@ function SessionListItemBase({
       <SessionStatusGlyph lastTerminalEvent={session.last_terminal_event} />
 
       {/* Three-dot menu — shown only on hover (or when selected/open) */}
-      {!editing && (
+      {!editing && menus && (
         <div
           ref={menuRef}
           className="session-dots relative"

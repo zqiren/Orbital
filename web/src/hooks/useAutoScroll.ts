@@ -66,6 +66,13 @@ export interface UseAutoScrollResult {
   onScroll: () => void;
   /** Re-pin to the bottom and clear pill state (e.g. on session switch). */
   reset: () => void;
+  /**
+   * Re-pin right now, synchronously, if the view is following the bottom.
+   * For a change the observers cannot see: the container's own bottom
+   * padding (the phone composer's measured height) grew or shrank, which
+   * moves neither the container's box nor any child's.
+   */
+  followIfPinned: () => void;
 }
 
 interface ReadingAnchor {
@@ -235,6 +242,12 @@ export function useAutoScroll(
     pinToBottom(true);
   }, [pinToBottom]);
 
+  const followIfPinned = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !isAtBottomRef.current) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight >= 1) pinNow(el);
+  }, [scrollRef, pinNow]);
+
   /**
    * The container or something in it changed size. Runs as the
    * ResizeObserver callback: layout is done, paint has not happened.
@@ -347,6 +360,7 @@ export function useAutoScroll(
     scrollToBottom,
     onScroll,
     reset,
+    followIfPinned,
   };
 }
 
