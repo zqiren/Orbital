@@ -220,18 +220,18 @@ class TestOpenInBrowserRoute:
         assert spawned == []
 
     def test_relayed_request_is_refused(self, client, spawned):
-        resp = client.post(URL, json={"path": "index.html"}, headers={"X-Via-Relay": "true"})
+        """A phone through the anywhere address (spec 211, the in-process
+        flag): the file manager / browser would open on the computer, so the
+        daemon refuses rather than acting remotely."""
+        from tests.unit.remote_flag import remote_client
+        resp = remote_client(client).post(URL, json={"path": "index.html"})
         assert resp.status_code == 403
         assert spawned == []
 
-    def test_relay_refusal_survives_a_second_forged_header(self, client, spawned):
-        resp = client.post(
-            URL,
-            json={"path": "index.html"},
-            headers=[("x-via-relay", "false"), ("X-Via-Relay", "true")],
-        )
-        assert resp.status_code == 403
-        assert spawned == []
+    def test_the_old_relay_header_alone_changes_nothing(self, client, spawned):
+        resp = client.post(URL, json={"path": "index.html"}, headers={"X-Via-Relay": "true"})
+        assert resp.status_code == 200
+        assert len(spawned) == 1
 
     def test_unsupported_platform_is_501(self, client, spawned, monkeypatch):
         monkeypatch.setattr(files_v2.sys, "platform", "linux")

@@ -9,7 +9,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiMock = vi.hoisted(() => vi.fn());
-vi.mock('../config', () => ({ api: apiMock, apiWithTotal: vi.fn(), BASE_URL: '', isRelayMode: false }));
+vi.mock('../config', () => ({ api: apiMock, apiWithTotal: vi.fn(), BASE_URL: '', isRemotePhone: false }));
 vi.mock('../hooks/useWebSocket', () => ({
   useWebSocket: () => ({ on: vi.fn(), off: vi.fn(), connectionState: 'connected' }),
 }));

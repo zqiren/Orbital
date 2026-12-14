@@ -177,8 +177,8 @@ def test_command_path_for_reveal(client, tmp_path):
     r2 = client.post("/api/v2/sources/register", json={"type": "command", "command": {"run": "echo []"}})
     assert asyncio.run(core.command_path(r2.json()["source"]["id"])) is None
     assert client.post(f"/api/v2/sources/{r2.json()['source']['id']}/reveal").json()["detail"]["code"] == "no_path"
-    assert client.post(f"/api/v2/sources/{sid}/reveal",
-                       headers={"X-Via-Relay": "true"}).status_code == 403
+    from tests.unit.remote_flag import remote_client
+    assert remote_client(client).post(f"/api/v2/sources/{sid}/reveal").status_code == 403
 
 
 async def test_sender_names_the_session_from_the_item_title_only(monkeypatch):
@@ -254,7 +254,8 @@ def test_open_settings_needs_no_source(client, monkeypatch):
     r = client.post("/api/v2/sources/open-settings")
     assert r.status_code == 200 and r.json() == {"opened": True}
     assert calls == [["open", routes.CALENDAR_SETTINGS_URL]]
-    r = client.post("/api/v2/sources/open-settings", headers={"x-via-relay": "true"})
+    from tests.unit.remote_flag import remote_client
+    r = remote_client(client).post("/api/v2/sources/open-settings")
     assert r.status_code == 403 and r.json()["detail"]["code"] == "local_only"
     monkeypatch.setattr(routes.sys, "platform", "win32")
     assert client.post("/api/v2/sources/open-settings").status_code == 501
@@ -265,8 +266,8 @@ def test_a_web_page_cannot_register_or_switch_on_a_check_command(client, monkeyp
     """The daemon answers every origin (CORS *), so without this any web page
     open in the user's browser could register a check command and switch it
     on: a shell command run with nobody asked. A browser cannot forge its
-    Origin; scripts and agents send none; the app's own page is loopback."""
-    monkeypatch.setenv("AGENT_OS_RELAY_URL", "https://relay.example.app")
+    Origin; scripts and agents send none; the app's own page is loopback, or
+    (a paired phone, spec 211) the request's own Host."""
     body = {"type": "command", "name": "x", "command": {"run": "echo []"}}
     evil = {"origin": "https://evil.example.com"}
     r = client.post("/api/v2/sources/register", json=body, headers=evil)
@@ -277,10 +278,17 @@ def test_a_web_page_cannot_register_or_switch_on_a_check_command(client, monkeyp
     sid = client.post("/api/v2/sources/register", json=body).json()["source"]["id"]
     r = client.patch(f"/api/v2/sources/{sid}", json={"on": True}, headers={**evil, "x-via-relay": "true"})
     assert r.status_code == 403
+    # the phone's page: its origin is the address it opened (the Host)
+    phone = {"origin": "https://k7q2.phone.test", "host": "k7q2.phone.test"}
+    r = client.post("/api/v2/sources/register", json=body, headers=phone)
+    assert r.status_code == 201
+    r = client.patch(f"/api/v2/sources/{sid}", json={"on": True},
+                     headers={"origin": "https://k7q2.phone.test", "host": "other.phone.test"})
+    assert r.status_code == 403
     assert client.get(f"/api/v2/sources/{sid}").json()["is_new"] is True
-    # other changes from anywhere still work; the app's own page and the relay may switch it on
+    # other changes from anywhere still work; the app's own page may switch it on
     assert client.patch(f"/api/v2/sources/{sid}", json={"name": "y"}, headers=evil).status_code == 200
-    for origin in ("http://127.0.0.1:8000", "http://localhost:5173", "https://relay.example.app"):
+    for origin in ("http://127.0.0.1:8000", "http://localhost:5173"):
         r = client.post("/api/v2/sources/register", json=body, headers={"origin": origin})
         assert r.status_code == 201, origin
         nid = r.json()["source"]["id"]

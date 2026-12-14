@@ -12,11 +12,13 @@ from starlette.responses import Response
 
 
 class RelayRedactionMiddleware(BaseHTTPMiddleware):
-    """Strip sensitive keys from JSON responses when request arrives via relay.
+    """Strip sensitive keys from JSON responses to anyone but this computer.
 
-    When the caller is a paired phone or the request came through the relay
-    (``paired_phones.caller_is_remote``), any ``api_key`` field in the JSON
-    response is replaced with ``"***"``. This keeps API keys off the phone.
+    When the caller is a paired phone, on Wi-Fi or through the anywhere
+    address (``paired_phones.caller_is_remote``: the guard's classification
+    and the in-process ``orbital.remote`` flag, never a header), any
+    ``api_key`` field in the JSON response is replaced with ``"***"``. This
+    keeps API keys off the phone.
     """
 
     async def dispatch(self, request: Request, call_next):

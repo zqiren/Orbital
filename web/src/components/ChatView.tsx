@@ -62,7 +62,7 @@ import {
   type Annotation,
 } from '../utils/annotations';
 import { uploadFile } from '../lib/attachment-upload';
-import { BASE_URL, isRelayMode } from '../config';
+import { BASE_URL } from '../config';
 import { buildAttachmentsBlock, parseAttachmentsBlock } from '../lib/attachment-parsing';
 import { buildInlineSkillBlock, buildSkillBlock, parseSkillBlock } from '../lib/skill-parsing';
 import { skillSendParts, type SkillCatalogEntry } from '../lib/skill-catalog';
@@ -4541,14 +4541,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }> {
     const out: { path: string; mime: string; size: number }[] = [];
     let failed = false;
-    const baseUrl = isRelayMode ? window.location.origin : BASE_URL;
+    const baseUrl = BASE_URL;
     for (const a of anns) {
       if (a.kind !== 'browser' && a.kind !== 'image') continue;
       if (!a.imageDataUrl) continue;
       try {
         const blob = await renderAnnotatedPng(a.imageDataUrl, [{ n: a.n, box: a.box }]);
         const file = new File([blob], annotationFilename(a.n), { type: 'image/png' });
-        const { path, size } = await uploadFile({ projectId, file, baseUrl, isRelayMode });
+        const { path, size } = await uploadFile({ projectId, file, baseUrl });
         out.push({ path, mime: 'image/png', size });
       } catch {
         failed = true;

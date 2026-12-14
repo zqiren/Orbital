@@ -1909,9 +1909,9 @@ class AgentManager:
         # The loop calls this after each ledger append (the causal moment a
         # spend crosses 80%/100% of the window limit). It routes a CODES-ONLY
         # event through the SAME WS broadcast path every other event uses; the
-        # relay client's broadcast hook forwards it and ``_should_push`` pushes
-        # ``budget.threshold`` / ``budget.exhausted`` as Tier-1. Relay absent →
-        # the hook is a silent no-op (forward_event drops when no WS).
+        # phone push broadcast hook (agent_os/phone_push, spec 211) sends
+        # ``budget.threshold`` / ``budget.exhausted`` as Tier-1. No subscribed
+        # phone -> the hook is a silent no-op.
         def emit_budget_event(payload: dict) -> None:
             try:
                 self._broadcast(project_id, dict(payload), session_id=session_id)

@@ -11,8 +11,9 @@ Host/Origin check in ``local_callers`` and before any route:
 
 **This computer**: the TCP peer is a loopback address or one of this machine's
 own interface addresses, every ``X-Forwarded-For`` / ``X-Real-IP`` entry is too,
-there is no ``Forwarded`` header, and the request was not replayed by the relay
-client (``X-Via-Relay``). uvicorn trusts ``X-Forwarded-For`` from a loopback
+there is no ``Forwarded`` header, and the request did not come through the
+anywhere address (spec 211: the in-process ``orbital.remote`` scope flag set by
+``agent_os.relay.endpoint``, which no network caller can forge). uvicorn trusts ``X-Forwarded-For`` from a loopback
 peer and rewrites the caller's address from it, so the header is read here as
 well: Vite's proxy (``xfwd``) names the phone behind it. The desktop window,
 the shell's own probes, workers calling ``/mcp``, agents' ``curl`` to the
@@ -23,9 +24,9 @@ prompt. Gets everything.
 redeemed a one-time grant from the computer's QR. Acts as the user, minus the
 computer-only actions (pairing and removing phones, ``/mcp``, the API docs).
 Reveal in Finder, open-in-browser and System Settings are refused to it, and
-API keys are hidden from it, exactly as for a relayed phone. A relayed request
-is checked the same way: it gets in on the phone's own cookie, never on
-having arrived over loopback.
+API keys are hidden from it. A request through the anywhere address is
+checked the same way: it gets in on the phone's own cookie only, never as this
+computer.
 
 **Anyone else**: the app's static files (so the scan screen can load) and the
 grant-redeem call. HTTP answers ``401 {"detail": {"code": "not_paired"}}``;
@@ -70,6 +71,9 @@ GRANT_TTL = 300.0
 _MAX_GRANTS = 50
 CLOSE_REMOVED = 4401
 
+KIND_WIFI = "wifi"
+KIND_ANYWHERE = "anywhere"
+
 OWNER_PERSON = "owner"
 ROLE_OWNER = "owner"
 SCOPE_MACHINE = "machine"
@@ -77,7 +81,7 @@ SCOPE_MACHINE = "machine"
 #: Paths only this computer may reach (any method), and the trees under
 #: the last group.
 _COMPUTER_ONLY_PATHS = frozenset({
-    "/api/v2/pairing/wifi-grant", "/api/v2/pairing/start",
+    "/api/v2/pairing/wifi-grant", "/api/v2/phone/anywhere/grant",
     "/mcp", "/docs", "/redoc", "/openapi.json",
 })
 _COMPUTER_ONLY_TREES = ("/mcp/", "/docs/", "/redoc/")
@@ -85,6 +89,10 @@ _DEVICE_PATH_PREFIX = "/api/v2/pairing/devices/"
 _REDEEM_PATH = "/api/v2/pairing/redeem"
 #: Not static files: never handed to anyone else.
 _APP_PREFIXES = ("/api/", "/api", "/ws", "/mcp", "/docs", "/redoc", "/openapi.json")
+
+
+class WrongAddress(Exception):
+    """A grant redeemed on the other address (Wi-Fi vs anywhere)."""
 
 
 def _now_iso() -> str:
@@ -151,7 +159,8 @@ class PhoneStore:
 
     The file is a JSON list of objects, each with ``phone_id`` and
     ``paired_at`` (all v0.27.0 and earlier read or write), plus ``name``,
-    ``kind`` (``wifi`` | ``relay``), ``secret_sha256``, ``last_seen``,
+    ``kind`` (``wifi`` | ``anywhere`` | ``relay``, the last from the old relay
+    and unable to sign in), ``secret_sha256``, ``last_seen``,
     ``person``, ``role``, ``scope`` and an empty ``public_key`` slot. The
     cookie's secret itself is never stored.
 
@@ -251,9 +260,12 @@ class PhoneStore:
     # grants
 
     def issue_grant(self, person: str = OWNER_PERSON, role: str = ROLE_OWNER,
-                    scope: str = SCOPE_MACHINE) -> str:
+                    scope: str = SCOPE_MACHINE, kind: str = KIND_WIFI,
+                    replaces: str | None = None) -> str:
         """A one-time grant, good for ``GRANT_TTL`` seconds, carrying who it
-        pairs and for what."""
+        pairs and for what. ``kind`` is the address it redeems on (``wifi``
+        or ``anywhere``); ``replaces`` names a Wi-Fi phone moving over to the
+        anywhere address (its pairing ends when this grant is redeemed)."""
         now = time.monotonic()
         with self._lock:
             self._grants = {g: v for g, v in self._grants.items() if v["expires"] > now}
@@ -261,21 +273,28 @@ class PhoneStore:
                 self._grants.pop(next(iter(self._grants)))
             grant = secrets.token_urlsafe(32)
             self._grants[grant] = {"expires": now + GRANT_TTL, "person": person,
-                                   "role": role, "scope": scope}
+                                   "role": role, "scope": scope, "kind": kind,
+                                   "replaces": replaces}
         return grant
 
-    def take_grant(self, grant: str):
-        """Use up ``grant``: its record, or None when unknown, used or expired."""
+    def take_grant(self, grant: str, kind: str | None = None):
+        """Use up ``grant``: its record, or None when unknown, used or
+        expired. With ``kind``, a grant for the other address raises
+        :class:`WrongAddress` and is NOT used up."""
         with self._lock:
-            record = self._grants.pop(grant, None) if isinstance(grant, str) else None
+            record = self._grants.get(grant) if isinstance(grant, str) else None
+            if record is not None and kind is not None and record.get("kind", KIND_WIFI) != kind:
+                raise WrongAddress(record.get("kind", KIND_WIFI))
+            if record is not None:
+                self._grants.pop(grant, None)
         if record is None or record["expires"] < time.monotonic():
             return None
         return record
 
-    def redeem(self, grant: str, name: str = ""):
+    def redeem(self, grant: str, name: str = "", kind: str | None = None):
         """Use up ``grant`` and pair a new phone: ``(phone_id, cookie value)``,
         or None when the grant is unknown, used or expired."""
-        record = self.take_grant(grant)
+        record = self.take_grant(grant, kind)
         if record is None:
             return None
         return self.add_phone(record, name)
@@ -284,23 +303,27 @@ class PhoneStore:
         phone_id = "ph_" + secrets.token_hex(8)
         secret = secrets.token_urlsafe(32)
         now = _now_iso()
+        replaces = grant_record.get("replaces")
+        moved = self._phones.get(replaces) if replaces else None
+        if moved is not None and moved.get("name"):
+            name = moved["name"]
         with self._lock:
             self._insert({
-                "phone_id": phone_id, "paired_at": now, "kind": "wifi",
+                "phone_id": phone_id, "paired_at": now,
+                "kind": grant_record.get("kind", KIND_WIFI),
                 "name": (name or "")[:60], "secret_sha256": _sha256(secret), "last_seen": now,
                 "person": grant_record["person"], "role": grant_record["role"],
                 "scope": grant_record["scope"], "public_key": None,
             })
             self._renewed_at[phone_id] = time.monotonic()
             self._seen_at[phone_id] = time.monotonic()
+        if moved is not None:
+            # One phone, one pairing: the Wi-Fi login it moved from ends here.
+            try:
+                self.remove(replaces)
+            except OSError:
+                logger.warning("paired_phones: could not end the Wi-Fi pairing of %s", replaces)
         return phone_id, f"{phone_id}.{secret}"
-
-    def add_relay_phone(self, phone_id: str) -> None:
-        """The relay said a phone paired through it (the 6-character code)."""
-        with self._lock:
-            if phone_id in self._phones:
-                return
-            self._insert({"phone_id": phone_id, "paired_at": _now_iso(), "kind": "relay"})
 
     # phones
 
@@ -415,7 +438,7 @@ class Caller:
     person: str | None = None
     role: str | None = None
     scope: str | None = None
-    relayed: bool = False
+    relayed: bool = False              # came through the anywhere address (spec 211)
     cookie: str | None = None          # the phone's cookie value, for renewal
 
     @property
@@ -448,7 +471,9 @@ def classify(scope, store: PhoneStore | None = None, own=None) -> Caller:
     """Who sent this HTTP request or WebSocket upgrade."""
     store = store if store is not None else _store
     headers = scope.get("headers") or []
-    relayed = bool(_header_values(headers, b"x-via-relay"))
+    # Set in-process by agent_os.relay.endpoint for every request through the
+    # anywhere address; a header can never set it.
+    relayed = bool(scope.get("orbital.remote"))
     own = machine_addresses() if own is None else own
     peer = (scope.get("client") or (None,))[0]
     forwarded = [h.strip() for name in (b"x-forwarded-for", b"x-real-ip")
@@ -509,10 +534,11 @@ def caller_of(request) -> Caller:
 
 
 def caller_is_remote(request) -> bool:
-    """A paired phone, or a request the relay replayed: refused the
-    computer-only actions and shown no API keys."""
-    if any(part.strip().lower() == "true"
-           for value in request.headers.getlist("x-via-relay") for part in value.split(",")):
+    """Not this computer (a paired phone on Wi-Fi or through the anywhere
+    address): refused the computer-only actions and shown no API keys. In an
+    app without the guard (unit tests mounting one router), only the
+    in-process anywhere flag counts."""
+    if request.scope.get("orbital.remote"):
         return True
     state = request.scope.get("state") or {}
     caller = state.get("orbital_caller")

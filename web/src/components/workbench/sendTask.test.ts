@@ -14,7 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiMock = vi.hoisted(() => vi.fn());
-vi.mock('../../config', () => ({ api: apiMock, isRelayMode: false, BASE_URL: '' }));
+vi.mock('../../config', () => ({ api: apiMock, isRemotePhone: false, BASE_URL: '' }));
 
 import { sendWorkbenchTask, type SendDeps } from './sendTask';
 import { __resetWorkbenchFeed } from '../../hooks/useWorkbenchFeed';

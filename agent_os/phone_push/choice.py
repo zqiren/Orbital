@@ -1,0 +1,124 @@
+# Orbital — An operating system for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""Which events buzz the phone, and with what words (spec 211).
+
+Copied from ``RelayClient._should_push`` (the old ``agent_os/relay/client.py``
+before spec 211 rewrote it as a byte pipe; the relay-era push path that never
+fired), unchanged except for one thing: "Task
+completed" needed an ``had_activity`` field nothing in the daemon emits, so it
+could never fire. Here a run's end is read directly: a management run
+started (``agent.status`` ``running``) and later the same session went
+``idle``/``completed``.
+
+Tiers, as before:
+- always, never rate-limited: ``approval.request``, ``budget.exhausted``,
+  ``budget.threshold``;
+- by the project's ``notification_prefs``: agent error, task completed,
+  scheduled run started, ``agent.notify`` (5 an hour per project; ``high``
+  urgency skips the pref, ``low`` never buzzes);
+- everything else: never.
+
+Titles stay the existing English strings (backend text, not UI chrome).
+"""
+
+from __future__ import annotations
+
+import time
+
+NOTIFY_PER_HOUR = 5
+_WINDOW = 3600.0
+
+
+class EventChoice:
+    def __init__(self, project_store=None):
+        self._projects = project_store
+        self._push_counts: dict[str, list[float]] = {}
+        self._running: set[tuple[str, str]] = set()
+
+    def choose(self, project_id: str, event: dict) -> dict | None:
+        """``{title, body, urgency}`` for an event worth a notification,
+        else None."""
+        event_type = event.get("type", "")
+        is_scheduled = event.get("trigger_source") == "schedule"
+
+        if event_type == "approval.request":
+            title = "(scheduled) Agent needs approval" if is_scheduled else "Agent needs approval"
+            return _out(title, self._approval_body(event), "high")
+        if event_type == "budget.exhausted":
+            return _out("Budget exhausted", "Agent paused — budget limit reached", "high")
+        if event_type == "budget.threshold":
+            pct = event.get("pct", 80)
+            return _out("Budget warning", f"Agent has used {pct}% of the budget limit")
+
+        if event_type not in ("agent.status", "agent.notify"):
+            return None
+
+        if event_type == "agent.status":
+            status = event.get("status", "")
+            run_key = (project_id, str(event.get("session_id") or ""))
+            had_activity = bool(event.get("had_activity"))
+            management = event.get("source", "management") == "management"
+            if status == "running" and management:
+                self._running.add(run_key)
+            elif status in ("completed", "idle", "error", "stopped") and management:
+                had_activity = had_activity or run_key in self._running
+                self._running.discard(run_key)
+            prefs = self._prefs(project_id)
+
+            if status == "running" and is_scheduled and prefs.get("trigger_started", False):
+                return _out("(scheduled) Run started", "A scheduled task has begun")
+            if status == "error" and prefs.get("errors", True):
+                title = "(scheduled) Agent error" if is_scheduled else "Agent error"
+                return _out(title, (event.get("reason") or "")[:100], "high")
+            if status in ("completed", "idle") and had_activity and prefs.get("task_completed", True):
+                title = "(scheduled) Task completed" if is_scheduled else "Task completed"
+                return _out(title, (event.get("summary") or "Agent finished")[:100])
+            return None
+
+        # agent.notify
+        urgency = event.get("urgency", "normal")
+        if urgency == "low":
+            return None
+        if urgency == "normal" and not self._prefs(project_id).get("agent_messages", True):
+            return None
+        if self._is_rate_limited(project_id):
+            return None
+        title = event.get("title") or "Agent notification"
+        if is_scheduled:
+            title = f"(scheduled) {title}"
+        return _out(title, (event.get("body") or "")[:200], "high" if urgency == "high" else "normal")
+
+    def _prefs(self, project_id: str) -> dict:
+        from agent_os.daemon_v2.project_store import DEFAULT_NOTIFICATION_PREFS
+        project = None
+        if self._projects is not None:
+            try:
+                project = self._projects.get_project(project_id)
+            except Exception:
+                project = None
+        if not project:
+            return dict(DEFAULT_NOTIFICATION_PREFS)
+        return {**DEFAULT_NOTIFICATION_PREFS, **(project.get("notification_prefs") or {})}
+
+    def _is_rate_limited(self, project_id: str) -> bool:
+        """Sliding window: at most ``NOTIFY_PER_HOUR`` per project an hour."""
+        now = time.time()
+        stamps = [t for t in self._push_counts.get(project_id, []) if now - t < _WINDOW]
+        self._push_counts[project_id] = stamps
+        if len(stamps) >= NOTIFY_PER_HOUR:
+            return True
+        stamps.append(now)
+        return False
+
+    @staticmethod
+    def _approval_body(event: dict) -> str:
+        what = event.get("what")
+        if what:
+            return str(what)[:100]
+        return str(event.get("tool_args", ""))[:100]
+
+
+def _out(title: str, body: str, urgency: str = "normal") -> dict:
+    return {"title": title, "body": body, "urgency": urgency}

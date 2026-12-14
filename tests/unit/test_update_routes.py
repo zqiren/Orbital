@@ -73,3 +73,70 @@ async def test_update_status_carries_the_install_state(client):
     body = await settings_routes.get_update_status()
     assert body["install"]["state"] == "idle"
     assert body["update_available"] is False
+
+
+# ── Spec 211: a phone can never start the in-app update ──────────────────────
+# The phone UI hides the button, but the route itself must refuse: with the
+# anywhere address a paired phone reaches this computer from any network.
+
+
+@pytest.fixture
+def started(client, monkeypatch):
+    _, u = client
+    calls = []
+
+    async def fake_start(region):
+        calls.append(region)
+        return {"state": "downloading"}
+
+    monkeypatch.setattr(u, "start", fake_start)
+    return calls
+
+
+def test_phone_through_the_anywhere_address_cannot_install(client, started):
+    from tests.unit.remote_flag import remote_client
+    c, _ = client
+    r = remote_client(c).post("/api/v2/update/install", json={"region": "global"})
+    assert r.status_code == 403 and r.json()["detail"] == {"code": "computer_only"}
+    assert started == []
+
+
+def test_wifi_phone_cannot_install(client, started):
+    """A Wi-Fi phone: the pairing guard classified the caller as a phone."""
+    from agent_os.api.paired_phones import Caller
+
+    class AsPhone:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] == "http":
+                scope = dict(scope)
+                scope.setdefault("state", {})["orbital_caller"] = Caller(kind="phone", phone_id="ph_x")
+            await self.app(scope, receive, send)
+
+    c, _ = client
+    r = TestClient(AsPhone(c.app)).post("/api/v2/update/install", json={"region": "global"})
+    assert r.status_code == 403 and r.json()["detail"] == {"code": "computer_only"}
+    assert started == []
+
+
+def test_phone_cannot_force_the_dev_state(client, monkeypatch):
+    from tests.unit.remote_flag import remote_client
+    c, _ = client
+    monkeypatch.setenv("AGENT_OS_UPDATE_DEV", "1")
+    r = remote_client(c).post("/api/v2/update/dev-state", json={"state": "ready"})
+    assert r.status_code == 403
+    assert c.get("/api/v2/update/install").json()["state"] == "idle"
+
+
+def test_the_computer_still_installs(client, started):
+    c, _ = client
+    r = c.post("/api/v2/update/install", json={"region": "global"})
+    assert r.status_code == 200 and started == ["global"]
+
+
+def test_a_phone_may_still_read_the_install_state(client):
+    from tests.unit.remote_flag import remote_client
+    c, _ = client
+    assert remote_client(c).get("/api/v2/update/install").status_code == 200

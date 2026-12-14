@@ -24,7 +24,7 @@ vi.mock('../config', () => ({
     return {};
   }),
   apiBytes: vi.fn(),
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: 'http://localhost:8000',
 }));
 

@@ -10,8 +10,9 @@ The unit tests in ``tests/unit/test_budget_notify.py`` pin the emitter's
 once-per-window / re-arm / corruption / payload-shape semantics in isolation.
 These exercise the LIVE wiring: a real ``AgentLoop.run`` writes a real ledger,
 the loop calls the emitter after each append, and a real ``on_budget_event``
-sink collects the forwarded events. They also pin the no-relay no-op and the
-relay-client Tier-1 push routing for both event types.
+sink collects the forwarded events. They also pin the no-sink no-op and the
+phone-push Tier-1 routing (agent_os/phone_push/choice.py) for both event
+types.
 """
 
 import pytest
@@ -360,50 +361,49 @@ async def test_loop_trip_emitted_via_ledger_append(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Relay-client push routing: both event types are Tier-1.
+# Phone push routing (spec 211: the Mac's own notification module, which
+# replaced the relay client's push choice): both event types are Tier-1.
 # ---------------------------------------------------------------------------
 
-def _relay_client():
-    from agent_os.relay.client import RelayClient
-    return RelayClient(
-        relay_url="https://relay.example",
-        device_id="dev",
-        device_secret="secret",
-    )
+def _push_choice():
+    from agent_os.phone_push.choice import EventChoice
+    return EventChoice(None)
 
 
-def test_relay_threshold_is_tier1_push():
-    client = _relay_client()
-    push = client._should_push(
+def test_phone_push_threshold_is_tier1():
+    choice = _push_choice()
+    push = choice.choose(
+        "proj1",
         {"type": EVENT_THRESHOLD, "pct": 80, "spend": 8.5, "limit": 10.0,
          "currency": "USD", "window": "daily"},
-        "proj1",
     )
     assert push is not None
-    assert "title" in push and "body" in push
+    assert push["title"] and push["body"]
+    assert "80%" in push["body"]
 
 
-def test_relay_trip_is_tier1_push():
-    client = _relay_client()
-    push = client._should_push(
+def test_phone_push_trip_is_tier1_high_urgency():
+    choice = _push_choice()
+    push = choice.choose(
+        "proj1",
         {"type": EVENT_TRIP, "spend": 12.0, "limit": 10.0, "currency": "USD",
          "window": "daily"},
-        "proj1",
     )
     assert push is not None
-    assert "title" in push and "body" in push
+    assert push["title"] and push["body"]
+    assert push["urgency"] == "high"
 
 
-def test_relay_threshold_push_not_rate_limited():
+def test_phone_push_budget_not_rate_limited():
     """Tier-1 budget pushes bypass the per-project sliding-window rate limit
-    (mirrors approval.request / budget.exhausted)."""
-    client = _relay_client()
-    # Even after many calls, a Tier-1 budget event still pushes.
+    (mirrors approval.request), even after agent.notify used it up."""
+    choice = _push_choice()
     for _ in range(10):
-        push = client._should_push(
-            {"type": EVENT_THRESHOLD, "pct": 80}, "proj1",
-        )
-        assert push is not None
+        choice.choose("proj1", {"type": "agent.notify", "title": "t", "urgency": "normal"})
+    assert choice.choose("proj1", {"type": "agent.notify", "title": "t"}) is None
+    for _ in range(10):
+        assert choice.choose("proj1", {"type": EVENT_THRESHOLD, "pct": 80}) is not None
+        assert choice.choose("proj1", {"type": EVENT_TRIP}) is not None
 
 
 # ---------------------------------------------------------------------------

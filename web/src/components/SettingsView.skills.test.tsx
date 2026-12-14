@@ -12,7 +12,7 @@ const mockApi = vi.fn();
 vi.mock('../config', () => ({
   api: (...args: unknown[]) => mockApi(...args),
   BASE_URL: '',
-  isRelayMode: false,
+  isRemotePhone: false,
   ApiError: class ApiError extends Error {
     detail = '';
   },

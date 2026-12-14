@@ -1227,11 +1227,6 @@ export interface PendingCancelledEvent {
   dispatch_id?: string | null;
 }
 
-export interface DeviceStatusEvent {
-  type: 'device.status';
-  status: 'online' | 'offline';
-}
-
 // Direct installer links for the daemon's platform (null where Orbital ships
 // no installer, or from an older daemon). The UI language picks one.
 export interface UpdateInstallerLinks {
@@ -1530,6 +1525,12 @@ export interface PairingChangedEvent {
   type: 'pairing.changed';
 }
 
+/** Spec 211: the "Reach this computer from anywhere" switch changed (global). */
+export interface PhoneAnywhereChangedEvent {
+  type: 'phone.anywhere.changed';
+  state: import('./phone/anywhere').AnywhereState;
+}
+
 export type WebSocketEvent =
   | AgentStatusEvent
   | WorkbenchChangedEvent
@@ -1551,7 +1552,6 @@ export type WebSocketEvent =
   | AgentNotifyEvent
   | PendingDispatchedEvent
   | PendingCancelledEvent
-  | DeviceStatusEvent
   | TriggerCreatedEvent
   | TriggerDeletedEvent
   | TriggerUpdatedEvent
@@ -1580,7 +1580,8 @@ export type WebSocketEvent =
   | QuotaUpdatedEvent
   | AccountsUpdatedEvent
   | UpdateAvailableEvent
-  | PairingChangedEvent;
+  | PairingChangedEvent
+  | PhoneAnywhereChangedEvent;
 
 // Queue resource types (mirror agent_os/queue/models.py)
 export type QueueItemState = 'queued' | 'running' | 'done' | 'blocked';

@@ -11,7 +11,7 @@ import type {
   Project,
   ProjectUpdateRequest,
 } from '../types';
-import { api, BASE_URL, isRelayMode, ApiError } from '../config';
+import { api, BASE_URL, isRemotePhone, ApiError } from '../config';
 import { useWebSocket } from '../hooks/useWebSocket';
 import CardList from './CardList';
 import MigrationNoteBanner from './MigrationNoteBanner';
@@ -406,14 +406,8 @@ export default function SettingsView({
     try {
       const form = new FormData();
       form.append('file', file);
-      const base = isRelayMode ? window.location.origin : BASE_URL;
-      const url = `${base}/api/v2/projects/${encodeURIComponent(pid)}/skills`;
-      const headers: Record<string, string> = {};
-      if (isRelayMode) {
-        const token = localStorage.getItem('relay_jwt');
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-      }
-      const resp = await fetch(url, { method: 'POST', body: form, headers });
+      const url = `${BASE_URL}/api/v2/projects/${encodeURIComponent(pid)}/skills`;
+      const resp = await fetch(url, { method: 'POST', body: form });
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({ detail: t('settings.skills.uploadError') }));
         throw new Error(body.detail || `HTTP ${resp.status}`);
@@ -889,8 +883,8 @@ export default function SettingsView({
         </SettingsGroup>
 
         <SettingsGroup title={t('settings.group.preferences')}>
-        {/* Notification Preferences (remote mode only). */}
-        {!project.is_scratch && isRelayMode && (
+        {/* Notification Preferences (on a phone, which is what they buzz). */}
+        {!project.is_scratch && isRemotePhone && (
           <SettingsSection
             id="notifications"
             title={t('settings.notifications.label')}

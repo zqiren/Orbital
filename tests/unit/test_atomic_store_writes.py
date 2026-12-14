@@ -106,17 +106,17 @@ def test_paired_devices_interrupted_write_keeps_old_file(tmp_path, monkeypatch):
     from agent_os.api.paired_phones import PhoneStore
 
     store = PhoneStore(tmp_path / "paired_devices.json")
-    store.add_relay_phone("ph_1")
+    ph_1, _ = store.redeem(store.issue_grant(), name="first")
     path = str(store.path)
     rows = json.loads(_text(path))
-    assert [r["phone_id"] for r in rows] == ["ph_1"]
+    assert [r["phone_id"] for r in rows] == [ph_1]
     before = open(path, "rb").read()
 
     _break_replace(monkeypatch)
     with pytest.raises(OSError):
-        store.remove("ph_1")
+        store.remove(ph_1)
     _assert_untouched(path, before)
-    assert [r["phone_id"] for r in store.list_public()] == ["ph_1"]
+    assert [r["phone_id"] for r in store.list_public()] == [ph_1]
     with pytest.raises(OSError):
         store.redeem(store.issue_grant(), name="iPhone")
     _assert_untouched(path, before)

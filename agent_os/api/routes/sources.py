@@ -111,8 +111,9 @@ def _page_may_start_commands(request: Request) -> None:
     elsewhere. The daemon answers every origin (CORS ``*``), so without
     this any page open in the user's browser could register a command and
     switch it on. A browser cannot forge ``Origin``; agents and scripts send
-    none; the app's own page is loopback; the phone comes through the
-    relay's origin. ``X-Via-Relay`` is not trusted here (a page can set it)."""
+    none; the app's own page is loopback; a paired phone's page is its own
+    address (the request's ``Host``: Wi-Fi, or the anywhere address of spec
+    211, whose ``Host`` the endpoint already matched)."""
     from urllib.parse import urlparse
     origin = (request.headers.get("origin") or "").strip()
     if not origin:
@@ -120,10 +121,9 @@ def _page_may_start_commands(request: Request) -> None:
     host = (urlparse(origin).hostname or "").lower() if origin != "null" else ""
     if host in _LOOPBACK or host.startswith("127."):
         return
-    import os
-    relay = (os.environ.get("AGENT_OS_RELAY_URL") or "").strip()
-    if relay and host and host == (urlparse(relay).hostname or "").lower():
-        return
+    own = (request.headers.get("host") or "").strip().lower().rsplit(":", 1)[0]
+    if host and host == own:
+        return  # same origin: the daemon's own page (a paired phone's)
     logger.warning("sources: refused a request from origin %s", origin[:100])
     raise HTTPException(status_code=403, detail={"code": "origin_refused"})
 

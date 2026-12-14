@@ -28,7 +28,7 @@ vi.mock('../config', () => ({
   // Proxy through to the current apiFn so tests can swap the impl.
   api: (...args: unknown[]) => apiFn(...args),
   ApiError: class ApiError extends Error {},
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: 'http://localhost:8000',
   WS_URL: 'ws://localhost:8000/ws',
 }));

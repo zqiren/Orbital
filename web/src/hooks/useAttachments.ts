@@ -4,7 +4,7 @@
 
 import { useCallback, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent } from 'react';
-import { BASE_URL, isRelayMode } from '../config';
+import { BASE_URL } from '../config';
 import { uploadFile } from '../lib/attachment-upload';
 import {
   canPickLocalFiles, nativeDropAvailable, pickLocalFiles, splitDrop, waitForNativeDrop,
@@ -117,12 +117,10 @@ export function useAttachments(
       );
       try {
         if (!att.file) throw new Error(tRef.current('chat.uploadError'));
-        const baseUrl = isRelayMode ? window.location.origin : BASE_URL;
         const { path, size } = await uploadFile({
           projectId: pid,
           file: att.file,
-          baseUrl,
-          isRelayMode,
+          baseUrl: BASE_URL,
         });
         setAttachments((prev) =>
           prev.map((a) =>

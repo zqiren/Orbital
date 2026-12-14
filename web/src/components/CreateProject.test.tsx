@@ -42,7 +42,7 @@ const { apiFn, MockApiError } = vi.hoisted(() => {
 vi.mock('../config', () => ({
   api: (...args: unknown[]) => apiFn(...args),
   ApiError: MockApiError,
-  isRelayMode: false,
+  isRemotePhone: false,
   BASE_URL: 'http://localhost:8000',
 }));
 

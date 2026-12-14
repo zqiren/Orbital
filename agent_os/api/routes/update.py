@@ -12,6 +12,10 @@
                                  download.
 ``POST /api/v2/update/dev-state`` dev daemons only (``AGENT_OS_UPDATE_DEV=1``,
                                  never frozen): force a state for UI review.
+
+Both POSTs are this computer's only: a paired phone (on Wi-Fi or through the
+anywhere address, spec 211) gets 403 ``computer_only``. The phone UI hides
+the button; the route refuses as well.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import os
 import sys
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from agent_os import updater
@@ -54,8 +58,15 @@ async def get_install_state():
     return install_snapshot()
 
 
+def _refuse_phones(request: Request) -> None:
+    from agent_os.api.paired_phones import caller_is_remote
+    if caller_is_remote(request):
+        raise HTTPException(status_code=403, detail={"code": "computer_only"})
+
+
 @router.post("/update/install")
-async def start_install(req: InstallRequest):
+async def start_install(req: InstallRequest, request: Request):
+    _refuse_phones(request)
     u = updater.get_updater()
     if u is None:
         raise HTTPException(status_code=409, detail={"code": "unsupported"})
@@ -70,7 +81,8 @@ def _dev_hook_enabled() -> bool:
 
 
 @router.post("/update/dev-state")
-async def force_dev_state(req: DevStateRequest):
+async def force_dev_state(req: DevStateRequest, request: Request):
+    _refuse_phones(request)
     u = updater.get_updater()
     if not _dev_hook_enabled() or u is None:
         raise HTTPException(status_code=404)

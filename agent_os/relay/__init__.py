@@ -2,8 +2,10 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Cloud relay module for Agent OS.
+"""Reach this machine from anywhere (spec 211).
 
-Provides device identity management and a WebSocket tunnel client
-that connects to a cloud relay server for remote access.
+``identity`` (the machine key and its address), ``acme`` (the certificate for
+that address), ``client`` (the byte pipe to the relay), ``endpoint`` (where
+TLS ends, on this machine), ``ct_watch`` (public certificate logs) and
+``anywhere`` (the Settings -> Phone switch that ties them together).
 """

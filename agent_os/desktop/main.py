@@ -299,8 +299,26 @@ def _disable_app_nap():
         pass
 
 
+#: Spec 211, "Reach this Mac from anywhere": the relay's own name and the
+#: phone domain (each machine's address is <id>.<PHONE_DOMAIN>). Empty: the
+#: feature is absent (no switch in Settings -> Phone, no connection ever).
+#: Fill in once the relay server and domain exist (relay/DEPLOY.md). The
+#: daemon contacts the relay only while the user's switch is on.
+PHONE_RELAY_HOST = "relay.orbitalanywhere.com"
+PHONE_DOMAIN = "orbitalanywhere.com"
+
+
+def _phone_relay_env() -> None:
+    """Hand the built-in relay address to the daemon (an explicit environment
+    variable wins, for testing)."""
+    if PHONE_RELAY_HOST and PHONE_DOMAIN:
+        os.environ.setdefault("AGENT_OS_PHONE_RELAY", PHONE_RELAY_HOST)
+        os.environ.setdefault("AGENT_OS_PHONE_DOMAIN", PHONE_DOMAIN)
+
+
 def start_daemon(port: int):
     os.environ["AGENT_OS_SPA_DIR"] = resolve_spa_dir()
+    _phone_relay_env()
     os.environ["AGENT_OS_PORT"] = str(port)
     from agent_os.desktop.migration import DATA_DIR
     os.environ["AGENT_OS_DATA_DIR"] = DATA_DIR

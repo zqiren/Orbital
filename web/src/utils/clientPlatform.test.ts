@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const relay = vi.hoisted(() => ({ value: false }));
 vi.mock('../config', () => ({
-  get isRelayMode() {
+  get isRemotePhone() {
     return relay.value;
   },
 }));
@@ -58,7 +58,7 @@ describe('canRevealInFileManager', () => {
     expect(canRevealInFileManager({ platform: 'Win32' })).toBe(true);
   });
 
-  it('is off through the relay — Finder would open on the desktop, not the phone', () => {
+  it('is off on a phone — Finder would open on the desktop, not the phone', () => {
     relay.value = true;
     expect(canRevealInFileManager({ platform: 'MacIntel' })).toBe(false);
   });

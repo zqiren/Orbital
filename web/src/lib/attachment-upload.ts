@@ -76,7 +76,6 @@ export interface UploadParams {
   projectId: string;
   file: File;
   baseUrl: string;
-  isRelayMode: boolean;
   onProgress?: (pct: number) => void;
 }
 
@@ -94,7 +93,7 @@ export interface UploadResult {
  * file.filename is the sanitised, timestamped form.
  */
 export function uploadFile(params: UploadParams): Promise<UploadResult> {
-  const { projectId, file, baseUrl, isRelayMode, onProgress } = params;
+  const { projectId, file, baseUrl, onProgress } = params;
   return new Promise<UploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     // notify=false: this is a chat-composer attachment. The file is delivered
@@ -104,17 +103,6 @@ export function uploadFile(params: UploadParams): Promise<UploadResult> {
     // its own request without this flag and keeps the default notify=true.
     const url = `${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload?path=/uploads/&notify=false`;
     xhr.open('POST', url);
-
-    if (isRelayMode) {
-      try {
-        const token = localStorage.getItem('relay_jwt');
-        if (token) {
-          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        }
-      } catch {
-        // ignore
-      }
-    }
 
     if (onProgress) {
       xhr.upload.onprogress = (e: ProgressEvent) => {

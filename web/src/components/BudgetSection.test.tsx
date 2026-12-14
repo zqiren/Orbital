@@ -14,7 +14,7 @@ afterEach(() => cleanup());
 vi.mock('../config', () => ({
   api: vi.fn(),
   BASE_URL: '',
-  isRelayMode: false,
+  isRemotePhone: false,
   ApiError: class ApiError extends Error {
     detail = '';
   },
