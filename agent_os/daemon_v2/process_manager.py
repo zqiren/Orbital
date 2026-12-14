@@ -111,6 +111,11 @@ class ProcessManager:
         # onto dispatch 1's (possibly partial-text) aborted turn and losing
         # dispatch 2's own id entirely (Important review finding).
         self._active_dispatch_id: dict[str, "deque[str]"] = {}
+        # Dispatch ids of hidden daemon turns (the pinned worker's memory
+        # record turn, ``SubAgentManager.send(hidden=True)``): their chunks go
+        # to the transcript as usual but are not broadcast live to the chat.
+        # Dropped when the turn's boundary consumes the id.
+        self._hidden_dispatches: set[str] = set()
         # Optional orchestration hooks. SubAgentManager wires these at
         # construction time; keeping them optional preserves standalone
         # ProcessManager use in tests and legacy embedders.
@@ -174,6 +179,16 @@ class ProcessManager:
         key = self._key(project_id, session_id, handle)
         self._active_dispatch_id.setdefault(key, deque()).append(dispatch_id)
 
+    def mark_hidden_dispatch(self, dispatch_id: "str | None") -> None:
+        """The turn ``dispatch_id`` starts is hidden: write its chunks to the
+        transcript but broadcast none of them live (no worker bubble, no live
+        capsule rows, no thinking). Its permission prompts still go out."""
+        if dispatch_id:
+            self._hidden_set().add(dispatch_id)
+
+    def _hidden_set(self) -> set:
+        return self.__dict__.setdefault("_hidden_dispatches", set())
+
     def clear_dispatch(self, project_id: str, handle: str, dispatch_id: str,
                        *, session_id: "str | None" = None) -> None:
         """Remove ONE specific, not-yet-consumed dispatch_id from this
@@ -191,6 +206,7 @@ class ProcessManager:
         consumed, or never enqueued).
         """
         key = self._key(project_id, session_id, handle)
+        self._hidden_set().discard(dispatch_id)
         dq = self._active_dispatch_id.get(key)
         if dq is None:
             return
@@ -250,6 +266,7 @@ class ProcessManager:
         dispatch_id = dq.popleft()
         if not dq:
             self._active_dispatch_id.pop(key, None)
+        self._hidden_set().discard(dispatch_id)
         return dispatch_id
 
     def _matching_keys(self, project_id: str, handle: str) -> list[str]:
@@ -545,6 +562,10 @@ class ProcessManager:
                     # the marker row exists). None on a self-initiated turn.
                     live_ids = self._live_dispatch_ids(
                         project_id, handle, session_id, entry.get("dispatch_id"))
+                    # A hidden daemon turn (the memory record turn): kept in
+                    # the transcript, never drawn live in the chat.
+                    hidden_turn = (entry.get("dispatch_id") is not None
+                                   and entry.get("dispatch_id") in self._hidden_set())
                     # Write to sub-agent transcript (v5: never to management session)
                     if transcript is not None:
                         transcript.append(entry)
@@ -595,15 +616,16 @@ class ProcessManager:
                     # Track last response text for completion summary
                     if chunk.chunk_type in ("response", "message") or chunk.chunk_type is None:
                         last_response_text = chunk.text
-                        self._ws.broadcast(project_id, {
-                            "type": "chat.sub_agent_message",
-                            "project_id": project_id,
-                            "session_id": session_id,
-                            "content": chunk.text,
-                            "source": handle,
-                            "timestamp": entry["timestamp"],
-                            **live_ids,
-                        })
+                        if not hidden_turn:
+                            self._ws.broadcast(project_id, {
+                                "type": "chat.sub_agent_message",
+                                "project_id": project_id,
+                                "session_id": session_id,
+                                "content": chunk.text,
+                                "source": handle,
+                                "timestamp": entry["timestamp"],
+                                **live_ids,
+                            })
 
                     if chunk.chunk_type == "approval_request":
                         metadata = getattr(chunk, 'metadata', {}) or {}
@@ -640,7 +662,9 @@ class ProcessManager:
 
                     on_worker_chunk = getattr(
                         self._activity_translator, "on_worker_chunk", None)
-                    if display is not None and on_worker_chunk is not None:
+                    if hidden_turn:
+                        pass  # nothing of a hidden turn is drawn live
+                    elif display is not None and on_worker_chunk is not None:
                         # Spec 100: live capsule rows / thinking, in place of
                         # the agent_output echo every frontend drops.
                         on_worker_chunk(

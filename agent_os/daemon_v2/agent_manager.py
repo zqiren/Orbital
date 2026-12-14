@@ -3483,11 +3483,15 @@ class AgentManager:
                     self._worker_goals_drafts.add(key)
             dispatch_id = f"{resolved}:{uuid4().hex[:8]}"
             # Spec 184: the daemon's turn, never the user taking the worker
-            # over — it must not rebuild a worker Orbital started.
+            # over — it must not rebuild a worker Orbital started. The memory
+            # record turn is also hidden: the worker stays busy inside the
+            # daemon (a message sent meanwhile queues behind it) but reads
+            # not-running to the user, and its reply is not broadcast.
             result = await self._sub_agent_manager.send(
                 project_id, handle, text, session_id=resolved,
                 dispatch_id=dispatch_id, initiator=initiator,
                 daemon_turn=True,
+                **({"hidden": True} if tags_turn else {}),
             )
             if isinstance(result, str) and result.startswith("Error"):
                 self._worker_memory_records.discard(key)

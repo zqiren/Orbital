@@ -362,6 +362,15 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
 @keyframes wb-sheet-in { from { transform: translateY(102%); } }
 .wb-grab { width: 36px; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--color-muted) 50%, transparent); margin: 8px auto 0; flex: none; }
 .wb-sheet .wb-ph { padding: 0 8px 0 18px; height: 46px; }
+/* The phone's session sheet (batch 1214, PhoneSessionSheet): the same sheet,
+ * portalled to <body> and raised over the project chat's floating composer
+ * (z 60), as tall as its list up to 80%. Rows get a touch height; the list
+ * ends clear of the iOS home indicator. */
+.wb-scrim.is-raised { z-index: 65; }
+.wb-sheet.is-raised { position: fixed; z-index: 70; height: auto; max-height: 80dvh; }
+.phone-session-sheet .session-row { min-height: 44px; }
+.phone-session-sheet [data-testid="session-automation-group-toggle"] { min-height: 44px; }
+.phone-session-sheet [data-testid="session-list"] { padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 
 @media (prefers-reduced-motion: reduce) {
   .wb-dot.is-run::after, .wb-card.is-fresh { animation: none !important; }

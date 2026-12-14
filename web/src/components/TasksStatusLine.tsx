@@ -21,10 +21,15 @@ interface TasksStatusLineProps {
    * - `row` (default): one rounded row in the project column, between the
    *   state row and the sessions. No lines; it fills like a chosen row while
    *   the Tasks page is open (`selected`).
-   * - `band`: the phone, which has no column: a full-width line under the
-   *   compact header, as the 1027-C build drew it everywhere.
+   * - `sheet`: the phone (2026-12-14). It had a full-width band under the
+   *   header (the 1027-C line); queue and automations are not a first
+   *   concept on a phone, so the chat has no line at all and the one way in is a
+   *   navigation row at the top of the session sheet — "Tasks", the counts
+   *   in secondary, a chevron. Nothing scheduled: just "Tasks" and the
+   *   chevron (no teaching line). Not a tour anchor: the sheet is closed
+   *   while the tour runs, so the tour's Tasks stop is skipped on a phone.
    */
-  variant?: 'row' | 'band';
+  variant?: 'row' | 'sheet';
   /** The Tasks page is open (row variant): the line shows as the chosen row. */
   selected?: boolean;
   /** Show the `/automate` hint when nothing is scheduled. False on a
@@ -60,7 +65,6 @@ export default function TasksStatusLine({
   selected = false,
   teach = true,
 }: TasksStatusLineProps) {
-  const row = variant === 'row';
   const t = useT();
   const offCount = triggers.filter((tr) => !tr.enabled).length;
   const busy = running + queued > 0;
@@ -100,7 +104,7 @@ export default function TasksStatusLine({
       <span key={f.key} className={`flex items-center gap-1.5 ${last ? 'min-w-0' : 'shrink-0'}`}>
         {f.icon === 'play' && <Play size={11} aria-hidden="true" className="shrink-0 text-success" fill="currentColor" />}
         {f.icon === 'clock' && <Clock size={13} aria-hidden="true" className="shrink-0 text-muted" />}
-        <span className={`text-primary ${f.off ? 'shrink-0' : 'min-w-0 truncate'}`}>{f.text}</span>
+        <span className={`${variant === 'sheet' ? 'text-secondary' : 'text-primary'} ${f.off ? 'shrink-0' : 'min-w-0 truncate'}`}>{f.text}</span>
         {f.off && <span className="min-w-0 truncate text-secondary">{f.off}</span>}
       </span>
     );
@@ -108,102 +112,89 @@ export default function TasksStatusLine({
   });
 
   // The teaching text splits around the `/automate` token so the token can be
-  // styled as a key. The phone's full-width band keeps the one sentence; the
-  // column (260px, 220 narrow) says it as a two-line item instead — a title
-  // and a hint, like a session row — so nothing wraps or ends in an ellipsis.
-  const [before, after = ''] = t(row ? 'statusLine.teach.hint' : 'statusLine.teach', {
+  // styled as a key. The column (260px, 220 narrow) says it as a two-line
+  // item — a title and a hint, like a session row — so nothing wraps or ends
+  // in an ellipsis. (The phone's sheet row has no teaching text.)
+  const [before, after = ''] = t('statusLine.teach.hint', {
     command: COMMAND_SLOT,
   }).split(COMMAND_SLOT);
   const keyToken = (extra: string) => (
     <kbd className={`mx-0.5 rounded border border-border px-1 text-secondary ${extra}`}>/automate</kbd>
   );
 
-  if (row) {
-    // The facts: ONE line, then the chevron; anything that does not fit ends
-    // in an ellipsis and the facts are the tooltip. Nothing scheduled: two
-    // deliberate lines (title, then the /automate hint under it). A chip on
-    // the chrome (design pass D, index.css .chrome-chip): a translucent white
-    // fill and a .5px ring, so the automations read as their own group on
-    // the tinted column without a line; while Tasks is open an accent ring
-    // marks it chosen.
-    const title = empty
-      ? (teach ? `${t('statusLine.teach.title')} · ${before}/automate${after}` : t('statusLine.teach.title'))
-      : facts.map((f) => (f.off ? `${f.text} ${f.off}` : f.text)).join(' · ');
+  if (variant === 'sheet') {
+    // A navigation row, iOS-style: the label at the sheet's 16px inset, the
+    // counts beside the chevron at the far right. 48px tall, full width; a
+    // hairline under it sets it apart from the session list below.
     return (
       <button
         type="button"
         onClick={() => onOpen(pane)}
-        aria-current={selected ? 'page' : undefined}
-        title={title}
         data-testid="trigger-summary"
-        data-tour="status-line"
         data-state={state}
-        className={`mx-2 mt-1.5 mb-1 flex min-w-0 gap-2 chrome-chip px-2 py-[7px] text-left text-caption text-secondary whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-          empty ? 'items-start' : 'items-center'
-        } ${selected ? 'ring-1 ring-accent/45' : ''}`}
+        className="flex w-full min-w-0 min-h-[48px] shrink-0 items-center gap-3 px-4 text-left whitespace-nowrap transition-colors duration-100 hover:bg-card-hover active:bg-card-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/50"
       >
-        {empty ? (
-          <>
-            <Clock size={13} aria-hidden="true" className="mt-px shrink-0 text-muted" />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5" data-testid="status-line-teach">
-              <span className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 text-secondary" data-testid="status-line-teach-title">
-                  {t('statusLine.teach.title')}
-                </span>
-                <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-muted" />
-              </span>
-              {teach && (
-                <span className="text-micro text-secondary" data-testid="status-line-teach-hint">
-                  {before}
-                  {keyToken('font-sans text-micro leading-none')}
-                  {after}
-                </span>
-              )}
-            </span>
-          </>
-        ) : (
-          <>
-            <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">{factNodes}</span>
-            <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-muted" />
-          </>
-        )}
+        <span className="shrink-0 text-body font-medium text-primary">{t('projectDetail.tab.queue')}</span>
+        <span
+          className="ml-auto flex min-w-0 items-center justify-end gap-2 overflow-hidden text-caption text-secondary"
+          data-testid="tasks-row-facts"
+        >
+          {factNodes}
+        </span>
+        <ChevronRight size={16} aria-hidden="true" className="-mr-1 shrink-0 text-muted" />
       </button>
     );
   }
 
-  const content = empty ? (
-    <>
-      <Clock size={13} aria-hidden="true" className="shrink-0 text-muted" />
-      <span className="min-w-0 truncate text-secondary" data-testid="status-line-teach">
-        {teach ? (
-          <>
-            {before}
-            {keyToken('font-mono text-micro')}
-            {after}
-          </>
-        ) : t('statusLine.teach.title')}
-      </span>
-    </>
-  ) : (
-    factNodes
-  );
-
+  // The column row (default).
+  // The facts: ONE line, then the chevron; anything that does not fit ends
+  // in an ellipsis and the facts are the tooltip. Nothing scheduled: two
+  // deliberate lines (title, then the /automate hint under it). A chip on
+  // the chrome (design pass D, index.css .chrome-chip): a translucent white
+  // fill and a .5px ring, so the automations read as their own group on
+  // the tinted column without a line; while Tasks is open an accent ring
+  // marks it chosen.
+  const title = empty
+    ? (teach ? `${t('statusLine.teach.title')} · ${before}/automate${after}` : t('statusLine.teach.title'))
+    : facts.map((f) => (f.off ? `${f.text} ${f.off}` : f.text)).join(' · ');
   return (
-    <div className="border-y border-border">
-      <button
-        type="button"
-        onClick={() => onOpen(pane)}
-        data-testid="trigger-summary"
-        data-tour="status-line"
-        data-state={state}
-        className="flex w-full min-w-0 items-center gap-2 px-6 py-1.5 text-left text-caption text-secondary transition-colors duration-100 hover:bg-sidebar/50 max-md:min-h-[44px] max-md:px-4"
-      >
-        {content}
-        <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 text-secondary">
-          {t('projectDetail.tab.queue')}
-          <ChevronRight size={13} aria-hidden="true" className="shrink-0" />
-        </span>
-      </button>
-    </div>
+    <button
+      type="button"
+      onClick={() => onOpen(pane)}
+      aria-current={selected ? 'page' : undefined}
+      title={title}
+      data-testid="trigger-summary"
+      data-tour="status-line"
+      data-state={state}
+      className={`mx-2 mt-1.5 mb-1 flex min-w-0 gap-2 chrome-chip px-2 py-[7px] text-left text-caption text-secondary whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+        empty ? 'items-start' : 'items-center'
+      } ${selected ? 'ring-1 ring-accent/45' : ''}`}
+    >
+      {empty ? (
+        <>
+          <Clock size={13} aria-hidden="true" className="mt-px shrink-0 text-muted" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5" data-testid="status-line-teach">
+            <span className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 text-secondary" data-testid="status-line-teach-title">
+                {t('statusLine.teach.title')}
+              </span>
+              <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-muted" />
+            </span>
+            {teach && (
+              <span className="text-micro text-secondary" data-testid="status-line-teach-hint">
+                {before}
+                {keyToken('font-sans text-micro leading-none')}
+                {after}
+              </span>
+            )}
+          </span>
+        </>
+      ) : (
+        <>
+          <span className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">{factNodes}</span>
+          <ChevronRight size={13} aria-hidden="true" className="shrink-0 text-muted" />
+        </>
+      )}
+    </button>
   );
 }

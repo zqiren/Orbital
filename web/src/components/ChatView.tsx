@@ -406,6 +406,47 @@ function finalizeLiveCapsule(
   return next;
 }
 
+/** Whether the chat still shows `handle`'s turn as running: its open card,
+ *  or a capsule of its own still spinning. */
+function hasRunningWorkerBlock(items: DisplayItem[], handle: string): boolean {
+  if (findCardIndex(items, { handle }) >= 0) return true;
+  return items.some((it) => it.type === 'agent_run' && it.status === 'running' && it.source === handle);
+}
+
+/** End every block of `handle` the chat still shows running: its open card
+ *  and any capsule of its own. Used when the worker reads not-running but no
+ *  terminal event closed its turn here (the event was lost while the page
+ *  was frozen or the socket was dead). The history refetch that follows
+ *  replaces them with the persisted turn. */
+export function endWorkerBlocks(items: DisplayItem[], handle: string): DisplayItem[] {
+  let next = items;
+  const idx = findCardIndex(next, { handle });
+  if (idx >= 0) {
+    next = endCard(next, idx, 'completed', new Date().toISOString(),
+      (steps, status) => finalizeLiveCapsule(steps, status === 'completed' ? 'completed' : status, handle));
+  }
+  next = finalizeLiveCapsule(next, 'completed', handle);
+  if (next.some((it) => it.type === 'agent_run' && it.status === 'running' && it.source === handle)) {
+    next = next.map((it) =>
+      it.type === 'agent_run' && it.status === 'running' && it.source === handle
+        ? { ...it, status: 'completed' as const }
+        : it);
+  }
+  return next;
+}
+
+/** How long a worker that left `running` gets for its terminal event to
+ *  arrive and close its turn before the chat closes it itself (B2). The
+ *  status is pushed just before the terminal, so on a live socket the
+ *  terminal always lands first. */
+export const WORKER_SETTLE_MS = 800;
+/** A terminal handled this long before the status flip still counts as the
+ *  one that closed the turn. */
+const TERMINAL_SLACK_MS = 5_000;
+/** While a worker of the viewed session reads running, its status is
+ *  re-read this often, so a missed `sub_agent.status` heals (B3). */
+export const WORKER_STATUS_POLL_MS = 5_000;
+
 /**
  * A manager reply carried a [STATUS: …]: its marker opens the reply's batch
  * in the running capsule (opened, and anchored under the agent's header, when
@@ -2289,7 +2330,41 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     onScroll: handleScroll,
     showJumpButton,
     reset: resetAutoScroll,
+    followIfPinned,
   } = useAutoScroll(scrollRef);
+
+  // The phone composer floats over the bottom of the chat (it is `fixed`
+  // below md), so the transcript's bottom padding must be at least as tall
+  // as it is. Its height changes with the draft (a textarea that grows,
+  // attachment chips, a queued row, the safe-area inset), so it is measured
+  // and published on the chat root as `--composer-h`; the scroller pads by
+  // it, and so do the overlays that sit just above the composer. A padding
+  // change moves no box the auto-scroll observers watch, so a view that
+  // follows the bottom is re-pinned here, before paint. On the desktop the
+  // composer is in the flow and nothing reads the variable.
+  const chatRootRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const followIfPinnedRef = useRef(followIfPinned);
+  followIfPinnedRef.current = followIfPinned;
+  const composerMounted = drillIn === null;
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    const rootEl = chatRootRef.current;
+    if (!composerMounted || !el || !rootEl) return;
+    let last = -1;
+    const apply = () => {
+      const h = Math.ceil(el.getBoundingClientRect().height);
+      if (h === last) return;
+      last = h;
+      rootEl.style.setProperty('--composer-h', `${h}px`);
+      followIfPinnedRef.current();
+    };
+    apply();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [composerMounted]);
 
   // Spec 171 A7: the manager's visible reply, joined per frame and committed
   // once (one render, one markdown parse) instead of once per delta. Keyed by
@@ -3373,6 +3448,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // also runs the effect above) doesn't issue a duplicate fetch — we
   // only fire on an actual transition INTO 'connected'.
   const prevConnectionStateRef = useRef<typeof connectionState>(connectionState);
+  // A connect that follows an earlier one is a reconnect.
+  const hadConnectedRef = useRef(connectionState === 'connected');
   useEffect(() => {
     const prev = prevConnectionStateRef.current;
     prevConnectionStateRef.current = connectionState;
@@ -3388,8 +3465,78 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // foreground may have missed pending dispatched/cancelled events.
       // Rebuild the overlay from GET /pending so waiting affordances survive.
       reconcilePending();
+      // Events sent while the socket was down are gone (no replay): a reply
+      // or a terminal event may be among them. Reload the open session's
+      // history. The seed guard keeps a turn still in flight on screen (its
+      // live overlay is not in history yet); the worker list refetch
+      // (useSubAgentStatus) settles any worker block still shown running.
+      // Not on the first connect: the session load already read it.
+      if (hadConnectedRef.current) refreshRawMessages();
+      hadConnectedRef.current = true;
     }
-  }, [connectionState, fetchPendingApproval, reconcilePending]);
+  }, [connectionState, fetchPendingApproval, reconcilePending, refreshRawMessages]);
+
+  // B2: a worker's turn ended by any route (its status pushed, or a refetch
+  // after a reconnect or the poll below). On a live socket the terminal
+  // event follows the status at once and closes the block itself
+  // (handleSubAgentTerminal). When it does not arrive (lost while the page
+  // was frozen), the worker's block is ended here and the history reloaded,
+  // so the reply appears and nothing spins.
+  const lastTerminalAtRef = useRef<Map<string, number>>(new Map());
+  const settleTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  useEffect(() => {
+    const timers = settleTimersRef.current;
+    return () => {
+      timers.forEach(clearTimeout);
+      timers.clear();
+    };
+  }, []);
+  const settleEndedWorkers = useCallback((sid: string, handles: string[], at: number) => {
+    if (sessionIdRef.current !== sid) return;
+    const running = new Set(
+      subAgentsRef.current.filter((a) => a.status === 'running').map((a) => a.handle),
+    );
+    const current = itemsRef.current;
+    const stale = handles.filter((h) => !running.has(h) && (
+      hasRunningWorkerBlock(current, h)
+      || (lastTerminalAtRef.current.get(h) ?? 0) < at - TERMINAL_SLACK_MS
+    ));
+    if (stale.length === 0) return;
+    setItems((prev) => stale.reduce((acc, h) => endWorkerBlocks(acc, h), prev));
+    refreshRawMessages();
+  }, [refreshRawMessages]);
+  const prevRunningWorkersRef = useRef<{ session: string | undefined; handles: Set<string> }>({
+    session: sessionId,
+    handles: new Set(),
+  });
+  useEffect(() => {
+    const handles = new Set(
+      subAgentStatus.agents.filter((a) => a.status === 'running').map((a) => a.handle),
+    );
+    const prev = prevRunningWorkersRef.current;
+    prevRunningWorkersRef.current = { session: sessionId, handles };
+    if (sessionId === undefined || prev.session !== sessionId) return;
+    const ended = [...prev.handles].filter((h) => !handles.has(h));
+    if (ended.length === 0) return;
+    const at = Date.now();
+    const timer = setTimeout(() => {
+      settleTimersRef.current.delete(timer);
+      settleEndedWorkers(sessionId, ended, at);
+    }, WORKER_SETTLE_MS);
+    settleTimersRef.current.add(timer);
+  }, [subAgentStatus.agents, sessionId, settleEndedWorkers]);
+
+  // B3: while a worker of the viewed session reads running, re-read the
+  // worker list every 5 s alongside the run-status poll below, so a status
+  // event lost on a half-dead socket heals within one poll (the poll above
+  // compares the manager's status, which a pinned run never moves). Stops
+  // as soon as no worker reads running.
+  const workerRunningHere = subAgentStatus.agents.some((a) => a.status === 'running');
+  useEffect(() => {
+    if (!workerRunningHere || !sessionId) return;
+    const timer = setInterval(() => { void refreshSubAgents(); }, WORKER_STATUS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [workerRunningHere, sessionId, refreshSubAgents]);
 
   // Fix 2B: Status poll fallback — if agent appears stuck as "running"
   // with no stream activity for 15 seconds, poll REST for actual status.
@@ -3822,6 +3969,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       const e = event as SubAgentLifecycleEvent;
       if (e.project_id !== projectId) return;
       if (!e.session_id || e.session_id !== sessionIdRef.current) return;
+      if (e.handle) lastTerminalAtRef.current.set(e.handle, Date.now());
       // Spec 195: the handle's turn is over — close its card now (the
       // refetch below replaces it with the persisted one once nothing else
       // in the session is in flight). A spec-129 own turn has no card.
@@ -5113,6 +5261,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
   return (
     <div
+      ref={chatRootRef}
+      data-testid="chat-root"
       className="flex flex-col h-full relative"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
@@ -5163,7 +5313,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         ref={scrollRef}
         onScroll={handleChatScroll}
         data-chat-state={!loading && (items.length > 0 || stream) ? 'open' : undefined}
-        className={`flex-1 overflow-y-auto px-7 py-5 max-md:pb-20 flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
+        className={`flex-1 overflow-y-auto px-7 py-5 max-md:pb-[calc(var(--composer-h,160px)_+_16px)] flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
       >
         {loading && (
           <div className="space-y-3">
@@ -5814,7 +5964,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           onClick={() => scrollToBottom({ force: true })}
           aria-label={t('chat.jumpToLatest')}
           data-testid="jump-to-latest"
-          className="absolute left-1/2 bottom-24 -translate-x-1/2 z-30 flex items-center justify-center w-9 h-9 rounded-full bg-accent text-white shadow-lg hover:opacity-90 transition-opacity"
+          className="absolute left-1/2 bottom-24 max-md:bottom-[calc(var(--composer-h,160px)_+_12px)] -translate-x-1/2 z-30 flex items-center justify-center w-9 h-9 rounded-full bg-accent text-white shadow-lg hover:opacity-90 transition-opacity"
         >
           <ArrowDown size={18} />
         </button>
@@ -5844,7 +5994,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         <div
           role="status"
           data-testid="chat-action-toast"
-          className="absolute bottom-24 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-[10px] bg-[#18181B] px-3.5 py-2 text-body text-white shadow-[0_10px_30px_rgb(0_0_0/0.25)] dark:bg-[#F4F6F9] dark:text-[#18181B] max-md:fixed max-md:bottom-[112px]"
+          className="absolute bottom-24 left-1/2 z-40 -translate-x-1/2 whitespace-nowrap rounded-[10px] bg-[#18181B] px-3.5 py-2 text-body text-white shadow-[0_10px_30px_rgb(0_0_0/0.25)] dark:bg-[#F4F6F9] dark:text-[#18181B] max-md:fixed max-md:bottom-[calc(var(--composer-h,160px)_+_16px)]"
         >
           {actionToast}
         </div>
@@ -5862,7 +6012,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
-      <div data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">
+      <div ref={composerRef} data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">
         {queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
           // still be staged here. Show them above the notice — pausing the

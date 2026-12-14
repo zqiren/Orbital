@@ -2339,7 +2339,7 @@ async def agent_run_status(project_id: str, session_id: str | None = None):
         # runs no management turn, so the project-list dot reads this instead.
         # Additive — older frontends ignore it.
         "sub_agents_running": (
-            _sub_agent_manager.has_running_sub_agents(project_id)
+            _sub_agent_manager.has_running_sub_agents(project_id, published=True)
             if _sub_agent_manager is not None else False
         ),
     }
@@ -2543,7 +2543,7 @@ async def list_project_sessions(project_id: str):
     # not inside list_sessions: ``running_session_ids`` evicts dead adapters
     # by mutating the manager's slate, which must not happen off-loop.
     running = (
-        _sub_agent_manager.running_session_ids(project_id)
+        _sub_agent_manager.running_session_ids(project_id, published=True)
         if _sub_agent_manager is not None else set()
     )
     for entry in sessions:
@@ -5780,7 +5780,8 @@ async def sub_agents_status(project_id: str, session_id: str | None = None):
     sid = session_id or _agent_manager.current_holder_session_id(project_id)
     if sid is None:
         return {"session_id": None, "agents": []}
-    agents = _sub_agent_manager.list_active(project_id, session_id=sid)
+    # The user's view: a hidden memory record turn reads not-running.
+    agents = _sub_agent_manager.list_active(project_id, session_id=sid, published=True)
     for a in agents:
         a["background_commands"] = _sub_agent_manager.background_commands(
             project_id, sid, a["handle"])

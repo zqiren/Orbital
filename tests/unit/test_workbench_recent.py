@@ -49,7 +49,7 @@ class FakeManager:
 
 
 class FakeSubAgents:
-    def running_session_ids(self, pid):
+    def running_session_ids(self, pid, **_kw):
         return set()
 
 

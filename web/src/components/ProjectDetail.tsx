@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
-import { PanelRight, Plus } from 'lucide-react';
+import { ChevronDown, ChevronLeft, PanelRight, Plus } from 'lucide-react';
 import type { AgentRunStatus, FileContent, Project, Trigger } from '../types';
 import type { ProjectPage, ProjectRoute, Route } from '../route';
 import { pageTrail, routeUp } from '../route';
@@ -34,12 +34,12 @@ import { fetchPathWithFallback } from '../utils/openPathWithFallback';
 import { pathCheckKey, pathCheckStore } from '../utils/pathCheckStore';
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
-import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
 import { HomeColumnHeader } from './HomeSessionColumn';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
+import PhoneSessionSheet from './PhoneSessionSheet';
 
 interface ProjectDetailProps {
   project: Project;
@@ -63,9 +63,9 @@ interface ProjectDetailProps {
   onTriggerToggle?: (triggerId: string, enabled: boolean) => void;
   onTriggerDelete?: (triggerId: string) => void;
   /**
-   * The global/default LLM model (from app settings). Used as the header's
-   * model label only when the project has no per-project model pinned. NOT a
-   * substitute for `agent_name` — a model id, not an identity.
+   * The global/default LLM model (from app settings). No longer read: it fed
+   * the phone header's credential chip, which never showed on a phone and
+   * left with batch 1214. Kept so App's existing props stay valid.
    */
   globalDefaultModel?: string;
   /**
@@ -85,6 +85,17 @@ interface ProjectDetailProps {
   pageContent?: Partial<Record<ProjectPage, ReactNode>>;
   /** Spec 180: every project, sidebar order — where a session can be moved. */
   projects?: Project[];
+  /**
+   * Phone only (batch 1214): the project row's Orbital mark — home, the
+   * Workbench. App stops drawing its own phone header over a project, so
+   * this row is the only one. Absent: no mark.
+   */
+  onHome?: () => void;
+  /**
+   * Phone only (batch 1214): the Back chevron at the very left of the
+   * project row, to the phone's project list. Absent: no Back.
+   */
+  onProjects?: () => void;
 }
 
 // Workbench and Calendar are GLOBAL workspace surfaces — they aggregate
@@ -107,21 +118,21 @@ interface ProjectDetailProps {
 export default function ProjectDetail({
   project,
   // agentStatus / subAgentsRunning fed the header badge, which item 157
-  // removed; the props stay so callers need not change.
+  // removed; globalDefaultModel fed the phone header's credential chip, which
+  // never showed on a phone (max-md:hidden) and left with batch 1214. The
+  // props stay so callers need not change.
   statusSummary,
   route,
   setRoute,
   triggers = [],
-  globalDefaultModel,
   agentsAvailable = [],
   children,
   pageContent = {},
   projects,
+  onHome,
+  onProjects,
 }: ProjectDetailProps) {
   const t = useT();
-  // Names the credential the header chip shows; the same flat list the
-  // settings picker offers.
-  const { cards, defaultCardId } = useCredentialCards();
 
   const page = route.page;
   const pageDef = page ? PROJECT_PAGES[page] : undefined;
@@ -164,6 +175,12 @@ export default function ProjectDetail({
   const panel = usePanelState(project.project_id, route.sessionId);
   const phone = usePanelMobile();
   const sessionNav = useSessionNav(project.project_id, setRoute);
+
+  // The phone's session sheet (batch 1214), opened from the project name.
+  // Keyed by project: it never stays open across a project switch.
+  const [sheetFor, setSheetFor] = useState<string | null>(null);
+  const sheetOpen = phone && page === undefined && sheetFor === project.project_id;
+  const closeSheet = useCallback(() => setSheetFor(null), [setSheetFor]);
 
   // 2026-11-18: the column folds to a 20px rail (SessionRail), like the
   // project list into its edge strip. Remembered per device for every
@@ -378,27 +395,6 @@ export default function ProjectDetail({
     />
   );
 
-  // Credential label (spec 082 D13): the card this project runs on — its own
-  // pinned card, else the global default. A card name already carries the
-  // model ("DeepSeek · deepseek-v4-flash"). Falls back to the raw model id
-  // against a pre-082 daemon, which serves no cards. NEVER agent_name (an
-  // identity, not a model).
-  const credentialLabel =
-    resolveCard(cards, project.card_id, defaultCardId)?.name ||
-    project.model ||
-    globalDefaultModel ||
-    '';
-  const credentialChip = (extra: string) =>
-    credentialLabel ? (
-      <span
-        data-testid="project-credential-chip"
-        title={credentialLabel}
-        className={`font-mono text-micro text-secondary truncate ${extra}`}
-      >
-        {credentialLabel}
-      </span>
-    ) : null;
-
   // Spec 137 gap 3: below the dock threshold there is no panel handle, so the
   // panel gets a button — an overlay on a narrow desktop window, the bottom
   // sheet on a phone.
@@ -470,7 +466,7 @@ export default function ProjectDetail({
     </div>
   );
 
-  // ── Phone: no column (the 1027-C layout, unchanged) ──────────────────────
+  // ── Phone: no column (the 1027-C layout; one header row since batch 1214) ─
   if (phone) {
     return (
       <div className="flex flex-col flex-1 min-h-0 bg-card">
@@ -489,29 +485,67 @@ export default function ProjectDetail({
             scrolled={hairline.scrolled}
           />
         ) : (
-          // Everything above the conversation, as one unit (see above).
-          <div className="vt-project-header shrink-0 bg-card">
-            <div className="flex items-center justify-between gap-2 px-6 pt-5 pb-4 max-md:px-4">
-              {/* Left cluster keeps a readable minimum so a long budget pill
-                  on the right can never crush the title to 0 width (P3-J). */}
-              <div className="flex items-center gap-3 min-w-[40%] flex-1">
-                {/* data-tour on the title + badge, not the whole flex-1
-                    cluster: a half-screen-wide box around a short name points
-                    at nothing. */}
-                {/* Item 157: the state badge and the spend pill left this
-                    header (the chat shows what runs; spend is in Settings). */}
-                <div data-tour="project-header" className="flex items-center gap-3 min-w-0">
-                  <h1 className="vt-project-title text-title font-semibold text-primary truncate min-w-0">
+          // Everything above the conversation, as one unit (see above). One
+          // row (batch 1214): Back (the project list), the Orbital mark
+          // (home), the project name that opens this project's sessions,
+          // then +, the panel and the gear.
+          // The hairline under it is the one the Tasks band's top border drew
+          // (2026-12-14): the chat scrolls under the header, and without it
+          // the two run together.
+          <div className="vt-project-header shrink-0 bg-card border-b border-border">
+            <div
+              data-testid="phone-project-header"
+              className={`flex items-center gap-1 pr-2 pt-3 pb-1.5 ${onProjects ? 'pl-0.5' : 'pl-1.5'}`}
+            >
+              {onProjects && (
+                // Narrow (32px) but a full 44px tall touch target; the mark
+                // sits right against it.
+                <button
+                  type="button"
+                  onClick={onProjects}
+                  aria-label={t('sidebar.projects')}
+                  title={t('sidebar.projects')}
+                  data-testid="phone-back-projects"
+                  className="-mr-2 inline-flex h-11 w-8 shrink-0 items-center justify-center rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors"
+                >
+                  <ChevronLeft size={20} strokeWidth={1.9} aria-hidden="true" />
+                </button>
+              )}
+              {onHome && (
+                <button
+                  type="button"
+                  onClick={onHome}
+                  aria-label={t('workbench.title')}
+                  title={t('workbench.title')}
+                  data-testid="mobile-home"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg"
+                >
+                  <img src="/icon-192.png" alt="" aria-hidden="true" className="h-6 w-6 rounded-md" />
+                </button>
+              )}
+              <h1 className="flex flex-1 min-w-0">
+                {/* data-tour on the name button, not the flex-1 heading: a
+                    half-screen-wide box around a short name points at nothing.
+                    Item 157: no state badge, no spend pill here. */}
+                <button
+                  type="button"
+                  data-tour="project-header"
+                  data-testid="phone-session-switcher"
+                  aria-haspopup="dialog"
+                  aria-expanded={sheetOpen}
+                  aria-label={`${projectName} · ${t('sessionSidebar.header')}`}
+                  onClick={() => setSheetFor(project.project_id)}
+                  className={`flex min-w-0 max-w-full items-center gap-1 min-h-[44px] rounded-lg text-left ${onHome ? 'px-1' : 'px-2.5'}`}
+                >
+                  <span className="vt-project-title truncate min-w-0 text-title font-semibold text-primary">
                     {projectName}
-                  </h1>
-                </div>
-              </div>
-              <div className="flex items-center gap-1 min-w-0 shrink">
-                {budgetPaused && budget(false)}
-                {credentialChip('max-w-[220px] max-md:hidden')}
-                {panelButton}
-                {/* Item 157: the phone has no session list, so New session
-                    sits here beside the gear. */}
+                  </span>
+                  <ChevronDown size={16} strokeWidth={2} aria-hidden="true" className="shrink-0 text-secondary" />
+                </button>
+              </h1>
+              {/* Exactly three on the right: New session (the phone has no
+                  session column; item 157), the panel, the gear. */}
+              <div className="flex items-center shrink-0">
                 <button
                   type="button"
                   onClick={handleNewSession}
@@ -520,24 +554,52 @@ export default function ProjectDetail({
                   data-testid="phone-new-session"
                   className="inline-flex shrink-0 items-center justify-center w-10 h-10 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors"
                 >
-                  <Plus size={16} strokeWidth={1.9} aria-hidden="true" />
+                  <Plus size={17} strokeWidth={1.9} aria-hidden="true" />
                 </button>
+                {panelButton}
                 <span data-tour="project-settings" className="inline-flex">
-                  <SettingsIcon onClick={handleSettingsClick} />
+                  <SettingsIcon size="phone" onClick={handleSettingsClick} />
                 </span>
               </div>
             </div>
-            {statusSummaryLine && <div className="px-6 pb-2 max-md:px-4">{statusSummaryLine}</div>}
-            {/* The status line — the only way into Tasks (spec 137). Always
-                rendered: a teaching line when nothing is scheduled or queued. */}
-            <TasksStatusLine
-              variant="band"
-              running={runningCount}
-              queued={queuedCount}
-              triggers={triggers}
-              onOpen={handleOpenTasks}
-              teach={project.manager_ready !== false}
-            />
+            {/* A budget that paused the queue stops work, so it shows here
+                rather than hiding in Settings; the status summary beside it. */}
+            {(budgetPaused || statusSummaryLine) && (
+              <div className="flex items-center gap-2 min-w-0 px-4 pb-2">
+                {budgetPaused && budget(false)}
+                {statusSummaryLine && <div className="min-w-0 flex-1">{statusSummaryLine}</div>}
+              </div>
+            )}
+            {/* No Tasks line on the phone (2026-12-14): queue and automations
+                are not a first concept here, so the row (and the status
+                summary) meets the chat directly. The one way into Tasks is
+                the first row of the session sheet; Quick Tasks has no Tasks
+                (its desktop column has no line either), so no row there. */}
+            {sheetOpen && (
+              <PhoneSessionSheet
+                projectId={project.project_id}
+                selectedSessionId={route.sessionId}
+                onSelect={(sessionId) => {
+                  closeSheet();
+                  handleSelectSession(sessionId);
+                }}
+                onClose={closeSheet}
+                top={
+                  project.is_scratch ? undefined : (
+                    <TasksStatusLine
+                      variant="sheet"
+                      running={runningCount}
+                      queued={queuedCount}
+                      triggers={triggers}
+                      onOpen={(pane) => {
+                        closeSheet();
+                        handleOpenTasks(pane);
+                      }}
+                    />
+                  )
+                }
+              />
+            )}
           </div>
         )}
         {body}

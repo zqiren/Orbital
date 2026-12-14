@@ -21,6 +21,22 @@ export type ConnectionState = 'connected' | 'connecting' | 'disconnected';
 // production bundles compile this to `false` and the log is dead code.
 const WS_FRAME_DEBUG: boolean = import.meta.env.DEV;
 
+// Liveness (B1). The server sends an app-level ping every 30 s, so an open
+// socket that has delivered nothing for longer than that is suspect: iOS
+// freezes a backgrounded page, and the socket can come back half-open, still
+// OPEN with nothing arriving and nothing noticing.
+/** On becoming visible / pageshow / online: silence past this → reconnect now. */
+export const WS_RESUME_STALE_MS = 35_000;
+/** While visible: silence past this → reconnect (the watchdog). */
+export const WS_WATCHDOG_STALE_MS = 45_000;
+/** How often the visible-page watchdog looks. */
+export const WS_WATCHDOG_INTERVAL_MS = 5_000;
+/** A connect attempt still not open after this is abandoned for a fresh one. */
+export const WS_CONNECT_TIMEOUT_MS = 10_000;
+/** First retry delay; doubles per failed attempt up to the cap. */
+const BACKOFF_MIN_MS = 1000;
+const BACKOFF_MAX_MS = 30000;
+
 type EventType = WebSocketEvent['type'];
 type ListenerFn = (event: WebSocketEvent) => void;
 
@@ -37,9 +53,15 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
   const wsRef = useRef<WebSocket | null>(null);
   const listenersRef = useRef<Map<EventType, Set<ListenerFn>>>(new Map());
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const backoffRef = useRef(1000);
+  const backoffRef = useRef(BACKOFF_MIN_MS);
   const subscribedIdsRef = useRef<string[]>([]);
   const mountedRef = useRef(true);
+  // When the current socket last delivered a frame (any frame, the server's
+  // ping included), or opened; and when the current attempt started.
+  const lastFrameAtRef = useRef(Date.now());
+  const connectStartedAtRef = useRef(Date.now());
+  // This device was refused as unpaired: nothing reconnects it.
+  const haltedRef = useRef(false);
   const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
 
   const clearReconnectTimer = useCallback(() => {
@@ -75,12 +97,14 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
     }
 
     setConnectionState('connecting');
+    connectStartedAtRef.current = Date.now();
     const ws = new WebSocket(WS_URL);
 
     ws.onopen = () => {
       if (!mountedRef.current) return;
       setConnectionState('connected');
-      backoffRef.current = 1000;
+      backoffRef.current = BACKOFF_MIN_MS;
+      lastFrameAtRef.current = Date.now();
       if (subscribedIdsRef.current.length > 0) {
         sendSubscribe(subscribedIdsRef.current);
       }
@@ -88,6 +112,7 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
 
     ws.onmessage = (e) => {
       if (!mountedRef.current) return;
+      lastFrameAtRef.current = Date.now();
       try {
         const parsed = JSON.parse(e.data);
         // Respond to server heartbeat
@@ -125,11 +150,13 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
       // Spec 210: this phone was removed on the computer. No retry; the
       // pairing gate shows the scan screen.
       if (e?.code === CLOSE_REMOVED) {
+        haltedRef.current = true;
         notifyNotPaired();
         return;
       }
+      clearReconnectTimer();
       const delay = backoffRef.current;
-      backoffRef.current = Math.min(delay * 2, 30000);
+      backoffRef.current = Math.min(delay * 2, BACKOFF_MAX_MS);
       reconnectTimerRef.current = setTimeout(async () => {
         reconnectTimerRef.current = null;
         if (!mountedRef.current) return;
@@ -138,13 +165,15 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
         try {
           const r = await fetch(`${BASE_URL}/api/v2/pairing/me`, { cache: 'no-store' });
           if (r.status === 401) {
+            haltedRef.current = true;
             notifyNotPaired();
             return;
           }
         } catch {
           // daemon unreachable: keep retrying
         }
-        if (mountedRef.current) connect();
+        // A forced reconnect may have replaced the socket meanwhile.
+        if (mountedRef.current && wsRef.current === null) connect();
       }, delay);
     };
 
@@ -153,25 +182,77 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
     };
 
     wsRef.current = ws;
-  }, [dispatch, sendSubscribe]);
+  }, [dispatch, sendSubscribe, clearReconnectTimer]);
 
-  // Back on the network, or back on screen (a phone wakes, the computer may
-  // be back): try now instead of waiting out the backoff (up to 30 s).
-  useEffect(() => {
-    const retryNow = () => {
-      if (document.visibilityState === 'hidden') return;
-      if (!mountedRef.current || wsRef.current || reconnectTimerRef.current === null) return;
-      clearReconnectTimer();
-      backoffRef.current = 1000;
-      connect();
-    };
-    window.addEventListener('online', retryNow);
-    document.addEventListener('visibilitychange', retryNow);
-    return () => {
-      window.removeEventListener('online', retryNow);
-      document.removeEventListener('visibilitychange', retryNow);
-    };
+  // Drop the current socket (whatever its state) and connect again now,
+  // with the backoff back at its minimum. The only path that replaces a
+  // socket out of turn, so one attempt is in flight at a time: callers
+  // leave a young CONNECTING socket alone.
+  const reconnectNow = useCallback(() => {
+    if (!mountedRef.current || haltedRef.current) return;
+    clearReconnectTimer();
+    backoffRef.current = BACKOFF_MIN_MS;
+    connect();
   }, [connect, clearReconnectTimer]);
+
+  // Is the socket worth keeping? `staleMs` is how long an OPEN socket may
+  // have been silent; a connect attempt that never opened is not worth it
+  // either. A missing or closing socket is replaced on `resume` (its retry
+  // may be waiting out a long backoff); the watchdog leaves a scheduled
+  // retry to its backoff, so a daemon that is down is not hammered.
+  const checkLiveness = useCallback((staleMs: number, resume: boolean) => {
+    if (!mountedRef.current || haltedRef.current) return;
+    const ws = wsRef.current;
+    const now = Date.now();
+    if (ws === null || ws.readyState === WebSocket.CLOSING || ws.readyState === WebSocket.CLOSED) {
+      if (resume || reconnectTimerRef.current === null) reconnectNow();
+      return;
+    }
+    if (ws.readyState === WebSocket.CONNECTING) {
+      if (now - connectStartedAtRef.current > WS_CONNECT_TIMEOUT_MS) reconnectNow();
+      return;
+    }
+    if (now - lastFrameAtRef.current > staleMs) reconnectNow();
+  }, [reconnectNow]);
+
+  // Coming back (B1): the page shown again (visibilitychange, or pageshow
+  // from the back-forward cache) or the network back. A socket that cannot
+  // have survived is replaced at once instead of waiting for its close (iOS
+  // often reports it late, or never) and then a backoff of up to 30 s.
+  // While the page is visible, a watchdog replaces a socket silent past the
+  // server's ping interval; a hidden page runs no watchdog.
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    let watchdog: ReturnType<typeof setInterval> | null = null;
+    const startWatchdog = () => {
+      if (watchdog !== null) return;
+      watchdog = setInterval(() => checkLiveness(WS_WATCHDOG_STALE_MS, false), WS_WATCHDOG_INTERVAL_MS);
+    };
+    const stopWatchdog = () => {
+      if (watchdog === null) return;
+      clearInterval(watchdog);
+      watchdog = null;
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkLiveness(WS_RESUME_STALE_MS, true);
+        startWatchdog();
+      } else {
+        stopWatchdog();
+      }
+    };
+    const onResume = () => checkLiveness(WS_RESUME_STALE_MS, true);
+    if (document.visibilityState !== 'hidden') startWatchdog();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onResume);
+    window.addEventListener('online', onResume);
+    return () => {
+      stopWatchdog();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onResume);
+      window.removeEventListener('online', onResume);
+    };
+  }, [checkLiveness]);
 
   useEffect(() => {
     mountedRef.current = true;

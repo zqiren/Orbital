@@ -213,7 +213,11 @@ function emitWs(type: string, event: unknown) {
 }
 function resetWs() {
   wsHandlers.clear();
+  wsConnectionState = 'connected';
 }
+// The socket's state as useWebSocket reports it; a test flips it and
+// re-renders to model a drop and a reconnect (1214 B2).
+let wsConnectionState: 'connected' | 'connecting' | 'disconnected' = 'connected';
 
 vi.mock('../hooks/useWebSocket', () => ({
   useWebSocket: () => ({
@@ -224,7 +228,7 @@ vi.mock('../hooks/useWebSocket', () => ({
     off: (type: string, fn: WsHandler) => {
       wsHandlers.get(type)?.delete(fn);
     },
-    connectionState: 'connected',
+    connectionState: wsConnectionState,
     subscribe: () => {},
   }),
 }));
@@ -383,6 +387,9 @@ import { setAgentAvailability } from '../hooks/useAgentAvailability';
 import ChatView, {
   appendLiveReasoning,
   appendLiveStatus,
+  endWorkerBlocks,
+  WORKER_SETTLE_MS,
+  WORKER_STATUS_POLL_MS,
   __clearChatHistoryCacheForTests,
 } from './ChatView';
 import { __clearSkillCatalogCacheForTests } from '../lib/skill-catalog';
@@ -8262,4 +8269,261 @@ describe('ChatView: a session marked unread', () => {
     expect(effectiveMarkedUnread('p-open', 's1', false)).toBe(false);
   });
 
+});
+
+// ─── 1214 A: the phone composer's measured height pads the transcript ──────
+
+describe('1214 A: the transcript pads by the phone composer\'s measured height', () => {
+  class RO {
+    static all: RO[] = [];
+    targets = new Set<Element>();
+    constructor(private cb: ResizeObserverCallback) { RO.all.push(this); }
+    observe(t: Element) { this.targets.add(t); }
+    unobserve(t: Element) { this.targets.delete(t); }
+    disconnect() { this.targets.clear(); }
+    fire() { this.cb([], this as unknown as ResizeObserver); }
+  }
+  let rafSpy: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    RO.all = [];
+    vi.stubGlobal('ResizeObserver', RO);
+    rafSpy = vi.spyOn(globalThis, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => { cb(0); return 0; });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    rafSpy.mockRestore();
+  });
+
+  function composer() {
+    return container.querySelector('[data-tour="composer"]') as HTMLElement;
+  }
+  function chatRoot() {
+    return container.querySelector('[data-testid="chat-root"]') as HTMLElement;
+  }
+  function scroller() {
+    return container.querySelector('[data-chat-state], .overflow-y-auto.flex-col.gap-4') as HTMLElement;
+  }
+  function composerObserver() {
+    return RO.all.find((o) => o.targets.has(composer()))!;
+  }
+  /** The scroller's metrics: content of `content` px plus the bottom padding
+   *  the composer height sets (+16), in a `client` px view; scrollTop clamps. */
+  function layoutScroller(el: HTMLElement, content: number, client: number, pad: () => number) {
+    let top = 0;
+    const max = () => Math.max(0, content + pad() - client);
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => content + pad() });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => client });
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      // A browser clamps scrollTop whenever the content shrinks under it.
+      get: () => Math.min(top, max()),
+      set: (v: number) => { top = Math.max(0, Math.min(v, max())); },
+    });
+    return { max, set: (v: number) => { top = v; } };
+  }
+
+  it('publishes the composer height as --composer-h and pads the scroller by it on a phone', async () => {
+    chatInitialResponse = { data: [{ role: 'user', content: 'hello-a', source: 'user', timestamp: '2026-12-14T10:00:00Z' }], total: 1 };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    const el = scroller();
+    // The old fixed 80px reserve is gone; the padding is the measured height + 16px.
+    expect(el.className).not.toContain('max-md:pb-20');
+    expect(el.className).toContain('max-md:pb-[calc(var(--composer-h,160px)_+_16px)]');
+    // The jump pill and the action toast sit above the composer too.
+    expect(chatRoot().innerHTML).not.toContain('max-md:bottom-[112px]');
+
+    let height = 151.4;
+    composer().getBoundingClientRect = () => ({ height } as DOMRect);
+    act(() => composerObserver().fire());
+    expect(chatRoot().style.getPropertyValue('--composer-h')).toBe('152px');
+    height = 214;
+    act(() => composerObserver().fire());
+    expect(chatRoot().style.getPropertyValue('--composer-h')).toBe('214px');
+  });
+
+  it('a view at the bottom stays at the bottom when the composer grows; a reader scrolled up is left alone', async () => {
+    chatInitialResponse = { data: [{ role: 'user', content: 'hello-b', source: 'user', timestamp: '2026-12-14T10:00:00Z' }], total: 1 };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    let height = 150;
+    composer().getBoundingClientRect = () => ({ height } as DOMRect);
+    const pad = () => Number.parseInt(chatRoot().style.getPropertyValue('--composer-h') || '160', 10) + 16;
+    const el = scroller();
+    const metrics = layoutScroller(el, 2000, 600, pad);
+    act(() => composerObserver().fire());
+    el.scrollTop = metrics.max(); // at the bottom
+    // The draft grows to three lines: the composer is taller.
+    height = 230;
+    act(() => composerObserver().fire());
+    expect(el.scrollTop).toBe(metrics.max());
+    expect(el.scrollTop).toBe(2000 + 230 + 16 - 600);
+    // Shrinks back after send: still pinned (clamped to the new bottom).
+    height = 150;
+    act(() => composerObserver().fire());
+    expect(el.scrollTop).toBe(metrics.max());
+
+    // The reader scrolls up (past the session-open pin's settle window);
+    // the composer grows; their place is kept.
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    metrics.set(300);
+    act(() => { el.dispatchEvent(new Event('scroll')); });
+    height = 260;
+    act(() => composerObserver().fire());
+    expect(el.scrollTop).toBe(300);
+  });
+});
+
+// ─── 1214 B2/B3: a worker turn that ended while the page was not listening ─
+
+describe('1214 B2/B3: a worker turn whose events were lost settles on screen', () => {
+  const CC = [{ slug: 'claude-code', name: 'Claude Code' }];
+  const H = 'claude-code';
+  const ask = { role: 'user', content: 'ask-1214', source: 'user', timestamp: '2026-12-14T09:00:00.000Z' };
+  const reply = {
+    role: 'assistant', content: 'persisted-reply-1214', source: 'sub_agent', sub_agent_handle: H,
+    sub_agent_tool_rows: [], timestamp: '2026-12-14T09:01:00.000Z', session_id: 's1',
+  };
+  function setStatus(status: string, { push }: { push: boolean }) {
+    const info = { handle: H, display_name: H, status, awaiting_approval: false, background_commands: [] };
+    if (!subAgentStatusBySession.has('s1')) subAgentStatusBySession.set('s1', new Map());
+    subAgentStatusBySession.get('s1')!.set(H, info);
+    if (push) emitWs('sub_agent.status', { type: 'sub_agent.status', project_id: 'p1', session_id: 's1', ...info });
+  }
+  async function liveTurn() {
+    await act(async () => {
+      setStatus('running', { push: true });
+      emitWs('chat.sub_agent_message', {
+        type: 'chat.sub_agent_message', project_id: 'p1', session_id: 's1',
+        content: 'live-reply-1214', source: H, timestamp: new Date().toISOString(),
+      });
+      emitWs('agent.activity', workerTool({ source: H, tool_call_id: 't1214', arguments: { file_path: 'C:/tmp/p1/x.txt' } }));
+    });
+    expect(container.textContent ?? '').toContain('live-reply-1214');
+    expect(runningCapsules()).toHaveLength(1);
+  }
+  function runningCapsules() {
+    return Array.from(container.querySelectorAll('[data-testid="agent_run"][data-capsule-status="running"]'));
+  }
+  function chatFetches() {
+    return apiWithTotalCalls.filter((p) => p.includes('/chat?limit=')).length;
+  }
+  async function reconnect() {
+    wsConnectionState = 'disconnected';
+    await renderChat({ agentStatus: 'idle', sessionId: 's1', agents: CC });
+    wsConnectionState = 'connected';
+    await renderChat({ agentStatus: 'idle', sessionId: 's1', agents: CC });
+    await flushEffects();
+  }
+  async function waitSettle() {
+    await act(async () => { await new Promise((r) => setTimeout(r, WORKER_SETTLE_MS + 150)); });
+    await flushEffects();
+  }
+  async function mount() {
+    sessionsListResponse = [{ session_id: 's1', session_uuid: 'u1', status: 'idle', last_terminal_event: null, pinned_target: H }];
+    chatInitialResponse = { data: [ask], total: 1 };
+    await renderChat({ agentStatus: 'idle', sessionId: 's1', agents: CC });
+    await flushEffects();
+  }
+
+  it('the first connect does not refetch; a reconnect reloads the open chat', async () => {
+    await mount();
+    const before = chatFetches();
+    await renderChat({ agentStatus: 'idle', sessionId: 's1', agents: CC });
+    await flushEffects();
+    expect(chatFetches()).toBe(before);
+    chatInitialResponse = { data: [ask, reply], total: 2 };
+    await reconnect();
+    expect(chatFetches()).toBe(before + 1);
+    expect(container.textContent ?? '').toContain('persisted-reply-1214');
+  });
+
+  it('Case B: the turn ended while the socket was down — after the reconnect the spinner ends and the reply shows', async () => {
+    await mount();
+    await liveTurn();
+    // Offline: the worker finished, its idle + terminal were never received.
+    setStatus('idle', { push: false });
+    chatInitialResponse = { data: [ask, reply], total: 2 };
+    await reconnect();
+    await waitSettle();
+    expect(runningCapsules()).toHaveLength(0);
+    expect(container.textContent ?? '').toContain('persisted-reply-1214');
+    expect(container.textContent ?? '').not.toContain('live-reply-1214');
+  });
+
+  it('a pushed idle whose terminal event was lost: the block ends and the history reloads', async () => {
+    await mount();
+    await liveTurn();
+    chatInitialResponse = { data: [ask, reply], total: 2 };
+    const before = chatFetches();
+    await act(async () => { setStatus('idle', { push: true }); });
+    expect(runningCapsules()).toHaveLength(1); // the terminal still has its moment
+    await waitSettle();
+    expect(chatFetches()).toBe(before + 1);
+    expect(runningCapsules()).toHaveLength(0);
+    expect(container.textContent ?? '').toContain('persisted-reply-1214');
+  });
+
+  it('a terminal on a live socket settles it once: the fallback adds no second refetch', async () => {
+    await mount();
+    await liveTurn();
+    chatInitialResponse = { data: [ask, reply], total: 2 };
+    const before = chatFetches();
+    await act(async () => { setStatus('idle', { push: true }); });
+    await act(async () => {
+      emitWs('sub_agent.completed', { type: 'sub_agent.completed', project_id: 'p1', session_id: 's1', handle: H, summary: 'ok' });
+    });
+    await flushEffects();
+    await waitSettle();
+    expect(chatFetches()).toBe(before + 1);
+    expect(container.textContent ?? '').toContain('persisted-reply-1214');
+  });
+
+  it('a healthy reconnect mid-turn keeps the live turn on screen', async () => {
+    await mount();
+    await liveTurn();
+    // The worker is still running on the server; history has not caught up.
+    chatInitialResponse = { data: [ask], total: 1 };
+    const before = chatFetches();
+    await reconnect();
+    await waitSettle();
+    expect(chatFetches()).toBe(before + 1);
+    expect(container.textContent ?? '').toContain('live-reply-1214');
+    expect(runningCapsules()).toHaveLength(1);
+    // Nothing was duplicated by the reconnect.
+    const text = container.textContent ?? '';
+    expect(text.indexOf('live-reply-1214')).toBe(text.lastIndexOf('live-reply-1214'));
+    expect(text.indexOf('ask-1214')).toBe(text.lastIndexOf('ask-1214'));
+  });
+
+  it('B3: while the worker reads running its status is re-read every 5 s, and a missed idle heals', async () => {
+    await mount();
+    await liveTurn();
+    const statusReads = () => apiCalls.filter((p) => p.includes('/sub-agents/status')).length;
+    chatInitialResponse = { data: [ask, reply], total: 2 };
+    // The idle is lost: no event, no reconnect. Only the poll can see it.
+    setStatus('idle', { push: false });
+    const before = statusReads();
+    await act(async () => { await new Promise((r) => setTimeout(r, WORKER_STATUS_POLL_MS + 100)); });
+    await flushEffects();
+    expect(statusReads()).toBeGreaterThan(before);
+    await waitSettle();
+    expect(runningCapsules()).toHaveLength(0);
+    expect(container.textContent ?? '').toContain('persisted-reply-1214');
+    // Idle now: the poll has stopped.
+    const after = statusReads();
+    await act(async () => { await new Promise((r) => setTimeout(r, WORKER_STATUS_POLL_MS + 100)); });
+    expect(statusReads()).toBe(after);
+  }, 20_000);
+
+  it('endWorkerBlocks closes the worker\'s running capsule and leaves others alone', () => {
+    const items = [
+      { type: 'agent_run', capsule_id: 'a', status: 'running', source: H, items: [{ type: 'tool_call_row', tool_name: 'Read' }] },
+      { type: 'agent_run', capsule_id: 'b', status: 'running', source: 'codex', items: [{ type: 'tool_call_row', tool_name: 'Read' }] },
+    ] as unknown as DisplayItem[];
+    const out = endWorkerBlocks(items, H) as Array<{ capsule_id: string; status: string }>;
+    expect(out.find((i) => i.capsule_id === 'a')!.status).toBe('completed');
+    expect(out.find((i) => i.capsule_id === 'b')!.status).toBe('running');
+  });
 });

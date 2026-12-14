@@ -559,7 +559,7 @@ describe('ProjectDetail — the status line', () => {
     expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
   });
 
-  it('keyless phone band: the title only, no /automate', () => {
+  it('phone (keyless too): no line in the chat, not even the teaching one', () => {
     setViewportWidth(390);
     render(
       <ProjectDetail
@@ -569,7 +569,8 @@ describe('ProjectDetail — the status line', () => {
         setRoute={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('status-line-teach').textContent).toBe('Nothing scheduled');
+    expect(screen.queryByTestId('trigger-summary')).toBeNull();
+    expect(screen.queryByTestId('status-line-teach')).toBeNull();
   });
 
   it('stays in the column on a page, and shows as the chosen row while Tasks is open', () => {
@@ -585,12 +586,21 @@ describe('ProjectDetail — the status line', () => {
     expect(screen.getByTestId('trigger-summary')).not.toHaveAttribute('aria-current');
   });
 
-  it('phone keeps the full teaching sentence in its full-width band', () => {
+  it('phone: no band in the chat, with work queued and automations set too', () => {
     setViewportWidth(390);
-    renderProjectDetail();
-    expect(screen.getByTestId('status-line-teach').textContent).toBe(
-      'Nothing scheduled · type /automate in the composer to add one',
+    queueMock.snapshot = { items: [{ state: 'running' }, { state: 'queued' }] };
+    render(
+      <ProjectDetail
+        project={mockProject}
+        agentStatus="idle"
+        route={baseRoute}
+        setRoute={vi.fn()}
+        triggers={[makeTrigger()]}
+      />,
     );
+    expect(screen.queryByTestId('trigger-summary')).toBeNull();
+    expect(screen.queryByText(/queued|automation/)).toBeNull();
+    expect(document.querySelector('[data-tour="status-line"]')).toBeNull();
   });
 
   it('in the column it is ONE line, truncating with the facts as the tooltip, on a white surface at rest', () => {
@@ -861,12 +871,13 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(container.querySelector('.vt-settings-back')).toBeNull();
   });
 
-  it('phone keeps the compact header + banded status line and the View Transition names', () => {
+  it('phone keeps the compact header (a hairline under it, no status band) and the View Transition names', () => {
     setViewportWidth(390);
     const { container } = renderProjectDetail();
     expect(screen.queryByTestId('project-column')).toBeNull();
     expect(container.querySelector('.vt-project-header')).not.toBeNull();
-    expect(screen.getByTestId('trigger-summary').parentElement?.className).toContain('border-y');
+    expect(container.querySelector('.vt-project-header')?.className).toContain('border-b');
+    expect(screen.queryByTestId('trigger-summary')).toBeNull();
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Alpha Project');
   });
 
@@ -1392,5 +1403,273 @@ describe('ProjectDetail — back from Settings', () => {
     renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(setRoute).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Batch 1214 — the phone's single project row. App stops drawing its own
+// phone header over a project; this row carries Back (the project list), the
+// Orbital mark (home), the project name that opens this project's sessions in
+// a bottom sheet, then +, the panel and the gear. The sheet lists sessions
+// only.
+describe('ProjectDetail — phone single header + session sheet (batch 1214)', () => {
+  beforeEach(() => setViewportWidth(390));
+
+  function renderPhoneRow(
+    over: {
+      route?: Partial<Extract<Route, { name: 'project' }>>;
+      project?: Project;
+      setRoute?: ReturnType<typeof vi.fn<(r: unknown) => void>>;
+      onHome?: () => void;
+      onProjects?: () => void;
+    } = {},
+  ) {
+    const setRoute = over.setRoute ?? vi.fn<(r: unknown) => void>();
+    const onHome = over.onHome ?? vi.fn();
+    const onProjects = over.onProjects ?? vi.fn();
+    const utils = render(
+      <ProjectDetail
+        project={over.project ?? mockProject}
+        agentStatus="idle"
+        route={{ ...baseRoute, ...over.route }}
+        setRoute={setRoute}
+        onHome={onHome}
+        onProjects={onProjects}
+      />,
+    );
+    return { ...utils, setRoute, onHome, onProjects };
+  }
+
+  it('a project chat shows the project name exactly once, in one header row', () => {
+    renderPhoneRow();
+    expect(screen.getAllByText('Alpha Project')).toHaveLength(1);
+    const row = screen.getByTestId('phone-project-header');
+    expect(within(row).getByTestId('mobile-home')).toBeInTheDocument();
+    expect(within(row).getByTestId('phone-session-switcher')).toHaveTextContent('Alpha Project');
+    // The old project-list button is gone from the header.
+    expect(screen.queryByTestId('mobile-projects')).toBeNull();
+    // No Tasks line under the row (2026-12-14): the chat follows it.
+    expect(screen.queryByTestId('trigger-summary')).toBeNull();
+  });
+
+  it('the mark goes home', () => {
+    const { onHome, onProjects } = renderPhoneRow();
+    fireEvent.click(screen.getByTestId('mobile-home'));
+    expect(onHome).toHaveBeenCalledTimes(1);
+    expect(onProjects).not.toHaveBeenCalled();
+  });
+
+  it('Back, at the very left, goes to the project list', () => {
+    const { onProjects, onHome } = renderPhoneRow();
+    const back = screen.getByTestId('phone-back-projects');
+    expect(back).toHaveAttribute('aria-label', 'Projects');
+    expect(back).toHaveTextContent('');
+    // 44px tall, visually narrow.
+    expect(back.className).toMatch(/\bh-11\b/);
+    expect(back.className).toMatch(/\bw-8\b/);
+    fireEvent.click(back);
+    expect(onProjects).toHaveBeenCalledTimes(1);
+    expect(onHome).not.toHaveBeenCalled();
+  });
+
+  it('no Back without a project-list handler', () => {
+    render(
+      <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={vi.fn()} onHome={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('phone-back-projects')).toBeNull();
+    expect(screen.getByTestId('mobile-home')).toBeInTheDocument();
+  });
+
+  it('the row reads Back · mark · name, then exactly +, the panel and the gear', () => {
+    renderPhoneRow();
+    const row = screen.getByTestId('phone-project-header');
+    const buttons = within(row).getAllByRole('button');
+    expect(buttons.map((b) => b.getAttribute('data-testid') ?? b.getAttribute('aria-label'))).toEqual([
+      'phone-back-projects',
+      'mobile-home',
+      'phone-session-switcher',
+      'phone-new-session',
+      'panel-open-button',
+      'Project settings',
+    ]);
+    // 40px touch targets.
+    for (const b of buttons.slice(3)) expect(b.className).toMatch(/\bw-10\b.*\bh-10\b|\bmax-md:w-10\b/);
+  });
+
+  it('keeps the header → toolbar View Transition names on the row', () => {
+    const { container } = renderPhoneRow();
+    expect(container.querySelector('.vt-project-header')).toContainElement(
+      screen.getByTestId('phone-project-header'),
+    );
+    expect(container.querySelector('.vt-project-title')?.textContent).toBe('Alpha Project');
+  });
+
+  it('the name opens a sheet listing this project\'s sessions, the current one marked', () => {
+    sessionsMock.sessions = [session('sess-xyz'), session('sess-other')];
+    renderPhoneRow();
+    expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
+    const switcher = screen.getByTestId('phone-session-switcher');
+    expect(switcher).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(switcher);
+    expect(switcher).toHaveAttribute('aria-expanded', 'true');
+    const sheet = screen.getByTestId('phone-session-sheet');
+    // Portalled out of the header, over the chat's floating composer.
+    expect(screen.getByTestId('phone-project-header')).not.toContainElement(sheet);
+    expect(within(sheet).getByTestId('session-list-item-sess-xyz')).toHaveAttribute('aria-selected', 'true');
+    expect(within(sheet).getByTestId('session-list-item-sess-other')).toHaveAttribute('aria-selected', 'false');
+    // A row only switches sessions here: no ⋯ menu, no New session row.
+    expect(within(sheet).queryByTestId('session-three-dot-menu')).toBeNull();
+    expect(within(sheet).queryByTestId('session-new-row')).toBeNull();
+  });
+
+  it('lists newest first, the same order as the desktop column', () => {
+    sessionsMock.sessions = [
+      { ...session('old'), last_activity_at: '2026-10-01T09:00:00Z' },
+      { ...session('new'), last_activity_at: '2026-10-28T09:00:00Z' },
+      { ...session('mid'), last_activity_at: '2026-10-15T09:00:00Z' },
+    ];
+    renderPhoneRow();
+    fireEvent.click(screen.getByTestId('phone-session-switcher'));
+    const ids = within(screen.getByTestId('phone-session-sheet'))
+      .getAllByTestId(/^session-list-item-/)
+      .map((el) => el.getAttribute('data-testid'));
+    expect(ids).toEqual(['session-list-item-new', 'session-list-item-mid', 'session-list-item-old']);
+  });
+
+  it('picking a session switches to it and closes the sheet', () => {
+    sessionsMock.sessions = [session('sess-xyz'), session('sess-other')];
+    const { setRoute } = renderPhoneRow();
+    fireEvent.click(screen.getByTestId('phone-session-switcher'));
+    fireEvent.click(screen.getByTestId('session-list-item-sess-other'));
+    const updater = setRoute.mock.calls[0][0] as (prev: Route) => Route;
+    expect(updater({ ...baseRoute })).toEqual(
+      expect.objectContaining({ name: 'project', projectId: 'proj-42', sessionId: 'sess-other' }),
+    );
+    expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
+  });
+
+  it('the sheet lists sessions only: no "All projects" row', () => {
+    sessionsMock.sessions = [session('sess-xyz')];
+    renderPhoneRow();
+    fireEvent.click(screen.getByTestId('phone-session-switcher'));
+    const sheet = screen.getByTestId('phone-session-sheet');
+    expect(within(sheet).queryByTestId('phone-all-projects')).toBeNull();
+    expect(within(sheet).queryByText('All projects')).toBeNull();
+    expect(within(sheet).queryByText('Projects')).toBeNull();
+    expect(within(sheet).getByTestId('session-list-item-sess-xyz')).toBeInTheDocument();
+  });
+
+  it('a tap on the scrim, or Escape, closes the sheet', () => {
+    renderPhoneRow();
+    fireEvent.click(screen.getByTestId('phone-session-switcher'));
+    fireEvent.click(screen.getByTestId('phone-session-scrim'));
+    expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
+    fireEvent.click(screen.getByTestId('phone-session-switcher'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
+  });
+
+  it('a project page keeps its toolbar: the name shows once (the crumb), no header row', () => {
+    renderPhoneRow({ route: { page: 'settings' } });
+    expect(screen.queryByTestId('phone-project-header')).toBeNull();
+    expect(screen.queryByTestId('phone-back-projects')).toBeNull();
+    expect(screen.getByTestId('page-toolbar')).toBeInTheDocument();
+    expect(screen.getAllByText('Alpha Project')).toHaveLength(1);
+  });
+
+  it('Quick Tasks gets the same row (Back included), and its sheet lists its sessions', () => {
+    sessionsMock.sessions = [session('q-1')];
+    const { onProjects } = renderPhoneRow({
+      project: { ...mockProject, project_id: 'scratch', name: 'scratch', is_scratch: true },
+      route: { projectId: 'scratch', sessionId: 'q-1' },
+    });
+    fireEvent.click(screen.getByTestId('phone-back-projects'));
+    expect(onProjects).toHaveBeenCalledTimes(1);
+    const switcher = screen.getByTestId('phone-session-switcher');
+    expect(switcher).toHaveTextContent('No project');
+    fireEvent.click(switcher);
+    expect(
+      within(screen.getByTestId('phone-session-sheet')).getByTestId('session-list-item-q-1'),
+    ).toHaveAttribute('aria-selected', 'true');
+    // Quick Tasks has no Tasks (its desktop column has no line either).
+    expect(within(screen.getByTestId('phone-session-sheet')).queryByTestId('trigger-summary')).toBeNull();
+  });
+});
+
+// 2026-12-14: queue and automations are not a first concept on a phone. The
+// chat has no Tasks line; the one way in is a navigation row at the top of the
+// session sheet, above "Sessions · n".
+describe('ProjectDetail — the phone sheet\'s Tasks row', () => {
+  beforeEach(() => setViewportWidth(390));
+
+  function renderPhone(triggers: Trigger[] = [], setRoute = vi.fn()) {
+    render(
+      <ProjectDetail
+        project={mockProject}
+        agentStatus="idle"
+        route={baseRoute}
+        setRoute={setRoute}
+        triggers={triggers}
+        onHome={vi.fn()}
+        onProjects={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('phone-session-switcher'));
+    return within(screen.getByTestId('phone-session-sheet'));
+  }
+
+  it('sits first in the sheet, above the Sessions heading', () => {
+    sessionsMock.sessions = [session('sess-xyz')];
+    const sheet = renderPhone();
+    const row = sheet.getByTestId('trigger-summary');
+    const heading = sheet.getByTestId('session-active-count');
+    expect(row.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // A navigation row: full width, a touch height, not a tour anchor.
+    expect(row.className).toMatch(/\bw-full\b/);
+    expect(row.className).toContain('min-h-[48px]');
+    expect(row).not.toHaveAttribute('data-tour');
+  });
+
+  it('shows "Tasks" and the band\'s counts in secondary, opens the Queue pane and closes the sheet', () => {
+    queueMock.snapshot = { items: [{ state: 'queued' }, { state: 'queued' }, { state: 'queued' }] };
+    const setRoute = vi.fn();
+    const sheet = renderPhone([makeTrigger(), makeTrigger({ id: 'trg-2' })], setRoute);
+    const row = sheet.getByTestId('trigger-summary');
+    expect(row.textContent).toContain('Tasks');
+    const facts = sheet.getByTestId('tasks-row-facts');
+    expect(facts.textContent).toBe('3 queued·2 automations');
+    expect(within(facts).getByText('3 queued').className).toContain('text-secondary');
+    expect(row.querySelector('svg.lucide-chevron-right')).not.toBeNull();
+    fireEvent.click(row);
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'queue' }));
+    expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
+  });
+
+  it('a running count shows as the band showed it', () => {
+    queueMock.snapshot = { items: [{ state: 'running' }, { state: 'queued' }] };
+    const sheet = renderPhone();
+    expect(sheet.getByTestId('tasks-row-facts').textContent).toBe('1 running·1 queued');
+  });
+
+  it('nothing queued, running or scheduled: just "Tasks" and the chevron, opening Automations', () => {
+    const setRoute = vi.fn();
+    const sheet = renderPhone([], setRoute);
+    const row = sheet.getByTestId('trigger-summary');
+    expect(row.textContent).toBe('Tasks');
+    expect(sheet.queryByTestId('status-line-teach')).toBeNull();
+    expect(row.textContent).not.toContain('/automate');
+    fireEvent.click(row);
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
+    expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
+  });
+
+  it('desktop keeps its status line in the column, and has no sheet', () => {
+    setViewportWidth(1440);
+    queueMock.snapshot = { items: [{ state: 'queued' }] };
+    renderProjectDetail();
+    const line = within(screen.getByTestId('project-column')).getByTestId('trigger-summary');
+    expect(line).toHaveAttribute('data-tour', 'status-line');
+    expect(line.textContent).toContain('1 queued');
+    expect(screen.queryByTestId('phone-session-switcher')).toBeNull();
   });
 });
