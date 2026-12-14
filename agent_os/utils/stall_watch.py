@@ -30,8 +30,10 @@ import asyncio
 import faulthandler
 import logging
 import os
+import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -163,6 +165,23 @@ class StallWatch(threading.Thread):
         except OSError:
             pass
 
+    def _loop_thread_stack(self) -> str:
+        """The loop thread's own stack, written ahead of the full dump.
+
+        faulthandler lists at most 100 threads, newest first, so in a
+        process with more than that the loop thread (usually the oldest)
+        falls off the end: the one stack this log exists for.
+        """
+        try:
+            thread_id = getattr(self.loop, "_thread_id", None)
+            frame = sys._current_frames().get(thread_id) if thread_id else None
+            if frame is None:
+                return ""
+            return ("event loop thread (most recent call last):\n"
+                    + "".join(traceback.format_stack(frame)) + "\n")
+        except Exception:
+            return ""
+
     def _dump(self, stalled_for: float) -> None:
         logger.warning(
             "Event loop has not answered for %.1f s; writing all thread "
@@ -182,6 +201,7 @@ class StallWatch(threading.Thread):
                     f"{threading.active_count()} threads) ===\n"
                 )
                 f.write("\n".join(pools) + "\n\n")
+                f.write(self._loop_thread_stack())
                 f.flush()
                 faulthandler.dump_traceback(file=f, all_threads=True)
                 f.write("\n")

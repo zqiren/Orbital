@@ -140,3 +140,28 @@ def test_create_app_starts_and_stops_the_watch(tmp_path, monkeypatch):
         assert watch is not None and watch.is_alive()
         assert watch._log_path == str(tmp_path / "data" / "logs" / "hang.log")
     assert not watch.is_alive()
+
+
+def test_the_loop_thread_stack_is_written_even_past_100_threads(tmp_path):
+    """faulthandler lists at most 100 threads, newest first, so in a process
+    with more than that the loop thread (the oldest) fell off the dump: the
+    one stack the log exists for. It is written on its own, first."""
+    import threading
+
+    release = threading.Event()
+    parked = [threading.Thread(target=release.wait, daemon=True) for _ in range(110)]
+    for t in parked:
+        t.start()
+    try:
+        async def block():
+            time.sleep(2.0)
+
+        log, _ = _run_with_watch(tmp_path, block, interval=0.1, threshold=0.5)
+    finally:
+        release.set()
+        for t in parked:
+            t.join(timeout=5)
+    text = log.read_text(encoding="utf-8")
+    assert "event loop thread" in text
+    loop_part = text.split("event loop thread", 1)[1].split("Thread 0x", 1)[0]
+    assert "time.sleep" in loop_part or "block" in loop_part, text[:3000]
