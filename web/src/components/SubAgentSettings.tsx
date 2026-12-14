@@ -2,20 +2,20 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronRight } from 'lucide-react';
 import { api } from '../config';
 import { refreshAgentAvailability } from '../hooks/useAgentAvailability';
 import { useWebSocket } from '../hooks/useWebSocket';
 import BetaBadge from './BetaBadge';
 import MessageAvatar from './MessageAvatar';
-import NotDetectedRow, { installCommandOf } from './NotDetectedRow';
+import ConnectPanel from './ConnectPanel';
+import { installCommandOf } from './NotDetectedRow';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
-import { LabelWithHint } from './SettingsSection';
 import type { SettingsAccount, WebSocketEvent } from '../types';
 import {
   AccountList,
-  AddAccountButton,
   AddingLine,
   isAccountLoginEvent,
   useAccountJobs,
@@ -26,7 +26,15 @@ import LoginLink from './LoginLink';
 import LoginCodeField from './LoginCodeField';
 import { SendDiagnosticsLink } from './SendFeedback';
 import HintSign from './HintSign';
-import { issueLabelKey, notReadyOf, type NotReady } from '../utils/agentIssue';
+import { notReadyOf, type NotReady } from '../utils/agentIssue';
+import {
+  API_KEY_LOGIN_SLUGS,
+  addActionOf,
+  modelTextOf,
+  rowStateOf,
+  sortInstalled,
+  type RowAction,
+} from '../utils/subAgentRow';
 
 // ---------------------------------------------------------------------------
 // Types — wire shape of /api/v2/settings/sub-agents
@@ -167,12 +175,6 @@ interface SubAgentEntry {
   can_add_account?: boolean;
 }
 
-/** Reasons the card already says in its own place (the sign-in pill, the
- *  update and handshake notes); any other gets its own pill — a vendor that
- *  refused a turn (a region), a missing dependency, a reason the UI does not
- *  know. Never a green-only header for an agent that is not ready. */
-const ISSUE_SHOWN_ELSEWHERE = new Set(['not_installed', 'signed_out', 'key_missing', 'auth_expired', 'update_needed', 'handshake_failed']);
-
 type CredentialState = 'configured' | 'missing' | 'unknown';
 
 const CREDENTIAL_STATE_KEY: Record<CredentialState, StringKey> = {
@@ -181,8 +183,9 @@ const CREDENTIAL_STATE_KEY: Record<CredentialState, StringKey> = {
   unknown: 'subAgentCard.credState.unknown',
 };
 
-/** Per-agent note under the card header, for agents whose runtime differs
- *  from the sandboxed default in a way the user has to know about. */
+/** Per-agent note for agents whose runtime differs from the sandboxed
+ *  default in a way the user has to know about. A long sentence, so it sits
+ *  behind the ⓘ on the opened row's first note line. */
 const HOST_NOTE_KEY: Record<string, StringKey> = {
   dsh: 'subAgentCard.dsh.providersNote',
   pi: 'subAgentCard.pi.hostNote',
@@ -249,10 +252,6 @@ const PARAM_LABEL_KEY: Record<string, StringKey> = {
 };
 
 
-// Sub-agents that ALSO accept an API key via stdin. They keep the interactive
-// login too: for codex that is the ChatGPT sign-in most people use.
-const API_KEY_LOGIN_SLUGS = new Set<string>(['codex']);
-
 // The credential key that can be copied from the global LLM provider settings
 // server-side. Keyed on the credential, not on a slug: any agent declaring it
 // gets the checkbox, and the daemon 409s if the provider isn't DeepSeek.
@@ -263,42 +262,6 @@ const PROVIDER_KEY_CREDENTIAL = 'DEEPSEEK_API_KEY';
 const CREDENTIAL_HINT_KEY: Record<string, StringKey> = {
   'DEEPSEEK_BASE_URL': 'subAgentCard.cred.baseUrlHint',
 };
-
-/** Whether this agent gets a row on the daemon-level list.
- *
- *  Installed agents always show. A not-installed agent shows only when Orbital
- *  can install it itself (or is mid-install / just failed one) — otherwise the
- *  row would offer nothing but a status pill, which is why the list was
- *  installed-only before the install route existed. */
-function isVisibleEntry(entry: SubAgentEntry): boolean {
-  if (entry.installed === true) return true;
-  // A non-empty `platforms` list — echoed from the manifest — is the daemon's
-  // "Orbital installs this agent" signal; `[]` means bring-your-own, which
-  // used to stay hidden. Spec 115 D4: a bring-your-own agent that is not
-  // detected now gets a compact "Not detected" row (isNotDetectedEntry)
-  // instead of vanishing — the reporter of #57 read the silence as "codex
-  // is not supported". `supported` then narrows the installable set to this
-  // host, and an excluded host gets an explanation on the card.
-  return true;
-}
-
-/** Spec 115 D4: bring-your-own (no Orbital install) and the CLI was not found. */
-function isNotDetectedEntry(entry: SubAgentEntry): boolean {
-  return entry.installed !== true && (entry.install?.platforms?.length ?? 0) === 0;
-}
-
-/** Spec 127 D3: an Orbital-installed agent that is not installed and whose
- *  Orbital install is not on offer — this host is outside its platform list,
- *  or the last run failed — gets the locate card *under* its card, never in
- *  place of it: the card keeps Install / Retry, the failure text and the
- *  credential form; the row is the way to a launcher the user installed by
- *  hand. A successful install, or one still on offer, shows the card alone. */
-function showsLocateFallback(entry: SubAgentEntry): boolean {
-  // Found, but it did not answer the handshake: the way out is another copy.
-  if (entry.installed === true) return entry.handshake?.state === 'failed';
-  if ((entry.install?.platforms?.length ?? 0) === 0) return false;
-  return entry.install?.supported === false || entry.install?.state === 'failed';
-}
 
 /** The credentials this card can take a value for: manifest-declared secrets
  *  the agent's own CLI does not ingest. Falls back to the required-and-missing
@@ -317,6 +280,9 @@ function credentialFieldsFor(entry: SubAgentEntry): CredentialSpec[] {
   }));
 }
 
+/** Agents whose host note hangs on a "Runs outside Orbital's sandbox" line. */
+const SANDBOX_NOTE_SLUGS = new Set<string>(['pi']);
+
 interface Props {
   /** When true, render as a standalone full-height page with header/back button.
    *  When false (default), render as an embeddable section without page chrome. */
@@ -332,8 +298,11 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
   const [refreshing, setRefreshing] = useState(false);
   const ws = useWebSocket();
   const [cliMissing, setCliMissing] = useState<Record<string, CliMissing>>({});
-  // "Change location" on a detected card opens the locate row under it.
-  const [locating, setLocating] = useState<Record<string, boolean>>({});
+  // One row open at a time, on either list. Keyed by slug, so a row that
+  // moves (sign-in done, install done) stays open where it lands.
+  const [openSlug, setOpenSlug] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [addSettled, setAddSettled] = useState(false);
 
   // `check` only from the mount (spec 200): opening this page is the event
   // that asks the daemon to look at the agents again. The cached list still
@@ -360,7 +329,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
 
   // Spec 136 A.2: the list is served from the daemon's last sweep, however
   // old; a background sweep (or a late model list) that changes it says so
-  // over the WS. Refetch quietly — the cards stay up, no spinner.
+  // over the WS. Refetch quietly — the rows stay up, no spinner.
   useEffect(() => {
     const onUpdated = () => {
       api<SubAgentEntry[]>('/api/v2/settings/sub-agents')
@@ -377,8 +346,8 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
   }, [ws]);
 
   // 1018 bench item 5: an update that took the CLI with it. Held here, not in
-  // the card, because the refetched "not installed" entry may render as the
-  // not-detected row instead of a card. The daemon already dropped its cached
+  // the row, because the refetched "not installed" entry moves the agent from
+  // the installed list to "Add more". The daemon already dropped its cached
   // detection, so refetch at once rather than waiting for Refresh.
   useEffect(() => {
     const onFailed = (event: WebSocketEvent) => {
@@ -431,39 +400,70 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
     }
   }, []);
 
-  // This daemon-level screen lists installed sub-agents plus the ones Orbital
-  // can install for the user. Agents whose CLI isn't on the machine and can't
-  // be installed from here get a one-line "Not detected" row (spec 115 D4);
-  // project settings and the pin switcher keep hiding them. (The filter is
-  // kept as the seam for any future hide rule.)
-  const visibleEntries = entries === null
-    ? null
-    : entries.filter(isVisibleEntry);
+  const toggleRow = useCallback((slug: string) => {
+    setOpenSlug(s => (s === slug ? null : slug));
+  }, []);
+  const openRow = useCallback((slug: string) => setOpenSlug(slug), []);
+
+  // Zone 1: what is on this machine, working ones first. Zone 2 ("Add
+  // more"): what can be installed or connected. Project settings and the pin
+  // switcher keep their own lists; this page alone shows zone 2.
+  const installed = useMemo(
+    () => (entries === null ? [] : sortInstalled(entries.filter(e => e.installed === true))),
+    [entries],
+  );
+  const addable = useMemo(
+    () => (entries === null ? [] : entries.filter(e => e.installed !== true)),
+    [entries],
+  );
+  const addOpenEffective = addOpen
+    || installed.length === 0
+    || (openSlug !== null && addable.some(e => e.slug === openSlug));
+  useEffect(() => { if (!addOpenEffective) setAddSettled(false); }, [addOpenEffective]);
+
+  const cliMissingNotice = (entry: SubAgentEntry): ReactNode => (
+    cliMissing[entry.slug] ? (
+      <p
+        data-testid={`sub-agent-update-missing-${entry.slug}`}
+        className="m-0 px-3 pb-3 text-caption text-error-text max-md:px-2.5 md:pl-[46px]"
+      >
+        {t('subAgentCard.updateCliMissing', {
+          name: entry.name,
+          command: cliMissing[entry.slug].command
+            ?? MANUAL_UPDATE_COMMAND[entry.slug]
+            ?? entry.setup_actions.find(a => a.action === 'install_agent')?.command
+            ?? '',
+        })}
+        {' '}
+        <SendDiagnosticsLink context={{ kind: 'dispatch_failed', agent: entry.slug, detail: 'update_failed' }} />
+      </p>
+    ) : null
+  );
 
   const inner = (
     <>
       {/* Embedded in GlobalSettings, the heading AND the intro line are the
-          enclosing SettingsSection's `title` / `description` — printing the
-          intro here too would say the same sentence twice, once loose and
-          once behind the ⓘ. With nothing in the left slot, `justify-between`
-          would strand Refresh on the LEFT, so the row switches to
-          `justify-end`. The standalone page still owns its own h1. */}
+          enclosing SettingsSection's `title` / `description`. With nothing in
+          the left slot the row is `justify-end`, so Refresh sits quietly at
+          the top right. The standalone page still owns its own h1. */}
       <div className={`flex items-center mb-3 ${standalone ? 'justify-between' : 'justify-end'}`}>
         {standalone && (
           <h1 className="text-heading font-semibold text-primary">{t('subAgentSettings.title')}</h1>
         )}
-        <div className="flex items-center gap-2 ml-3 shrink-0">
+        <div className="flex items-center gap-3 ml-3 shrink-0">
           <button
+            type="button"
             onClick={handleRefresh}
             disabled={refreshing}
-            className="text-body text-secondary hover:text-primary transition-all duration-150 disabled:opacity-50"
+            className="text-caption text-secondary hover:text-primary transition-colors duration-150 disabled:opacity-50"
           >
             {refreshing ? t('subAgentSettings.refreshing') : t('subAgentSettings.refresh')}
           </button>
           {standalone && onBack && (
             <button
+              type="button"
               onClick={onBack}
-              className="text-body text-secondary hover:text-primary transition-all duration-150"
+              className="text-body text-secondary hover:text-primary transition-colors duration-150"
             >
               {t('global.back')}
             </button>
@@ -498,74 +498,86 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
         <div className="text-body text-secondary">{t('subAgentSettings.loading')}</div>
       )}
 
-      {visibleEntries !== null && visibleEntries.length === 0 && (
+      {entries !== null && entries.length === 0 && (
         <div className="text-body text-secondary">
           {t('subAgentSettings.noInstalled')}
         </div>
       )}
 
-      {visibleEntries !== null && visibleEntries.length > 0 && (
-        <div className="flex flex-col gap-4">
-          {visibleEntries.map(entry => (
-            <div key={entry.slug} className="flex flex-col gap-2">
-              {isNotDetectedEntry(entry)
-                ? (
-                  <NotDetectedRow
-                    slug={entry.slug}
-                    name={entry.name}
-                    beta={entry.beta === true}
-                    overridePath={entry.override_path}
-                    overrideMissing={entry.override_missing}
-                    onChanged={load}
-                    installCommand={installCommandOf(entry.setup_actions)}
-                    desktopApp={entry.desktop_app}
-                    companionApp={entry.companion_app}
-                    fallbackHint={entry.desktop_app
-                      ? t('subAgentCard.desktop.locateHint', { app: entry.desktop_app.label })
-                      : undefined}
-                  />
-                )
-                : (
-                  <SubAgentCard
-                    entry={entry}
-                    onChanged={load}
-                    onChangeLocation={() => setLocating(m => ({ ...m, [entry.slug]: !m[entry.slug] }))}
-                  />
-                )}
-              {!isNotDetectedEntry(entry) && (showsLocateFallback(entry) || locating[entry.slug]) && (
-                <NotDetectedRow
-                  slug={entry.slug}
-                  name={entry.name}
-                  overridePath={entry.override_path}
-                  overrideMissing={entry.override_missing}
-                  onChanged={async () => {
-                    setLocating(m => ({ ...m, [entry.slug]: false }));
-                    await load();
-                  }}
-                  fallbackHint={entry.installed
-                    ? t('subAgentCard.locate.changeHint', { name: entry.name })
-                    : t('subAgentCard.locate.orbitalInstallFallback', { name: entry.name })}
-                />
-              )}
-              {cliMissing[entry.slug] && (
-                <p
-                  data-testid={`sub-agent-update-missing-${entry.slug}`}
-                  className="text-caption text-error-text px-1"
-                >
-                  {t('subAgentCard.updateCliMissing', {
-                    name: entry.name,
-                    command: cliMissing[entry.slug].command
-                      ?? MANUAL_UPDATE_COMMAND[entry.slug]
-                      ?? entry.setup_actions.find(a => a.action === 'install_agent')?.command
-                      ?? '',
-                  })}
-                  {' '}
-                  <SendDiagnosticsLink context={{ kind: 'dispatch_failed', agent: entry.slug, detail: 'update_failed' }} />
-                </p>
-              )}
-            </div>
+      {installed.length > 0 && (
+        <div data-testid="sub-agent-installed-list" className="surface-float-static surface-float-nested p-1">
+          {installed.map(entry => (
+            <InstalledRow
+              key={entry.slug}
+              entry={entry}
+              open={openSlug === entry.slug}
+              onToggle={() => toggleRow(entry.slug)}
+              onOpen={() => openRow(entry.slug)}
+              onChanged={load}
+              extra={cliMissingNotice(entry)}
+            />
           ))}
         </div>
+      )}
+
+      {addable.length > 0 && (
+        <>
+          {installed.length > 0 && (
+            <button
+              type="button"
+              data-testid="sub-agent-add-more"
+              aria-expanded={addOpenEffective}
+              aria-controls="sub-agent-add-list"
+              onClick={() => {
+                if (addOpenEffective && openSlug !== null && addable.some(e => e.slug === openSlug)) {
+                  setOpenSlug(null);
+                }
+                setAddOpen(!addOpenEffective);
+              }}
+              className="group mt-2.5 flex h-10 w-full min-w-0 items-center gap-2.5 rounded-lg pl-3 pr-2 text-left text-body text-secondary transition-colors duration-150 hover:bg-card-hover/45 hover:text-primary focus-visible:outline-2 focus-visible:outline-accent/45"
+            >
+              <span className="shrink-0">{t('subAgentSettings.addMore')}</span>
+              <span
+                aria-hidden="true"
+                className={`flex min-w-0 items-center gap-1 overflow-hidden transition-opacity duration-200 ${addOpenEffective ? 'opacity-0' : ''}`}
+              >
+                {addable.map(e => (
+                  <span key={e.slug} className="sa-logo-sm shrink-0"><MessageAvatar variant="agent" agentHandle={e.slug} /></span>
+                ))}
+              </span>
+              <ChevronRight
+                size={14}
+                aria-hidden="true"
+                className={`ml-auto shrink-0 text-muted transition-transform duration-200 ${addOpenEffective ? 'rotate-90' : ''}`}
+              />
+            </button>
+          )}
+          {/* Kept mounted while folded: an install in flight keeps listening
+              to its job, and its progress is there when the list reopens. */}
+          <div
+            id="sub-agent-add-list"
+            data-testid="sub-agent-add-list"
+            hidden={!addOpenEffective}
+            className={addOpenEffective && installed.length > 0 ? 'sa-fold' : undefined}
+            onAnimationEnd={() => setAddSettled(true)}
+          >
+            <div className={addOpenEffective && installed.length > 0 && !addSettled ? 'sa-fold-clip' : undefined}>
+              <div className={`surface-float-static surface-float-nested p-1 ${installed.length > 0 ? 'mt-1' : ''}`}>
+                {addable.map(entry => (
+                  <AddRow
+                    key={entry.slug}
+                    entry={entry}
+                    open={openSlug === entry.slug}
+                    onToggle={() => toggleRow(entry.slug)}
+                    onOpen={() => openRow(entry.slug)}
+                    onChanged={load}
+                    extra={cliMissingNotice(entry)}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </>
       )}
     </>
   );
@@ -583,17 +595,133 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
 }
 
 // ---------------------------------------------------------------------------
-// Single sub-agent card
+// Row frame — logo, name, one thing on the right, and the fold
 // ---------------------------------------------------------------------------
 
-interface CardProps {
-  entry: SubAgentEntry;
-  onChanged: () => void | Promise<void>;
-  /** Open the locate row under this card: point Orbital at another copy. */
-  onChangeLocation?: () => void;
+interface RowFrameProps {
+  slug: string;
+  name: string;
+  beta: boolean;
+  open: boolean;
+  onToggle: () => void;
+  /** The model text, the one action button, or the short issue label. */
+  right: ReactNode;
+  /** The opened content; rendered only while open. */
+  children: ReactNode;
+  /** Always-mounted pieces under the head (the login code field, a notice
+   *  that must be seen with the row folded). */
+  after?: ReactNode;
 }
 
-function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
+function RowFrame({ slug, name, beta, open, onToggle, right, children, after }: RowFrameProps) {
+  const bodyId = `sub-agent-row-body-${slug}`;
+  // The fold clips while it animates, then lets go so a hint bubble or the
+  // focus ring of a field at its edge is not cut off.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => { if (!open) setSettled(false); }, [open]);
+  return (
+    <div className="sa-row" data-testid={`sub-agent-row-${slug}`} data-open={open ? 'true' : 'false'}>
+      <div
+        onClick={onToggle}
+        className="flex h-11 min-w-0 cursor-pointer items-center gap-2.5 rounded-md pl-2.5 pr-2 transition-colors duration-150 hover:bg-card-hover/45 max-md:h-12"
+      >
+        <MessageAvatar variant="agent" agentHandle={slug} />
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={bodyId}
+          data-testid={`sub-agent-row-toggle-${slug}`}
+          onClick={(e) => { e.stopPropagation(); onToggle(); }}
+          title={name}
+          className="min-w-0 max-w-[62%] shrink-0 truncate rounded text-left text-body font-medium text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent/45"
+        >
+          {name}
+        </button>
+        {beta && <BetaBadge />}
+        <span className="flex min-w-0 flex-1 items-center justify-end pl-2">{right}</span>
+        <ChevronRight
+          size={14}
+          aria-hidden="true"
+          className={`shrink-0 text-muted transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
+        />
+      </div>
+      {open && (
+        <div id={bodyId} className="sa-fold" onAnimationEnd={() => setSettled(true)}>
+          <div className={settled ? '' : 'sa-fold-clip'}>
+            <div className="pb-4 pl-[46px] pr-3 pt-1.5 max-md:px-2.5">
+              {children}
+            </div>
+          </div>
+        </div>
+      )}
+      {after}
+    </div>
+  );
+}
+
+/** The one button a row may carry. Soft accent for an action that resolves
+ *  the row; outlined for Connect, which is a choice rather than a repair. */
+function RowButton({
+  label, onClick, disabled = false, busy = false, ghost = false, testId,
+}: {
+  label: string; onClick: () => void; disabled?: boolean; busy?: boolean; ghost?: boolean; testId?: string;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      disabled={disabled}
+      onClick={(e) => { e.stopPropagation(); onClick(); }}
+      className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-caption font-medium transition-colors duration-150 disabled:opacity-70 max-md:h-[30px] max-md:px-3 ${
+        ghost
+          ? 'text-secondary shadow-[inset_0_0_0_1px_var(--color-border)] hover:text-primary hover:bg-card-hover/50'
+          : 'bg-accent/10 text-accent-text hover:bg-accent/[.18] dark:bg-accent/[.16]'
+      }`}
+    >
+      {busy && <Spinner />}
+      {label}
+    </button>
+  );
+}
+
+function Spinner({ testId }: { testId?: string }) {
+  return (
+    <span
+      data-testid={testId}
+      aria-hidden="true"
+      className="inline-block h-[11px] w-[11px] shrink-0 rounded-full border-[1.5px] border-current border-t-transparent animate-spin"
+    />
+  );
+}
+
+/** A primary action inside an opened row (Sign in, Update, Install). */
+const PRIMARY_BUTTON =
+  'inline-flex items-center gap-1.5 rounded-md bg-accent px-3 py-1.5 text-caption font-medium text-white transition-colors duration-150 hover:bg-accent/90 disabled:opacity-50';
+/** A quiet text action (Sign out, Change location, Clear). */
+const LINK_BUTTON =
+  'shrink-0 whitespace-nowrap text-caption text-secondary transition-colors duration-150 hover:text-primary disabled:opacity-50';
+/** The label column of the opened row's two-column grid. */
+const KV_GRID =
+  'grid grid-cols-[128px_minmax(0,1fr)] items-center gap-x-4 gap-y-2.5 max-[520px]:grid-cols-1 max-[520px]:gap-y-1';
+const KV_KEY = 'flex min-w-0 items-center gap-1 whitespace-nowrap text-body text-secondary';
+const KV_VALUE = 'flex min-h-8 min-w-0 items-center gap-3 max-[520px]:mb-2';
+
+// ---------------------------------------------------------------------------
+// Zone 1 — an agent on this machine
+// ---------------------------------------------------------------------------
+
+interface RowProps {
+  entry: SubAgentEntry;
+  open: boolean;
+  onToggle: () => void;
+  /** Open this row (closing any other) — a row's button opens it too, so its
+   *  progress and outcome are on screen. */
+  onOpen: () => void;
+  onChanged: () => void | Promise<void>;
+  extra?: ReactNode;
+}
+
+function InstalledRow({ entry, open, onToggle, onOpen, onChanged, extra }: RowProps) {
   const t = useT();
   const ws = useWebSocket();
   // Local copy of the config so the form is editable before save.
@@ -605,18 +733,8 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
   const [logoutBusy, setLogoutBusy] = useState(false);
   const [apiKeyDraft, setApiKeyDraft] = useState('');
   const [showApiKeyForm, setShowApiKeyForm] = useState(false);
-  // Install: `installing` starts from the entry so a page refresh mid-install
-  // resumes the progress display without waiting for the next WS line.
-  const [installing, setInstalling] = useState(entry.install?.state === 'installing');
-  // Jobs whose terminal event (done/failed) already arrived. A preflight
-  // failure (no Node on PATH) lands over the WS before the POST's 202
-  // resolves; without this the handler would re-enter `installing` after the
-  // error and the spinner would sit beside "Install failed" forever
-  // (spec 127 V4 on Windows, 2026-10-22).
-  const settledInstallJobs = useRef<Set<string>>(new Set());
-  const [installBusy, setInstallBusy] = useState(false);
-  const [installLine, setInstallLine] = useState<string | null>(null);
-  const [installError, setInstallError] = useState<string | null>(null);
+  // "Change location" opens the Connect panel inside the row.
+  const [locating, setLocating] = useState(false);
   // Login: the CLI opens a browser and completes the OAuth handshake on its
   // own (the result travels server-side), so the ONLY thing the user may need
   // is the URL — printed once, in case the browser did not open. `loginNotice`
@@ -640,86 +758,30 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
   const authExpired = entry.auth_expired === true && entry.credentials_configured;
   const supportsUpdate = entry.supports_update !== false;
   const isApiKeyFlow = API_KEY_LOGIN_SLUGS.has(entry.slug);
-  // Hide the Login button when the daemon reports the agent has no interactive
-  // login flow (API-key-only agents). Treat undefined as "supported" so older
-  // daemon payloads keep the previous behavior. The API-key flow has its own
-  // "Set API Key" button below, so it's never affected by this gate.
+  // Hide Sign in when the daemon reports the agent has no interactive login
+  // flow (API-key-only agents). Undefined = supported (older daemons).
   const supportsLogin = entry.supports_login !== false;
   const supportsLogout = entry.supports_logout !== false;
 
   const credentialFields = useMemo(() => credentialFieldsFor(entry), [entry]);
   // Orbital holds the key itself for agents with no login flow and no CLI
   // credential store of their own. Driven by the entry's declared credentials,
-  // never by a slug list — the codex stdin path above is a different mechanism
-  // and keeps its own branch.
+  // never by a slug list — the codex stdin path is a different mechanism.
   const usesManagedCredentials =
     !supportsLogin && !isApiKeyFlow && credentialFields.length > 0;
-  // Every key optional (dsh: it runs on whatever provider the user set up
-  // in its own app): no "key needed / saved" pill — whether a task can be
-  // served is the agent's call, and the host note says where to set it up.
-  const keyOptional = usesManagedCredentials
-    && credentialFields.every(f => f.required === false);
   // Set only for agents whose credential follows the configured model's
-  // provider; Orbital owns no login for those, so neither Login nor Logout.
+  // provider; Orbital owns no login for those, so neither Sign in nor out.
   const credentialState = entry.credential_state ?? null;
 
-  const canInstall = entry.install?.supported === true;
-  const installUnsupported = entry.install !== undefined && !canInstall;
-  const installFailed = installError !== null || entry.install?.state === 'failed';
+  const rowState = rowStateOf(entry);
+  const action: RowAction | null = rowState.kind === 'action' ? rowState.action : null;
+  // Found but it did not answer (or the daemon says so): the Connect panel
+  // leads the opened row, and Change location would only repeat it.
+  const handshakeFailed = action === 'fix';
 
-  // Keep the local install view in step with a refetched entry (resume after
-  // refresh, and the settled state once a job ends).
-  const entryInstallState = entry.install?.state;
-  useEffect(() => {
-    if (entryInstallState === 'installing') setInstalling(true);
-    else if (entryInstallState === 'installed' || entryInstallState === 'failed') setInstalling(false);
-  }, [entryInstallState]);
-
-  // Install job events are daemon-global and carry the slug, so one handler per
-  // card filtering on it is enough — the route 409s a second job for the same
-  // slug, so there is never more than one in flight to confuse.
-  useEffect(() => {
-    const onProgress = (event: WebSocketEvent) => {
-      if (event.type !== 'sub_agent_install_progress') return;
-      if (event.slug !== entry.slug) return;
-      setInstalling(true);
-      setInstallError(null);
-      setInstallLine(event.line);
-    };
-    const onDone = (event: WebSocketEvent) => {
-      if (event.type !== 'sub_agent_install_done') return;
-      if (event.slug !== entry.slug) return;
-      if (typeof event.job_id === 'string') settledInstallJobs.current.add(event.job_id);
-      setInstalling(false);
-      setInstallLine(null);
-      setInstallError(null);
-      void onChanged();
-    };
-    const onFailed = (event: WebSocketEvent) => {
-      if (event.type !== 'sub_agent_install_failed') return;
-      if (event.slug !== entry.slug) return;
-      if (typeof event.job_id === 'string') settledInstallJobs.current.add(event.job_id);
-      setInstalling(false);
-      setInstallError(event.error);
-      // Spec 127 D3: the daemon's job registry now says `failed`; refetch
-      // so the list can hang the locate card under this card. The live
-      // error text above outranks the entry's generic "failed earlier".
-      void onChanged();
-    };
-    ws.on('sub_agent_install_progress', onProgress);
-    ws.on('sub_agent_install_done', onDone);
-    ws.on('sub_agent_install_failed', onFailed);
-    return () => {
-      ws.off('sub_agent_install_progress', onProgress);
-      ws.off('sub_agent_install_done', onDone);
-      ws.off('sub_agent_install_failed', onFailed);
-    };
-  }, [ws, entry.slug, onChanged]);
-
-  // Login job events. Daemon-global and slug-carrying, same shape as the
-  // install trio above. The progress lines are already ANSI/OSC-stripped by the
-  // daemon (the CLI prints its URL wrapped in an OSC-8 hyperlink), so the first
-  // non-loopback URL we see is directly linkable (see pickLoginUrl).
+  // Login job events. Daemon-global and slug-carrying. The progress lines are
+  // already ANSI/OSC-stripped by the daemon, so the first non-loopback URL we
+  // see is directly linkable (see pickLoginUrl).
   useEffect(() => {
     const onLoginProgress = (event: WebSocketEvent) => {
       if (event.type !== 'login.progress') return;
@@ -756,8 +818,8 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
       if (event.kind === 'update') {
         setUpdating(false);
         // 1018 bench item 5: an update that left no runnable CLI is reported
-        // by the list (the refetched entry reads "not installed", which can
-        // swap this card for the not-detected row), and it refetches itself.
+        // by the list (the refetched entry reads "not installed", which moves
+        // the agent to Add more), and it refetches itself.
         if (isCliMissingEvent(event)) {
           setUpdateNotice(null);
           return;
@@ -781,29 +843,6 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
       ws.off('login.failed', onLoginFailed);
     };
   }, [ws, entry.slug, onChanged]);
-
-  const handleInstall = async () => {
-    setInstallBusy(true);
-    setInstallError(null);
-    setInstallLine(null);
-    try {
-      const res = (await api(
-        `/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/install`,
-        { method: 'POST' },
-      )) as { job_id?: string } | undefined;
-      // 202 — the job streams over the WS from here. Unless its terminal
-      // event already arrived while this request was in flight: then the
-      // handlers above have the final word and the spinner must stay off.
-      const jobId = res?.job_id;
-      if (typeof jobId !== 'string' || !settledInstallJobs.current.has(jobId)) {
-        setInstalling(true);
-      }
-    } catch (e) {
-      setInstallError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setInstallBusy(false);
-    }
-  };
 
   const handleChange = (paramKey: string, value: string) => {
     setSaved(false);
@@ -877,7 +916,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     }
   };
 
-  // The normal login's logout (today's route). Spec 212: also the `home`
+  // The normal login's sign-out (today's route). Spec 212: also the `home`
   // row's 退出登录 on a card with several accounts.
   const homeLogout = async (): Promise<{ ok: boolean; error?: string }> => {
     const result = await api<{ return_code: number; stderr?: string }>(
@@ -905,16 +944,15 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     }
   };
 
-  // Spec 212: accounts. Several = one row each in place of Login/Logout;
-  // one = today's card plus 添加账号 while the normal login is signed in.
+  // Spec 212: accounts. Several = one row each in place of Sign in/out;
+  // one = the account line plus 添加账号 while the normal login is signed in.
   const accountJobs = useAccountJobs(entry.slug, onChanged);
   const accounts = entry.accounts ?? [];
   const severalAccounts = accounts.length >= 2;
   const canAddAccount = entry.can_add_account === true && entry.installed && !updateNeeded;
-  const anySignedIn = accounts.some((a) => a.signed_in && !a.auth_expired);
 
-  // The locate card's Clear: forget the pasted location; detection runs on
-  // its own again (the row may come back as "not detected").
+  // Forget the pasted location; detection runs on its own again (the agent
+  // may move to Add more as "not found").
   const [clearBusy, setClearBusy] = useState(false);
   const handleClearLocation = async () => {
     setClearBusy(true);
@@ -950,329 +988,191 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
     }
   };
 
-  return (
-    <div className="surface-float-static p-4">
-      <div className="flex items-start justify-between gap-3 mb-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <MessageAvatar variant="agent" agentHandle={entry.slug} />
-            <h2 className="text-body font-medium text-primary">{entry.name}</h2>
-            {entry.beta && <BetaBadge />}
-            <code className="text-caption text-secondary font-mono">{entry.slug}</code>
+  // The row's one button. It opens the row too, so the progress, the link
+  // and the outcome are on screen; while open it steps aside for the same
+  // action inside.
+  const onRowAction = () => {
+    onOpen();
+    if (action === 'update') {
+      if (supportsUpdate && !updateBusy && !updating) void handleUpdate();
+    } else if (action === 'signin') {
+      if (!severalAccounts && !usesManagedCredentials && supportsLogin && !loginBusy && !loginUrl) {
+        void handleLogin();
+      } else if (!severalAccounts && isApiKeyFlow && !supportsLogin) {
+        setShowApiKeyForm(true);
+      }
+    }
+  };
+
+  const modelText = modelTextOf(entry);
+  let right: ReactNode = null;
+  if (action && !open) {
+    const busy = action === 'signin' ? loginBusy || loginUrl !== null : action === 'update' ? updateBusy || updating : false;
+    const label = action === 'signin'
+      ? (busy ? t('subAgentCard.startingLogin') : t('subAgentCard.login'))
+      : action === 'update'
+        ? (busy ? t('subAgentCard.updating') : t('subAgentCard.update'))
+        : t('subAgentCard.fix');
+    right = (
+      <RowButton
+        label={label}
+        busy={busy}
+        disabled={busy}
+        onClick={onRowAction}
+        testId={`sub-agent-row-action-${entry.slug}`}
+      />
+    );
+  } else if (rowState.kind === 'issue') {
+    right = (
+      <span
+        data-testid={`sub-agent-issue-${entry.slug}`}
+        data-reason={issue?.reason ?? ''}
+        className="min-w-0 truncate text-caption text-warning-text"
+      >
+        {t(rowState.labelKey)}
+      </span>
+    );
+  } else if (rowState.kind === 'ready' && modelText !== null) {
+    const text = modelText || t('subAgentCard.row.default');
+    right = (
+      <span data-testid={`sub-agent-row-model-${entry.slug}`} title={text} className="min-w-0 truncate text-body text-secondary">
+        {text}
+      </span>
+    );
+  }
+
+  // --- the opened content -------------------------------------------------
+
+  const hostNoteKey = HOST_NOTE_KEY[entry.slug];
+  const hostNoteSign = hostNoteKey ? (
+    <HintSign label={t('agentIssue.detail')} testId={`sub-agent-host-note-${entry.slug}`}>
+      {t(hostNoteKey)}
+    </HintSign>
+  ) : null;
+
+  // 1. The problem, and its one way out.
+  let problem: ReactNode = null;
+  if (updateNeeded) {
+    problem = (
+      <div data-testid={`sub-agent-update-${entry.slug}`} className="flex flex-col items-start gap-2">
+        <p className="m-0 text-caption text-warning-text">
+          {t('subAgentCard.updateNeeded', {
+            name: entry.name,
+            version: shortVersion(entry.version),
+            min: entry.min_version ?? '?',
+          })}
+        </p>
+        {supportsUpdate && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUpdate}
+              disabled={updateBusy || updating || !entry.installed}
+              className={PRIMARY_BUTTON}
+            >
+              {updateBusy || updating ? t('subAgentCard.updating') : t('subAgentCard.update')}
+            </button>
+            {updating && <Spinner testId={`sub-agent-update-spinner-${entry.slug}`} />}
           </div>
-          <div className="mt-1 flex items-center gap-3 text-caption">
-            <StatusPill
-              label={entry.installed ? t('subAgentCard.installed') : t('subAgentCard.notInstalled')}
-              variant={entry.installed ? 'success' : 'warning'}
-            />
-            {credentialState ? (
-              <StatusPill
-                label={t(CREDENTIAL_STATE_KEY[credentialState], { name: entry.name })}
-                variant={credentialState === 'configured' ? 'success' : 'warning'}
-              />
-            ) : keyOptional ? null : (
-              <StatusPill
-                label={usesManagedCredentials
-                  ? (entry.credentials_configured ? t('subAgentCard.keySaved') : t('subAgentCard.keyNeeded'))
-                  : severalAccounts
-                    // Spec 212: one pill per agent — at least one account signed in.
-                    ? (anySignedIn ? t('subAgentCard.loggedIn') : t('subAgentCard.notLoggedIn'))
-                    : authExpired
-                      ? t('subAgentCard.authExpired')
-                      : (entry.credentials_configured ? t('subAgentCard.loggedIn') : t('subAgentCard.notLoggedIn'))}
-                variant={(severalAccounts ? anySignedIn : entry.credentials_configured && !authExpired) ? 'success' : 'warning'}
-              />
-            )}
-            {issue && entry.installed && !ISSUE_SHOWN_ELSEWHERE.has(issue.reason) && (
-              <span className="inline-flex items-center gap-1" data-testid={`sub-agent-issue-${entry.slug}`} data-reason={issue.reason}>
-                <StatusPill label={t(issueLabelKey(issue.reason))} variant="warning" />
-                {issue.detail && (
-                  <HintSign label={t('agentIssue.detail')} testId={`sub-agent-issue-detail-${entry.slug}`}>
-                    <span className="block max-w-[260px] whitespace-normal break-words">{issue.detail}</span>
-                  </HintSign>
-                )}
-              </span>
-            )}
-            {entry.version && (
-              <span className="text-secondary font-mono">v{entry.version}</span>
-            )}
-            {entry.installed && entry.source?.kind === 'desktop_app' && entry.source.label && (
-              <span
-                data-testid={`sub-agent-source-${entry.slug}`}
-                title={[entry.source.app_path, entry.source.app_version].filter(Boolean).join(' · ')}
-                className="px-2 py-0.5 rounded-full border text-micro bg-sidebar text-secondary border-border"
-              >
-                {t('subAgentCard.source.desktop', { app: entry.source.label })}
-              </span>
-            )}
-            {entry.installed && !entry.override_path && onChangeLocation && (
-              <button
-                type="button"
-                onClick={onChangeLocation}
-                data-testid={`sub-agent-locate-change-${entry.slug}`}
-                className="text-secondary hover:text-primary transition-all duration-150"
-              >
-                {t('subAgentCard.locate.change')}
-              </button>
-            )}
-            {entry.override_path && (
+        )}
+        {updateNotice && (
+          <p
+            data-testid={`sub-agent-update-notice-${entry.slug}`}
+            className={`m-0 text-micro ${updateNotice === 'busy' ? 'text-warning-text' : 'text-error-text'}`}
+          >
+            {updateNotice === 'busy'
+              ? t('subAgentCard.updateBusy', { name: entry.name })
+              : t('subAgentCard.updateFailed', {
+                  command: MANUAL_UPDATE_COMMAND[entry.slug] ?? entry.setup_actions.find(a => a.action === 'install_agent')?.command ?? '',
+                })}
+            {updateNotice !== 'busy' && (
               <>
-                <span
-                  data-testid={`sub-agent-locate-chip-${entry.slug}`}
-                  title={entry.override_path}
-                  className="px-2 py-0.5 rounded-full border text-micro bg-sidebar text-secondary border-border"
-                >
-                  {t('subAgentCard.locate.chip')}
-                </span>
-                <button
-                  type="button"
-                  onClick={handleClearLocation}
-                  disabled={clearBusy}
-                  data-testid={`sub-agent-locate-clear-${entry.slug}`}
-                  className="text-secondary hover:text-primary transition-all duration-150 disabled:opacity-50"
-                >
-                  {t('subAgentCard.locate.clear')}
-                </button>
+                {' '}
+                <SendDiagnosticsLink context={{ kind: 'dispatch_failed', agent: entry.slug, detail: 'update_failed' }} />
               </>
             )}
-          </div>
-        </div>
+          </p>
+        )}
       </div>
-
-      {HOST_NOTE_KEY[entry.slug] && (
-        <p
-          data-testid={`sub-agent-host-note-${entry.slug}`}
-          className="text-caption text-secondary mt-2"
-        >
-          {t(HOST_NOTE_KEY[entry.slug])}
-        </p>
-      )}
-
-      {entry.emits_tool_activity === false && (
-        <p
-          data-testid={`sub-agent-silent-note-${entry.slug}`}
-          className="text-caption text-secondary mt-2"
-        >
-          {t('subAgentCard.silentUntilDone')}
-        </p>
-      )}
-
-      {entry.installed && entry.handshake?.state === 'failed' && (
-        <div
-          data-testid={`sub-agent-handshake-failed-${entry.slug}`}
-          className="flex flex-col gap-1 mt-2"
-        >
-          <p className="text-caption text-warning-text">
+    );
+  } else if (handshakeFailed) {
+    problem = (
+      <div className="flex flex-col gap-2">
+        <div data-testid={`sub-agent-handshake-failed-${entry.slug}`} className="flex flex-col gap-2">
+          <p className="m-0 text-caption text-warning-text">
             {t('subAgentCard.handshakeFailed', { name: entry.name })}
           </p>
-          {entry.handshake.detail && (
+          {entry.handshake?.detail && (
             // The agent's own words — dynamic, never translated.
-            <pre className="text-micro font-mono text-secondary whitespace-pre-wrap break-words">
+            <pre className="m-0 whitespace-pre-wrap break-words rounded-md bg-sidebar px-2.5 py-2 font-mono text-micro text-secondary dark:bg-card">
               {entry.handshake.detail}
             </pre>
           )}
         </div>
-      )}
-
-      {!entry.installed && entry.missing_dependencies.length > 0 && (
-        <p className="text-caption text-secondary mt-1 mb-2">
-          {t('subAgentCard.missingDeps', { list: entry.missing_dependencies.join(', ') })}
-        </p>
-      )}
-
-      {/* Spec 116 D4: too old to drive — say "update", offer the updater,
-          and hide Login (a too-old CLI cannot be logged in through Orbital). */}
-      {updateNeeded && (
-        <div
-          data-testid={`sub-agent-update-${entry.slug}`}
-          className="flex flex-col gap-2 mt-3 mb-3"
-        >
-          <p className="text-caption text-warning-text">
-            {t('subAgentCard.updateNeeded', {
-              name: entry.name,
-              version: shortVersion(entry.version),
-              min: entry.min_version ?? '?',
-            })}
-          </p>
-          {supportsUpdate && (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={handleUpdate}
-                disabled={updateBusy || updating || !entry.installed}
-                className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
-              >
-                {updateBusy || updating ? t('subAgentCard.updating') : t('subAgentCard.update')}
-              </button>
-              {updating && (
-                <span
-                  data-testid={`sub-agent-update-spinner-${entry.slug}`}
-                  className="inline-block h-3 w-3 rounded-full border-2 border-accent border-t-transparent animate-spin"
-                  aria-hidden="true"
-                />
-              )}
-            </div>
-          )}
-          {updateNotice && (
-            <p
-              data-testid={`sub-agent-update-notice-${entry.slug}`}
-              className={`text-micro ${updateNotice === 'busy' ? 'text-warning-text' : 'text-error-text'}`}
-            >
-              {updateNotice === 'busy'
-                ? t('subAgentCard.updateBusy', { name: entry.name })
-                : t('subAgentCard.updateFailed', {
-                    command: MANUAL_UPDATE_COMMAND[entry.slug] ?? entry.setup_actions.find(a => a.action === 'install_agent')?.command ?? '',
-                  })}
-              {updateNotice !== 'busy' && (
-                <>
-                  {' '}
-                  <SendDiagnosticsLink context={{ kind: 'dispatch_failed', agent: entry.slug, detail: 'update_failed' }} />
-                </>
-              )}
-            </p>
-          )}
-        </div>
-      )}
-
-      {authExpired && supportsLogin && !severalAccounts && (
-        <p
-          data-testid={`sub-agent-auth-expired-${entry.slug}`}
-          className="text-caption text-warning-text mt-2"
-        >
-          {t('subAgentCard.authExpiredNote', { name: entry.name })}
-        </p>
-      )}
-
-      {/* Orbital-managed install */}
-      {!entry.installed && canInstall && (
-        <div
-          data-testid={`sub-agent-install-${entry.slug}`}
-          className="flex flex-col gap-2 mt-3 mb-3"
-        >
-          {installing ? (
-            <div className="flex items-center gap-2 text-caption text-secondary">
-              <span
-                data-testid={`sub-agent-install-spinner-${entry.slug}`}
-                className="inline-block h-3 w-3 rounded-full border-2 border-accent border-t-transparent animate-spin"
-                aria-hidden="true"
-              />
-              <span>{t('subAgentCard.installing')}</span>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                onClick={handleInstall}
-                disabled={installBusy}
-                className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
-              >
-                {installBusy
-                  ? t('subAgentCard.installStarting')
-                  : installFailed
-                    ? t('subAgentCard.installRetry')
-                    : t('subAgentCard.install')}
-              </button>
-              <span className="text-caption text-secondary">{t('subAgentCard.installHint')}</span>
-            </div>
-          )}
-          {installLine && (
-            // Raw installer (npm) output — dynamic, never translated.
-            <p
-              data-testid={`sub-agent-install-progress-${entry.slug}`}
-              className="text-micro font-mono text-secondary truncate"
-            >
-              {installLine}
-            </p>
-          )}
-          {installError ? (
-            <p
-              data-testid={`sub-agent-install-error-${entry.slug}`}
-              className="text-caption text-warning-text"
-            >
-              {t('subAgentCard.installFailed', { error: installError })}
-            </p>
-          ) : entryInstallState === 'failed' ? (
-            // A job that failed before this page loaded: the entry keeps the
-            // outcome but not the message, so say that much rather than
-            // offering a bare Retry with no explanation.
-            <p
-              data-testid={`sub-agent-install-error-${entry.slug}`}
-              className="text-caption text-warning-text"
-            >
-              {t('subAgentCard.installFailedEarlier')}
-            </p>
-          ) : null}
-        </div>
-      )}
-
-      {!entry.installed && installUnsupported && (
-        <p
-          data-testid={`sub-agent-install-unsupported-${entry.slug}`}
-          className="text-caption text-secondary mt-3 mb-3"
-        >
-          {t('subAgentCard.installUnsupported')}
-        </p>
-      )}
-
-      {/* Login / Logout. Spec 212: several accounts = one row each. */}
-      {severalAccounts && (
-        <AccountList
+        <ConnectPanel
           slug={entry.slug}
-          accounts={accounts}
-          canAdd={canAddAccount}
-          jobs={accountJobs}
-          home={{
-            start: () => void handleLogin(),
-            busy: loginBusy,
-            url: loginUrl,
-            failed: false,
-            logout: homeLogout,
-          }}
+          name={entry.name}
+          mode="fix"
+          ask={!entry.desktop_app}
+          fallbackHint={t('subAgentCard.locate.changeHint', { name: entry.name })}
           onChanged={onChanged}
         />
-      )}
-      {!severalAccounts && (
-      <div className="flex flex-wrap items-center gap-2 mt-3 mb-3">
-        {(!entry.credentials_configured || authExpired) && supportsLogin && !updateNeeded && (
-          <button
-            onClick={handleLogin}
-            disabled={loginBusy || !entry.installed}
-            className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
-          >
-            {loginBusy ? t('subAgentCard.startingLogin') : t('subAgentCard.login')}
-          </button>
-        )}
-        {!entry.credentials_configured && isApiKeyFlow && (
-          <button
-            onClick={() => setShowApiKeyForm(s => !s)}
-            disabled={!entry.installed}
-            className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
-          >
-            {t('subAgentCard.setApiKey')}
-          </button>
-        )}
-        {/* Logout drives the agent's own CLI logout command; agents whose key
-            Orbital holds have a per-credential Remove instead. */}
-        {entry.credentials_configured && !authExpired && supportsLogout && !usesManagedCredentials && !credentialState && (
-          <button
-            onClick={handleLogout}
-            disabled={logoutBusy}
-            className="text-caption bg-sidebar border border-border text-primary rounded px-3 py-1.5 hover:bg-sidebar/80 transition-all duration-150 disabled:opacity-50"
-          >
-            {logoutBusy ? t('subAgentCard.loggingOut') : t('subAgentCard.logout')}
-          </button>
-        )}
-        {canAddAccount && entry.credentials_configured && !authExpired && !usesManagedCredentials && !credentialState && (
-          <AddAccountButton jobs={accountJobs} />
-        )}
       </div>
-      )}
-      {!severalAccounts && (accountJobs.adding || accountJobs.failed.new) && (
-        <div className="-mt-1 mb-3"><AddingLine slug={entry.slug} jobs={accountJobs} /></div>
-      )}
+    );
+  } else if (action === 'signin' && !severalAccounts && !usesManagedCredentials) {
+    problem = (
+      <div className="flex flex-col items-start gap-2">
+        {authExpired ? (
+          <p data-testid={`sub-agent-auth-expired-${entry.slug}`} className="m-0 text-caption text-warning-text">
+            {t('subAgentCard.authExpiredNote', { name: entry.name })}
+          </p>
+        ) : (
+          <p className="m-0 text-caption text-warning-text">{t('subAgentCard.notLoggedIn')}</p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {supportsLogin && (
+            <button
+              type="button"
+              onClick={handleLogin}
+              disabled={loginBusy || !entry.installed}
+              className={PRIMARY_BUTTON}
+            >
+              {loginBusy ? t('subAgentCard.startingLogin') : t('subAgentCard.login')}
+            </button>
+          )}
+          {isApiKeyFlow && !entry.credentials_configured && (
+            <button
+              type="button"
+              onClick={() => setShowApiKeyForm(s => !s)}
+              className="rounded-md px-3 py-1.5 text-caption text-secondary shadow-[inset_0_0_0_1px_var(--color-border)] transition-colors duration-150 hover:text-primary"
+            >
+              {t('subAgentCard.setApiKey')}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  } else if (rowState.kind === 'issue') {
+    problem = (
+      <p className="m-0 flex items-center gap-1 text-caption text-warning-text">
+        <span>{t(rowState.labelKey)}</span>
+        {issue?.detail && (
+          <HintSign label={t('agentIssue.detail')} testId={`sub-agent-issue-detail-${entry.slug}`}>
+            <span className="block max-w-[260px] whitespace-normal break-words">{issue.detail}</span>
+          </HintSign>
+        )}
+      </p>
+    );
+  }
 
+  // Sign-in follow-ups: the link if the browser did not open, the outcome,
+  // and codex's API-key form. Wherever the sign-in started from.
+  const signInExtras = (
+    <>
       {/* The CLI opens the browser itself and finishes the handshake without
           any input from us; this link is the fallback for when it cannot. */}
       {loginUrl && !severalAccounts && (
-        <p className="text-micro text-secondary mb-3">
+        <p className="m-0 text-micro text-secondary">
           {t('subAgentCard.loginBrowserHint')}{' '}
           <LoginLink
             url={loginUrl}
@@ -1282,13 +1182,10 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
           />
         </p>
       )}
-      <LoginCodeField slug={entry.slug} className="mb-3" />
       {loginNotice && (
         <p
           data-testid={`sub-agent-login-notice-${entry.slug}`}
-          className={`text-micro mb-3 ${
-            loginNotice === 'unverified' ? 'text-warning-text' : 'text-error-text'
-          }`}
+          className={`m-0 text-micro ${loginNotice === 'unverified' ? 'text-warning-text' : 'text-error-text'}`}
         >
           {loginNotice === 'unverified'
             ? t('subAgentCard.loginUnverified')
@@ -1297,118 +1194,557 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
           <SendDiagnosticsLink context={{ kind: 'login_failed', agent: entry.slug, detail: loginNotice }} />
         </p>
       )}
-
       {showApiKeyForm && isApiKeyFlow && (
-        <div className="bg-sidebar/40 border border-border rounded p-3 mb-3 flex flex-col gap-2">
-          <label className="text-caption text-secondary">
-            {t('subAgentCard.apiKeyHint', { slug: entry.slug })}
+        <div className="flex flex-col gap-2 rounded-md bg-sidebar/60 p-3 dark:bg-card">
+          <label className="flex items-center gap-1 text-caption text-secondary">
+            <span>{t('subAgentCard.setApiKey')}</span>
+            <HintSign label={t('agentIssue.detail')}>{t('subAgentCard.apiKeyHint', { slug: entry.slug })}</HintSign>
           </label>
           <input
             type="password"
             value={apiKeyDraft}
             onChange={e => setApiKeyDraft(e.target.value)}
             placeholder={t('llm.apiKey.placeholder')}
-            className="w-full text-body font-mono bg-sidebar border border-border rounded px-2 py-1.5 text-primary focus:outline-none focus:border-accent"
+            aria-label={t('subAgentCard.setApiKey')}
+            className="w-full max-w-[300px] rounded-md border border-border bg-sidebar px-2.5 py-1.5 font-mono text-caption text-primary focus:border-accent focus:outline-none"
           />
           <div className="flex gap-2">
             <button
+              type="button"
               onClick={handleApiKeySubmit}
               disabled={loginBusy || !apiKeyDraft.trim()}
-              className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 disabled:opacity-50"
+              className={PRIMARY_BUTTON}
             >
               {loginBusy ? t('subAgentCard.sending') : t('subAgentCard.submit')}
             </button>
             <button
+              type="button"
               onClick={() => { setShowApiKeyForm(false); setApiKeyDraft(''); }}
-              className="text-caption text-secondary hover:text-primary"
+              className={LINK_BUTTON}
             >
               {t('subAgentCard.cancel')}
             </button>
           </div>
         </div>
       )}
+    </>
+  );
+  const hasSignInExtras = (loginUrl && !severalAccounts) || loginNotice || (showApiKeyForm && isApiKeyFlow);
 
-      {usesManagedCredentials && (
-        <ManagedCredentials
+  // 3. Account. Spec 212's several accounts and Orbital-held keys are their
+  // own blocks; everything else is one line in the grid. While the row's
+  // problem is the sign-in itself, the line would only repeat it.
+  const showAccountLine = !severalAccounts && !usesManagedCredentials
+    && !(action === 'signin' && problem !== null)
+    && (credentialState !== null || entry.credentials_configured);
+  const accountLine = showAccountLine ? (
+    <>
+      <div className={KV_KEY}>{t('subAgentCard.row.account')}</div>
+      <div className={`${KV_VALUE} flex-wrap gap-y-1`}>
+        {credentialState ? (
+          <span className={`min-w-0 truncate text-body ${credentialState === 'missing' ? 'text-warning-text' : 'text-primary'}`}>
+            {t(CREDENTIAL_STATE_KEY[credentialState], { name: entry.name })}
+          </span>
+        ) : (
+          <>
+            <span className="text-body text-primary">{t('subAgentCard.loggedIn')}</span>
+            {/* Sign out drives the agent's own CLI logout command. */}
+            {supportsLogout && (
+              <button type="button" onClick={handleLogout} disabled={logoutBusy} className={LINK_BUTTON}>
+                {logoutBusy ? t('subAgentCard.loggingOut') : t('subAgentCard.logout')}
+              </button>
+            )}
+            {/* Spec 212: 添加账号 while the normal login is signed in. */}
+            {canAddAccount && !authExpired && (
+              <button
+                type="button"
+                onClick={() => void accountJobs.startAdd()}
+                disabled={accountJobs.adding !== null}
+                className={LINK_BUTTON}
+              >
+                {t('account.add')}
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  ) : null;
+
+  // 4. Location.
+  const path = entry.override_path ?? entry.binary_path;
+  const locationLine = (
+    <>
+      <div className={KV_KEY}>{t('subAgentCard.row.location')}</div>
+      <div className={`${KV_VALUE} flex-wrap gap-y-1`}>
+        {path && (
+          <span title={path} className="min-w-0 max-w-full truncate font-mono text-micro text-secondary">{path}</span>
+        )}
+        {entry.override_path ? (
+          <>
+            <span
+              data-testid={`sub-agent-locate-chip-${entry.slug}`}
+              className="shrink-0 whitespace-nowrap text-caption text-muted"
+            >
+              {t('subAgentCard.locate.chip')}
+            </span>
+            <button
+              type="button"
+              onClick={handleClearLocation}
+              disabled={clearBusy}
+              data-testid={`sub-agent-locate-clear-${entry.slug}`}
+              className={LINK_BUTTON}
+            >
+              {t('subAgentCard.locate.clear')}
+            </button>
+          </>
+        ) : !handshakeFailed && !locating && (
+          <button
+            type="button"
+            onClick={() => setLocating(true)}
+            data-testid={`sub-agent-locate-change-${entry.slug}`}
+            className={LINK_BUTTON}
+          >
+            {t('subAgentCard.locate.change')}
+          </button>
+        )}
+      </div>
+    </>
+  );
+
+  // 5. Notes: a short line each; the agent's host note rides the first one
+  // behind its ⓘ (or the slug line when there is none).
+  const notes: Array<{ key: string; testId?: string; text: string; title?: string }> = [];
+  if (entry.source?.kind === 'desktop_app' && entry.source.label) {
+    notes.push({
+      key: 'source',
+      testId: `sub-agent-source-${entry.slug}`,
+      text: t('subAgentCard.source.desktop', { app: entry.source.label }),
+      title: [entry.source.app_path, entry.source.app_version].filter(Boolean).join(' · '),
+    });
+  }
+  if (SANDBOX_NOTE_SLUGS.has(entry.slug)) {
+    notes.push({ key: 'sandbox', text: t('subAgentCard.row.sandbox') });
+  }
+  if (entry.emits_tool_activity === false) {
+    notes.push({ key: 'silent', testId: `sub-agent-silent-note-${entry.slug}`, text: t('subAgentCard.silentUntilDone') });
+  }
+
+  const body = (
+    <div className="flex min-w-0 flex-col gap-4">
+      {problem}
+      {hasSignInExtras && <div className="flex flex-col gap-2">{signInExtras}</div>}
+
+      {usesManagedCredentials && action === 'signin' && (
+        <ManagedCredentials slug={entry.slug} fields={credentialFields} onChanged={onChanged} />
+      )}
+      {severalAccounts && action === 'signin' && (
+        <AccountList
           slug={entry.slug}
-          fields={credentialFields}
+          accounts={accounts}
+          canAdd={canAddAccount}
+          jobs={accountJobs}
+          home={{ start: () => void handleLogin(), busy: loginBusy, url: loginUrl, failed: false, logout: homeLogout }}
           onChanged={onChanged}
         />
       )}
 
-      {/* Configuration */}
-      {paramKeys.length > 0 ? (
-        <div className="border-t border-border pt-3 mt-1 flex flex-col gap-3">
-          {paramKeys.map(paramKey => {
-            const schema = entry.param_schema[paramKey];
-            const value = draft[paramKey] ?? schema.default ?? '';
-            return (
-              <div key={paramKey} className="flex flex-col gap-1">
-                <label className="text-caption font-medium text-primary">
+      <div className={KV_GRID}>
+        {paramKeys.map(paramKey => {
+          const schema = entry.param_schema[paramKey];
+          const value = draft[paramKey] ?? schema.default ?? '';
+          const id = `sub-agent-param-${entry.slug}-${paramKey}`;
+          return (
+            <Fragment key={paramKey}>
+              <div className={KV_KEY}>
+                <label htmlFor={id} className="min-w-0 truncate">
                   {PARAM_LABEL_KEY[paramKey] ? t(PARAM_LABEL_KEY[paramKey]) : paramKey}
                 </label>
-                {schema.allowed ? (
-                  <Select
-                    value={value}
-                    onChange={e => handleChange(paramKey, e.target.value)}
-                    disabled={!entry.installed}
-                    className="text-body bg-sidebar border border-border rounded px-2 py-1.5 text-primary focus:outline-none focus:border-accent disabled:opacity-50"
-                  >
-                    {!schema.default && (
-                      <option value="">{t('subAgentCard.param.default')}</option>
-                    )}
-                    {/* A saved value absent from the (possibly live-populated)
-                        list would render the select BLANK — keep it visible so
-                        the user can see the stale override they're replacing.
-                        Saving it again is rejected server-side. */}
-                    {value !== '' && !schema.allowed.includes(value) && (
-                      <option value={value}>{value}</option>
-                    )}
-                    {schema.allowed.map(opt => (
-                      <option key={opt} value={opt}>
-                        {schema.labels?.[opt] ?? opt}
-                      </option>
-                    ))}
-                  </Select>
-                ) : (
-                  <input
-                    type="text"
-                    value={value}
-                    onChange={e => handleChange(paramKey, e.target.value)}
-                    disabled={!entry.installed}
-                    placeholder={t('subAgentCard.param.cliDefault')}
-                    className="text-body font-mono bg-sidebar border border-border rounded px-2 py-1.5 text-primary placeholder:text-muted focus:outline-none focus:border-accent disabled:opacity-50"
-                  />
-                )}
                 {MODEL_HINT_KEY[entry.slug] && paramKey === 'model' && (
-                  <p className="text-caption text-secondary" data-testid={`sub-agent-model-hint-${entry.slug}`}>
+                  <HintSign label={t('agentIssue.detail')} testId={`sub-agent-model-hint-${entry.slug}`}>
                     {t(MODEL_HINT_KEY[entry.slug])}
-                  </p>
+                  </HintSign>
                 )}
               </div>
-            );
-          })}
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              onClick={handleSave}
-              disabled={saving || !entry.installed}
-              className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
-            >
-              {saving ? t('subAgentCard.saving') : t('subAgentCard.save')}
-            </button>
-            {saved && <span className="text-caption text-success-text">{t('subAgentCard.saved')}</span>}
-          </div>
+              <div className={KV_VALUE}>
+                <span className="block w-full max-w-[300px] min-w-0 max-[520px]:max-w-none">
+                  {schema.allowed ? (
+                    <Select
+                      id={id}
+                      value={value}
+                      onChange={e => handleChange(paramKey, e.target.value)}
+                      className="h-8 w-full truncate rounded-md border border-border bg-sidebar pl-2.5 text-body text-primary focus:border-accent focus:outline-none disabled:opacity-50"
+                    >
+                      {!schema.default && (
+                        <option value="">{t('subAgentCard.param.default')}</option>
+                      )}
+                      {/* A saved value absent from the (possibly live-populated)
+                          list would render the select BLANK — keep it visible so
+                          the user can see the stale override they're replacing.
+                          Saving it again is rejected server-side. */}
+                      {value !== '' && !schema.allowed.includes(value) && (
+                        <option value={value}>{value}</option>
+                      )}
+                      {schema.allowed.map(opt => (
+                        <option key={opt} value={opt}>
+                          {schema.labels?.[opt] ?? opt}
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <input
+                      id={id}
+                      type="text"
+                      value={value}
+                      spellCheck={false}
+                      onChange={e => handleChange(paramKey, e.target.value)}
+                      placeholder={t('subAgentCard.param.cliDefault')}
+                      className="h-8 w-full rounded-md border border-border bg-sidebar px-2.5 font-mono text-caption text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                    />
+                  )}
+                </span>
+              </div>
+            </Fragment>
+          );
+        })}
+        {paramKeys.length > 0 && (
+          <>
+            <div className="max-[520px]:hidden" />
+            <div className="flex min-w-0 items-center gap-2 max-[520px]:mb-2">
+              <button type="button" onClick={handleSave} disabled={saving} className={PRIMARY_BUTTON}>
+                {saving ? t('subAgentCard.saving') : t('subAgentCard.save')}
+              </button>
+              {saved && <span className="text-caption text-success-text">{t('subAgentCard.saved')}</span>}
+            </div>
+          </>
+        )}
+        {accountLine}
+        {locationLine}
+      </div>
+
+      {(accountJobs.adding || accountJobs.failed.new) && !severalAccounts && (
+        <AddingLine slug={entry.slug} jobs={accountJobs} />
+      )}
+
+      {usesManagedCredentials && action !== 'signin' && (
+        <ManagedCredentials slug={entry.slug} fields={credentialFields} onChanged={onChanged} />
+      )}
+      {severalAccounts && action !== 'signin' && (
+        <div className="flex flex-col">
+          <div className="text-body text-secondary">{t('subAgentCard.row.account')}</div>
+          <AccountList
+            slug={entry.slug}
+            accounts={accounts}
+            canAdd={canAddAccount}
+            jobs={accountJobs}
+            home={{ start: () => void handleLogin(), busy: loginBusy, url: loginUrl, failed: false, logout: homeLogout }}
+            onChanged={onChanged}
+          />
         </div>
-      ) : (
-        <p className="text-caption text-secondary border-t border-border pt-3 mt-1">
-          {t('subAgentCard.noParams')}
+      )}
+
+      {locating && (
+        <ConnectPanel
+          slug={entry.slug}
+          name={entry.name}
+          mode="change"
+          ask={!entry.desktop_app}
+          fallbackHint={t('subAgentCard.locate.changeHint', { name: entry.name })}
+          onCancel={() => setLocating(false)}
+          onChanged={async () => {
+            setLocating(false);
+            await onChanged();
+          }}
+        />
+      )}
+
+      {/* 5–6. Notes, then the slug and version (shown nowhere else). */}
+      <div className="flex flex-col gap-1.5">
+          {notes.map((note, i) => (
+            <p
+              key={note.key}
+              data-testid={note.testId}
+              title={note.title || undefined}
+              className="m-0 flex items-center gap-1 text-caption text-secondary"
+            >
+              <span>{note.text}</span>
+              {i === 0 && hostNoteSign}
+            </p>
+          ))}
+          <p className="m-0 flex flex-wrap items-center gap-2 font-mono text-micro text-secondary">
+            <span>{entry.slug}</span>
+            {entry.version && (
+              <>
+                <span className="text-muted">·</span>
+                <span title={entry.version}>v{shortVersion(entry.version)}</span>
+              </>
+            )}
+            {notes.length === 0 && hostNoteSign}
+          </p>
+      </div>
+
+      {actionError && (
+        <p className="m-0 text-caption text-warning-text">{actionError}</p>
+      )}
+    </div>
+  );
+
+  return (
+    <RowFrame
+      slug={entry.slug}
+      name={entry.name}
+      beta={entry.beta === true}
+      open={open}
+      onToggle={onToggle}
+      right={right}
+      after={
+        <>
+          {/* Always mounted: the code prompt can arrive while the row is
+              folded, and must be seen and answered. */}
+          <LoginCodeField slug={entry.slug} className="px-3 pb-3 max-md:px-2.5 md:pl-[46px]" />
+          {extra}
+        </>
+      }
+    >
+      {body}
+    </RowFrame>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Zone 2 — "Add more": an agent Orbital can install, or connect
+// ---------------------------------------------------------------------------
+
+/** An Orbital-installed agent whose install is not on offer here (another
+ *  platform) or whose last run failed: the panel offers a launcher the user
+ *  installed by hand (spec 127 D3). */
+function orbitalInstallFallback(entry: SubAgentEntry): boolean {
+  if ((entry.install?.platforms?.length ?? 0) === 0) return false;
+  return entry.install?.supported === false || entry.install?.state === 'failed';
+}
+
+function AddRow({ entry, open, onToggle, onOpen, onChanged, extra }: RowProps) {
+  const t = useT();
+  const ws = useWebSocket();
+  // Install: `installing` starts from the entry so a page refresh mid-install
+  // resumes the progress display without waiting for the next WS line.
+  const [installing, setInstalling] = useState(entry.install?.state === 'installing');
+  // Jobs whose terminal event (done/failed) already arrived. A preflight
+  // failure (no Node on PATH) lands over the WS before the POST's 202
+  // resolves; without this the handler would re-enter `installing` after the
+  // error and the spinner would sit beside "Install failed" forever
+  // (spec 127 V4 on Windows, 2026-10-22).
+  const settledInstallJobs = useRef<Set<string>>(new Set());
+  const [installBusy, setInstallBusy] = useState(false);
+  const [installLine, setInstallLine] = useState<string | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
+
+  const action = addActionOf(entry);
+  const canInstall = entry.install?.supported === true;
+  const installUnsupported = entry.install !== undefined && (entry.install.platforms?.length ?? 0) > 0 && !canInstall;
+  const installFailed = installError !== null || entry.install?.state === 'failed';
+  const entryInstallState = entry.install?.state;
+
+  // Keep the local install view in step with a refetched entry (resume after
+  // refresh, and the settled state once a job ends).
+  useEffect(() => {
+    if (entryInstallState === 'installing') setInstalling(true);
+    else if (entryInstallState === 'installed' || entryInstallState === 'failed') setInstalling(false);
+  }, [entryInstallState]);
+
+  // Install job events are daemon-global and carry the slug, so one handler per
+  // row filtering on it is enough — the route 409s a second job for the same
+  // slug, so there is never more than one in flight to confuse.
+  useEffect(() => {
+    const onProgress = (event: WebSocketEvent) => {
+      if (event.type !== 'sub_agent_install_progress') return;
+      if (event.slug !== entry.slug) return;
+      setInstalling(true);
+      setInstallError(null);
+      setInstallLine(event.line);
+    };
+    const onDone = (event: WebSocketEvent) => {
+      if (event.type !== 'sub_agent_install_done') return;
+      if (event.slug !== entry.slug) return;
+      if (typeof event.job_id === 'string') settledInstallJobs.current.add(event.job_id);
+      setInstalling(false);
+      setInstallLine(null);
+      setInstallError(null);
+      void onChanged();
+    };
+    const onFailed = (event: WebSocketEvent) => {
+      if (event.type !== 'sub_agent_install_failed') return;
+      if (event.slug !== entry.slug) return;
+      if (typeof event.job_id === 'string') settledInstallJobs.current.add(event.job_id);
+      setInstalling(false);
+      setInstallError(event.error);
+      // Spec 127 D3: the daemon's job registry now says `failed`; refetch
+      // so the row can offer the Connect panel. The live error text outranks
+      // the entry's generic "failed earlier".
+      void onChanged();
+    };
+    ws.on('sub_agent_install_progress', onProgress);
+    ws.on('sub_agent_install_done', onDone);
+    ws.on('sub_agent_install_failed', onFailed);
+    return () => {
+      ws.off('sub_agent_install_progress', onProgress);
+      ws.off('sub_agent_install_done', onDone);
+      ws.off('sub_agent_install_failed', onFailed);
+    };
+  }, [ws, entry.slug, onChanged]);
+
+  const handleInstall = async () => {
+    setInstallBusy(true);
+    setInstallError(null);
+    setInstallLine(null);
+    try {
+      const res = (await api(
+        `/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/install`,
+        { method: 'POST' },
+      )) as { job_id?: string } | undefined;
+      // 202 — the job streams over the WS from here. Unless its terminal
+      // event already arrived while this request was in flight: then the
+      // handlers above have the final word and the spinner must stay off.
+      const jobId = res?.job_id;
+      if (typeof jobId !== 'string' || !settledInstallJobs.current.has(jobId)) {
+        setInstalling(true);
+      }
+    } catch (e) {
+      setInstallError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setInstallBusy(false);
+    }
+  };
+
+  const installCommand = installCommandOf(entry.setup_actions);
+
+  let right: ReactNode;
+  if (installing) {
+    right = (
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-caption text-secondary">
+        <Spinner testId={`sub-agent-install-spinner-${entry.slug}`} />
+        {t('subAgentCard.installing')}
+      </span>
+    );
+  } else if (action === 'install') {
+    right = (
+      <RowButton
+        testId={`sub-agent-install-button-${entry.slug}`}
+        label={installBusy
+          ? t('subAgentCard.installStarting')
+          : installFailed ? t('subAgentCard.installRetry') : t('subAgentCard.install')}
+        busy={installBusy}
+        disabled={installBusy}
+        onClick={() => { onOpen(); void handleInstall(); }}
+      />
+    );
+  } else if (!open) {
+    right = (
+      <RowButton
+        testId={`sub-agent-row-action-${entry.slug}`}
+        ghost={action === 'connect'}
+        label={action === 'fix' ? t('subAgentCard.fix') : t('subAgentCard.connect')}
+        onClick={onOpen}
+      />
+    );
+  } else {
+    right = null;
+  }
+
+  const desktopHint = entry.desktop_app
+    ? t('subAgentCard.desktop.locateHint', { app: entry.desktop_app.label })
+    : undefined;
+
+  const body = (
+    <div className="flex min-w-0 flex-col gap-2.5">
+      {action === 'install' && (
+        <div data-testid={`sub-agent-install-${entry.slug}`} className="flex min-w-0 flex-col gap-1.5">
+          {installLine ? (
+            // Raw installer (npm) output — dynamic, never translated.
+            <p
+              data-testid={`sub-agent-install-progress-${entry.slug}`}
+              className="m-0 truncate font-mono text-micro text-secondary"
+            >
+              {installLine}
+            </p>
+          ) : !installing && !installFailed && (
+            installCommand ? (
+              <code
+                title={installCommand}
+                className="block min-w-0 truncate rounded-md bg-sidebar px-2 py-[5px] font-mono text-micro text-primary select-all dark:bg-card"
+              >
+                {installCommand}
+              </code>
+            ) : (
+              <p className="m-0 text-caption text-secondary">{t('subAgentCard.installHint')}</p>
+            )
+          )}
+          {installError ? (
+            <p data-testid={`sub-agent-install-error-${entry.slug}`} className="m-0 text-caption text-warning-text">
+              {t('subAgentCard.installFailed', { error: installError })}
+            </p>
+          ) : entryInstallState === 'failed' ? (
+            // A job that failed before this page loaded: the entry keeps the
+            // outcome but not the message, so say that much rather than
+            // offering a bare Retry with no explanation.
+            <p data-testid={`sub-agent-install-error-${entry.slug}`} className="m-0 text-caption text-warning-text">
+              {t('subAgentCard.installFailedEarlier')}
+            </p>
+          ) : null}
+        </div>
+      )}
+
+      {installUnsupported && (
+        <p data-testid={`sub-agent-install-unsupported-${entry.slug}`} className="m-0 text-caption text-secondary">
+          {t('subAgentCard.installUnsupported')}
         </p>
       )}
 
-      {actionError && (
-        <p className="text-caption text-warning-text mt-2">{actionError}</p>
+      {entry.missing_dependencies.length > 0 && (
+        <p className="m-0 text-caption text-secondary">
+          {t('subAgentCard.missingDeps', { list: entry.missing_dependencies.join(', ') })}
+        </p>
+      )}
+
+      {orbitalInstallFallback(entry) && !installing ? (
+        <ConnectPanel
+          slug={entry.slug}
+          name={entry.name}
+          mode="fix"
+          overridePath={entry.override_path}
+          overrideMissing={entry.override_missing}
+          fallbackHint={t('subAgentCard.locate.orbitalInstallFallback', { name: entry.name })}
+          onChanged={onChanged}
+        />
+      ) : action !== 'install' && (
+        <ConnectPanel
+          slug={entry.slug}
+          name={entry.name}
+          mode={action === 'fix' ? 'fix' : 'add'}
+          overridePath={entry.override_path}
+          overrideMissing={entry.override_missing}
+          onChanged={onChanged}
+          installCommand={installCommand}
+          desktopApp={entry.desktop_app}
+          companionApp={entry.companion_app}
+          fallbackHint={desktopHint}
+        />
       )}
     </div>
+  );
+
+  return (
+    <RowFrame
+      slug={entry.slug}
+      name={entry.name}
+      beta={entry.beta === true}
+      open={open}
+      onToggle={onToggle}
+      right={right}
+      after={extra}
+    >
+      {body}
+    </RowFrame>
   );
 }
 
@@ -1496,15 +1832,14 @@ function ManagedCredentials({ slug, fields, onChanged }: ManagedCredentialsProps
   return (
     <div
       data-testid={`sub-agent-credentials-${slug}`}
-      className="border-t border-border pt-3 mt-1 flex flex-col gap-3"
+      className="flex flex-col gap-3"
     >
       {/* The note sat in full under this heading on EVERY API-key card — the
           same two lines three or four times down the page. Behind the ⓘ it is
           one click away on each, and printed on none. */}
-      <div>
-        <LabelWithHint className="!text-caption" hint={t('subAgentCard.cred.note')}>
-          {t('subAgentCard.cred.heading')}
-        </LabelWithHint>
+      <div className="flex items-center gap-1 text-body text-secondary">
+        <span>{t('subAgentCard.cred.heading')}</span>
+        <HintSign label={t('agentIssue.detail')}>{t('subAgentCard.cred.note')}</HintSign>
       </div>
 
       {fields.map(field => {
@@ -1515,29 +1850,34 @@ function ManagedCredentials({ slug, fields, onChanged }: ManagedCredentialsProps
         const draft = drafts[field.key] ?? '';
         return (
           <div key={field.key} className="flex flex-col gap-1">
-            <label htmlFor={`cred-${slug}-${field.key}`} className="text-caption font-medium text-primary">
-              {/* Manifest-supplied label — backend copy, left untranslated. */}
-              {field.label || field.key}{' '}
-              <span className="font-normal text-secondary">
-                {field.required === false
-                  ? t('subAgentCard.cred.optional')
-                  : t('subAgentCard.cred.required')}
-              </span>
-            </label>
+            <div className="flex min-w-0 items-center gap-1">
+              <label htmlFor={`cred-${slug}-${field.key}`} className="min-w-0 text-caption font-medium text-primary">
+                {/* Manifest-supplied label — backend copy, left untranslated. */}
+                {field.label || field.key}{' '}
+                <span className="font-normal text-secondary">
+                  {field.required === false
+                    ? t('subAgentCard.cred.optional')
+                    : t('subAgentCard.cred.required')}
+                </span>
+              </label>
+              {hintKey && (
+                <HintSign label={t('agentIssue.detail')} testId={`sub-agent-cred-hint-${field.key}`}>{t(hintKey)}</HintSign>
+              )}
+            </div>
 
             {field.stored_by ? (
-              <div data-testid={`sub-agent-cred-stored-by-${field.key}`} className="flex flex-col gap-1">
-                <div className="flex items-center gap-2">
-                  <StatusPill label={t('subAgentCard.cred.storedBy', { owner: field.stored_by })} variant="success" />
-                </div>
-                <p className="text-caption text-secondary">
+              <div data-testid={`sub-agent-cred-stored-by-${field.key}`} className="flex min-w-0 items-center gap-1">
+                <span className="min-w-0 truncate text-body text-primary">
+                  {t('subAgentCard.cred.storedBy', { owner: field.stored_by })}
+                </span>
+                <HintSign label={t('agentIssue.detail')}>
                   {t('subAgentCard.cred.storedByNote', { owner: field.stored_by })}
-                </p>
+                </HintSign>
               </div>
             ) : (<>
             {field.configured && (
-              <div className="flex items-center gap-2">
-                <StatusPill label={t('subAgentCard.cred.stored')} variant="success" />
+              <div className="flex items-center gap-3">
+                <span className="text-body text-primary">{t('subAgentCard.cred.stored')}</span>
                 <button
                   data-testid={`sub-agent-cred-remove-${field.key}`}
                   onClick={() => handleRemove(field.key)}
@@ -1569,17 +1909,15 @@ function ManagedCredentials({ slug, fields, onChanged }: ManagedCredentialsProps
               disabled={viaProvider}
               onChange={e => setDrafts(d => ({ ...d, [field.key]: e.target.value }))}
               placeholder={t('subAgentCard.cred.placeholder')}
-              className="text-body font-mono bg-sidebar border border-border rounded px-2 py-1.5 text-primary placeholder:text-muted focus:outline-none focus:border-accent disabled:opacity-50"
+              className="h-8 w-full max-w-[300px] rounded-md border border-border bg-sidebar px-2.5 font-mono text-caption text-primary placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50 max-[520px]:max-w-none"
             />
 
-            {hintKey && <p className="text-caption text-secondary">{t(hintKey)}</p>}
-
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex items-center gap-2">
               <button
                 data-testid={`sub-agent-cred-save-${field.key}`}
                 onClick={() => handleSave(field.key)}
                 disabled={busy || (!viaProvider && !draft.trim())}
-                className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
+                className={PRIMARY_BUTTON}
               >
                 {busy ? t('subAgentCard.sending') : t('subAgentCard.save')}
               </button>
@@ -1598,16 +1936,5 @@ function ManagedCredentials({ slug, fields, onChanged }: ManagedCredentialsProps
         );
       })}
     </div>
-  );
-}
-
-function StatusPill({ label, variant }: { label: string; variant: 'success' | 'warning' }) {
-  const cls = variant === 'success'
-    ? 'dark:bg-success/10 text-success-text border-success/20'
-    : 'dark:bg-warning/10 text-warning-text border-warning/20';
-  return (
-    <span className={`px-2 py-0.5 rounded-full border text-micro ${cls}`}>
-      {label}
-    </span>
   );
 }

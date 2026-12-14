@@ -1283,3 +1283,24 @@ body {
 }
 .account-default-fresh { animation: account-default-fresh 1.6s ease-out both; }
 @media (prefers-reduced-motion: reduce) { .account-default-fresh { animation: none; } }
+
+/* Global Settings → Sub-agents (2026-12-14 layout): compact rows on one card,
+   a hairline between them, and a fold that opens in place. */
+.sa-row { position: relative; }
+.sa-row + .sa-row::before {
+  content: ''; position: absolute; top: 0; left: 46px; right: 10px; height: 1px;
+  background: color-mix(in srgb, var(--color-border) 75%, transparent);
+}
+:root[data-theme="dark"] .sa-row + .sa-row::before { background: color-mix(in srgb, var(--color-border) 90%, transparent); }
+@media (max-width: 767px) { .sa-row + .sa-row::before { left: 10px; } }
+@keyframes sa-fold-open { from { grid-template-rows: 0fr; opacity: 0; } }
+.sa-fold { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 1fr; animation: sa-fold-open .28s cubic-bezier(.2, .7, .2, 1); }
+.sa-fold > div { min-height: 0; min-width: 0; }
+/* Clipped only while it opens; a hint bubble must not be cut off after. */
+.sa-fold-clip { overflow: hidden; }
+/* The small logos on the folded "Add more" line. */
+.sa-logo-sm > [data-testid="message-avatar"] { width: 18px; height: 18px; border-radius: 5px; padding: 2px; font-size: 9px; }
+@media (prefers-reduced-motion: reduce) {
+  .sa-fold { animation: none; }
+  .sa-fold-clip { overflow: visible; }
+}
