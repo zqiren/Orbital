@@ -1737,6 +1737,8 @@ export const STRINGS = {
   "voice.error.hash": { en: "File check failed", zh: "文件校验未通过" },
   "voice.error.micBlocked": { en: "Microphone access is off", zh: "麦克风权限未开启" },
   "voice.error.space": { en: "Not enough disk space", zh: "磁盘空间不足" },
+  "voice.lang.chinese": { en: "Chinese", zh: "中文" },
+  "voice.lang.english": { en: "English", zh: "英文" },
   "voice.offer.title": { en: "Choose a voice model", zh: "选择语音模型" },
   "voice.privacy": { en: "Recordings are transcribed on your computer, never by a cloud service.", zh: "录音只在你的电脑上转写，不经过任何云服务。" },
   "voice.privacyLabel": { en: "About voice input", zh: "关于语音输入" },

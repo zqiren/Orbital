@@ -23,6 +23,12 @@ const ERROR_KEYS: Record<string, StringKey> = {
   hash: 'voice.error.hash',
 };
 
+// What each model is best at, said after its name.
+const LANGUAGE_KEYS: Record<VoiceModelState['id'], StringKey> = {
+  whisper: 'voice.lang.english',
+  sensevoice: 'voice.lang.chinese',
+};
+
 const PRIMARY_BTN =
   'inline-flex shrink-0 items-center justify-center rounded-lg bg-accent px-3 py-1.5 text-caption font-medium text-white ' +
   'transition-colors duration-150 hover:bg-accent/90 max-md:min-h-[44px]';
@@ -77,6 +83,9 @@ export default function VoiceModelList({ snapshot, variant }: Props) {
             )}
             <span className="flex min-w-0 flex-1 items-baseline gap-2">
               <span className="truncate text-body font-medium text-primary">{name}</span>
+              <span className="shrink-0 text-caption text-secondary" data-testid={`voice-lang-${m.id}`}>
+                {t(LANGUAGE_KEYS[m.id])}
+              </span>
               <span className="shrink-0 text-caption text-secondary tabular-nums">{formatModelSize(m.size)}</span>
             </span>
             {busy && (

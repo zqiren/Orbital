@@ -81,6 +81,8 @@ describe('the composer mic', () => {
     expect(screen.getByTestId('voice-offer')).toBeTruthy();
     expect(rowIds()).toEqual(['voice-model-whisper', 'voice-model-sensevoice']);
     expect(screen.getByTestId('voice-model-whisper').textContent).toContain('1.0 GB');
+    expect(screen.getByTestId('voice-lang-whisper').textContent).toBe('English');
+    expect(screen.getByTestId('voice-lang-sensevoice').textContent).toBe('Chinese');
     expect(screen.getByTestId('voice-model-sensevoice').textContent).toContain('240 MB');
     // Download only in the card: no choose / delete controls.
     expect(document.querySelector('[role="radio"]')).toBeNull();
@@ -89,6 +91,8 @@ describe('the composer mic', () => {
   it('first use in Chinese: SenseVoice first, downloads through the China region', async () => {
     render(withLocale(<DictationControl dictation={dictation({ offerOpen: true })} snapshot={FRESH} />, 'zh'));
     expect(rowIds()).toEqual(['voice-model-sensevoice', 'voice-model-whisper']);
+    expect(screen.getByTestId('voice-lang-sensevoice').textContent).toBe('中文');
+    expect(screen.getByTestId('voice-lang-whisper').textContent).toBe('英文');
     await act(async () => { fireEvent.click(screen.getByTestId('voice-download-sensevoice')); });
     const post = calls.find((c) => c.url.endsWith('/api/v2/voice/models/sensevoice/download'))!;
     expect(post.init!.method).toBe('POST');
