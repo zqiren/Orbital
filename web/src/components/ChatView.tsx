@@ -6121,7 +6121,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 // The context page's composer (2026-11-29).
                 ? t('chat.composer.placeholderLanding')
                 : pinnedTarget
-                  // The product name, like the keyless hint below; never the slug.
+                  // The product name; never the slug.
                   // No "/" half when `/` would open nothing (2026-11-29).
                   ? t(slash.empty ? 'chat.composer.placeholderPinnedNoSlash' : 'chat.composer.placeholderPinned', { agent: pinnedAgentName ?? pinnedTarget })
                   : t(slash.empty ? 'chat.composer.placeholderNoSlash' : 'chat.composer.placeholder')}
@@ -6254,16 +6254,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             })()}
           </div>
         </div>
-        {/* Keyless onboarding: an empty chat on a project whose own agent
-            has no key says who the composer is talking to, and why. */}
-        {!managerReady && pinnedAgentName && !loading && items.length === 0 && !stream && (
-          <p
-            data-testid="chat-keyless-hint"
-            className="mt-2 px-1 text-caption text-secondary"
-          >
-            {t('chat.keyless.hint', { agent: pinnedAgentName })}
-          </p>
-        )}
         </>
         )}
       </div>

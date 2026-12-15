@@ -5044,7 +5044,7 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     await flushEffects();
     expect(pinnedHandle()).toBe('codex');
     expect(pinTrigger().disabled).toBe(false);
-    // The product name, never the slug (the keyless hint uses the same name).
+    // The product name, never the slug.
     // No catalog here (Codex lists no commands), so no "/" half (2026-11-29).
     expect(placeholder()).toBe('Message Codex');
 
@@ -5213,30 +5213,17 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     expect(labels.some((l) => l.includes('Claude Code'))).toBe(false);
   });
 
-  it('keyless + pinned + empty chat: the hint names the agent under the composer', async () => {
+  it('keyless + pinned + empty chat: no line of text under the composer', async () => {
     await renderChat({ sessionId: 's_new', agents: CODEX, project: keyless });
     await flushEffects();
-    const hint = container.querySelector('[data-testid="chat-keyless-hint"]');
-    expect(hint?.textContent).toBe(
-      'Talking to Codex. Add an API key and Orbital will help manage this project.',
-    );
-  });
-
-  it('no hint when the manager has a key', async () => {
-    await renderChat({
-      sessionId: 's_new',
-      agents: CODEX,
-      project: { ...keyless, manager_ready: true },
-    });
-    await flushEffects();
     expect(container.querySelector('[data-testid="chat-keyless-hint"]')).toBeNull();
+    expect(container.textContent ?? '').not.toContain('Add an API key and Orbital will help');
   });
 
   it('an older daemon (no new fields) behaves exactly as before', async () => {
     await renderChat({ sessionId: 's_new', agents: CODEX, project });
     await flushEffects();
     expect(pinnedHandle()).toBeNull();
-    expect(container.querySelector('[data-testid="chat-keyless-hint"]')).toBeNull();
     await act(async () => { pinTrigger().click(); });
     expect(container.querySelector('[data-testid="pin-orbital-key-required"]')).toBeNull();
     await renderChat({ sessionId: undefined, agents: CODEX, project });
