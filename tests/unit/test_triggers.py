@@ -309,8 +309,8 @@ class TestUpdateTriggerTool:
         tool = UpdateTriggerTool(project_id=pid, project_store=store)
 
         result = tool.execute(trigger_id="trg_aaa", cron="not valid")
-        assert "Error" in result.content
-        assert "invalid cron" in result.content
+        # The REST route's wording since 2026-12-15 (shared edit_trigger).
+        assert result.content == "Error: Invalid cron expression: not valid"
 
     def test_update_nonexistent_trigger(self):
         from agent_os.agent.tools.triggers import UpdateTriggerTool
@@ -341,7 +341,10 @@ class TestUpdateTriggerTool:
         tool = UpdateTriggerTool(project_id=pid, project_store=store, trigger_manager=mock_tm)
 
         tool.execute(trigger_id="trg_aaa", name="Updated")
-        mock_tm.register_trigger.assert_called_once()
+        # An edit is announced as trigger.updated (2026-12-15: the REST
+        # route's edit path), never as a re-created trigger.
+        mock_tm.apply_trigger_update.assert_called_once()
+        mock_tm.register_trigger.assert_not_called()
 
 
 # ===========================================================================

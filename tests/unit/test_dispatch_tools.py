@@ -139,7 +139,26 @@ def two_projects(tmp_path):
     am = MagicMock()
     am.list_sessions.side_effect = lambda pid: [dict(r) for r in listed.get(pid, [])]
     store = {"p1": {"workspace": str(ws1)}, "p2": {"workspace": str(ws2)}}
+    # The trigger tool's store and scheduler: the agent manager's own, as
+    # for the manager's registry (agent_manager registers TriggerTool with them).
+    am._project_store = _Store(store)
+    am._trigger_manager = MagicMock()
     return am, store, ws1
+
+
+class _Store:
+    """ProjectStore's two calls the trigger tool makes, over a plain dict."""
+
+    def __init__(self, projects):
+        self.projects = projects
+
+    def get_project(self, pid):
+        import copy
+        project = self.projects.get(pid)
+        return copy.deepcopy(project) if project is not None else None
+
+    def update_project(self, pid, updates):
+        self.projects[pid].update(updates)
 
 
 def _seat_sam(store, initiator="user_pinned"):
@@ -196,7 +215,7 @@ async def test_tools_list_shows_both_session_tools_to_the_seat_holder(seat_serve
     client, _sam, am, ws1 = seat_server
     body = await _rpc(client, "tools/list", {}, "tok-seat")
     tools = {t["name"]: t for t in body["result"]["tools"]}
-    assert set(tools) == {"dispatch", "list_sessions", "read_session"}
+    assert set(tools) == {"dispatch", "list_sessions", "read_session", "trigger"}
     list_tool, read_tool = _manager_tools(am, ws1)
     for mine in (list_tool, read_tool):
         assert tools[mine.name]["description"] == mine.description
@@ -284,4 +303,156 @@ def test_the_seat_holder_runs_them_without_a_prompt_in_any_mode():
     assert ORBITAL_SERVER_RULE == "mcp__orbital"   # Claude Code: the whole server
     assert set(ORBITAL_TOOL_NAMES) == {"mcp__orbital__dispatch",
                                        "mcp__orbital__list_sessions",
-                                       "mcp__orbital__read_session"}
+                                       "mcp__orbital__read_session",
+                                       "mcp__orbital__trigger"}
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15: the seat-holder also gets the manager's ``trigger`` tool (a
+# pinned agent asked for a weekly automation and nothing in a chat it held
+# could create one). Same tool, wrapped: same name, description, schema and
+# records; scoped to the token's project; the session tools' gate.
+# ---------------------------------------------------------------------------
+
+from agent_os.agent.tools.triggers import TriggerTool  # noqa: E402
+
+_WEEKLY = {"action": "create", "name": "Weekly digest", "type": "schedule",
+           "task": "Summarize this week's notes", "cron": "0 9 * * 1",
+           "human": "Every Monday at 9:00 AM", "timezone": "Asia/Shanghai"}
+
+
+def _text(out):
+    return out["result"]["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_tools_list_shows_the_managers_trigger_tool_to_the_seat_holder(seat_server):
+    client, _sam, am, _ws1 = seat_server
+    body = await _rpc(client, "tools/list", {}, "tok-seat")
+    tools = {t["name"]: t for t in body["result"]["tools"]}
+    mine = TriggerTool(project_id="p1", project_store=am._project_store)
+    assert tools["trigger"]["description"] == mine.description
+    assert tools["trigger"]["inputSchema"] == mine.parameters
+
+
+@pytest.mark.asyncio
+async def test_create_list_delete_act_on_the_callers_project_like_the_manager(seat_server):
+    client, _sam, am, _ws1 = seat_server
+    store, tm = am._project_store.projects, am._trigger_manager
+    # A project named by the caller is ignored: the token's project is the one.
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": {
+        **_WEEKLY, "project_id": "p2"}}, "tok-seat")
+    assert out["result"]["isError"] is False
+    created = json.loads(_text(out))
+    assert created["status"] == "created"
+    trigger = created["trigger"]
+    assert store["p1"]["triggers"] == [trigger]
+    assert "triggers" not in store["p2"]
+    tm.register_trigger.assert_called_once_with("p1", trigger)
+
+    # The record is the manager's own: same keys and values as TriggerTool
+    # writes for the same call (ids and timestamps aside).
+    # (``agent`` aside: the seat-holder's copy assigns it to the caller.)
+    twin_store = _Store({"p1": {"workspace": store["p1"]["workspace"]}})
+    TriggerTool("p1", twin_store).execute(**_WEEKLY)
+    twin = twin_store.projects["p1"]["triggers"][0]
+    assert set(twin) == set(trigger)
+    for key in set(twin) - {"id", "created_at", "agent"}:
+        assert twin[key] == trigger[key], key
+
+    listed = json.loads(_text(await _rpc(client, "tools/call", {
+        "name": "trigger", "arguments": {"action": "list"}}, "tok-seat")))
+    assert [t["id"] for t in listed["triggers"]] == [trigger["id"]]
+
+    gone = await _rpc(client, "tools/call", {"name": "trigger", "arguments": {
+        "action": "delete", "trigger_id": trigger["id"]}}, "tok-seat")
+    assert json.loads(_text(gone))["status"] == "deleted"
+    assert store["p1"]["triggers"] == []
+    tm.unregister_trigger.assert_called_once_with(trigger["id"])
+
+
+@pytest.mark.asyncio
+async def test_the_tools_own_errors_come_back_as_tool_errors(seat_server):
+    client, _sam, _am, _ws1 = seat_server
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": {
+        "action": "delete", "trigger_id": "trg_nope"}}, "tok-seat")
+    assert out["result"]["isError"] is True
+    assert _text(out) == "Error: trigger 'trg_nope' not found"
+
+
+@pytest.mark.asyncio
+async def test_a_worker_below_the_seat_neither_sees_nor_runs_trigger(seat_server):
+    client, _sam, am, _ws1 = seat_server
+    body = await _rpc(client, "tools/list", {}, "tok-below")
+    assert "trigger" not in {t["name"] for t in body["result"]["tools"]}
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": _WEEKLY},
+                     "tok-below")
+    assert out["result"]["isError"] is True
+    assert "triggers" not in am._project_store.projects["p1"]
+    am._trigger_manager.register_trigger.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_below_the_seat_cannot_create_a_trigger(seat_server):
+    client, sam, am, _ws1 = seat_server
+    sam._lifecycle_observer.initiator_of.return_value = "management_agent"
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": _WEEKLY},
+                     "tok-seat")
+    assert out["result"]["isError"] is True
+    assert "triggers" not in am._project_store.projects["p1"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", ["tok-unknown", None])
+async def test_no_valid_token_creates_nothing(seat_server, token):
+    client, _sam, am, _ws1 = seat_server
+    body = await _rpc(client, "tools/list", {}, token)
+    assert "trigger" not in {t["name"] for t in body["result"]["tools"]}
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": _WEEKLY}, token)
+    assert _text(out).startswith("Error:")
+    assert "triggers" not in am._project_store.projects["p1"]
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15 (2): an automation the seat-holder sets up is run by the
+# seat-holder (its handle, e.g. "claude-code"), unless the call names an
+# agent; "" names Orbital's own, as REST's null does. An update through the
+# tool is the REST route's edit: a ``trigger.updated``.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_a_seat_holders_automation_is_run_by_the_seat_holder(seat_server):
+    client, _sam, am, _ws1 = seat_server
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": _WEEKLY},
+                     "tok-seat")
+    created = json.loads(_text(out))
+    assert created["trigger"]["agent"] == "claude-code"
+    assert am._project_store.projects["p1"]["triggers"][0]["agent"] == "claude-code"
+    assert "claude-code" in created["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit,stored", [("codex", "codex"), ("", None)])
+async def test_an_explicit_agent_beats_the_seat_holder(seat_server, explicit, stored):
+    client, _sam, am, _ws1 = seat_server
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": {
+        **_WEEKLY, "agent": explicit}}, "tok-seat")
+    assert json.loads(_text(out))["trigger"]["agent"] == stored
+
+
+@pytest.mark.asyncio
+async def test_an_update_through_the_seat_is_announced_as_updated(seat_server):
+    client, _sam, am, _ws1 = seat_server
+    tm = am._trigger_manager
+    created = json.loads(_text(await _rpc(client, "tools/call", {
+        "name": "trigger", "arguments": _WEEKLY}, "tok-seat")))["trigger"]
+    out = await _rpc(client, "tools/call", {"name": "trigger", "arguments": {
+        "action": "update", "trigger_id": created["id"], "enabled": False}}, "tok-seat")
+    assert json.loads(_text(out))["status"] == "updated"
+    tm.apply_trigger_update.assert_called_once()
+    assert tm.apply_trigger_update.call_args.args[0] == "p1"
+    assert tm.register_trigger.call_count == 1  # the create only
+    bad = await _rpc(client, "tools/call", {"name": "trigger", "arguments": {
+        "action": "update", "trigger_id": created["id"], "timezone": "Mars/Base"}}, "tok-seat")
+    assert bad["result"]["isError"] is True
+    assert _text(bad) == "Error: Unknown timezone: Mars/Base"

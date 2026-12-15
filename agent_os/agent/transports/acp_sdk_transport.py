@@ -90,7 +90,7 @@ SUPPORTED_ACP_SDK_VERSION = "0.11.0"
 # A tool of Orbital's own MCP server as an ACP agent names it in a permission
 # request: the raw name (``mcp__orbital__<tool>``), or "<server>/<tool>" /
 # "<server>: <tool>" in the title. The server's tools are dispatch, the two
-# session reads and the connectors Orbital serves (``<connector>__<tool>``,
+# session reads, trigger and the connectors Orbital serves (``<connector>__<tool>``,
 # connector_sharing): the whole server is pre-allowed, as Claude Code's
 # ``mcp__orbital`` rule and Codex's ``default_tools_approval_mode`` do, so a
 # connector write gets only Orbital's own connector card. A name must end the
@@ -101,7 +101,7 @@ SUPPORTED_ACP_SDK_VERSION = "0.11.0"
 _ORBITAL_TOOL_TITLE = re.compile(
     r"^\s*(?:mcp__orbital__[A-Za-z0-9_-]+"
     r"|(?:orbital\s*[-/:.]\s*|orbital__)"
-    r"(?:dispatch|list_sessions|read_session|[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*__[A-Za-z0-9_-]+))"
+    r"(?:dispatch|list_sessions|read_session|trigger|[A-Za-z0-9-]+(?:_[A-Za-z0-9-]+)*__[A-Za-z0-9_-]+))"
     r"(?=\s|\(|$)", re.IGNORECASE)
 
 
@@ -700,7 +700,7 @@ class ACPSDKTransport(AgentTransport):
         self._report_mode(current, by_agent=True)
 
     def _is_orbital_tool(self, tool_call: Any) -> bool:
-        """Orbital's own MCP tools (dispatch and the two session reads):
+        """Orbital's own MCP tools (dispatch, the two session reads, trigger):
         the user put this worker in the seat, so they need no prompt in any
         mode. ACP has no allow-list to hand the agent, hence this rule."""
         names = [getattr(tool_call, "title", None),

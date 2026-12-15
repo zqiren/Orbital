@@ -32,6 +32,12 @@ same parameters, same output, scoped to the token's project with the
 caller's own session excluded by default. Same gate as ``dispatch``: listed
 only to a seat token, run only while the caller's turn is the top of its
 session.
+
+And the manager's ``trigger`` tool (``TRIGGER_TOOL_NAME``: the project's
+automations, create / list / update / delete), the same ``TriggerTool`` over
+the agent manager's project store and trigger manager, so a record made here
+is the record Orbital's own agent makes. Always on the token's project, under
+the session tools' gate.
 """
 
 from __future__ import annotations
@@ -208,6 +214,10 @@ NO_SESSIONS_TEXT = ("Error: this agent cannot read the project's other sessions 
                     "from here. Ask the user instead.")
 STALE_LINK_TEXT = ("Error: this link to Orbital is no longer valid (the agent was "
                    "restarted). Tell the user.")
+#: The manager's trigger tool, served to the seat-holder under the same name.
+TRIGGER_TOOL_NAME = "trigger"
+NO_TRIGGER_TEXT = ("Error: this agent cannot change the project's automations from "
+                   "here. Tell the user.")
 
 
 def session_search_note() -> str:
@@ -318,7 +328,8 @@ class DispatchServer:
                             tool.inputSchema = schema
                 if ctx is not None and not ctx.can_dispatch:
                     tools = [t for t in tools if t.name != TOOL_NAME]
-                tools = tools + server_self._session_tool_list(ctx)
+                tools = (tools + server_self._session_tool_list(ctx)
+                         + server_self._trigger_tool_list(ctx))
                 if ctx is not None and ctx.connectors:
                     shared = await server_self._connectors.list(ctx)
                     logger.info("orbital MCP tools/list for %s/%s: dispatch=%s, "
@@ -334,6 +345,9 @@ class DispatchServer:
                         type="text", text=NO_DISPATCH_TEXT)])
                 if name in SESSION_TOOL_NAMES and server_self._am is not None:
                     return await server_self._call_session_tool(ctx, name, arguments)
+                if name == TRIGGER_TOOL_NAME and server_self._am is not None:
+                    return await server_self._call_seat_tool(
+                        ctx, name, arguments, server_self._trigger_tool, NO_TRIGGER_TEXT)
                 if name != TOOL_NAME and ctx is not None and ctx.connectors:
                     result = await server_self._connectors.call(
                         ctx, name, arguments, request=_request_of(self.get_context()))
@@ -397,8 +411,38 @@ class DispatchServer:
                 for tool in session_tools(list_sessions=lambda: [], workspace=os.sep,
                                           current_session_id=None)]
 
+    def _trigger_tool(self, ctx: DispatchContext):
+        """The manager's ``TriggerTool`` for the token's project, over the
+        agent manager's store and trigger manager (read live: the trigger
+        manager is set on the agent manager after both are built).
+
+        An automation the seat-holder sets up is run by the seat-holder
+        (``default_agent``: its handle) unless the call names an agent. The
+        manager's own copy leaves it to Orbital's agent, and so does a token
+        whose handle is Orbital's own."""
+        from agent_os.agent.tools.triggers import TriggerTool
+        return TriggerTool(project_id=ctx.project_id,
+                           project_store=self._am._project_store,
+                           trigger_manager=getattr(self._am, "_trigger_manager", None),
+                           default_agent=None if is_orbital_agent(ctx.handle) else ctx.handle)
+
+    def _trigger_tool_list(self, ctx: DispatchContext | None) -> list[MCPTool]:
+        if not self._serves_sessions(ctx):
+            return []
+        from agent_os.agent.tools.triggers import TriggerTool
+        tool = TriggerTool(project_id="", project_store=None)
+        return [MCPTool(name=tool.name, description=tool.description,
+                        inputSchema=tool.parameters)]
+
     async def _call_session_tool(self, ctx: DispatchContext | None, name: str,
                                  arguments: dict | None) -> CallToolResult:
+        return await self._call_seat_tool(
+            ctx, name, arguments, lambda c: self._session_tools(c)[name], NO_SESSIONS_TEXT)
+
+    async def _call_seat_tool(self, ctx: DispatchContext | None, name: str,
+                              arguments: dict | None, build, refused: str) -> CallToolResult:
+        """Run one of the manager's own tools (``build(ctx)``) for the
+        seat-holder: a seat token, and a turn at the top of its session."""
         def _error(text: str) -> CallToolResult:
             return CallToolResult(isError=True, content=[TextContent(type="text", text=text)])
         if ctx is None:
@@ -406,11 +450,12 @@ class DispatchServer:
         if not ctx.can_dispatch or not _holds_seat_now(self._sam, ctx):
             logger.info("%s from %s/%s refused: not the top of the session",
                         name, ctx.project_id, ctx.handle)
-            return _error(NO_SESSIONS_TEXT)
+            return _error(refused)
 
         def _run() -> str:
-            # Off the event loop: list_sessions and the grep scan read disk.
-            return self._session_tools(ctx)[name].execute(**dict(arguments or {})).content
+            # Off the event loop, as the manager's loop runs sync tools: they
+            # read and write disk (session logs, the project store).
+            return build(ctx).execute(**dict(arguments or {})).content
         try:
             text = await asyncio.to_thread(_run)
         except Exception as exc:  # noqa: BLE001 — the model gets text, never a trace
