@@ -63,6 +63,16 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Tell the computer whether this page is on screen. It skips a phone
+  // notification only while the page is visible and answering pings, so a
+  // lock is seen at once instead of after the ping window (~65 s).
+  const sendVisibility = useCallback(() => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: 'visibility', hidden: document.visibilityState === 'hidden' }));
+    }
+  }, []);
+
   const connect = useCallback(() => {
     // Close any existing connection before creating a new one
     if (wsRef.current) {
@@ -81,6 +91,7 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
       if (!mountedRef.current) return;
       setConnectionState('connected');
       backoffRef.current = 1000;
+      sendVisibility();
       if (subscribedIdsRef.current.length > 0) {
         sendSubscribe(subscribedIdsRef.current);
       }
@@ -153,7 +164,12 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
     };
 
     wsRef.current = ws;
-  }, [dispatch, sendSubscribe]);
+  }, [dispatch, sendSubscribe, sendVisibility]);
+
+  useEffect(() => {
+    document.addEventListener('visibilitychange', sendVisibility);
+    return () => document.removeEventListener('visibilitychange', sendVisibility);
+  }, [sendVisibility]);
 
   // Back on the network, or back on screen (a phone wakes, the computer may
   // be back): try now instead of waiting out the backoff (up to 30 s).

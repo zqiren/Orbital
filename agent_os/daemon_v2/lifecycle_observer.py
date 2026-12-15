@@ -677,6 +677,9 @@ class LifecycleObserver:
             "handle": handle,
             "summary": summary_text,
             "session_id": session_id,
+            # The user's own pinned turn ended: no management run follows,
+            # so this is the turn's end the phone hears (phone_push.choice).
+            **({"pinned": True} if pinned else {}),
         })
 
     async def on_continued(self, project_id: str, handle: str, summary: str,
@@ -807,6 +810,7 @@ class LifecycleObserver:
             "error": error,
             "session_id": session_id,
             **extra,
+            **({"pinned": True} if pinned else {}),
         })
 
     async def on_failed(self, project_id: str, handle: str, reason: str,
@@ -863,6 +867,7 @@ class LifecycleObserver:
             "handle": handle,
             "reason": reason,
             "session_id": session_id,
+            **({"pinned": True} if pinned else {}),
         })
 
     async def on_queue_dropped(self, project_id: str, handle: str, *,

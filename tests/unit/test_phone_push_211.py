@@ -196,15 +196,15 @@ class TestEventChoice:
 
 
 class FakePhones:
-    def __init__(self, ids, open_sockets=None):
+    def __init__(self, ids, watching=()):
         self.ids = set(ids)
-        self.sockets = open_sockets or {}
+        self.on_screen = set(watching)
 
     def get(self, pid):
         return {"phone_id": pid} if pid in self.ids else None
 
-    def open_sockets(self, pid):
-        return self.sockets.get(pid, 0)
+    def watching(self, pid):
+        return pid in self.on_screen
 
 
 def _phone_sub(endpoint):
@@ -296,9 +296,11 @@ class TestSender:
         assert post.calls == []
         assert subs.get("ph_1") is None
 
-    def test_phone_with_the_app_open_is_not_buzzed(self, tmp_path):
+    def test_phone_with_the_app_on_screen_is_not_buzzed(self, tmp_path):
+        # "On screen" is PhoneStore.watching (a recent pong, page not hidden),
+        # not a bare open socket: see test_phone_push_worker_and_watching.py.
         post = RecordingPost()
-        sender, subs = _push(tmp_path, FakePhones({"ph_1"}, {"ph_1": 1}), post)
+        sender, subs = _push(tmp_path, FakePhones({"ph_1"}, {"ph_1"}), post)
         sub, _, _ = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
         asyncio.run(sender.on_event("p1", {"type": "approval.request", "what": "x"}))
