@@ -790,6 +790,16 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     from agent_os.api.routes import update as update_routes
     app.include_router(update_routes.router)
 
+    # 7a-voice. Dictation (agent_os/voice): the model this machine downloaded,
+    # under {data_dir}/voice/ (new; older versions never read it).
+    from agent_os.api.routes import voice as voice_routes
+    voice_routes.configure(store_dir)
+    app.include_router(voice_routes.router)
+
+    @app.on_event("shutdown")
+    async def _stop_voice_downloads():
+        await voice_routes.shutdown()
+
     @app.on_event("startup")
     async def _warm_sub_agent_status():
         try:

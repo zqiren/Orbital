@@ -17,6 +17,21 @@ project_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 # 'HttpRequestParser'"). collect_all() pulls in the package modules + binaries.
 _httptools_datas, _httptools_binaries, _httptools_hiddenimports = collect_all('httptools')
 
+# Dictation (agent_os/voice) runs sherpa-onnx: a C extension that loads
+# libonnxruntime from its own sherpa_onnx/lib folder (@loader_path / the
+# .pyd's folder). collect_all keeps that layout. The C and C++ API libraries
+# beside it are for other languages' bindings (the extension never links
+# them): left out, ~8 MB.
+def _sherpa_keep(entry):
+    src = entry[0].replace('\\', '/')
+    return ('sherpa-onnx-c-api' not in src and 'sherpa-onnx-cxx-api' not in src
+            and '/include/' not in src)
+
+
+_sherpa_datas, _sherpa_binaries, _sherpa_hiddenimports = collect_all('sherpa_onnx')
+_sherpa_datas = [d for d in _sherpa_datas if _sherpa_keep(d)]
+_sherpa_binaries = [b for b in _sherpa_binaries if _sherpa_keep(b)]
+
 # Locate patchright driver (node.exe + package/) for browser tool support.
 # Without this, async_playwright().start() fails with FileNotFoundError.
 _patchright_driver_dir = None
@@ -29,7 +44,7 @@ if _patchright_spec and _patchright_spec.origin:
 a = Analysis(
     [os.path.join(project_root, 'agent_os', 'desktop', 'main.py')],
     pathex=[project_root],
-    binaries=_httptools_binaries,
+    binaries=_httptools_binaries + _sherpa_binaries,
     datas=[
         (os.path.join(project_root, 'agent_os', 'agents', 'manifests'), 'agent_os/agents/manifests'),
         # Per-agent assets: dsh's per-spawn patch template (read in place by
@@ -42,7 +57,7 @@ a = Analysis(
         (os.path.join(project_root, 'agent_os', 'desktop', 'AGENT_SETUP'), 'agent_os/desktop'),
         (os.path.join(project_root, 'agent_os', 'vendor', 'rg', 'rg.exe'), 'agent_os/vendor/rg'),
     ] + ([(_patchright_driver_dir, 'patchright/driver')] if _patchright_driver_dir else [])
-      + _httptools_datas,
+      + _httptools_datas + _sherpa_datas,
     hiddenimports=[
         'uvicorn.logging',
         'uvicorn.loops',
@@ -68,7 +83,7 @@ a = Analysis(
         # imported by name inside the package.
         'zstandard',
         'zstandard.backend_c',
-    ] + _httptools_hiddenimports
+    ] + _httptools_hiddenimports + _sherpa_hiddenimports
       # Spec 138 history readers are imported by name (onboarding.sources),
       # which analysis cannot see: the rc DMG shipped without claude_code + codex.
       + collect_submodules('agent_os.onboarding.sources')

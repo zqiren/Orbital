@@ -17,6 +17,21 @@ project_root = os.path.abspath(os.path.join(SPECPATH, '..', '..'))
 # uvicorn crashes on startup. collect_all() pulls in the package modules + binaries.
 _httptools_datas, _httptools_binaries, _httptools_hiddenimports = collect_all('httptools')
 
+# Dictation (agent_os/voice) runs sherpa-onnx: a C extension that loads
+# libonnxruntime from its own sherpa_onnx/lib folder (@loader_path / the
+# .pyd's folder). collect_all keeps that layout. The C and C++ API libraries
+# beside it are for other languages' bindings (the extension never links
+# them): left out, ~8 MB.
+def _sherpa_keep(entry):
+    src = entry[0].replace('\\', '/')
+    return ('sherpa-onnx-c-api' not in src and 'sherpa-onnx-cxx-api' not in src
+            and '/include/' not in src)
+
+
+_sherpa_datas, _sherpa_binaries, _sherpa_hiddenimports = collect_all('sherpa_onnx')
+_sherpa_datas = [d for d in _sherpa_datas if _sherpa_keep(d)]
+_sherpa_binaries = [b for b in _sherpa_binaries if _sherpa_keep(b)]
+
 # Locate patchright driver for browser tool support.
 # Without this, async_playwright().start() fails with FileNotFoundError.
 _patchright_datas = []
@@ -30,7 +45,7 @@ if _pr_spec and _pr_spec.submodule_search_locations:
 a = Analysis(
     [os.path.join(project_root, 'agent_os', 'desktop', 'main.py')],
     pathex=[project_root],
-    binaries=_httptools_binaries,
+    binaries=_httptools_binaries + _sherpa_binaries,
     datas=[
         (os.path.join(project_root, 'agent_os', 'agents', 'manifests'), 'agent_os/agents/manifests'),
         # Per-agent assets: dsh's per-spawn patch template (read in place by
@@ -46,7 +61,7 @@ a = Analysis(
         # Must use datas= (not binaries=) so PyInstaller does not rewrite the binary.
         (os.path.join(project_root, 'agent_os', 'vendor', 'rg', 'macos-arm64', 'rg'), 'agent_os/vendor/rg/macos-arm64'),
         (os.path.join(project_root, 'agent_os', 'vendor', 'rg', 'macos-x86_64', 'rg'), 'agent_os/vendor/rg/macos-x86_64'),
-    ] + _patchright_datas + _httptools_datas,
+    ] + _patchright_datas + _httptools_datas + _sherpa_datas,
     hiddenimports=[
         # macOS EventKit calendar source (spec 011) — pyobjc framework is
         # imported lazily at runtime, so PyInstaller needs the explicit hint.
@@ -74,7 +89,7 @@ a = Analysis(
         # imported by name inside the package.
         'zstandard',
         'zstandard.backend_c',
-    ] + _httptools_hiddenimports
+    ] + _httptools_hiddenimports + _sherpa_hiddenimports
       # Spec 138 history readers are imported by name (onboarding.sources),
       # which analysis cannot see: the rc DMG shipped without claude_code + codex.
       + collect_submodules('agent_os.onboarding.sources')
@@ -133,5 +148,9 @@ app = BUNDLE(
         # key on macOS 14+, the plain one on macOS 13.
         'NSCalendarsFullAccessUsageDescription': 'Orbital reads the calendars you choose to turn events into tasks.',
         'NSCalendarsUsageDescription': 'Orbital reads the calendars you choose to turn events into tasks.',
+        # Dictation in the composer records in the window (getUserMedia in
+        # WKWebView). macOS asks for the microphone only when the bundle
+        # carries this string; without it the request is refused outright.
+        'NSMicrophoneUsageDescription': 'Orbital listens while you dictate a message and turns your words into text on this Mac.',
     },
 )

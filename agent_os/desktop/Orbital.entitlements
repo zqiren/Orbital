@@ -14,6 +14,9 @@
   - personal-information.calendars: the Calendar task source reads events
     through EventKit; under the hardened runtime, Calendar access needs this
     entitlement (with NSCalendars*UsageDescription in Info.plist).
+  - device.audio-input: dictation records from the microphone in the web view
+    (getUserMedia); under the hardened runtime, microphone access needs this
+    entitlement (with NSMicrophoneUsageDescription in Info.plist).
 
   NOTE: these are permitted for Developer ID + notarization (our distribution
   model). They are NOT permitted on the Mac App Store — intentionally, since we
@@ -30,6 +33,8 @@
     <key>com.apple.security.cs.allow-dyld-environment-variables</key>
     <true/>
     <key>com.apple.security.personal-information.calendars</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
     <true/>
 </dict>
 </plist>

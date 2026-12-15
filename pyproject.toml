@@ -44,6 +44,10 @@ dependencies = [
     # Codex compresses older rollouts to .jsonl.zst; the spec 138 history
     # readers decompress them. Python 3.14 has compression.zstd; 3.13 does not.
     "zstandard>=0.22",
+    # Dictation (agent_os/voice): runs the Whisper / SenseVoice model the user
+    # downloads. Wheels for macOS arm64 + x86_64 and Windows x64 (3.13);
+    # ~35 MB in the bundle (onnxruntime). No numpy needed.
+    "sherpa-onnx>=2.0.4,<3",
 ]
 
 [project.optional-dependencies]

@@ -1679,6 +1679,10 @@ def open_window(port: int, held: bool = False):
     # outside debug mode). Also before webview.start(), which builds the view.
     from agent_os.desktop.context_menu import install_context_menu
     install_context_menu()
+    # Dictation: the window may record (getUserMedia) and the app's own page
+    # gets the microphone without WebKit's per-launch alert (macOS only).
+    from agent_os.desktop import media_capture
+    media_capture.install(window)
     # Held for the agent: the terminal keeps the screen (no activation).
     webview.start(icon=resolve_window_icon_path(),
                   func=None if held else _activate_macos, **start_kwargs)
