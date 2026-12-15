@@ -105,7 +105,8 @@ def test_worker_text_carries_the_same_bullet_only_when_asked():
     assert "no goals yet" in asked and "no goals yet" not in plain
     assert asked.index("no goals yet") < asked.index("update orbital/PROJECT_STATE.md")
     assert asked.endswith("If nothing durable happened, reply exactly: nothing to record")
-    assert "INDEX" not in asked  # workers never touch INDEX
+    # Spec 221: a pinned worker may add or fix an INDEX line, nothing more.
+    assert "never rewrite, reorder or trim it" in " ".join(asked.split())
     assert "never Orbital's or your own operating rules" in " ".join(asked.split())
 
 

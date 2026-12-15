@@ -210,10 +210,13 @@ def render_sub_agent_prompt(
             "what to record, with the rules for an entry. Write them then, or "
             "when the user asks you to record something."
         )
+        # Spec 221: the record turn keeps INDEX for pinned workers too, so
+        # they may add or fix a line when the message asks — nothing more.
         lines.append(
-            "- NEVER reorganize, dedupe, trim, or rewrite these files "
-            f"wholesale, and NEVER touch {paths.index} — cleanup and project "
-            "chores stay with the system."
+            "- NEVER reorganize, dedupe, trim, or rewrite these files or "
+            f"{paths.index} wholesale. When an \"[Orbital memory]\" message "
+            f"asks, you may add a line to {paths.index} or fix a line it "
+            "names. Cleanup and other project chores stay with the system."
         )
         asks_file = os.path.join(orbital, "ASKS.md")
         lines.append(

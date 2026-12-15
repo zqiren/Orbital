@@ -367,8 +367,10 @@ class TestMemoryFormatHeaderPointer:
     def test_record_row_has_index_tripwire(self, tmp_path):
         from agent_os.agent.loop import build_memory_record_text
         flat = " ".join(build_memory_record_text(str(tmp_path), [], []).split())
-        assert "INDEX.md: 'path — what it is'" in flat
-        assert "never a decision, status or lesson there" in flat
+        # Spec 221 §5: the line rule replaced "a new artifact, a key file".
+        assert "orbital/INDEX.md ('path — what it is') only when a session" in flat
+        assert "never a decision, status or lesson." in flat
+        assert "a new artifact" not in flat
         # The per-call prompt still says what INDEX is for.
         _, semi_stable, _ = PromptBuilder(workspace=str(tmp_path)).build(_make_context(tmp_path))
         assert "NAVIGATION MAP only" in semi_stable

@@ -37,6 +37,8 @@ any other character one token (1130 item 1).
 
 from __future__ import annotations
 
+import fnmatch
+import glob
 import hashlib
 import json
 import logging
@@ -1808,6 +1810,397 @@ def refresh_index_archive_lines(index_text: str | None, archives: dict[str, str]
     if text.endswith("\n") and not out.endswith("\n"):
         out += "\n"
     return out
+
+
+# ---------------------------------------------------------------------------
+# Spec 221: INDEX against the disk. Two plain checks whose findings the
+# record turn and the memory pass name to the agent; the agent judges.
+#
+# A. dead lines: a bullet ``- path — sentence`` whose path no longer exists.
+#    Conservative by construction: the agent is told to fix or delete such a
+#    line, so any token that cannot be resolved with certainty is skipped.
+# B. unlisted places: where a changed file lives that no INDEX line covers.
+# ---------------------------------------------------------------------------
+
+# Spec 221 §5: what deserves an INDEX line. One fixed text, shared by the
+# manager's [MEMORY] row, the pinned worker's [Orbital memory] message and the
+# memory pass's catch-up item.
+INDEX_LINE_RULE = (
+    "A line belongs in orbital/INDEX.md ('path — what it is') only when a session\n"
+    "starting cold would not find the thing, or would misuse it, without it: a\n"
+    "new place where work lives (one line for the folder, not one per file); a\n"
+    "single file that is the source of truth for something; a convention the\n"
+    "name does not tell (how files there are named, what must not go there), on\n"
+    "that folder's line. Never a line for a name that explains itself, output\n"
+    "that can be regenerated or scratch, a dated or numbered file in a folder\n"
+    "that has a line, or what the README or agent instructions already say. No\n"
+    "counts or ranges in a line, and never a decision, status or lesson.\n"
+)
+# Bounds of the folder walk check A uses to settle a path that is not at the
+# root (a line naming ``member.py`` under a ``src/pkg/`` heading is imprecise,
+# not dead). When the walk stops at a bound, such a path is unknown, never dead.
+INDEX_WALK_MAX_DIRS = 3000
+INDEX_WALK_MAX_DEPTH = 3
+INDEX_WALK_MAX_S = 0.5
+# Check B on the top-level listing reads at most this many entries.
+INDEX_SCAN_MAX_ENTRIES = 2000
+
+_INDEX_BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?P<body>\S.*?)\s*$")
+_INDEX_PATH_SEP_RE = re.compile(r"\s[—–]\s")
+_INDEX_TOKEN_SEP_RE = re.compile(r"\s*[,，、;；]\s*|\s+(?:\+|/|&|and)\s+")
+_INDEX_ARCHIVE_NAME_RE = re.compile(r"[A-Z_]+_ARCHIVE\.md")
+# A token carrying any of these is not a path that can be resolved with
+# certainty: brace sets, placeholders, ranges, alternatives, links, env vars.
+_INDEX_UNCERTAIN_CHARS = frozenset("{}<>…~～|[]()$%")
+# Placeholder segments (``YYYY-MM-DD``, ``NN``) — a pattern, not a name.
+_INDEX_PLACEHOLDER_RE = re.compile(
+    r"(?:^|(?<=[/_.\-]))(?:YYYY|YYMMDD|YY|MM|DD|HH|NN+|N|X{2,}|x{3,})(?=$|[/_.\-])")
+_INDEX_ANGLE_RE = re.compile(r"<[^<>/]*>")
+_INDEX_BRACE_RE = re.compile(r"\{([^{}]*)\}")
+_FOLD_CASE = sys.platform in ("darwin", "win32")
+
+
+def _fold(text: str) -> str:
+    """Path text compared the way the file system compares it: case-blind on
+    macOS and Windows (their default volumes), exact elsewhere."""
+    return text.casefold() if _FOLD_CASE else text
+
+
+def _index_path_part(line: str) -> str | None:
+    """What stands before the first `` — `` of an INDEX bullet, or None for
+    anything that is not such a bullet."""
+    m = _INDEX_BULLET_RE.match(line)
+    if not m:
+        return None
+    body = m.group("body")
+    sep = _INDEX_PATH_SEP_RE.search(body)
+    if not sep:
+        return None
+    return body[:sep.start()].strip()
+
+
+def _split_index_tokens(part: str) -> list[str]:
+    """The paths a line's path part names: its backticked spans when it has
+    any, else the part split on commas, ``+``, `` / ``, ``&`` and ``and`` —
+    never inside a ``{a,b}`` set."""
+    spans = re.findall(r"`([^`]+)`", part) if "`" in part else [part]
+    out: list[str] = []
+    for span in spans:
+        masked = re.sub(r"\{[^{}]*\}", lambda m: "\x01" * len(m.group(0)), span)
+        start = 0
+        for m in _INDEX_TOKEN_SEP_RE.finditer(masked):
+            out.append(span[start:m.start()])
+            start = m.end()
+        out.append(span[start:])
+    cleaned = []
+    for tok in out:
+        tok = tok.strip().strip("\"'“”‘’").strip()
+        if tok.startswith("**") and tok.endswith("**") and len(tok) > 4:
+            tok = tok[2:-2].strip()
+        tok = tok.rstrip(":：")
+        if tok:
+            cleaned.append(tok)
+    return cleaned
+
+
+def _index_lines(index_text: str | None):
+    """``(line, path part)`` for every INDEX bullet with a path part, code
+    fences and comment lines left out."""
+    fenced = False
+    for line in (index_text or "").split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            fenced = not fenced
+            continue
+        if fenced or stripped.startswith("<!--"):
+            continue
+        part = _index_path_part(line)
+        if part:
+            yield line.rstrip("\r"), part
+
+
+def _relative_token(workspace_real: str, tok: str) -> str | None:
+    """``tok`` as a workspace-relative POSIX path (no ``./``, no trailing
+    slash), or None when it is outside the workspace or not a plain path."""
+    tok = tok.replace("\\", "/")
+    if re.match(r"^[A-Za-z]:/", tok) or tok.startswith("/"):
+        try:
+            real = os.path.realpath(tok)
+        except (OSError, ValueError):
+            return None
+        root = workspace_real.rstrip(os.sep) + os.sep
+        if not _fold(real + os.sep).startswith(_fold(root)):
+            return None
+        tok = os.path.relpath(real, workspace_real).replace(os.sep, "/")
+        if tok == ".":
+            return None
+    parts = [p for p in tok.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        return None
+    return "/".join(parts)
+
+
+def _classify_index_token(workspace_real: str, tok: str) -> tuple[str, str | None]:
+    """``("path" | "glob" | "spaced" | "skip", workspace-relative path)``."""
+    if (not tok or "://" in tok or "..." in tok or "**" in tok
+            or tok[0] in "~$%" or any(c in _INDEX_UNCERTAIN_CHARS for c in tok)
+            or _INDEX_PLACEHOLDER_RE.search(tok)):
+        return "skip", None
+    if "/" not in tok and "\\" not in tok and "." not in tok:
+        return "skip", None           # a bare word ("Overview"), not a path
+    rel = _relative_token(workspace_real, tok)
+    if rel is None:
+        return "skip", None
+    if "*" in rel or "?" in rel:
+        return "glob", rel
+    if " " in rel:
+        return "spaced", rel
+    return "path", rel
+
+
+class _Walk:
+    """A breadth-first listing of the workspace's folders (hidden ones,
+    dependency and build folders left out), bounded in folders, depth and
+    time; built once, on the first path the root does not settle."""
+
+    def __init__(self, root: str):
+        from agent_os.context_page.artifacts import SKIP_FOLDERS
+        self.by_name: dict[str, list[str]] = {}
+        self.complete = True
+        deadline = time.monotonic() + INDEX_WALK_MAX_S
+        queue: list[tuple[str, int]] = [("", 0)]
+        seen = 0
+        while queue:
+            if seen >= INDEX_WALK_MAX_DIRS or time.monotonic() > deadline:
+                self.complete = False
+                break
+            rel, depth = queue.pop(0)
+            seen += 1
+            try:
+                with os.scandir(os.path.join(root, rel) if rel else root) as it:
+                    entries = list(it)
+            except OSError:
+                continue
+            for e in entries:
+                self.by_name.setdefault(_fold(e.name), []).append(rel)
+                try:
+                    is_dir = e.is_dir(follow_symlinks=False)
+                except OSError:
+                    is_dir = False
+                if (is_dir and depth + 1 < INDEX_WALK_MAX_DEPTH
+                        and not e.name.startswith(".") and e.name not in SKIP_FOLDERS):
+                    queue.append((f"{rel}/{e.name}" if rel else e.name, depth + 1))
+
+    def parents_of(self, first: str) -> list[str]:
+        """Folders (relative) that hold an entry named or matching ``first``."""
+        if "*" in first or "?" in first:
+            pat = _fold(first)
+            out: list[str] = []
+            for name, parents in self.by_name.items():
+                if fnmatch.fnmatchcase(name, pat):
+                    out.extend(parents)
+            return out
+        return self.by_name.get(_fold(first), [])
+
+
+def _exists_under(root: str, base: str, rel: str, kind: str) -> bool:
+    folder = os.path.join(root, base) if base else root
+    if kind == "glob":
+        try:
+            return next(glob.iglob(rel, root_dir=folder), None) is not None
+        except (OSError, ValueError, re.error):
+            return True          # cannot tell: never dead
+    return os.path.exists(os.path.join(folder, rel))
+
+
+def dead_index_lines(workspace: str, index_text: str | None) -> list[tuple[str, list[str]]]:
+    """Check A: ``(line verbatim, [missing paths as written])`` for every
+    INDEX bullet that names a path which does not exist. ``*_ARCHIVE.md``
+    lines are the daemon's and never reported. A path the root does not
+    settle is looked for under every folder of a bounded walk (it may be
+    named relative to the line's first path or its heading); found there or
+    unsettled, it is not dead. No memory between calls: a dead line is
+    reported every time until fixed. Never raises for disk trouble."""
+    try:
+        root = os.path.realpath(workspace)
+    except (OSError, ValueError, TypeError):
+        return []
+    if not workspace or not os.path.isdir(root):
+        return []
+    walk: _Walk | None = None
+    out: list[tuple[str, list[str]]] = []
+    for line, part in _index_lines(index_text):
+        if _INDEX_ARCHIVE_NAME_RE.search(line):
+            continue
+        missing: list[str] = []
+        # Later paths on a line may be named relative to the first one's
+        # folders (``a/b/TEMPLATE.md + README.md``).
+        bases: list[str] = []
+        for idx, tok in enumerate(_split_index_tokens(part)):
+            kind, rel = _classify_index_token(root, tok)
+            if idx == 0 and rel is not None:
+                segs = rel.split("/")[:-1]
+                bases = ["/".join(segs[:k]) for k in range(len(segs), 0, -1)]
+            if kind == "skip" or rel is None:
+                continue
+            if _exists_under(root, "", rel, kind):
+                continue
+            if kind == "spaced":
+                continue
+            if idx > 0 and any(_exists_under(root, b, rel, kind) for b in bases):
+                continue
+            if tok.replace("\\", "/").startswith("./"):
+                missing.append(tok)       # named from the root on purpose
+                continue
+            if walk is None:
+                walk = _Walk(root)
+            first = rel.split("/", 1)[0]
+            if any(_exists_under(root, base, rel, kind) for base in walk.parents_of(first) if base):
+                continue
+            if not walk.complete:
+                continue          # not settled within the bound: never dead
+            missing.append(tok)
+        if missing:
+            out.append((line, missing))
+    return out
+
+
+def _index_patterns(index_text: str | None) -> list[str]:
+    """Every path INDEX lists, as a workspace-relative pattern for check B:
+    ``{a,b}`` sets expanded, ``<name>`` / ``YYYY`` placeholders as ``*``,
+    no trailing slash. Absolute and outside paths are left out."""
+    out: list[str] = []
+    for _line, part in _index_lines(index_text):
+        for tok in _split_index_tokens(part):
+            tok = tok.replace("\\", "/")
+            if "://" in tok or tok[:1] in "~$%" or tok.startswith("/") or re.match(r"^[A-Za-z]:/", tok):
+                continue
+            alts = [tok]
+            m = _INDEX_BRACE_RE.search(tok)
+            if m:
+                alts = [tok[:m.start()] + alt.strip() + tok[m.end():]
+                        for alt in m.group(1).split(",")]
+            for alt in alts:
+                alt = _INDEX_ANGLE_RE.sub("*", alt)
+                alt = _INDEX_PLACEHOLDER_RE.sub("*", alt).replace("…", "*")
+                if any(c in alt for c in "{}<>|[]()"):
+                    continue
+                parts = [p for p in alt.split("/") if p not in ("", ".")]
+                if parts and ".." not in parts:
+                    out.append(_fold("/".join(parts)))
+    return out
+
+
+def _seg_match(name: str, pat: str) -> bool:
+    if "*" in pat or "?" in pat:
+        return fnmatch.fnmatchcase(name, pat)
+    return name == pat
+
+
+def _covered(parts: list[str], patterns: list[list[str]]) -> bool:
+    """A path is covered when a pattern names it or any ancestor folder."""
+    for pat in patterns:
+        if len(pat) <= len(parts) and all(_seg_match(parts[i], pat[i]) for i in range(len(pat))):
+            return True
+    return False
+
+
+def _holds_listed(folder: list[str], patterns: list[list[str]]) -> bool:
+    k = len(folder)
+    return any(len(pat) > k and all(_seg_match(folder[i], pat[i]) for i in range(k))
+               for pat in patterns)
+
+
+def _never_offered(parts: list[str]) -> bool:
+    from agent_os.context_page.artifacts import INSTRUCTION_FILES, OWN_FOLDERS, SKIP_FOLDERS
+    if parts[0].casefold() == "orbital":
+        return True
+    if len(parts) == 1 and parts[0].lower() in INSTRUCTION_FILES:
+        return True
+    return any(p.startswith(".") or p.lower() in OWN_FOLDERS or p in SKIP_FOLDERS for p in parts)
+
+
+def _place_for(parts: list[str], patterns: list[list[str]]) -> str | None:
+    folded = [_fold(p) for p in parts]
+    if _covered(folded, patterns):
+        return None
+    for k in range(1, len(parts)):
+        if not _holds_listed(folded[:k], patterns):
+            return "/".join(parts[:k]) + "/"
+    return "/".join(parts)
+
+
+def unlisted_places(workspace: str, index_text: str | None, paths, *,
+                    offered=()) -> list[str]:
+    """Check B: the places INDEX has no line for, for ``paths`` (relative to
+    the workspace, or absolute inside it). A place is the top-most ancestor
+    folder of an uncovered file that holds no path INDEX lists (``reports/``),
+    or the file itself when there is none. Never ``orbital/``, a hidden
+    entry, a dependency/build/cache folder (``context_page.artifacts``'s own
+    lists) or an agent instruction file; never a place in ``offered``.
+    Nothing when INDEX has no parseable line."""
+    patterns = [p.split("/") for p in _index_patterns(index_text)]
+    if not patterns:
+        return []
+    try:
+        root = os.path.realpath(workspace) if workspace else ""
+    except (OSError, ValueError):
+        root = ""
+    seen = {_fold(p) for p in offered or ()}
+    out: list[str] = []
+    for raw in paths or ():
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        tok = raw.strip().replace("\\", "/")
+        if tok.startswith("/") or re.match(r"^[A-Za-z]:/", tok):
+            if not root:
+                continue
+            rel = _relative_token(root, tok)
+        else:
+            rel = _relative_token(root or "/", tok)
+        if not rel:
+            continue
+        parts = rel.split("/")
+        if _never_offered(parts):
+            continue
+        place = _place_for(parts, patterns)
+        if place is None or _fold(place) in seen:
+            continue
+        seen.add(_fold(place))
+        out.append(place)
+    return out
+
+
+def unlisted_top_level(workspace: str, index_text: str | None, *, offered=()) -> list[str]:
+    """Check B on the top-level listing (the memory pass's catch-up): the
+    entries no INDEX line covers that hold no listed path, folders first
+    (``name/``), then files, by name. Bounded; [] when unreadable."""
+    patterns = [p.split("/") for p in _index_patterns(index_text)]
+    if not patterns:
+        return []
+    seen = {_fold(p) for p in offered or ()}
+    dirs: list[str] = []
+    files: list[str] = []
+    try:
+        with os.scandir(workspace) as it:
+            for n, e in enumerate(it):
+                if n >= INDEX_SCAN_MAX_ENTRIES:
+                    break
+                if _never_offered([e.name]):
+                    continue
+                try:
+                    is_dir = e.is_dir()
+                except OSError:
+                    continue
+                folded = [_fold(e.name)]
+                if _covered(folded, patterns) or (is_dir and _holds_listed(folded, patterns)):
+                    continue
+                place = e.name + "/" if is_dir else e.name
+                if _fold(place) not in seen:
+                    (dirs if is_dir else files).append(place)
+    except (OSError, TypeError, ValueError):
+        return []
+    return sorted(dirs, key=str.casefold) + sorted(files, key=str.casefold)
 
 
 # ---------------------------------------------------------------------------

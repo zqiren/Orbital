@@ -634,7 +634,10 @@ async def run_session_end_routine(
         k for k in _mem.MODEL_TIDY_KEYS
         if _mem.over_soft_budget(workspace_files.read(k), k)
     ]
-    if not over and not force:
+    # Spec 221 §4.4: unlisted top-level entries never offered are a reason
+    # too — only when a Memory turn can run to look at them.
+    unlisted = memory_editor.catchup_places(workspace_files.workspace) if run_turn is not None else []
+    if not over and not force and not unlisted:
         return "not_needed"
     if not force and not memory_editor.grown_since_no_change(workspace_files.dir, over):
         # 1130 item 3c: the last run changed nothing and the file has not
@@ -649,15 +652,15 @@ async def run_session_end_routine(
     try:
         started = datetime.now(timezone.utc)
         logger.info(
-            "memory pass: starting (project=%s over_budget=%s forced=%s trigger=%s runner=%s)",
-            project_id, over, force, trigger, "memory session" if run_turn else "none",
+            "memory pass: starting (project=%s over_budget=%s forced=%s unlisted=%d trigger=%s runner=%s)",
+            project_id, over, force, len(unlisted), trigger, "memory session" if run_turn else "none",
         )
         if run_turn is None:
             async def run_turn(_task_text):   # noqa: E306 — no Memory session here
                 return None
         result = await memory_editor.run_pass(
             workspace_files, run_turn, list_sessions=list_sessions, project_id=project_id,
-            over_keys=over, forced=force, trigger=trigger,
+            over_keys=over, forced=force, trigger=trigger, unlisted=unlisted,
         )
         # The size floor never moves an entry (spec 124 §3.5): it only logs
         # what is still past its hard cap. The existing over-budget trigger

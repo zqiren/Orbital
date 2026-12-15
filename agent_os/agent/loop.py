@@ -225,20 +225,30 @@ def project_goals_missing(workspace: str) -> bool:
     text = read_text_lenient(ProjectPaths(workspace).project_goals)
     return text is None or not text.strip()
 
+# Spec 221 §5: what deserves an INDEX line (one text, defined beside the
+# INDEX checks and shared with the memory pass's catch-up item).
+from agent_os.agent.memory_entries import INDEX_LINE_RULE  # noqa: E402
+
+_MANAGER_INDEX_CLAUSE = "LESSONS.md.\n" + INDEX_LINE_RULE
+# "Do not tidy" stays true except for the dead lines the daemon names.
+_MANAGER_TIDY = (
+    "it that is no longer true. Do not tidy DECISIONS.md, LESSONS.md or INDEX.md;\n"
+    "in INDEX.md fix or remove only a line this message names as pointing at a\n"
+    "missing path.\n"
+)
+
 _MEMORY_RECORD_BODY = (
     "If so, update orbital/PROJECT_STATE.md so the next session starts from what is\n"
     "true after this run: current focus, what just finished, what is next, blockers.\n"
     "Overwrite stale lines in place; one fact per line; no dated history.\n"
     "Only if this run settled a decision, add it to DECISIONS.md. Only if it taught\n"
     "a non-obvious lesson (an error recovered from, a workaround), add it to\n"
-    "LESSONS.md. Only if the set of important files changed (a new artifact, a key\n"
-    "file, a renamed path), add a line to INDEX.md: 'path — what it is', for a\n"
-    "folder or topic; never a decision, status or lesson there.\n"
+    + _MANAGER_INDEX_CLAUSE +
     "\n"
     + MEMORY_SHAPE_RULES +
     "\n"
     "PROJECT_STATE.md must be true after this run: also fix or remove any line in\n"
-    "it that is no longer true. Do not tidy DECISIONS.md, LESSONS.md or INDEX.md.\n"
+    + _MANAGER_TIDY +
     "Write only what you already know, and do not reply to the user. Edit with the\n"
     "exact text below as old_text; to add an entry to DECISIONS / LESSONS / INDEX,\n"
     "anchor on the last line shown. A few edits at most, then stop.\n"
@@ -253,19 +263,56 @@ _MEMORY_RECORD_OPENING = {
     ),
 }
 
+# Spec 221 §4.2: INDEX.md is one of the files a pinned worker may edit, for
+# adding a line or fixing one the message names — never more.
+_WORKER_EDIT_ONLY = (
+    "Edit only those files and orbital/INDEX.md (add a line, or fix one this\n"
+    "message names; never rewrite, reorder or trim it), and write only what you\n"
+    "already know, then stop without further reply.\n"
+)
+
 _WORKER_MEMORY_RECORD_TEXT = (
     "[Orbital memory] Your last turn is ending. Decide whether anything durable\n"
     "happened in it. Files this turn changed: {files}\n"
+    "{index}"
     "{goals}"
     "If so, update orbital/PROJECT_STATE.md so the next session starts from what is\n"
     "true after your work: overwrite stale lines in place, one fact per line, no\n"
     "dated history. Add an entry to orbital/DECISIONS.md or orbital/LESSONS.md only\n"
     "if this turn settled a decision or taught a non-obvious lesson.\n"
-    + MEMORY_SHAPE_RULES.replace("{", "{{").replace("}", "}}") +
-    "Edit only those files and write only what you already know,\n"
-    "then stop without further reply.\n"
+    + INDEX_LINE_RULE
+    + MEMORY_SHAPE_RULES.replace("{", "{{").replace("}", "}}")
+    + _WORKER_EDIT_ONLY +
     "If nothing durable happened, reply exactly: nothing to record"
 )
+# Where the INDEX blocks go in the worker text; filled after the session-
+# worktree path rewrite, so a quoted INDEX line stays the file's exact text.
+_INDEX_SLOT = "\x00index\x00"
+
+
+def render_index_notes(notes, index_path: str = "orbital/INDEX.md") -> str:
+    """Spec 221 §4.2: the record row's INDEX blocks, from the daemon's two
+    checks (``memory_editor.IndexNotes``). Empty when nothing was found, so
+    the row is then the same bytes as without the checks. Dead lines are
+    quoted verbatim (the writer edits with exact text)."""
+    if not notes:
+        return ""
+    out: list[str] = []
+    dead = list(getattr(notes, "dead", None) or [])
+    places = list(getattr(notes, "places", None) or [])
+    if dead:
+        out.append(
+            f"These {index_path} lines name a path that no longer exists. Fix the\n"
+            "path, or delete the line, even if nothing else is worth recording:\n")
+        for line, missing in dead:
+            out.append(f"{line}\n  (missing: {', '.join(missing)})\n")
+    if places:
+        out.append(
+            f"The changed files live in places {index_path} has no line for: "
+            f"{', '.join(places)}.\n"
+            "Give one a line only if it belongs under the INDEX rule in this message;\n"
+            "skipping is a valid answer.\n")
+    return "".join(out)
 
 _MISSING_FILE_NOTE = "(the file does not exist yet — write it if there is something to record)"
 
@@ -333,13 +380,15 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
                              sub_agent_results: list[str], *,
                              trigger: str = "run_end",
                              unrecorded_files: list[str] | None = None,
-                             trigger_id: str | None = None) -> str:
+                             trigger_id: str | None = None,
+                             index_notes=None) -> str:
     """The ``[MEMORY]`` row (spec 112 A6). Fixed wording; only the changed-file
     line (omitted when none), the sub-agent line and the file excerpts are
     filled from facts. ``trigger`` picks the opening sentence (run end vs
     before a compaction). ``unrecorded_files`` (None = the previous run was
     recorded) names a run whose record turn a user message skipped, and folds
-    its changed files into the file line."""
+    its changed files into the file line. ``index_notes`` (spec 221): what
+    the daemon's INDEX checks found, named in the head."""
     lines = [_MEMORY_RECORD_OPENING.get(trigger, _MEMORY_RECORD_OPENING["run_end"])]
     if unrecorded_files is not None:
         lines.append(_UNRECORDED_RUN_LINE)
@@ -358,6 +407,9 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
             lines.append(_AUTOMATION_REPLACE_HEAD)
             lines.extend(b.content_lines[0] for b in earlier)
             lines.append(_AUTOMATION_REPLACE_TAIL)
+    index_block = render_index_notes(index_notes)
+    if index_block:
+        lines.append(index_block.rstrip("\n"))
     goals = _GOALS_DRAFT_TEXT if project_goals_missing(workspace) else ""
     head = "\n".join(lines) + "\n\n" + goals + _MEMORY_RECORD_BODY
     state_text = state.rstrip("\n") if state is not None else _MISSING_FILE_NOTE
@@ -376,19 +428,25 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
 
 def build_worker_memory_record_text(changed_files: list[str], *,
                                     goals_missing: bool = False,
-                                    memory_dir: str | None = None) -> str:
+                                    memory_dir: str | None = None,
+                                    index_notes=None) -> str:
     """The pinned direct-chat worker's variant of the record row (spec 112
     A6): sent as the worker's next turn on its resumed session.
     ``goals_missing`` (spec 167): the project has no goals yet, so the turn
-    drafts them first."""
+    drafts them first. ``index_notes`` (spec 221): what the daemon's INDEX
+    checks found."""
     text = _WORKER_MEMORY_RECORD_TEXT.format(
         files=", ".join(changed_files) if changed_files else "none",
+        index=_INDEX_SLOT,
         goals=_GOALS_DRAFT_TEXT if goals_missing else "")
+    index_path = "orbital/INDEX.md"
     if memory_dir:
         # Session worktree: the worker's cwd is the worktree, so every
         # orbital/ path is spelled out under the project folder.
-        text = re.sub(r"(?<![\w/])orbital/", memory_dir.rstrip("/\\").replace("\\", "/") + "/", text)
-    return text
+        base = memory_dir.rstrip("/\\").replace("\\", "/") + "/"
+        text = re.sub(r"(?<![\w/])orbital/", base, text)
+        index_path = base + "INDEX.md"
+    return text.replace(_INDEX_SLOT, render_index_notes(index_notes, index_path))
 
 
 def maybe_raise_unsandboxed_run(interceptor, tool_call: dict, result,
@@ -2469,6 +2527,7 @@ class AgentLoop:
         self._run_memory_written = False
         self._memory_record_done = False
         self._bind_seen_state_ids()
+        self._maybe_schedule_index_catchup()
 
     def _bind_seen_state_ids(self) -> None:
         from agent_os.agent import memory_entries as _mem
@@ -2849,6 +2908,8 @@ class AgentLoop:
         self._record_lock_held = False
         self._record_retried = False
         carried = self._unrecorded_files
+        index_before: str | None = None
+        from agent_os.agent import memory_editor as _memory_editor
         try:
             # Spec 155 §5.1.2: take the project's record lock BEFORE the row
             # is built, so a second session's row is the file as the first
@@ -2856,7 +2917,6 @@ class AgentLoop:
             # by its call and tool caps; a user message here or Stop ends the
             # wait (the run then ends unrecorded, as spec 142 already does).
             if workspace:
-                from agent_os.agent import memory_editor as _memory_editor
                 lock = _memory_editor.record_lock(workspace)
                 started = time.monotonic()
                 acquired = await self._acquire_record_lock(lock)
@@ -2872,11 +2932,19 @@ class AgentLoop:
             # The record turn's own rows are its conversation: in the window
             # now, dropped from every later call (context.py).
             self._context_manager.include_memory_record_rows = True
+            # Spec 221: the daemon's INDEX checks (off the loop, bounded;
+            # None on any trouble, and the row goes out as before).
+            index_notes = None
+            if workspace:
+                index_before = _memory_editor.read_index(workspace)
+                index_notes = await _memory_editor.index_notes_async(
+                    workspace, [*(carried or []), *self._run_changed_files])
             text = build_memory_record_text(
                 workspace, list(self._run_changed_files),
                 self._sub_agent_results_this_run(rows_at_run_start),
                 trigger=trigger, unrecorded_files=carried,
                 trigger_id=getattr(self, "_run_trigger_id", None),
+                index_notes=index_notes,
             )
             self._note_record_row_seen(workspace)
             self._session.row_kind = MEMORY_RECORD_KIND
@@ -2886,6 +2954,9 @@ class AgentLoop:
                 "source": "daemon",
                 "_meta": {"event": "memory_record", "trigger": trigger},
             })
+            if index_notes is not None and index_notes.places:
+                _memory_editor.mark_offered(
+                    os.path.join(workspace, "orbital"), index_notes.places)
             self._unrecorded_files = None  # the ask now names it
             while llm_calls < MEMORY_RECORD_MAX_LLM_CALLS:
                 if self._session.list_queued():
@@ -2994,6 +3065,10 @@ class AgentLoop:
             # ask covers this run, and anything it was already carrying.
             if outcome in ("yielded", "cancelled") and not self._session.is_stopped():
                 self._owe_record([*(carried or []), *self._run_changed_files])
+            # Spec 221 §4.5: an INDEX edit in this turn keeps every archive
+            # line (inside the lock, before the next session's row reads it).
+            if index_before is not None:
+                _memory_editor.keep_index_archive_lines(workspace, index_before)
             # Release whenever the acquire completed, including a cancel that
             # landed after it (spec 155 §5.1.2 invariant).
             if lock is not None and self._record_lock_held:
@@ -3219,6 +3294,45 @@ class AgentLoop:
         )
         self._spawn_refresh("over_budget")
         return True
+
+    def _maybe_schedule_index_catchup(self) -> bool:
+        """Spec 221 §4.4: top-level entries INDEX has no line for and that
+        were never offered make the memory pass due — a reason beside the
+        over-budget one, at run start, under every condition that trigger
+        has: a manager loop with a memory pass (not the Memory session, not
+        Quick Tasks), not stopped, no pass in flight for the project, the
+        debounce, no pass running outside the loop, and ``auto_run_due``
+        (a live file changed since the last pass, which is old enough). The
+        listing runs only after those. Never raises; True when it spawned."""
+        try:
+            if self._on_session_end_refresh is None or self._session.is_stopped():
+                return False
+            if self._is_memory_session() or not self._project_dir:
+                return False
+            base = getattr(self._context_manager, "_base_ctx", None)
+            if base is None or getattr(base, "is_scratch", False) is not False:
+                return False
+            inflight, last_merge_at = self._refresh_gate_state()
+            if inflight is not None and not inflight.done():
+                return False
+            if time.monotonic() - last_merge_at < REFRESH_DEBOUNCE_S:
+                return False
+            from agent_os.agent import memory_editor
+            from agent_os.agent.project_paths import ProjectPaths
+            if memory_editor.is_running(self._project_dir):
+                return False
+            if not memory_editor.auto_run_due(ProjectPaths(self._project_dir).orbital_dir):
+                return False
+            places = memory_editor.catchup_places(self._project_dir)
+            if not places:
+                return False
+            logger.info("Memory editor: INDEX catch-up trigger (%d unlisted top-level entr%s)",
+                        len(places), "y" if len(places) == 1 else "ies")
+            self._spawn_refresh("index_catchup")
+            return True
+        except Exception:  # noqa: BLE001 — a scheduler bug must not break a run
+            logger.warning("index catch-up scheduling failed", exc_info=True)
+            return False
 
     def _maybe_consume_dirty(self) -> None:
         """Turn-boundary pickup of a coalesced/deferred trigger (spec 013)."""
