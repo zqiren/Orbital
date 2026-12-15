@@ -5,7 +5,17 @@
 /**
  * SessionListItem — one row in the Chat-tab session sidebar.
  *
- * Renders:
+ * Renders (spec 222 §4.2: one state per row, see sessionRowState):
+ *   - The mark in the 14px slot (SessionMark): accent "?" needs you, grey
+ *     spinner working, amber "!" failed, grey hourglass limited, the 10px
+ *     green unread dot, else the pin on a pinned row.
+ *   - One line unless live: a session that needs the user or is working gets
+ *     a second muted line (what is asked / what it is doing).
+ *   - The time slot says the state's value: nothing (needs you), "Failed",
+ *     "until 21:00", the to-do count "3/5" (its checklist on hover, tap on a
+ *     phone) or the elapsed working time, else the relative time.
+ *
+ * Before spec 222 (kept for the record):
  *   - Status glyph (◐/⟳/⚠/⏸) in the status color.
  *   - Kind chip at the FRONT of the name for machine-originated sessions
  *     (queue / schedule trigger / file-watch trigger), classified from the
@@ -42,18 +52,21 @@
  * Active row: white bg + subtle shadow + font-weight 500.
  */
 
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Pin } from 'lucide-react';
-import type { Project, SessionListEntry } from '../types';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Check } from 'lucide-react';
+import type { Project, SessionListEntry, SessionPlan } from '../types';
 import { AnchoredProjectPicker } from './workbench/ProjectPicker';
-import { SessionStatusGlyph } from './SessionStatusGlyph';
-import { getStatusDisplay, rowDisplayStatus } from './sessionStatus';
+import { SessionMark } from './SessionStatusGlyph';
+import { formatElapsed, formatResetTime, sessionRowState, type RowState } from './sessionStatus';
+import { leadStarts, matchRange } from '../utils/sessionGroups';
 import { classifySessionName, type SessionKind } from '../lib/sessionLabel';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { formatRelativeTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
 import { BranchMark } from './WorkingFolderSelect';
+import { agentDisplayName } from '../utils/onboarding';
 
 export interface SessionListItemProps {
   session: SessionListEntry;
@@ -107,6 +120,18 @@ export interface SessionListItemProps {
    * ⋯ and a dropdown inside a scrolling sheet do not work by touch).
    */
   menus?: boolean;
+  /**
+   * Spec 222: the live line of a working session (the Workbench store's
+   * activity: the manager's status line, else the last tool step). null =
+   * nothing reported since this client connected.
+   */
+  activity?: string | null;
+  /** Spec 222: a to-do list reported live in this turn; wins over the
+   *  list entry's `plan` (which is as old as the last list fetch). */
+  livePlan?: SessionPlan | null;
+  /** Spec 222: the search query; its match in the title is emphasised and
+   *  kept in view past the ellipsis. */
+  query?: string;
 }
 
 /** i18n key for each machine-session chip; attachment/plain render no chip. */
@@ -132,6 +157,9 @@ function SessionListItemBase({
   unread = false,
   wasHere = false,
   menus = true,
+  activity = null,
+  livePlan = null,
+  query = '',
 }: SessionListItemProps) {
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -144,9 +172,24 @@ function SessionListItemBase({
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const t = useT();
-  // Spec 102: a running worker lights the row even though the manager-only
-  // `status` stays idle for the whole pinned run.
-  const display = getStatusDisplay(rowDisplayStatus(session));
+  // Spec 222: one state per row. A running worker (spec 102) reads as
+  // working although the manager-only `status` stays idle.
+  const state: RowState = useMemo(
+    () => sessionRowState(livePlan ? { ...session, plan: livePlan } : session, unread),
+    [session, livePlan, unread],
+  );
+  const line2 =
+    state.kind === 'need'
+      // A permission names what it would run ("批准：rm -rf build"); a
+      // question or an ask is its own text.
+      ? state.text && (state.about === 'approval' ? t('sessionItem.need.approve', { text: state.text }) : state.text)
+      : state.kind === 'working'
+        // Nothing reported yet since this client connected (a reload during
+        // a long step): who is working, so the row keeps its two-line height
+        // when the first step arrives instead of growing under the pointer.
+        ? activity || state.plan?.current || agentDisplayName(session.pinned_target ?? null)
+        : null;
+  const strong = state.kind === 'need' || state.kind === 'unread';
 
   const labelInfo = useMemo(
     () => classifySessionName(session.name, session.origin),
@@ -276,45 +319,28 @@ function SessionListItemBase({
       }
       className={[
         'session-row relative flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] cursor-pointer select-none transition-colors',
+        line2 !== null ? 'is-two' : '',
         selected ? 'font-medium text-selected-text' : 'hover:bg-session-selected/50',
         gone ? 'is-gone' : '',
       ].join(' ')}
     >
-      {/* Status glyph — only differentiating states (running/waiting/blocked/
-          starting) light up; idle rows stay clean. The fixed-width slot is
-          always reserved so names align across mixed-state lists. */}
-      {/* A pinned row fills the slot with a muted pin — but only while resting.
-          Status keeps the slot whenever it has something to say: it is
-          time-sensitive, whereas the pin is already announced by the row's
-          position at the top of the list. Two glyphs would need two slots and
-          would misalign every name below. */}
-      <span
-        aria-hidden="true"
-        data-testid="session-status-glyph"
-        className="w-[14px] text-center"
-        style={{ color: display.color, fontSize: '13px', lineHeight: 1, flexShrink: 0 }}
-      >
-        {display.resting ? (
-          session.pinned ? (
-            <Pin
-              size={10}
-              className="inline text-secondary"
-              fill="currentColor"
-              data-testid="session-pin-glyph"
-            />
-          ) : (
-            ''
-          )
-        ) : (
-          display.glyph
-        )}
+      {/* The mark: one state at a time (SessionMark). The 14px slot is
+          always reserved so names align across the list. */}
+      <span data-testid="session-status-glyph" data-state={state.kind} className="session-mark">
+        <SessionMark
+          state={state}
+          pinned={!!session.pinned}
+          detail={session.last_terminal_event?.type === 'error' ? session.last_terminal_event.details : null}
+        />
       </span>
 
       {/* Session name + time (or inline rename input). Machine-originated
           sessions (queue / triggers) carry a quiet kind chip at the FRONT of
           the name; when nothing human-readable survived the machine prefix
-          the chip carries the row alone. */}
-      <span className="flex-1 min-w-0 flex items-baseline gap-1.5">
+          the chip carries the row alone. A live row puts its second line
+          under the title, starting at the title's left edge. */}
+      <span className={line2 !== null ? 'flex-1 min-w-0 flex flex-col' : 'contents'}>
+      <span className="session-line1 flex-1 min-w-0 flex items-baseline gap-1.5">
         {!editing && importAgent && (
           // MessageAvatar is a 26 px box; the row has room for 16. Scale the
           // shared component rather than fork a second avatar.
@@ -364,40 +390,31 @@ function SessionListItemBase({
           />
         ) : (
           <>
-            <span
-              data-testid="session-name"
-              className={`text-caption truncate${wasHere ? ' text-secondary font-normal' : ' text-primary'}${unread ? ' font-medium' : ''}`}
+            <SessionTitle
+              label={label}
+              query={query}
+              className={`session-title text-caption truncate${wasHere ? ' text-secondary font-normal' : ' text-primary'}${strong ? ' font-medium' : ''}`}
               onDoubleClick={menus ? (e) => {
                 e.stopPropagation();
                 startRename();
               } : undefined}
-            >
-              {label}
-            </span>
+            />
             {/* Session worktree: a small branch mark (the name on hover). */}
             {session.worktree && <BranchMark worktree={session.worktree} compact />}
-            {/* Unread dot (spec 108) — the "something for you" accent blue the
-                waiting/queued glyphs use. Not in the glyph slot (status and
-                pin own it) and not where ⚠ sits. */}
-            {unread && (
-              <span
-                data-testid="session-unread-dot"
-                title={t('sessionItem.unread')}
-                className="w-1.5 h-1.5 rounded-full bg-accent shrink-0 self-center"
-              />
-            )}
-            <span
-              data-testid="session-time"
-              className="text-micro text-secondary shrink-0"
-            >
-              {formatRelativeTime(session.last_activity_at, t)}
-            </span>
+            <TimeSlot state={state} lastActivityAt={session.last_activity_at} />
           </>
         )}
       </span>
-
-      {/* Error indicator (amber ⚠ from SessionStatusGlyph) */}
-      <SessionStatusGlyph lastTerminalEvent={session.last_terminal_event} />
+      {line2 !== null && !editing && (
+        <span
+          data-testid="session-line2"
+          className={`session-line2 text-micro truncate${state.kind === 'need' ? ' is-need' : ''}`}
+          style={importAgent ? { paddingLeft: 22 } : undefined}
+        >
+          {line2}
+        </span>
+      )}
+      </span>
 
       {/* Three-dot menu — shown only on hover (or when selected/open) */}
       {!editing && menus && (
@@ -568,6 +585,246 @@ function SessionListItemBase({
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The row's title. While searching, the match is emphasised; when it would
+ * sit past the ellipsis the title starts a few characters before it, led by
+ * "…" (never mid-word). Drawn imperatively: the fit is a measurement.
+ */
+function SessionTitle({
+  label, query, className, onDoubleClick,
+}: {
+  label: string;
+  query: string;
+  className: string;
+  onDoubleClick?: (e: React.MouseEvent) => void;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const range = query ? matchRange(label, query) : null;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const draw = (from: number) => {
+      el.textContent = '';
+      if (!range) { el.textContent = label; return; }
+      const before = from > 0 ? `…${label.slice(from, range.start).trimStart()}` : label.slice(0, range.start);
+      if (before) el.appendChild(document.createTextNode(before));
+      const m = document.createElement('mark');
+      m.textContent = label.slice(range.start, range.end);
+      el.appendChild(m);
+      el.appendChild(document.createTextNode(label.slice(range.end)));
+    };
+    const fits = () => {
+      const m = el.querySelector('mark');
+      if (!m) return true;
+      // Leave room for the ellipsis the browser draws over the clipped end.
+      const room = el.scrollWidth > el.clientWidth + 0.5 ? 13 : 0;
+      return m.getBoundingClientRect().right <= el.getBoundingClientRect().right - room + 0.5;
+    };
+    const fit = () => {
+      draw(0);
+      if (!range || fits()) return;
+      for (const from of leadStarts(label, range.start)) {
+        draw(from);
+        if (fits()) return;
+      }
+    };
+    fit();
+    if (!range || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => fit());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [label, range?.start, range?.end]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <span
+      ref={ref}
+      data-testid="session-name"
+      title={query ? label : undefined}
+      className={className}
+      onDoubleClick={onDoubleClick}
+    />
+  );
+}
+
+/** The time slot: the value of the row's state, never the state's name
+ *  where the mark already says it. */
+function TimeSlot({ state, lastActivityAt }: { state: RowState; lastActivityAt?: string | null }) {
+  const t = useT();
+  const cls = 'text-micro text-secondary shrink-0 font-normal';
+  switch (state.kind) {
+    case 'need':
+      return null;
+    case 'failed':
+      return <span data-testid="session-time" className={cls}>{t('sessionItem.failed')}</span>;
+    case 'limited': {
+      const at = formatResetTime(state.resetsAt);
+      return (
+        <span data-testid="session-time" className={cls}>
+          {at ? t('sessionItem.limitedUntil', { time: at }) : t('sessionItem.limited')}
+        </span>
+      );
+    }
+    case 'working':
+      if (state.plan) return <TodoCount plan={state.plan} />;
+      if (state.startedAt) return <Elapsed startedAt={state.startedAt} className={cls} />;
+      break;
+    default:
+      break;
+  }
+  return <span data-testid="session-time" className={cls}>{formatRelativeTime(lastActivityAt, t)}</span>;
+}
+
+/** Elapsed working time, ticking: every second under a minute, then every
+ *  15 seconds (the text changes once a minute). */
+function Elapsed({ startedAt, className }: { startedAt: string; className: string }) {
+  const t = useT();
+  const [now, setNow] = useState(() => Date.now());
+  const text = formatElapsed(startedAt, t, now);
+  const young = now - Date.parse(startedAt) < 60_000;
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), young ? 1000 : 15_000);
+    return () => clearInterval(id);
+  }, [young]);
+  return <span data-testid="session-time" className={`${className} tabular-nums`}>{text}</span>;
+}
+
+/** Most checklist lines the popover shows (the current step stays in view). */
+const TODO_LINES = 6;
+
+/**
+ * The to-do count ("3/5"). Hovering it (a tap on a phone) opens the
+ * checklist beside the row: done steps ticked and muted, the current one
+ * emphasised, pending ones muted. The only place the list shows a checklist.
+ */
+function TodoCount({ plan }: { plan: SessionPlan }) {
+  const t = useT();
+  const ref = useRef<HTMLSpanElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hasList = plan.entries.length > 0;
+  const pointerType = useRef<string>('mouse');
+
+  const show = () => {
+    clearTimeout(hideTimer.current);
+    if (hasList) setOpen(true);
+  };
+  const hide = (now = false) => {
+    clearTimeout(hideTimer.current);
+    if (now) setOpen(false);
+    else hideTimer.current = setTimeout(() => setOpen(false), 140);
+  };
+  useEffect(() => () => clearTimeout(hideTimer.current), []);
+
+  // Beside the row, just past the column's edge, top-aligned with the row;
+  // where there is no room beside it (the phone's sheet), under the count.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const anchor = ref.current;
+    const pop = popRef.current;
+    if (!anchor || !pop) return;
+    const row = (anchor.closest('.session-row') as HTMLElement | null)?.getBoundingClientRect() ?? anchor.getBoundingClientRect();
+    const col = (anchor.closest('[data-testid="session-sidebar"]') as HTMLElement | null)?.getBoundingClientRect() ?? row;
+    const w = pop.offsetWidth;
+    const h = pop.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (col.right + 6 + w <= vw - 8) {
+      setPos({ left: col.right + 6, top: Math.max(8, Math.min(vh - h - 8, row.top - 5)) });
+    } else {
+      const a = anchor.getBoundingClientRect();
+      const below = a.bottom + 6;
+      setPos({
+        left: Math.max(8, Math.min(vw - w - 8, a.right - w)),
+        top: below + h <= vh - 8 ? below : Math.max(8, a.top - 6 - h),
+      });
+    }
+  }, [open, plan]);
+
+  // Close on scroll (the anchor moves) and, after a tap, on a tap elsewhere.
+  useEffect(() => {
+    if (!open) return;
+    const onScroll = () => hide(true);
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (ref.current?.contains(target) || popRef.current?.contains(target)) return;
+      hide(true);
+    };
+    window.addEventListener('scroll', onScroll, true);
+    document.addEventListener('pointerdown', onDown);
+    return () => {
+      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('pointerdown', onDown);
+    };
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const entries = plan.entries;
+  const cur = entries.findIndex((e) => e.status === 'in_progress');
+  const curIdx = cur >= 0 ? cur : entries.findIndex((e) => e.status === 'pending');
+  const from = Math.max(0, Math.min(entries.length - TODO_LINES, (curIdx >= 0 ? curIdx : 0) - 2));
+  const shown = entries.slice(from, from + TODO_LINES);
+  const label = t('sessionItem.todo.aria', { done: plan.done, total: plan.total });
+
+  return (
+    <>
+      <span
+        ref={ref}
+        data-testid="session-time"
+        data-todo="true"
+        aria-label={label}
+        aria-expanded={hasList ? open : undefined}
+        className={`session-todo text-micro text-secondary shrink-0 font-normal tabular-nums${open ? ' is-open' : ''}`}
+        onPointerDown={(e) => { pointerType.current = e.pointerType; }}
+        onPointerEnter={(e) => { if (e.pointerType === 'mouse') show(); }}
+        onPointerLeave={(e) => {
+          if (e.pointerType !== 'mouse') return;
+          if (popRef.current && e.relatedTarget instanceof Node && popRef.current.contains(e.relatedTarget)) return;
+          hide();
+        }}
+        onClick={(e) => {
+          // A tap (phone) toggles the list instead of opening the session;
+          // a mouse click opens the session like the rest of the row.
+          if (!hasList || pointerType.current === 'mouse') return;
+          e.stopPropagation();
+          if (open) hide(true);
+          else show();
+        }}
+      >
+        {plan.done}/{plan.total}
+      </span>
+      {open && hasList && createPortal(
+        <div
+          ref={popRef}
+          role="tooltip"
+          data-testid="session-todo-pop"
+          className="session-todo-pop text-caption"
+          style={pos ? { left: pos.left, top: pos.top } : { left: -9999, top: 0 }}
+          onMouseEnter={() => clearTimeout(hideTimer.current)}
+          onMouseLeave={() => hide()}
+        >
+          <ol className="m-0 list-none p-0">
+            {shown.map((e, i) => {
+              const done = e.status === 'completed';
+              const isCur = from + i === curIdx;
+              return (
+                <li key={from + i} className={done ? 'is-done' : isCur ? 'is-cur' : ''} data-status={e.status}>
+                  <span className="tm">
+                    {done ? <Check size={12} strokeWidth={2.25} aria-hidden="true" />
+                      : isCur ? <span className="session-spin" aria-hidden="true" />
+                        : <span className="ring" aria-hidden="true" />}
+                  </span>
+                  <span className="min-w-0 truncate">{e.content}</span>
+                </li>
+              );
+            })}
+          </ol>
+        </div>,
+        document.body,
+      )}
+    </>
   );
 }
 

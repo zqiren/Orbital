@@ -28,14 +28,20 @@
  *   automations, and the filter makes either half one click away. A session's
  *   state is derived purely from its current condition
  *   (running/waiting/idle/error/pending_approval/new_session).
- * Cap (session import, 2026-10-21): only the 50 most recent rows below the
- *   pins render, then a "Show older (n)" row that reveals the rest for this
- *   project until the sidebar moves to another one. Importing a heavy Claude
- *   Code / Codex history can add hundreds of rows; the cap applies to the whole
- *   list, imported or not. An automation group counts as one row; n counts
- *   the sessions behind the hidden rows. Inside an opened group the same cap
- *   applies at 5 runs (spec 201), with its own "Show older (n)" row; closing
- *   the group resets it.
+ * Live rows (spec 222, replacing the 50-row cap of 2026-10-21): the main
+ *   list holds only sessions that are pinned, working, need the user, are
+ *   unread, or were active in the last 7 days (utils/sessionGroups
+ *   `isLiveSession`); everything else sits behind ONE row at the bottom,
+ *   "Earlier (N)", which opens in place 25 at a time ("Show more") and stays
+ *   where it is when clicked. A session opened from the main list keeps its
+ *   place while it is open. Nothing is stored: the fold is computed.
+ *   Inside an opened automation group the run cap stays at 5 (spec 201).
+ * Search (spec 222): the header's magnifier turns the header line into a
+ *   field in place. Typing lists every session whose title matches, folded
+ *   ones included, flat and newest first, one row per automation. It ignores
+ *   the All | Chats | Automations filter: the field covers the header that
+ *   would say which filter is on, so a filtered search would hide results
+ *   for a reason the user cannot see. Esc or clearing returns to the list.
  * First row (item 157): "+ 新建会话", styled like a session row on a white
  *   tint (--card / --elevated), sticky at the top while the list scrolls. The
  *   bottom button is gone. Calls onNewSession (no implementation here); no
@@ -80,8 +86,8 @@
  *                       route and persists.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, Plus } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, Plus, Search, X } from 'lucide-react';
 import { useSessions } from '../hooks/useSessions';
 import { markUnread, useSeenReplies } from '../hooks/useSeenReplies';
 import { seenKey } from '../utils/sessionUnread';
@@ -89,20 +95,23 @@ import { isUnchecked, isWaiting } from '../utils/waitingOnYou';
 import type { Project, SessionListEntry } from '../types';
 import { SessionListItem } from './SessionListItem';
 import { formatRelativeTime } from '../utils/relativeTime';
-import { getStatusDisplay, rowDisplayStatus } from './sessionStatus';
+import { sessionRowState } from './sessionStatus';
 import {
   buildSessionList,
+  EARLIER_PAGE,
+  foldSessionNodes,
+  isLiveSession,
+  searchSessions,
   type AutomationGroup,
   type SessionFilter,
+  type SessionListNode,
 } from '../utils/sessionGroups';
+import { sessionKeyOf, useWorkbenchFeed } from '../hooks/useWorkbenchFeed';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 
 const FILTER_KEY = 'orbital:sessionSidebar.filter';
 const FILTER_OPEN_KEY = 'orbital:sessionSidebar.filterOpen';
-
-/** Rows shown below the pins before "Show older (n)". */
-const SESSION_ROW_CAP = 50;
 
 /** Runs an opened automation group shows before its own "Show older (n)"
  * (spec 201): one daily task reached 130 runs, a wall in one click. */
@@ -294,21 +303,125 @@ export function SessionSidebar({
     [sortedSessions, filter],
   );
 
-  // The cap. Revealed per project and in memory only: the reveal belongs to
-  // the project it was clicked in, so switching projects starts capped again.
-  const [showOlderFor, setShowOlderFor] = useState<string | null>(null);
-  const showAll = projectId !== null && showOlderFor === projectId;
-  const { shownNodes, olderCount } = useMemo(() => {
-    if (showAll || nodes.length <= SESSION_ROW_CAP) return { shownNodes: nodes, olderCount: 0 };
-    const hidden = nodes.slice(SESSION_ROW_CAP);
-    return {
-      shownNodes: nodes.slice(0, SESSION_ROW_CAP),
-      olderCount: hidden.reduce(
-        (n, node) => n + (node.type === 'session' ? 1 : node.group.runs.length),
-        0,
-      ),
+  // Spec 108/154: a row's unread answer, as its dot shows it. The viewed row
+  // is never unread (its reply is checked the moment the list learns of it),
+  // unless the user marked it unread (#207).
+  const unreadOf = useCallback(
+    (s: SessionListEntry): boolean => {
+      const row = effective(s);
+      return (selectedSessionId !== s.session_id || !!row.marked_unread) && isUnchecked(row);
+    },
+    [effective, selectedSessionId],
+  );
+
+  // Spec 222: the session being viewed keeps its place while it is open
+  // (opening it checks its reply, which can end the "unread" that kept it on
+  // top). Only a session that was in the main list when it was opened is
+  // held there; one opened from Earlier stays in Earlier.
+  const liveIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const keepRef = useRef<{ sel: string | null | undefined; keep: string | null }>({ sel: undefined, keep: null });
+  if (keepRef.current.sel !== selectedSessionId) {
+    keepRef.current = {
+      sel: selectedSessionId,
+      keep: selectedSessionId && liveIdsRef.current.has(selectedSessionId) ? selectedSessionId : null,
     };
-  }, [nodes, showAll]);
+  }
+  const keep = keepRef.current.keep;
+
+  // The fold. A clock for the 7-day window, read once per list change: the
+  // fold never moves on its own under the pointer.
+  const { live, earlier, earlierCount } = useMemo(() => {
+    const now = Date.now();
+    return foldSessionNodes(nodes, (s) => isLiveSession(s, unreadOf(s), now), keep);
+  }, [nodes, unreadOf, keep]);
+  liveIdsRef.current = useMemo(() => {
+    const ids = new Set<string>(pinned.map((p) => p.session_id));
+    for (const n of live) {
+      if (n.type === 'session') ids.add(n.session.session_id);
+      else for (const r of n.group.runs) ids.add(r.session_id);
+    }
+    return ids;
+  }, [pinned, live]);
+
+  // Earlier: open and how many it shows, per project, in memory only
+  // (switching projects starts folded).
+  const [earlierState, setEarlierState] = useState<{ project: string | null; shown: number } | null>(null);
+  const earlierOpen = earlierState !== null && earlierState.project === projectId;
+  const earlierShown = earlierOpen ? earlierState!.shown : EARLIER_PAGE;
+
+  // The toggle stays under the pointer: folding can shrink the list below
+  // the scroll position, so a spacer holds the height until the user scrolls
+  // back up past it (the prototype's keepInPlace).
+  const listRef = useRef<HTMLDivElement>(null);
+  const earlierRef = useRef<HTMLButtonElement>(null);
+  const anchorRef = useRef<number | null>(null);
+  const [spacer, setSpacerState] = useState(0);
+  const spacerRef = useRef(0);
+  const setSpacer = useCallback((h: number) => {
+    spacerRef.current = h;
+    setSpacerState(h);
+  }, []);
+  const toggleEarlier = useCallback(() => {
+    const list = listRef.current;
+    const btn = earlierRef.current;
+    anchorRef.current = list && btn ? btn.getBoundingClientRect().top - list.getBoundingClientRect().top : null;
+    setEarlierState(earlierOpen ? null : { project: projectId, shown: EARLIER_PAGE });
+  }, [earlierOpen, projectId]);
+  useLayoutEffect(() => {
+    const off = anchorRef.current;
+    anchorRef.current = null;
+    const list = listRef.current;
+    const btn = earlierRef.current;
+    if (off === null || !list || !btn) return;
+    const want = list.scrollTop + (btn.getBoundingClientRect().top - list.getBoundingClientRect().top) - off;
+    const max = list.scrollHeight - list.clientHeight;
+    if (want > max) {
+      // Grow the spacer now (before paint), so the scroll can reach `want`.
+      const next = spacerRef.current + want - max;
+      const sp = list.querySelector<HTMLElement>('[data-testid="session-fold-spacer"]');
+      if (sp) sp.style.height = `${next}px`;
+      spacerRef.current = next;
+      setSpacer(next);
+    }
+    list.scrollTop = want;
+  }, [earlierOpen]);
+  const onListScroll = useCallback(() => {
+    if (spacer === 0) return;
+    const list = listRef.current;
+    const sp = list?.querySelector<HTMLElement>('[data-testid="session-fold-spacer"]');
+    if (list && sp && sp.offsetTop >= list.scrollTop + list.clientHeight) setSpacer(0);
+  }, [spacer, setSpacer]);
+
+  // Search: the header line becomes a field in place.
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setQuery('');
+  }, []);
+  useEffect(() => {
+    if (searchOpen) searchRef.current?.focus();
+  }, [searchOpen]);
+  // A project switch closes the search (it belonged to the other list).
+  useEffect(() => {
+    setSearchOpen(false);
+    setQuery('');
+  }, [projectId]);
+  const searching = searchOpen && query.trim() !== '';
+  const hits = useMemo(
+    () => (searching ? searchSessions(sortedSessions, query) : []),
+    [searching, sortedSessions, query],
+  );
+
+  // Spec 222: what a working session is doing and its to-do list, live, from
+  // the Workbench store (the same `agent.activity` events its cards read);
+  // only that row re-renders, the list is not refetched.
+  const feed = useWorkbenchFeed();
+  const liveOf = useCallback(
+    (s: SessionListEntry) => (projectId ? feed.activity[sessionKeyOf(projectId, s.session_id)] : undefined),
+    [feed.activity, projectId],
+  );
 
   // Which automation groups are open. Not persisted: a group is opened to look
   // something up, and a sidebar that remembers every expansion drifts back to
@@ -413,10 +526,10 @@ export function SessionSidebar({
     [moveSession, onSessionMoved],
   );
 
-  function renderRow(session: SessionListEntry, inGroup = false) {
+  function renderRow(session: SessionListEntry, inGroup = false, q = '') {
     const current = selectedSessionId === session.session_id;
     const selected = current && !pageOpen;
-    const row = effective(session);
+    const a = liveOf(session);
     return (
       <SessionListItem
         key={session.session_uuid ?? session.session_id}
@@ -427,7 +540,10 @@ export function SessionSidebar({
         // The viewed row is never unread (its marker is written by the
         // effect above, one commit later — this keeps the dot from flashing
         // in between), unless the user marked it unread (#207).
-        unread={(!current || !!row.marked_unread) && isUnchecked(row)}
+        unread={unreadOf(session)}
+        activity={a?.summary ?? a?.step ?? null}
+        livePlan={a?.plan ?? null}
+        query={q}
         onSelect={handleSelect}
         onRename={handleRename}
         onPin={handlePin}
@@ -449,8 +565,11 @@ export function SessionSidebar({
     // (spec 102) counts as running, exactly like a manager-running run.
     // Open (spec 201), the 5 most recent runs show, plus — by that same rule —
     // any older run that is live or viewed, in place; revealed, all of them.
-    const alwaysShown = (r: SessionListEntry) =>
-      r.session_id === selectedSessionId || !getStatusDisplay(rowDisplayStatus(r)).resting;
+    const alwaysShown = (r: SessionListEntry) => {
+      if (r.session_id === selectedSessionId) return true;
+      const k = sessionRowState(r, false).kind;
+      return k === 'working' || k === 'need';
+    };
     const visibleRuns = !open
       ? group.runs.filter(alwaysShown)
       : revealed
@@ -548,6 +667,9 @@ export function SessionSidebar({
     );
   }
 
+  const renderNode = (node: SessionListNode) =>
+    node.type === 'session' ? renderRow(node.session) : renderGroup(node.group);
+
   const visibleCount = counts[filter];
   const emptyKey: StringKey =
     filter === 'chats'
@@ -591,30 +713,86 @@ export function SessionSidebar({
         className="flex items-center gap-1.5 px-4 pt-2.5 pb-0.5 min-h-[32px] shrink-0 type-label text-secondary"
         data-testid="session-sidebar-header"
       >
-        <span>{t('sessionSidebar.header')}</span>
-        <span className="text-muted" aria-hidden="true">·</span>
-        {filter !== 'all' && !filterOpen && (
+        {searchOpen ? (
+          // Spec 222: the field sits in the header row itself, so opening it
+          // moves nothing below.
+          <label className="session-search-field" data-testid="session-search-field">
+            <Search size={12} aria-hidden="true" className="shrink-0 text-muted" />
+            <input
+              ref={searchRef}
+              type="text"
+              data-testid="session-search-input"
+              spellCheck={false}
+              autoComplete="off"
+              value={query}
+              placeholder={t('sessionSidebar.search')}
+              aria-label={t('sessionSidebar.search')}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeSearch();
+                }
+              }}
+              onBlur={() => {
+                if (!query) closeSearch();
+              }}
+            />
+            <button
+              type="button"
+              data-testid="session-search-clear"
+              aria-label={t('sessionSidebar.searchClear')}
+              style={{ visibility: query ? 'visible' : 'hidden' }}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setQuery('');
+                searchRef.current?.focus();
+              }}
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </label>
+        ) : (
           <>
-            <span data-testid="session-header-filter">{t(FILTERS.find((f) => f.key === filter)!.labelKey)}</span>
+            <span>{t('sessionSidebar.header')}</span>
             <span className="text-muted" aria-hidden="true">·</span>
+            {filter !== 'all' && !filterOpen && (
+              <>
+                <span data-testid="session-header-filter">{t(FILTERS.find((f) => f.key === filter)!.labelKey)}</span>
+                <span className="text-muted" aria-hidden="true">·</span>
+              </>
+            )}
+            <span data-testid="session-active-count" className="tabular-nums">{visibleCount}</span>
+            <span className="ml-auto -mr-[5px] flex shrink-0 gap-0.5">
+              <button
+                type="button"
+                data-testid="session-search-toggle"
+                aria-label={t('sessionSidebar.search')}
+                title={t('sessionSidebar.search')}
+                onClick={() => setSearchOpen(true)}
+                className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-chrome-hover hover:text-primary"
+              >
+                <Search size={14} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-testid="session-filter-toggle"
+                aria-expanded={filterOpen}
+                aria-label={t('sessionSidebar.filterToggle')}
+                title={t('sessionSidebar.filterToggle')}
+                onClick={toggleFilterOpen}
+                className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-chrome-hover hover:text-primary ${
+                  filterOpen ? 'bg-chrome-hover text-primary' : filter !== 'all' ? 'text-accent' : 'text-muted'
+                }`}
+              >
+                {/* A filter icon, not a chevron: in the column headers a chevron
+                    means only "collapse this column" (2026-11-18). */}
+                <ListFilter size={14} aria-hidden="true" />
+              </button>
+            </span>
           </>
         )}
-        <span data-testid="session-active-count" className="tabular-nums">{visibleCount}</span>
-        <button
-          type="button"
-          data-testid="session-filter-toggle"
-          aria-expanded={filterOpen}
-          aria-label={t('sessionSidebar.filterToggle')}
-          title={t('sessionSidebar.filterToggle')}
-          onClick={toggleFilterOpen}
-          className={`ml-auto -mr-[5px] inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-chrome-hover hover:text-primary ${
-            filterOpen ? 'bg-chrome-hover text-primary' : filter !== 'all' ? 'text-accent' : 'text-muted'
-          }`}
-        >
-          {/* A filter icon, not a chevron: in the column headers a chevron
-              means only "collapse this column" (2026-11-18). */}
-          <ListFilter size={14} aria-hidden="true" />
-        </button>
       </div>
 
       {/* All | Chats | Automations — the segmented control, shown only while
@@ -652,7 +830,9 @@ export function SessionSidebar({
 
       {/* Session list: pinned, then the rest most-recent first, one row per automation */}
       <div
-        className="flex-1 overflow-y-auto px-1.5 pb-1.5 flex flex-col gap-0.5"
+        ref={listRef}
+        onScroll={onListScroll}
+        className={`session-list flex-1 overflow-y-auto px-1.5 pb-1.5 flex flex-col gap-0.5${searching ? ' is-searching' : ''}`}
         data-testid="session-list"
       >
         {/* Item 157 + design pass D (8.7): New session is the first row, a
@@ -678,41 +858,71 @@ export function SessionSidebar({
           </button>
         </div>
         )}
-        {loading && sortedSessions.length === 0 && (
-          <p className="text-caption text-secondary px-2 py-2" data-testid="session-loading">
-            {t('sessionSidebar.loading')}
-          </p>
+        {searching ? (
+          hits.length > 0 ? (
+            hits.map((h) => renderRow(h, false, query.trim()))
+          ) : (
+            <p className="text-caption text-secondary py-2 pl-[30px] pr-2" data-testid="session-search-empty">
+              {t('sessionSidebar.noMatch')}
+            </p>
+          )
+        ) : (
+          <>
+            {loading && sortedSessions.length === 0 && (
+              <p className="text-caption text-secondary px-2 py-2" data-testid="session-loading">
+                {t('sessionSidebar.loading')}
+              </p>
+            )}
+            {!loading && visibleCount === 0 && (
+              <p className="text-caption text-secondary px-2 py-2" data-testid="session-empty">
+                {t(emptyKey)}
+              </p>
+            )}
+            {pinned.map((p) => renderRow(p))}
+            {/* Hairline closing the pinned block — the same "pinned above a rule"
+                pattern the nav column uses for Quick Tasks. Only rendered when
+                there is both a pin AND something under it — a rule at the very
+                bottom of the list would separate nothing. */}
+            {pinned.length > 0 && nodes.length > 0 && (
+              <div
+                role="separator"
+                data-testid="session-pin-divider"
+                className="my-1 border-t border-border/60"
+              />
+            )}
+            {live.map(renderNode)}
+            {/* Spec 222: everything else behind one row. No heading, no
+                dates; it opens in place and stays where it is. */}
+            {earlier.length > 0 && (
+              <button
+                ref={earlierRef}
+                type="button"
+                data-testid="session-earlier"
+                aria-expanded={earlierOpen}
+                onClick={toggleEarlier}
+                className="w-full flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-secondary hover:text-primary hover:bg-session-selected/50 transition-colors"
+              >
+                <span className="w-[14px] shrink-0 flex items-center justify-center">
+                  {earlierOpen ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+                </span>
+                <span className="min-w-0 truncate">{t('sessionSidebar.earlier', { n: earlierCount })}</span>
+              </button>
+            )}
+            {earlierOpen && earlier.slice(0, earlierShown).map(renderNode)}
+            {earlierOpen && earlier.length > earlierShown && (
+              <button
+                type="button"
+                data-testid="session-earlier-more"
+                onClick={() => setEarlierState({ project: projectId, shown: earlierShown + EARLIER_PAGE })}
+                className="w-full flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-secondary hover:text-primary hover:bg-session-selected/50 transition-colors"
+              >
+                <span className="w-[14px] shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate">{t('sessionSidebar.showMore')}</span>
+              </button>
+            )}
+          </>
         )}
-        {!loading && visibleCount === 0 && (
-          <p className="text-caption text-secondary px-2 py-2" data-testid="session-empty">
-            {t(emptyKey)}
-          </p>
-        )}
-        {pinned.map((p) => renderRow(p))}
-        {/* Hairline closing the pinned block — the same "pinned above a rule"
-            pattern the nav column uses for Quick Tasks. Only rendered when
-            there is both a pin AND something under it — a rule at the very
-            bottom of the list would separate nothing. */}
-        {pinned.length > 0 && nodes.length > 0 && (
-          <div
-            role="separator"
-            data-testid="session-pin-divider"
-            className="my-1 border-t border-border/60"
-          />
-        )}
-        {shownNodes.map((node) =>
-          node.type === 'session' ? renderRow(node.session) : renderGroup(node.group),
-        )}
-        {olderCount > 0 && (
-          <button
-            type="button"
-            data-testid="session-show-older"
-            onClick={() => setShowOlderFor(projectId)}
-            className="w-full px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-secondary hover:text-primary hover:bg-session-selected/50 transition-colors"
-          >
-            {t('session.showOlder', { n: olderCount })}
-          </button>
-        )}
+        <div data-testid="session-fold-spacer" aria-hidden="true" className="shrink-0" style={{ height: spacer }} />
       </div>
 
     </section>

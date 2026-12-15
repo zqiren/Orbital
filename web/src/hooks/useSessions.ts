@@ -79,6 +79,10 @@ const SESSION_LIST_EVENTS: ReadonlyArray<WebSocketEvent['type']> = [
   // Spec 154: a reply checked on another device (or an ask closed) changes
   // a row's `checked_reply_at`, which the unread dot reads.
   'workbench.changed',
+  // Spec 222: a worker starting or ending a wait on the user (permission,
+  // question, connector write) and a worker turn starting or ending —
+  // `needs_you` / `turn_started_at` / `plan`. Sent only on a change.
+  'sub_agent.status',
 ];
 
 // useSessions

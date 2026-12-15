@@ -47,16 +47,18 @@ export function AgentMarkWithDot({ handle, dot, name }: { handle: string; dot: C
       {dot !== 'none' && (
         <span aria-hidden className="absolute -right-[3px] -bottom-[3px] grid place-items-center w-[11px] h-[11px] rounded-full bg-card">
           {dot === 'running' && (
-            <span className="absolute inset-0 rounded-full border-[1.5px] border-success-text motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40" />
+            <span className="absolute inset-0 rounded-full border-[1.5px] border-secondary motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40" />
           )}
           <span
             className={`relative w-[7px] h-[7px] rounded-full ${
+              // Spec 222's one colour rule: grey motion = working, accent =
+              // needs you, amber = failed.
               dot === 'running'
-                ? 'bg-success-text'
+                ? 'bg-secondary'
                 : dot === 'needs-you'
-                  ? 'bg-warning-dot'
+                  ? 'bg-accent'
                   : dot === 'error'
-                    ? 'bg-error-text'
+                    ? 'bg-warning-text'
                     : 'bg-card shadow-[inset_0_0_0_1.5px_var(--color-muted)]'
             }`}
           />

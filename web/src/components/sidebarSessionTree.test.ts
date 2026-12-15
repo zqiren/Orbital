@@ -159,7 +159,7 @@ describe('buildSessionTree — the project dot', () => {
 
   it('goes neutral when every live session of the project is listed under it', () => {
     const t = tree(feed([running('p1', 'r1', 1), approval('p1', 'a1', 4)]), {
-      dotOf: () => 'bg-warning-text',
+      dotOf: () => 'bg-accent',
     });
     expect(t.carried.has('p1')).toBe(true);
   });
@@ -169,7 +169,7 @@ describe('buildSessionTree — the project dot', () => {
       approval('p2', 'a1', 1), approval('p2', 'a2', 2), approval('p3', 'a3', 3),
       approval('p3', 'a4', 4), approval('p4', 'a5', 5), running('p1', 'r-cut', 0),
     ];
-    const t = tree(feed(rows), { dotOf: (pid) => (pid === 'p1' ? 'bg-success-text' : 'bg-warning-text') });
+    const t = tree(feed(rows), { dotOf: (pid) => (pid === 'p1' ? 'project-dot-working' : 'bg-accent') });
     expect(t.byProject.p1).toBeUndefined();
     expect(t.carried.has('p1')).toBe(false);
     expect(t.carried.has('p2')).toBe(true);
@@ -180,7 +180,7 @@ describe('buildSessionTree — the project dot', () => {
       running('p1', 'r1', 1), running('p2', 'r2', 2), running('p2', 'r3', 3),
       running('p3', 'r4', 4), running('p4', 'r5', 5), running('p1', 'r6', 6),
     ];
-    const t = tree(feed(rows), { dotOf: () => 'bg-success-text' });
+    const t = tree(feed(rows), { dotOf: () => 'project-dot-working' });
     expect(ids(t, 'p1')).toEqual(['r1']);
     expect(t.carried.has('p1')).toBe(false); // r6 runs too, unlisted
     expect(t.carried.has('p2')).toBe(true);
@@ -189,7 +189,7 @@ describe('buildSessionTree — the project dot', () => {
   it('keeps its colour when the open session is live (it is never listed)', () => {
     const t = tree(feed([running('p1', 'here', 1), running('p1', 'other', 2)]), {
       open: { projectId: 'p1', sessionId: 'here' },
-      dotOf: () => 'bg-success-text',
+      dotOf: () => 'project-dot-working',
     });
     expect(ids(t, 'p1')).toEqual(['other']);
     expect(t.carried.has('p1')).toBe(false);
@@ -197,16 +197,16 @@ describe('buildSessionTree — the project dot', () => {
 
   it('counts a live session known only from the live status map', () => {
     const t = tree(feed([running('p1', 'r1', 1)]), {
-      dotOf: () => 'bg-success-text',
+      dotOf: () => 'project-dot-working',
       ...statuses({ p1: { r1: 'running', elsewhere: 'running' } }),
     });
     expect(t.carried.has('p1')).toBe(false);
   });
 
-  it('an errored session listed under the project carries the red dot', () => {
+  it('an errored session listed under the project carries the failed (amber) dot', () => {
     // The feed still says running; the live map already says error.
     const t = tree(feed([running('p1', 'broke', 5)]), {
-      dotOf: () => 'bg-error-text',
+      dotOf: () => 'bg-warning-text',
       ...statuses({ p1: { broke: 'error' } }),
     });
     expect(t.byProject.p1[0]).toEqual(expect.objectContaining({ sessionId: 'broke', kind: 'running', status: 'error' }));
@@ -215,7 +215,7 @@ describe('buildSessionTree — the project dot', () => {
 
   it('an errored session with nothing waiting is not listed, and the red dot stays', () => {
     const t = tree(feed([row({ session_id: 'broke', status: 'error' })], [recentRow('p1', 'broke', 5)]), {
-      dotOf: () => 'bg-error-text',
+      dotOf: () => 'bg-warning-text',
       ...statuses({ p1: { broke: 'error' } }),
     });
     expect(t.byProject.p1).toBeUndefined();
@@ -223,7 +223,7 @@ describe('buildSessionTree — the project dot', () => {
   });
 
   it('keeps a red dot when no listed child explains it', () => {
-    const t = tree(feed([running('p1', 'r1', 1)]), { dotOf: () => 'bg-error-text' });
+    const t = tree(feed([running('p1', 'r1', 1)]), { dotOf: () => 'bg-warning-text' });
     expect(t.carried.has('p1')).toBe(false);
   });
 

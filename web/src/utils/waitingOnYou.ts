@@ -13,7 +13,7 @@
  * daemon's `checked_reply_at`.
  */
 
-import type { AgentRunStatus, WorkbenchFeedAsk, WorkbenchFeedStop } from '../types';
+import type { AgentRunStatus, SessionLastTurn, SessionNeedsYou, WorkbenchFeedAsk, WorkbenchFeedStop } from '../types';
 import { getStatusDisplay, rowDisplayStatus } from '../components/sessionStatus';
 
 /** A reply nobody checked for this long stops counting everywhere. */
@@ -35,6 +35,11 @@ export interface WaitingRow {
   marked_unread?: boolean;
   ask?: WorkbenchFeedAsk | null;
   stop?: WorkbenchFeedStop | null;
+  /** Spec 222: a permission, question form or ask waits on the user (any
+   *  agent). Absent on an older daemon. */
+  needs_you?: SessionNeedsYou | null;
+  /** Spec 222: the last ended turn failed or hit a usage limit. */
+  last_turn?: SessionLastTurn | null;
 }
 
 function ts(value: string | null | undefined): number {
@@ -69,18 +74,27 @@ export function isUnchecked(row: WaitingRow, now: number = Date.now()): boolean 
   return Number.isNaN(checked) || reply > checked;
 }
 
-/** Waiting on you: an open ask, an approval, or a reply not yet checked. */
+/** Waiting on you: an open ask, an approval (any agent's: spec 222
+ *  `needs_you`), or a reply not yet checked. */
 export function isWaiting(row: WaitingRow, now: number = Date.now()): boolean {
-  return !!row.ask || row.status === 'pending_approval' || isUnchecked(row, now);
+  return !!row.ask || !!row.needs_you || row.status === 'pending_approval' || isUnchecked(row, now);
 }
 
-/** Amber: the agent is stopped until the user acts. */
+/** The agent is stopped until the user acts: it asks (needs you), or it
+ *  failed in a way only the user can fix (a usage limit, a model or a key). */
 export function needsAction(row: WaitingRow): boolean {
-  return (
-    !!row.ask ||
-    row.status === 'pending_approval' ||
-    (!!row.stop && NEEDS_ACTION_CAUSES.has(row.stop.cause))
-  );
+  return isAsking(row) || isStoppedOnFailure(row);
+}
+
+/** Spec 222 accent: a permission, a question or an ask waits on the user. */
+export function isAsking(row: WaitingRow): boolean {
+  return !!row.ask || !!row.needs_you || row.status === 'pending_approval';
+}
+
+/** Spec 222 amber: the last turn failed, or stopped on a cause the user must
+ *  fix. `last_turn` from a newer daemon; `stop` from any. */
+export function isStoppedOnFailure(row: WaitingRow): boolean {
+  return !!row.last_turn || (!!row.stop && NEEDS_ACTION_CAUSES.has(row.stop.cause));
 }
 
 /** Later of two ISO times (either may be missing). */

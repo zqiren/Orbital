@@ -1304,3 +1304,102 @@ body {
   .sa-fold { animation: none; }
   .sa-fold-clip { overflow: visible; }
 }
+
+/* ── Spec 222: session marks and rows ──
+   One colour rule wherever a session's state shows (session column, phone
+   sheet, Workbench cards, the project list's tree and its dot): grey motion
+   = working, accent = needs you, green = finished and not seen, amber =
+   failed. The marks are drawn here so every surface draws the same ones. */
+:root { --color-unread-dot: #16A34A; }
+:root[data-theme="dark"] { --color-unread-dot: #4ADE80; }
+
+/* Working: a thin grey spinner (a real mark, not a text glyph). Still under
+   reduced motion. */
+.session-spin {
+  display: block; flex-shrink: 0; width: 11px; height: 11px; border-radius: 50%;
+  color: var(--color-secondary);
+  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-top-color: currentColor;
+  animation: session-spin 1.15s linear infinite;
+}
+@keyframes session-spin { to { transform: rotate(360deg); } }
+
+/* Finished, not seen: a 10px green dot in the mark column. */
+.session-unread-dot {
+  display: block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--color-unread-dot);
+}
+
+/* A row: one line unless live. A two-line row centres its mark on the title
+   line; its second line is muted and never wraps. */
+.session-row.is-two { align-items: flex-start; }
+.session-row .session-mark { width: 14px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; }
+.session-row.is-two .session-mark { height: var(--text-caption--line-height); }
+.session-row.is-two .session-dots { margin-top: calc((var(--text-caption--line-height) - 20px) / 2); }
+.session-line2 { display: block; font-weight: 400; color: var(--color-muted); transition: opacity .18s ease; }
+.session-line2.is-need { color: var(--color-secondary); }
+/* The title line keeps its height whatever fonts it mixes: in WebKit a CJK
+   title baseline-aligned with the time slot grew the row by a third of a
+   pixel, so a working row's height moved as its time ticked. */
+.session-row .session-line1 { height: var(--text-caption--line-height); }
+.session-row.is-two .session-line1 { flex: none; }
+.session-title mark { background: none; color: var(--color-primary); font-weight: 500; }
+.session-list.is-searching .session-title { color: var(--color-secondary); }
+
+/* The to-do count in the time slot, and its checklist beside the row. */
+.session-todo { cursor: default; margin: -3px -4px; padding: 3px 4px; border-radius: 4px; transition: background-color .15s, color .15s; }
+.session-todo:hover, .session-todo.is-open { color: var(--color-primary); background: var(--color-chrome-hover); }
+.session-todo-pop {
+  position: fixed; z-index: 100; min-width: 196px; max-width: 250px; padding: 5px 0; border-radius: var(--r-card, 8px);
+  background: var(--color-card); box-shadow: 0 2px 4px rgb(0 0 0 / .04), 0 16px 40px rgb(0 0 0 / .14);
+  animation: session-pop .12s ease;
+}
+:root[data-theme="dark"] .session-todo-pop {
+  background: var(--color-elevated);
+  box-shadow: 0 0 0 .5px rgb(255 255 255 / .07), 0 2px 4px rgb(0 0 0 / .4), 0 16px 40px rgb(0 0 0 / .55);
+}
+@keyframes session-pop { from { opacity: 0; transform: translateY(2px); } }
+.session-todo-pop li { display: flex; align-items: center; gap: 8px; padding: 4px 12px 4px 10px; color: var(--color-secondary); }
+.session-todo-pop li .tm { width: 14px; height: var(--text-caption--line-height); flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--color-muted); }
+.session-todo-pop li.is-done { color: var(--color-muted); }
+.session-todo-pop li.is-cur { color: var(--color-primary); font-weight: 500; }
+.session-todo-pop li.is-cur .tm { color: var(--color-secondary); }
+.session-todo-pop li.is-cur .session-spin { width: 10px; height: 10px; }
+.session-todo-pop .ring { width: 10px; height: 10px; border-radius: 50%; border: 1.25px solid currentColor; opacity: .8; }
+
+@media (prefers-reduced-motion: reduce) {
+  .session-spin { animation: none; }
+  .session-line2, .session-todo-pop { transition: none; animation: none; }
+}
+
+/* The session search field: in the header row itself, so opening it moves
+   nothing. */
+.session-search-field {
+  flex: 1; min-width: 0; height: 24px; margin: -3px -6px 1px -10px; padding: 0 3px 0 6px;
+  display: flex; align-items: center; gap: 6px; border-radius: var(--r-small);
+  background: var(--color-chrome-chip); box-shadow: 0 0 0 .5px rgb(0 0 0 / .06);
+  text-transform: none; letter-spacing: 0; font-weight: 400;
+}
+:root[data-theme="dark"] .session-search-field { box-shadow: 0 0 0 .5px rgb(255 255 255 / .07); }
+.session-search-field:focus-within { background: var(--color-nav-selected); }
+.session-search-field input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; padding: 0;
+  color: var(--color-primary); font-size: var(--text-caption); line-height: 16px;
+}
+.session-search-field input::placeholder { color: var(--color-muted); }
+.session-search-field button {
+  width: 18px; height: 18px; border-radius: 5px; display: flex; align-items: center; justify-content: center;
+  color: var(--color-muted); flex-shrink: 0;
+}
+.session-search-field button:hover { color: var(--color-primary); background: var(--color-chrome-hover); }
+
+/* The project dot while a session works (getProjectDotColor): the grey
+   spinner at the dot's 8px. */
+.project-dot-working {
+  /* 10px in the 8px dot's place: an 8px ring is too thin to read as motion. */
+  width: 10px; height: 10px; margin: -1px; flex-shrink: 0;
+  background: transparent; color: var(--color-secondary);
+  border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent); border-top-color: currentColor;
+  animation: session-spin 1.15s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) { .project-dot-working { animation: none; } }

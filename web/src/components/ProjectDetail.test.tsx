@@ -141,13 +141,19 @@ function setViewportWidth(width: number) {
   });
 }
 
+/** Spec 222: a fixed date ages into the session list's Earlier fold; these
+ * tests are about the column, so their sessions are recent (order kept). */
+function recent(iso: string): string {
+  return new Date(Date.now() - 60_000 - (Date.UTC(2026, 9, 28, 9) - Date.parse(iso)) / 60).toISOString();
+}
+
 function session(id: string): SessionListEntry {
   return {
     session_id: id,
     status: 'idle',
     session_uuid: `uuid-${id}`,
     last_terminal_event: null,
-    last_activity_at: '2026-10-28T09:00:00Z',
+    last_activity_at: recent('2026-10-28T09:00:00Z'),
   };
 }
 
@@ -1524,9 +1530,9 @@ describe('ProjectDetail — phone single header + session sheet (batch 1214)', (
 
   it('lists newest first, the same order as the desktop column', () => {
     sessionsMock.sessions = [
-      { ...session('old'), last_activity_at: '2026-10-01T09:00:00Z' },
-      { ...session('new'), last_activity_at: '2026-10-28T09:00:00Z' },
-      { ...session('mid'), last_activity_at: '2026-10-15T09:00:00Z' },
+      { ...session('old'), last_activity_at: recent('2026-10-01T09:00:00Z') },
+      { ...session('new'), last_activity_at: recent('2026-10-28T09:00:00Z') },
+      { ...session('mid'), last_activity_at: recent('2026-10-15T09:00:00Z') },
     ];
     renderPhoneRow();
     fireEvent.click(screen.getByTestId('phone-session-switcher'));

@@ -91,8 +91,11 @@ describe('Sidebar — session rows under their projects', () => {
     renderSidebar({ sessionTree: TREE, onOpenSession });
     const a = screen.getByTestId('project-sessions-p-a');
     expect(within(a).getAllByRole('button').map((b) => b.textContent)).toEqual([
-      '⚠Title a-need', '◐Title a-run',
+      'Title a-need', 'Title a-run',
     ]);
+    // Spec 222's marks: accent "?" for the need, the grey spinner for the run.
+    expect(within(a).getByTestId('sidebar-session-need')).toBeInTheDocument();
+    expect(within(a).getByTestId('sidebar-session-working')).toBeInTheDocument();
     const c = screen.getByTestId('project-sessions-p-c');
     expect(within(c).getAllByRole('button').map((b) => b.dataset.testid)).toEqual([
       'sidebar-session-c-new', 'sidebar-session-c-err',
@@ -104,12 +107,14 @@ describe('Sidebar — session rows under their projects', () => {
     expect(a.compareDocumentPosition(screen.getByText('Beta')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('every row carries a mark: the unread dot, or the live status glyph', () => {
+  it('every row carries a mark: the green unread dot, or its state mark', () => {
     renderSidebar({ sessionTree: TREE, onOpenSession });
     const unreadRow = screen.getByTestId('sidebar-session-c-new');
-    expect(within(unreadRow).getByTestId('sidebar-session-unread-dot')).toBeInTheDocument();
+    expect(within(unreadRow).getByTestId('sidebar-session-unread-dot').className).toContain('session-unread-dot');
     const erroredRow = screen.getByTestId('sidebar-session-c-err');
-    expect(erroredRow.textContent).toBe('⚠Untitled task');
+    expect(erroredRow.textContent).toBe('Untitled task');
+    // Spec 222: a failure is the amber "!", not the ⚠ an approval also used.
+    expect(within(erroredRow).getByTestId('sidebar-session-failed')).toBeInTheDocument();
   });
 
   it('names the project and the state in each row\'s label', () => {
@@ -145,7 +150,7 @@ describe('Sidebar — session rows under their projects', () => {
   it('greys a project dot its children carry, and keeps the others', () => {
     renderSidebar({ sessionTree: TREE, onOpenSession });
     expect(dotOf('Alpha').className).toContain('bg-idle');
-    expect(dotOf('Gamma').className).toContain('bg-success-text');
+    expect(dotOf('Gamma').className).toContain('project-dot-working');
   });
 
   it('the pill counts what the tree does not show, and hides at zero', () => {
@@ -159,7 +164,7 @@ describe('Sidebar — session rows under their projects', () => {
     renderSidebar();
     expect(screen.queryByTestId('project-sessions-p-a')).toBeNull();
     expect(screen.queryAllByTestId(/^sidebar-session-/)).toHaveLength(0);
-    expect(dotOf('Alpha').className).toContain('bg-success-text');
+    expect(dotOf('Alpha').className).toContain('project-dot-working');
     expect(screen.getByTestId('project-unread-count-p-c').textContent).toBe('3');
     expect(screen.getByTestId('project-unread-count-p-b').textContent).toBe('1');
   });

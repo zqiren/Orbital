@@ -28,7 +28,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { api } from '../config';
-import type { ActivityEvent, WebSocketEvent, WorkbenchFeedRow, WorkbenchRecentRow } from '../types';
+import type { ActivityEvent, SessionPlan, SessionPlanEntry, WebSocketEvent, WorkbenchFeedRow, WorkbenchRecentRow } from '../types';
 import { describeLiveActivity, describeWorkerTool, type ActivityTranslate } from '../utils/chatTransform';
 import { translate } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
@@ -81,8 +81,11 @@ export interface FeedState {
   loaded: boolean;
   error: boolean;
   pending: PendingTask[];
-  /** Live text per session: the manager's status line, else the last tool step. */
-  activity: Readonly<Record<string, { summary?: string; tool?: string }>>;
+  /** Live text per session: the manager's status line, else the last tool
+   *  step. Spec 222: `step` is the last step that is not a to-do update (the
+   *  session list's second line; its time slot shows the to-do count), and
+   *  `plan` the latest to-do list a worker reported in this turn. */
+  activity: Readonly<Record<string, LiveActivity>>;
   held: ReadonlyMap<string, Held>;
   closedAsks: ReadonlySet<string>;
   composerRestore: string | null;
@@ -91,6 +94,13 @@ export interface FeedState {
   unmarked: ReadonlySet<string>;
   /** Spec 180: card moves in flight or just done, by session id. */
   moves: ReadonlyMap<string, MoveOverride>;
+}
+
+export interface LiveActivity {
+  summary?: string;
+  tool?: string;
+  step?: string;
+  plan?: SessionPlan;
 }
 
 /** A held card that never saw its turn start is let go after this long. */
@@ -394,12 +404,72 @@ export function restoreComposer(text: string | null): void {
 }
 
 export function setActivity(
-  projectId: string, sessionId: string, kind: 'summary' | 'tool', text: string,
+  projectId: string, sessionId: string, kind: 'summary' | 'tool' | 'step', text: string,
 ): void {
   const key = sessionKeyOf(projectId, sessionId);
   const cur = state.activity[key] ?? {};
   if (cur[kind] === text) return;
   set({ activity: { ...state.activity, [key]: { ...cur, [kind]: text } } });
+}
+
+/** Spec 222: a worker's latest to-do list for one session (merged: an
+ *  update that carries only the count keeps the entries it had). */
+export function setPlan(projectId: string, sessionId: string, plan: SessionPlan): void {
+  const key = sessionKeyOf(projectId, sessionId);
+  const cur = state.activity[key] ?? {};
+  const prev = cur.plan;
+  const next: SessionPlan = plan.entries.length === 0 && prev ? { ...plan, entries: prev.entries } : plan;
+  if (prev && prev.done === next.done && prev.total === next.total && prev.current === next.current
+    && prev.entries.length === next.entries.length
+    && prev.entries.every((e, i) => e.content === next.entries[i].content && e.status === next.entries[i].status)) return;
+  set({ activity: { ...state.activity, [key]: { ...cur, plan: next } } });
+}
+
+/** The worker transports name their to-do row "Plan" (plan_row.py). */
+export const PLAN_TOOL_NAME = 'Plan';
+
+const PLAN_MARKS: Record<string, SessionPlanEntry['status']> = { '✓': 'completed', '▸': 'in_progress', '○': 'pending' };
+
+/**
+ * Spec 222: a Plan row's progress from one `agent.activity` event. The call
+ * carries `arguments.description` = "{done}/{total} · {current}"; the result
+ * carries the checklist ("✓ step" / "▸ step" / "○ step" per line). Either
+ * alone is enough; null for any other event.
+ */
+export function planFromActivity(e: Partial<ActivityEvent>): SessionPlan | null {
+  // The daemon names the plan on the event itself (spec 222 CONTRACT §2),
+  // for every transport; the Plan row's own text is the fallback.
+  const given = (e as { plan?: unknown }).plan;
+  if (given && typeof given === 'object') {
+    const p = given as Partial<SessionPlan>;
+    if (typeof p.done === 'number' && typeof p.total === 'number') {
+      const entries = Array.isArray(p.entries)
+        ? p.entries.filter((x): x is SessionPlanEntry => !!x && typeof x.content === 'string').slice(0, 20)
+        : [];
+      return { done: p.done, total: p.total, current: typeof p.current === 'string' ? p.current : null, entries };
+    }
+  }
+  if (e.tool_name !== PLAN_TOOL_NAME) return null;
+  const preview = (e as { result_preview?: unknown }).result_preview;
+  if (typeof preview === 'string' && preview.trim()) {
+    const entries: SessionPlanEntry[] = [];
+    for (const line of preview.split('\n')) {
+      const mark = line.trimStart().charAt(0);
+      const status = PLAN_MARKS[mark];
+      if (!status) continue;
+      entries.push({ content: line.trimStart().slice(1).trim(), status });
+    }
+    if (entries.length > 0) {
+      const done = entries.filter((x) => x.status === 'completed').length;
+      const cur = entries.find((x) => x.status === 'in_progress') ?? entries.find((x) => x.status === 'pending');
+      return { done, total: entries.length, current: cur?.content ?? null, entries: entries.slice(0, 20) };
+    }
+  }
+  const desc = e.arguments?.description;
+  if (typeof desc !== 'string') return null;
+  const m = /^\s*(\d+)\s*\/\s*(\d+)(?:\s*·\s*(.*))?$/.exec(desc);
+  if (!m) return null;
+  return { done: Number(m[1]), total: Number(m[2]), current: m[3]?.trim() || null, entries: [] };
 }
 
 // Orbital's own memory under a project's orbital/ folder: the Layer-1 files
@@ -472,6 +542,9 @@ export const FEED_EVENTS: ReadonlyArray<WebSocketEvent['type']> = [
   'fanout.completed',
   'approval.request',
   'approval.resolved',
+  // Spec 222: a worker waiting on the user (`needs_you`) or its turn
+  // starting / ending. Sent only on a change, never per chunk.
+  'sub_agent.status',
 ];
 
 export function useWorkbenchFeedSync(enabled: boolean): void {
@@ -495,8 +568,13 @@ export function useWorkbenchFeedSync(enabled: boolean): void {
     const onActivity = (event: WebSocketEvent) => {
       const e = event as Partial<ActivityEvent>;
       if (!e.project_id || !e.session_id) return;
+      const plan = planFromActivity(e);
+      if (plan) setPlan(e.project_id, e.session_id, plan);
       const line = activityLine(e, (k, v) => translate(localeRef.current, k, v));
-      if (line) setActivity(e.project_id, e.session_id, 'tool', line);
+      if (!line) return;
+      setActivity(e.project_id, e.session_id, 'tool', line);
+      // A to-do update is not a step: the row's time slot shows its count.
+      if (e.tool_name !== PLAN_TOOL_NAME && !plan) setActivity(e.project_id, e.session_id, 'step', line);
     };
     for (const type of FEED_EVENTS) ws.on(type, onEvent);
     ws.on('agent.status_summary', onSummary);

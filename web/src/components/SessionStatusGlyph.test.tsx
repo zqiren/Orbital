@@ -4,88 +4,61 @@
 
 // @vitest-environment jsdom
 
-// Regression: SessionStatusGlyph renders the warning glyph only when the
-// session's last_terminal_event.type === 'error'. Other terminal types
-// (stopped, new_session) are silent today; null / undefined renders null.
-//
-// See: TASK/TASK-state-model-alignment-fixes.md §2.4 + §3 (test 4
-// frontend half).
+// Spec 222: the session mark. One colour rule — accent = needs you, grey
+// spinner = working, amber = failed, grey hourglass = limited, green 10px dot
+// = finished and not seen; a pinned idle row shows its pin, and an unread
+// pinned row the dot instead. (Replaces the old ⚠-on-error glyph tests: a
+// failure now owns the mark slot instead of a trailing ⚠.)
 
-import { describe, it, expect, beforeEach } from 'vitest';
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { SessionStatusGlyph } from './SessionStatusGlyph';
-import type { LastTerminalEvent } from '../types';
+import { describe, it, expect, afterEach } from 'vitest';
+import { render, screen, cleanup } from '@testing-library/react';
+import { SessionMark } from './SessionStatusGlyph';
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+afterEach(() => cleanup());
 
-let container: HTMLDivElement;
-let root: Root;
-
-beforeEach(() => {
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-});
-
-describe('SessionStatusGlyph', () => {
-  it('renders the warning glyph when last_terminal_event.type === "error"', async () => {
-    const evt: LastTerminalEvent = {
-      type: 'error',
-      timestamp: '2026-05-24T12:00:00Z',
-      details: 'LLM provider 500: connection reset',
-    };
-    await act(async () => {
-      root.render(<SessionStatusGlyph lastTerminalEvent={evt} />);
-    });
-    const glyph = container.querySelector('[data-testid="session-error-glyph"]');
-    expect(glyph).toBeTruthy();
-    expect(glyph?.getAttribute('aria-label')).toBe('Session errored');
-    // Title (lucide wraps children inside the svg) carries the details.
-    expect(container.textContent ?? '').toContain('LLM provider 500');
+describe('SessionMark', () => {
+  it('needs you: the accent "?" mark', () => {
+    render(<SessionMark state={{ kind: 'need', text: 'ls', about: 'approval' }} />);
+    const m = screen.getByTestId('session-mark-need');
+    expect(m.className).toContain('text-accent');
+    expect(m.querySelector('svg')).not.toBeNull();
   });
 
-  it('renders nothing when last_terminal_event is null', async () => {
-    await act(async () => {
-      root.render(<SessionStatusGlyph lastTerminalEvent={null} />);
-    });
-    expect(container.querySelector('[data-testid="session-error-glyph"]')).toBeNull();
+  it('working: a real spinner element, not a text glyph', () => {
+    render(<SessionMark state={{ kind: 'working', plan: null, startedAt: null }} />);
+    const m = screen.getByTestId('session-mark-working');
+    expect(m.className).toContain('session-spin');
+    expect(m.textContent).toBe('');
   });
 
-  it('renders nothing when last_terminal_event.type === "stopped"', async () => {
-    const evt: LastTerminalEvent = {
-      type: 'stopped',
-      timestamp: '2026-05-24T12:00:00Z',
-      details: null,
-    };
-    await act(async () => {
-      root.render(<SessionStatusGlyph lastTerminalEvent={evt} />);
-    });
-    expect(container.querySelector('[data-testid="session-error-glyph"]')).toBeNull();
+  it('failed: an amber "!" with the error detail as its tooltip', () => {
+    render(<SessionMark state={{ kind: 'failed' }} detail="Provider error 529" />);
+    const m = screen.getByTestId('session-mark-failed');
+    expect(m.className).toContain('text-warning-text');
+    expect(m.getAttribute('title')).toContain('Provider error 529');
   });
 
-  it('renders nothing when last_terminal_event.type === "new_session"', async () => {
-    const evt: LastTerminalEvent = {
-      type: 'new_session',
-      timestamp: '2026-05-24T12:00:00Z',
-      details: null,
-    };
-    await act(async () => {
-      root.render(<SessionStatusGlyph lastTerminalEvent={evt} />);
-    });
-    expect(container.querySelector('[data-testid="session-error-glyph"]')).toBeNull();
+  it('limited: a quiet grey hourglass', () => {
+    render(<SessionMark state={{ kind: 'limited', resetsAt: null }} />);
+    expect(screen.getByTestId('session-mark-limited').className).toContain('text-muted');
   });
 
-  it('uses a generic title when details are null', async () => {
-    const evt: LastTerminalEvent = {
-      type: 'error',
-      timestamp: '2026-05-24T12:00:00Z',
-      details: null,
-    };
-    await act(async () => {
-      root.render(<SessionStatusGlyph lastTerminalEvent={evt} />);
-    });
-    // Falls back to the bare label when no details available.
-    expect(container.textContent ?? '').toContain('Session errored');
+  it('unread: the green dot, which replaces the pin on a pinned row', () => {
+    render(<SessionMark state={{ kind: 'unread' }} pinned />);
+    expect(screen.getByTestId('session-unread-dot').className).toContain('session-unread-dot');
+    expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
+  });
+
+  it('idle: the pin when pinned, else nothing', () => {
+    const { container, rerender } = render(<SessionMark state={{ kind: 'idle' }} pinned />);
+    expect(screen.getByTestId('session-pin-glyph')).toBeTruthy();
+    rerender(<SessionMark state={{ kind: 'idle' }} />);
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('a failed pinned row shows the failure, not the pin', () => {
+    render(<SessionMark state={{ kind: 'failed' }} pinned />);
+    expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
+    expect(screen.getByTestId('session-mark-failed')).toBeTruthy();
   });
 });

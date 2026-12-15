@@ -11,7 +11,12 @@
  * drift.
  */
 
-import type { AgentRunStatus } from '../types';
+import type { AgentRunStatus, SessionNeedsYou } from '../types';
+
+/** Spec 222: the project dot's "working" mark — the session column's grey
+ *  spinner at the dot's size (index.css). Not a colour: green no longer
+ *  means running anywhere. */
+export const PROJECT_DOT_WORKING = 'project-dot-working';
 
 /**
  * `subAgentsRunning` is run-status's `sub_agents_running` per project: a
@@ -19,8 +24,10 @@ import type { AgentRunStatus } from '../types';
  * brackets — a pinned dispatch, a queue item assigned to a worker (spec 095).
  * It ranks below a manager error, so worker activity never hides a fault.
  *
- * The `*-text` tokens, not the bright fills: an 8px dot that carries meaning
- * needs 3:1, and the fills read at ~2:1 on the light sidebar (spec 145).
+ * Spec 222's one colour rule: accent = needs you (an approval), the grey
+ * spinner = working, amber = failed. (Before: amber approval, green running,
+ * red error.) The `*-text` tokens, not the bright fills: an 8px dot that
+ * carries meaning needs 3:1 (spec 145).
  */
 export function getProjectDotColor(
   projectId: string,
@@ -29,21 +36,21 @@ export function getProjectDotColor(
   subAgentsRunning: Record<string, boolean> = {},
 ): string {
   const approvalCount = pendingApprovals[projectId] ?? 0;
-  if (approvalCount > 0) return 'bg-warning-text';
+  if (approvalCount > 0) return 'bg-accent';
 
   const status = agentStatuses[projectId] ?? 'idle';
   switch (status) {
     // A session paused on an approval (spec 155 aggregate: approval if any),
     // also when the page loaded after the approval.request event went out.
     case 'pending_approval':
-      return 'bg-warning-text';
+      return 'bg-accent';
     case 'running':
     case 'waiting':
-      return 'bg-success-text';
+      return PROJECT_DOT_WORKING;
     case 'error':
-      return 'bg-error-text';
+      return 'bg-warning-text';
     default:
-      return subAgentsRunning[projectId] ? 'bg-success-text' : 'bg-idle';
+      return subAgentsRunning[projectId] ? PROJECT_DOT_WORKING : 'bg-idle';
   }
 }
 
@@ -182,4 +189,33 @@ export function createSubAgentsRunningSync(
   }
 
   return { refresh, track };
+}
+
+/**
+ * Spec 222: the approvals the project dot counts, with the waits the daemon
+ * reports on the Workbench feed rows added (a worker's permission or question
+ * form, or Orbital's own approval). The live `approval.request` count alone
+ * misses every wait that opened before this page loaded, so the dot read
+ * "working" while a worker waited on the user. Per project, the larger of the
+ * two counts (the same wait is in both). An open ASKS.md ask is not counted:
+ * the dot never lit for one. Returns `pending` itself when nothing changes.
+ */
+export function approvalsWithFeedWaits(
+  pending: Record<string, number>,
+  rows: ReadonlyArray<{ project_id: string; status?: AgentRunStatus | string | null; needs_you?: SessionNeedsYou | null }>,
+): Record<string, number> {
+  const fromFeed: Record<string, number> = {};
+  for (const r of rows) {
+    const waits = r.status === 'pending_approval'
+      || (!!r.needs_you && r.needs_you.kind !== 'ask');
+    if (waits) fromFeed[r.project_id] = (fromFeed[r.project_id] ?? 0) + 1;
+  }
+  let out: Record<string, number> | null = null;
+  for (const [pid, n] of Object.entries(fromFeed)) {
+    if (n > (pending[pid] ?? 0)) {
+      out ??= { ...pending };
+      out[pid] = n;
+    }
+  }
+  return out ?? pending;
 }
