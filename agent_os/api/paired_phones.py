@@ -70,6 +70,14 @@ LAST_SEEN_EVERY = 60.0
 GRANT_TTL = 300.0
 _MAX_GRANTS = 50
 CLOSE_REMOVED = 4401
+#: The event stream (``/ws``) pings every 30 s and the app answers ``pong``.
+#: A phone socket counts as watching only if it was heard within about two
+#: ping intervals: a suspended iOS page keeps its socket registered until
+#: TCP breaks, but stops answering.
+WS_PING_EVERY = 30.0
+WATCH_WINDOW_S = 2 * WS_PING_EVERY + 5.0
+#: Where the ``/ws`` handler finds a phone socket's (phone_id, closer).
+SCOPE_PHONE_SOCKET = "orbital_phone_socket"
 
 KIND_WIFI = "wifi"
 KIND_ANYWHERE = "anywhere"
@@ -93,6 +101,10 @@ _APP_PREFIXES = ("/api/", "/api", "/ws", "/mcp", "/docs", "/redoc", "/openapi.js
 
 class WrongAddress(Exception):
     """A grant redeemed on the other address (Wi-Fi vs anywhere)."""
+
+
+def _watch_clock() -> float:
+    return time.monotonic()
 
 
 def _now_iso() -> str:
@@ -176,6 +188,9 @@ class PhoneStore:
         self._phones: dict[str, dict] = {}
         self._order: list[str] = []
         self._sockets: dict[str, set] = {}
+        # closer -> [last heard on the event stream, page said hidden]; only
+        # sockets the ``/ws`` handler reports are here (see ``watching``).
+        self._heard: dict = {}
         self._seen_at: dict[str, float] = {}
         self._renewed_at: dict[str, float] = {}
         self._damaged = False
@@ -381,6 +396,8 @@ class PhoneStore:
                 self._order = order
                 raise
             closers = self._sockets.pop(phone_id, set())
+            for close in closers:
+                self._heard.pop(close, None)
         for close in list(closers):
             with suppress(Exception):
                 close()
@@ -406,6 +423,7 @@ class PhoneStore:
 
     def unregister_socket(self, phone_id: str, closer) -> None:
         with self._lock:
+            self._heard.pop(closer, None)
             live = self._sockets.get(phone_id)
             if live is not None:
                 live.discard(closer)
@@ -414,6 +432,52 @@ class PhoneStore:
 
     def open_sockets(self, phone_id: str) -> int:
         return len(self._sockets.get(phone_id, ()))
+
+    def note_heard(self, phone_id: str, closer, *, hidden: bool | None = None) -> None:
+        """The phone's event stream answered (a pong, any message, or the
+        page saying it went hidden/visible). ``hidden`` None keeps the last
+        word. Ignored for a socket that is no longer registered."""
+        with self._lock:
+            if closer not in self._sockets.get(phone_id, ()):
+                return
+            state = self._heard.setdefault(closer, [0.0, False])
+            state[0] = _watch_clock()
+            if hidden is not None:
+                state[1] = bool(hidden)
+
+    def watching(self, phone_id: str) -> bool:
+        """The phone has the app on screen right now: an event-stream socket
+        heard within ``WATCH_WINDOW_S`` whose page has not said it is
+        hidden. Push skips only such a phone. Other sockets (the live browser
+        view) never count: they are not pinged."""
+        now = _watch_clock()
+        with self._lock:
+            for closer in self._sockets.get(phone_id, ()):
+                state = self._heard.get(closer)
+                if state is not None and not state[1] and now - state[0] <= WATCH_WINDOW_S:
+                    return True
+        return False
+
+
+def note_event_socket(scope, message: dict | None = None) -> None:
+    """Called by the ``/ws`` handler when it accepts a socket (``message``
+    None) and for every message it receives. A phone's socket is marked
+    heard; ``{"type": "visibility", "hidden": bool}`` records whether its
+    page is on screen. A computer window's socket has no phone entry in its
+    scope and is left alone. Never raises."""
+    try:
+        state = scope.get("state") or {}
+        entry = state.get(SCOPE_PHONE_SOCKET)
+        store = _store
+        if not entry or store is None:
+            return
+        phone_id, closer = entry
+        hidden = None
+        if isinstance(message, dict) and message.get("type") == "visibility":
+            hidden = bool(message.get("hidden"))
+        store.note_heard(phone_id, closer, hidden=hidden)
+    except Exception:
+        logger.debug("paired_phones: note_event_socket failed", exc_info=True)
 
 
 _store: PhoneStore | None = None
@@ -641,6 +705,9 @@ class PairingGuard:
 
         if store is not None:
             store.register_socket(phone_id, closer)
+            # The event stream reports pongs and page visibility against
+            # this socket (``note_event_socket``); push reads ``watching``.
+            scope.setdefault("state", {})[SCOPE_PHONE_SOCKET] = (phone_id, closer)
         try:
             await self.app(scope, guarded_receive, guarded_send)
         finally:

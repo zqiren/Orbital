@@ -17,7 +17,10 @@ Tiers, as before:
   ``budget.threshold``;
 - by the project's ``notification_prefs``: agent error, task completed,
   scheduled run started, ``agent.notify`` (5 an hour per project; ``high``
-  urgency skips the pref, ``low`` never buzzes);
+  urgency skips the pref, ``low`` never buzzes). "Task completed" and
+  "Agent error" also come from a worker's ``sub_agent.completed`` /
+  ``.error`` / ``.failed`` when the turn that ended was the user's own
+  pinned turn (``pinned: true``), since no management run follows it;
 - everything else: never.
 
 Titles stay the existing English strings (backend text, not UI chrome).
@@ -51,6 +54,9 @@ class EventChoice:
         if event_type == "budget.threshold":
             pct = event.get("pct", 80)
             return _out("Budget warning", f"Agent has used {pct}% of the budget limit")
+
+        if event_type in ("sub_agent.completed", "sub_agent.error", "sub_agent.failed"):
+            return self._pinned_worker_end(project_id, event)
 
         if event_type not in ("agent.status", "agent.notify"):
             return None
@@ -89,6 +95,31 @@ class EventChoice:
         if is_scheduled:
             title = f"(scheduled) {title}"
         return _out(title, (event.get("body") or "")[:200], "high" if urgency == "high" else "normal")
+
+    def _pinned_worker_end(self, project_id: str, event: dict) -> dict | None:
+        """The end of the user's own turn with a pinned worker.
+
+        Only ``pinned`` ends buzz (the observer stamps it from the same
+        registry that suppresses the management wake): no management run
+        follows them, so nothing else would. A worker a management run
+        dispatched stays silent here; that run's own idle is the one
+        notification. Stopped and cancelled turns arrive as other events
+        and never buzz.
+        """
+        if event.get("pinned") is not True:
+            return None
+        prefs = self._prefs(project_id)
+        if event.get("type") == "sub_agent.completed":
+            if not prefs.get("task_completed", True):
+                return None
+            summary = (event.get("summary") or "").strip()
+            if summary == "(no output)":
+                summary = ""
+            return _out("Task completed", (summary or "Agent finished")[:100])
+        if not prefs.get("errors", True):
+            return None
+        reason = event.get("error") if event.get("type") == "sub_agent.error" else event.get("reason")
+        return _out("Agent error", (reason or "")[:100], "high")
 
     def _prefs(self, project_id: str) -> dict:
         from agent_os.daemon_v2.project_store import DEFAULT_NOTIFICATION_PREFS

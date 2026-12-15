@@ -11,8 +11,11 @@ phone's keys, signed with the Mac's VAPID key, POSTed straight to the phone
 vendor's push service. Nobody in between can read it, so it carries the
 project name and the existing title.
 
-Skipped for a phone that has the app open right now (an open socket: it sees
-the event on screen), as the relay did. A phone removed on the Mac gets
+Skipped for a phone that has the app on screen right now (it sees the event
+there): an event-stream socket that answered a recent ping and whose page has
+not said it is hidden (``PhoneStore.watching``). A bare open socket is not
+enough: a just-locked iPhone's suspended page keeps its socket open until
+TCP breaks, and it must still be buzzed. A phone removed on the Mac gets
 nothing, and its subscription is deleted then. A push service answering 404
 or 410 means the phone dropped the subscription; it is deleted too.
 """
@@ -76,7 +79,7 @@ class PhonePush:
                     self.subscriptions.remove(phone_id)
                     logger.info("phone_push: %s was removed; dropped its subscription", phone_id)
                     continue
-                if phones.open_sockets(phone_id) > 0:
+                if phones.watching(phone_id):
                     continue
                 sends.append(self._send(phone_id, sub, message, chosen.get("urgency", "normal")))
             if sends:

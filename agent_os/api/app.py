@@ -1031,12 +1031,15 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     async def websocket_endpoint(websocket: WebSocket):
         await websocket.accept()
         ws_manager.connect(websocket)
+        # A paired phone's socket counts as "on screen" for push only while
+        # it answers pings and its page has not said it is hidden.
+        paired_phones.note_event_socket(websocket.scope)
 
         async def heartbeat():
             """Send application-level pings every 30s."""
             try:
                 while True:
-                    await asyncio.sleep(30)
+                    await asyncio.sleep(paired_phones.WS_PING_EVERY)
                     await websocket.send_json({"type": "ping"})
             except Exception:
                 pass
@@ -1045,6 +1048,7 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
         try:
             while True:
                 data = await websocket.receive_json()
+                paired_phones.note_event_socket(websocket.scope, data)
                 msg_type = data.get("type")
                 if msg_type == "subscribe":
                     project_ids = data.get("project_ids", [])
