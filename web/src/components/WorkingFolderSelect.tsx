@@ -50,6 +50,91 @@ interface WorkingFolderSelectProps {
   disabled?: boolean;
 }
 
+type T = ReturnType<typeof useT>;
+
+/** Options that offer a choice (hasFolderChoices was true). */
+export type AvailableWorktreeOptions = Extract<WorktreeOptions, { available: true }>;
+
+/** The choice as shown: a checkout that has since gone (or a new worktree the
+ *  repository can no longer make) reads as the project folder. */
+export function folderSummary(options: AvailableWorktreeOptions, value: WorkingFolderChoice, t: T) {
+  const existing = value.kind === 'existing'
+    ? options.worktrees.find((w) => w.path === value.path)
+    : undefined;
+  const current: WorkingFolderChoice =
+    (value.kind === 'existing' && !existing) || (value.kind === 'new' && !options.can_create)
+      ? { kind: 'project' }
+      : value;
+  const label = current.kind === 'project'
+    ? t('composer.folder.project')
+    : current.kind === 'new'
+      ? t('composer.folder.new')
+      : checkoutName(current.path, current.branch);
+  const Icon = current.kind === 'project' ? Folder : current.kind === 'new' ? GitBranchPlus : GitBranch;
+  return { current, label, Icon };
+}
+
+const ROW = 'flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body text-primary hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
+
+/** The folder choices as menu rows; the pill's menu and the phone's `+` menu
+ *  (ComposerPhoneMenu) both render these. */
+export function WorkingFolderChoices({ options, current, onPick }: {
+  options: AvailableWorktreeOptions;
+  current: WorkingFolderChoice;
+  onPick: (choice: WorkingFolderChoice) => void;
+}) {
+  const t = useT();
+  const tick = <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />;
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={current.kind === 'project'}
+        onClick={() => onPick({ kind: 'project' })}
+        className={ROW}
+      >
+        <Folder size={16} aria-hidden="true" className="shrink-0 text-secondary" />
+        <span className="min-w-0 flex-1 truncate">{t('composer.folder.project')}</span>
+        {current.kind === 'project' && tick}
+      </button>
+      {options.worktrees.map((w) => {
+        const checked = current.kind === 'existing' && current.path === w.path;
+        return (
+          <button
+            key={w.path}
+            type="button"
+            role="menuitemradio"
+            aria-checked={checked}
+            title={w.path}
+            data-testid="composer-folder-worktree"
+            onClick={() => onPick({ kind: 'existing', path: w.path, branch: w.branch })}
+            className={ROW}
+          >
+            <GitBranch size={16} aria-hidden="true" className="shrink-0 text-secondary" />
+            <span className="min-w-0 flex-1 truncate">{checkoutName(w.path, w.branch)}</span>
+            {checked && tick}
+          </button>
+        );
+      })}
+      {options.can_create && (
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={current.kind === 'new'}
+          data-testid="composer-folder-new"
+          onClick={() => onPick({ kind: 'new' })}
+          className={ROW}
+        >
+          <GitBranchPlus size={16} aria-hidden="true" className="shrink-0 text-secondary" />
+          <span className="min-w-0 flex-1 truncate">{t('composer.folder.new')}</span>
+          {current.kind === 'new' && tick}
+        </button>
+      )}
+    </>
+  );
+}
+
 export default function WorkingFolderSelect({ options, value, onChange, disabled = false }: WorkingFolderSelectProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -105,22 +190,7 @@ export default function WorkingFolderSelect({ options, value, onChange, disabled
     onChange(next);
   };
 
-  // A chosen checkout that has since gone from the list reads as the folder.
-  const existing = value.kind === 'existing'
-    ? options.worktrees.find((w) => w.path === value.path)
-    : undefined;
-  const current: WorkingFolderChoice =
-    (value.kind === 'existing' && !existing) || (value.kind === 'new' && !options.can_create)
-      ? { kind: 'project' }
-      : value;
-  const label = current.kind === 'project'
-    ? t('composer.folder.project')
-    : current.kind === 'new'
-      ? t('composer.folder.new')
-      : checkoutName(current.path, current.branch);
-  const Icon = current.kind === 'project' ? Folder : current.kind === 'new' ? GitBranchPlus : GitBranch;
-  const row = 'flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body text-primary hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
-  const tick = <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />;
+  const { current, label, Icon } = folderSummary(options, value, t);
 
   return (
     <div ref={rootRef} className="relative flex shrink-0">
@@ -154,50 +224,7 @@ export default function WorkingFolderSelect({ options, value, onChange, disabled
           // so a long branch never runs off the screen.
           className="surface-float-pop absolute bottom-full left-0 z-50 mb-2 flex w-max min-w-[200px] max-w-[min(320px,80vw)] flex-col p-1 max-md:left-1/2 max-md:-translate-x-1/2"
         >
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={current.kind === 'project'}
-            onClick={() => pick({ kind: 'project' })}
-            className={row}
-          >
-            <Folder size={16} aria-hidden="true" className="shrink-0 text-secondary" />
-            <span className="min-w-0 flex-1 truncate">{t('composer.folder.project')}</span>
-            {current.kind === 'project' && tick}
-          </button>
-          {options.worktrees.map((w) => {
-            const checked = current.kind === 'existing' && current.path === w.path;
-            return (
-              <button
-                key={w.path}
-                type="button"
-                role="menuitemradio"
-                aria-checked={checked}
-                title={w.path}
-                data-testid="composer-folder-worktree"
-                onClick={() => pick({ kind: 'existing', path: w.path, branch: w.branch })}
-                className={row}
-              >
-                <GitBranch size={16} aria-hidden="true" className="shrink-0 text-secondary" />
-                <span className="min-w-0 flex-1 truncate">{checkoutName(w.path, w.branch)}</span>
-                {checked && tick}
-              </button>
-            );
-          })}
-          {options.can_create && (
-            <button
-              type="button"
-              role="menuitemradio"
-              aria-checked={current.kind === 'new'}
-              data-testid="composer-folder-new"
-              onClick={() => pick({ kind: 'new' })}
-              className={row}
-            >
-              <GitBranchPlus size={16} aria-hidden="true" className="shrink-0 text-secondary" />
-              <span className="min-w-0 flex-1 truncate">{t('composer.folder.new')}</span>
-              {current.kind === 'new' && tick}
-            </button>
-          )}
+          <WorkingFolderChoices options={options} current={current} onPick={pick} />
         </div>
       )}
     </div>

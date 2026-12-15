@@ -396,6 +396,81 @@ function ManagerPanel({ manager, onChange, error, t }: {
 // The control
 // ---------------------------------------------------------------------------
 
+/** What the control shows for `target`: the model's name, its provider mark
+ *  and who it belongs to. Null when the target has no model choice in
+ *  Orbital (DSH) — then there is no picker anywhere. */
+export function composerModelSummary(
+  target: string | null,
+  targetName: string | null | undefined,
+  models: ComposerModels,
+  t: T,
+): { text: string; provider: string | null | undefined; providerName: string | undefined; agentName: string } | null {
+  const manager = target === null ? models.manager : undefined;
+  const info = target !== null ? models.workers[target] : undefined;
+  if (!manager && !info) return null;
+  let text: string;
+  let provider: string | null | undefined;
+  let providerName: string | undefined;
+  if (manager) {
+    const card = manager.cardId === null ? null : manager.cards.find((c) => c.id === manager.cardId);
+    text = (card ? card.name : manager.defaultName) ?? t('pinAgent.model.default');
+    provider = card ? card.provider : manager.defaultProvider;
+    providerName = text;
+  } else {
+    text = modelLineText(info!, t('pinAgent.model.default'), (l) => thinkingLabel(l, t));
+    provider = WORKER_PROVIDER[info!.slug];
+  }
+  const agentName = target === null ? t('pinAgent.orbital') : (targetName ?? target);
+  return { text, provider, providerName, agentName };
+}
+
+/**
+ * The choices for `target` (Orbital's cards, or a worker's model and
+ * thinking), with their save handling: a model or card pick applies and
+ * calls `onClose` once it saved; a thinking pick applies and stays; a failed
+ * save stays and says so. The pill's menu and the phone's `+` menu
+ * (ComposerPhoneMenu) both render this; mounted only while shown, so a
+ * reopen starts without the old error.
+ */
+export function ComposerModelChoices({ target, models, onClose }: {
+  target: string | null;
+  models: ComposerModels;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const [error, setError] = useState(false);
+  const manager = target === null ? models.manager : undefined;
+  const info = target !== null ? models.workers[target] : undefined;
+  /** Apply a pick; `close` once it saved. A failure keeps the menu open. */
+  const apply = (save: Promise<boolean> | undefined, close: boolean) => {
+    setError(false);
+    void save?.then((ok) => {
+      if (!ok) setError(true);
+      else if (close) onClose();
+    });
+  };
+  if (manager) {
+    return (
+      <ManagerPanel
+        manager={manager}
+        onChange={(cardId) => apply(manager.onChange(cardId), true)}
+        error={error}
+        t={t}
+      />
+    );
+  }
+  if (!info) return null;
+  return (
+    <WorkerPanel
+      info={info}
+      onModel={(patch) => apply(models.onWorkerChange(info.slug, patch), true)}
+      onEffort={(patch) => apply(models.onWorkerChange(info.slug, patch), false)}
+      error={error}
+      t={t}
+    />
+  );
+}
+
 interface ComposerModelPickerProps {
   /** Who the composer talks to: a worker slug, or null for Orbital. */
   target: string | null;
@@ -407,7 +482,6 @@ interface ComposerModelPickerProps {
 export default function ComposerModelPicker({ target, targetName, models }: ComposerModelPickerProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -427,38 +501,16 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
   }, [open]);
 
   // A different target is a different menu.
-  useEffect(() => { setOpen(false); setError(false); }, [target]);
+  useEffect(() => { setOpen(false); }, [target]);
 
-  const manager = target === null ? models.manager : undefined;
-  const info = target !== null ? models.workers[target] : undefined;
-  if (!manager && !info) return null;
-
-  let text: string;
-  let provider: string | null | undefined;
-  let providerName: string | undefined;
-  if (manager) {
-    const card = manager.cardId === null ? null : manager.cards.find((c) => c.id === manager.cardId);
-    text = (card ? card.name : manager.defaultName) ?? t('pinAgent.model.default');
-    provider = card ? card.provider : manager.defaultProvider;
-    providerName = text;
-  } else {
-    text = modelLineText(info!, t('pinAgent.model.default'), (l) => thinkingLabel(l, t));
-    provider = WORKER_PROVIDER[info!.slug];
-  }
-  const agentName = target === null ? t('pinAgent.orbital') : (targetName ?? target);
+  const summary = composerModelSummary(target, targetName, models, t);
+  if (!summary) return null;
+  const { text, provider, providerName, agentName } = summary;
+  const isManager = target === null;
 
   const toggle = () => {
-    setError(false);
     if (!open) models.onMenuOpen?.();
     setOpen(!open);
-  };
-  /** Apply a pick; `close` once it saved. A failure keeps the menu open. */
-  const apply = (save: Promise<boolean> | undefined, close: boolean) => {
-    setError(false);
-    void save?.then((ok) => {
-      if (!ok) setError(true);
-      else if (close) setOpen(false);
-    });
   };
 
   return (
@@ -487,26 +539,11 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
           aria-label={t('pinAgent.model.aria', { agent: agentName })}
           data-testid="composer-model-menu"
           data-model-card
-          title={t(manager ? 'pinAgent.model.scope.manager' : 'pinAgent.model.scope.worker')}
+          title={t(isManager ? 'pinAgent.model.scope.manager' : 'pinAgent.model.scope.worker')}
           className="surface-float-pop absolute bottom-full right-0 z-50 mb-2 flex w-[280px] max-w-[calc(100vw-2rem)]
                      max-h-[calc(100dvh-7rem)] flex-col overflow-y-auto p-1 text-left"
         >
-          {manager ? (
-            <ManagerPanel
-              manager={manager}
-              onChange={(cardId) => apply(manager.onChange(cardId), true)}
-              error={error}
-              t={t}
-            />
-          ) : (
-            <WorkerPanel
-              info={info!}
-              onModel={(patch) => apply(models.onWorkerChange(info!.slug, patch), true)}
-              onEffort={(patch) => apply(models.onWorkerChange(info!.slug, patch), false)}
-              error={error}
-              t={t}
-            />
-          )}
+          <ComposerModelChoices target={target} models={models} onClose={() => setOpen(false)} />
         </div>
       )}
     </div>

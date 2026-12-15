@@ -83,9 +83,12 @@ interface WeeklyUsageRingProps {
   cardSide?: 'above' | 'below';
   /** The Workbench's 26px chip row, rather than the composer's 32px one. */
   compact?: boolean;
+  /** The chat composer on a phone (max-md) keeps its row short: the ring
+   *  shows there only once the week runs low or a limit is in force. */
+  phoneOnlyWhenLow?: boolean;
 }
 
-function Ring({ slug, cardSide = 'above', compact = false }: WeeklyUsageRingProps) {
+function Ring({ slug, cardSide = 'above', compact = false, phoneOnlyWhenLow = false }: WeeklyUsageRingProps) {
   const t = useT();
   const { locale } = useLocale();
   const availability = useAgentAvailability();
@@ -135,7 +138,8 @@ function Ring({ slug, cardSide = 'above', compact = false }: WeeklyUsageRingProp
       ref={rootRef}
       data-testid="usage-ring"
       // Tucked against the picker's pill: it reads as part of the agent.
-      className={`relative flex shrink-0 items-center ${compact ? '-ml-0.5' : '-ml-1.5 max-md:ml-0'}`}
+      className={`relative flex shrink-0 items-center ${compact ? '-ml-0.5' : '-ml-1.5 max-md:ml-0'}${
+        phoneOnlyWhenLow && ring.tone === 'ok' ? ' max-md:hidden' : ''}`}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
