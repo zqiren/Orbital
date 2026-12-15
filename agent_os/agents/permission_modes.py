@@ -50,16 +50,18 @@ logger = logging.getLogger(__name__)
 MODE_KEY = "mode"
 
 #: Orbital's own MCP tools a seat-holder may call without a prompt in any
-#: mode (spec 161): handing work on is what the seat is for, and the two
-#: session tools only read.
+#: mode (spec 161): handing work on is what the seat is for, the two
+#: session tools only read, and ``trigger`` is the manager's own automation
+#: tool, which Orbital's agent runs without a prompt too.
 ORBITAL_TOOL_NAMES = (
     "mcp__orbital__dispatch",
     "mcp__orbital__list_sessions",
     "mcp__orbital__read_session",
+    "mcp__orbital__trigger",
 )
 
 #: Claude Code's allow rule for every tool of Orbital's own MCP server: the
-#: three above and the connectors Orbital serves to a worker
+#: four above and the connectors Orbital serves to a worker
 #: (``mcp__orbital__<connector>__<tool>``). A connector write is approved by
 #: Orbital itself inside the call (project autonomy, the connector card), so
 #: the agent asking first would be a second card for the same action.

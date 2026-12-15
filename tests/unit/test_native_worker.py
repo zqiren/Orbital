@@ -582,3 +582,118 @@ async def test_worker_result_is_the_task_answer_not_the_memory_record_reply(tmp_
     await a.send("read orbital/INDEX.md and reply with its first heading")
     assert a._last_response == "# INDEX"
     assert provider.calls == 1
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15: a worker that dies on an LLM error hands its dispatcher the
+# reason its own session log shows, not "ended with no output" (a pinned
+# agent's Orbital worker hit a provider 429 "usage limit reached" and the
+# pinned agent retried blind, unable to tell the user why).
+# ---------------------------------------------------------------------------
+
+from agent_os.agent.providers.types import LLMError  # noqa: E402
+
+_USAGE_429 = ("Error code: 429 - {'error': {'message': 'usage limit reached "
+              "for this plan', 'type': 'rate_limit_error'}}")
+
+
+class _FailingProvider:
+    """``stream()`` raises ``error`` from call ``fail_from`` on; the calls
+    before it answer with one ``some_tool`` call each (an intermediate
+    assistant row of the same turn)."""
+
+    def __init__(self, error: LLMError, fail_from: int = 1):
+        self.provider = "stub"
+        self.model = "stub-model"
+        self.sdk = "stub-sdk"
+        self._error = error
+        self._fail_from = fail_from
+        self.calls = 0
+
+    async def stream(self, messages, tools=None):
+        self.calls += 1
+        if self.calls >= self._fail_from:
+            raise self._error
+        yield StreamChunk(text="Let me look at the file first.")
+        yield StreamChunk(tool_calls_delta=[{
+            "index": 0, "id": f"tc{self.calls}", "type": "function",
+            "function": {"name": "some_tool", "arguments": "{}"}}])
+        yield StreamChunk(is_final=True, usage=TokenUsage(input_tokens=5, output_tokens=5))
+
+
+def _failing_worker(tmp_path, provider, handle="worker:x-err"):
+    deps = WorkerDeps(
+        provider=provider,
+        workspace=str(tmp_path),
+        project_id="proj-1",
+        parent_session_id="parent-sess-1",
+        make_tool_registry=_make_registry_factory(_StubToolRegistry()),
+    )
+    return NativeWorkerAdapter(deps=deps, handle=handle, display_name="t-err",
+                               allowed_paths=None, forbidden_paths=None)
+
+
+def _stop_rows(adapter):
+    return [m["content"] for m in adapter._session.get_messages()
+            if m.get("role") == "system" and "Stopping." in str(m.get("content"))]
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    """The loop's retry backoff (2 s, 4 s) without the wait."""
+    import agent_os.agent.loop as loop_mod
+
+    real_sleep = loop_mod.asyncio.sleep
+
+    async def _sleep(delay, *a, **kw):
+        return await real_sleep(0)
+
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", _sleep)
+
+
+@pytest.mark.asyncio
+async def test_a_worker_out_of_retries_reports_the_llm_error(tmp_path, no_backoff):
+    a = _failing_worker(tmp_path, _FailingProvider(LLMError(_USAGE_429, status_code=429)))
+    await a.send("summarize the notes")
+    rows = _stop_rows(a)
+    assert len(rows) == 1 and rows[0].startswith("LLM error after 3 retries: ")
+    assert a._last_response == f"Error: {rows[0]}"
+    assert "usage limit reached" in a._last_response
+
+
+@pytest.mark.asyncio
+async def test_a_non_recoverable_llm_error_is_reported(tmp_path):
+    a = _failing_worker(tmp_path, _FailingProvider(
+        LLMError("model 'nope' does not exist", status_code=400)))
+    await a.send("summarize the notes")
+    rows = _stop_rows(a)
+    assert len(rows) == 1 and rows[0].startswith("LLM error (non-recoverable): ")
+    assert a._last_response == f"Error: {rows[0]}"
+
+
+@pytest.mark.asyncio
+async def test_an_llm_error_after_an_intermediate_step_is_not_read_as_the_answer(tmp_path):
+    """The turn wrote "Let me look at the file first." with a tool call, then
+    its next call failed: that text is a step, not the worker's answer."""
+    provider = _FailingProvider(
+        LLMError("Your plan's usage limit is reached.", status_code=429, final=True),
+        fail_from=2)
+    a = _failing_worker(tmp_path, provider)
+    await a.send("summarize the notes")
+    assert provider.calls == 2
+    rows = _stop_rows(a)
+    assert len(rows) == 1
+    assert a._last_response == f"Error: {rows[0]}"
+    assert "usage limit is reached" in a._last_response
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_turns_error_row_is_not_this_turns_reason(tmp_path):
+    """Only the running turn's own failure counts: a later turn that ends
+    with no output and no error keeps the generic text."""
+    a = _failing_worker(tmp_path, _FailingProvider(
+        LLMError("model 'nope' does not exist", status_code=400)))
+    await a.send("first")
+    assert a._last_response.startswith("Error: LLM error (non-recoverable)")
+    a._loop._loop_exit_path = None  # a later turn that ended some other way
+    assert a._read_final_response() == "Error: worker turn ended with no output."

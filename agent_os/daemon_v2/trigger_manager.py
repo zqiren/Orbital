@@ -88,6 +88,120 @@ def validate_trigger(trigger: dict, workspace: str | None = None) -> str | None:
     return None
 
 
+def validate_timezone(tz_name) -> str | None:
+    """``"Unknown timezone: <tz>"`` for a zone pytz does not know, else None.
+
+    The tick loop falls back to UTC for an unknown zone (``_is_due``), which
+    is right at runtime but silent: 'Asia/Shangai' would fire at the wrong
+    hour forever. Every create and edit path refuses it up front instead.
+    """
+    import pytz
+
+    try:
+        pytz.timezone(tz_name)
+    except (pytz.UnknownTimeZoneError, AttributeError, TypeError):
+        return f"Unknown timezone: {tz_name}"
+    return None
+
+
+def trigger_agent(value) -> str | None:
+    """The stored form of a trigger's ``agent`` (spec 079): the sub-agent
+    handle that runs it, or None for Orbital's own agent. Blank spellings
+    collapse onto None so a stray "" is never read as a handle by the fire
+    path, and so do the names Orbital's own agent goes by ("orbital" in the
+    ``dispatch`` tool, "built-in" in the manifest), which are no sub-agent's
+    handle. ``ValueError`` for anything but a string or None."""
+    if value is not None and not isinstance(value, str):
+        raise ValueError("agent must be a string")
+    handle = (value or "").strip()
+    return None if handle.casefold() in ("", "orbital", "built-in") else handle
+
+
+class TriggerEditError(Exception):
+    """An edit ``edit_trigger`` refused: ``status`` is the HTTP code the REST
+    route answers with, ``detail`` the message."""
+
+    def __init__(self, status: int, detail: str):
+        super().__init__(detail)
+        self.status = status
+        self.detail = detail
+
+
+def edit_trigger(project_store, trigger_manager, project_id: str, trigger_id: str,
+                 updates: dict) -> dict:
+    """Apply a partial edit to one trigger, persist it, re-arm it and announce
+    ``trigger.updated``; returns the edited record.
+
+    The one edit path: ``PATCH /projects/{id}/triggers/{tid}`` and the
+    ``trigger`` tool's update both call it. ``updates`` holds only the fields
+    the caller sent (``schedule`` as a partial dict merged onto the stored
+    one). Raises ``TriggerEditError`` and changes nothing when refused.
+    """
+    project = project_store.get_project(project_id)
+    if not project:
+        raise TriggerEditError(404, "Project not found")
+
+    triggers = project.get("triggers", [])
+    trigger = next((t for t in triggers if t.get("id") == trigger_id), None)
+    if trigger is None:
+        raise TriggerEditError(404, "Trigger not found")
+
+    updates = dict(updates)
+
+    # Type is immutable, so fields belonging to the other kind are noise — drop
+    # them rather than writing a schedule onto a file-watch record.
+    if trigger.get("type") == "schedule":
+        for key in ("watch_path", "patterns", "recursive", "debounce_seconds"):
+            updates.pop(key, None)
+    else:
+        updates.pop("schedule", None)
+
+    if "schedule" in updates:
+        schedule = updates.pop("schedule")
+        if schedule is not None:
+            # Merge onto the existing schedule so a body that omits `human`
+            # (or `timezone`) doesn't blank the stored caption.
+            merged_schedule = dict(trigger.get("schedule") or {})
+            merged_schedule.update({k: v for k, v in schedule.items() if v is not None})
+            merged_schedule.setdefault("timezone", "UTC")
+            merged_schedule["human"] = (
+                merged_schedule.get("human") or merged_schedule.get("cron", "")
+            )
+            tz_error = validate_timezone(merged_schedule["timezone"])
+            if tz_error:
+                raise TriggerEditError(400, tz_error)
+            updates["schedule"] = merged_schedule
+
+    # A partial update must not be able to null out a required field.
+    candidate = dict(trigger)
+    candidate.update({k: v for k, v in updates.items() if v is not None})
+
+    # Spec 079: ``agent`` is the one field whose null is meaningful — it means
+    # "Orbital runs this again" — so it is applied after (and outside) the
+    # drop-the-nulls merge that protects the required fields.
+    if "agent" in updates:
+        try:
+            candidate["agent"] = trigger_agent(updates["agent"])
+        except ValueError as exc:
+            raise TriggerEditError(400, str(exc)) from None
+
+    workspace = project.get("workspace", "")
+    error = validate_trigger(candidate, workspace=workspace)
+    if error:
+        raise TriggerEditError(400, error)
+
+    # Mutate in place: `triggers` is the list we persist, and the row keeps
+    # its position (an edit must not reorder the list).
+    trigger.clear()
+    trigger.update(candidate)
+    project_store.update_project(project_id, {"triggers": triggers})
+
+    if trigger_manager is not None:
+        trigger_manager.apply_trigger_update(project_id, trigger)
+
+    return trigger
+
+
 def _warm_timezones() -> None:
     """Build pytz's zone list (one file check per zone) on the calling thread.
 

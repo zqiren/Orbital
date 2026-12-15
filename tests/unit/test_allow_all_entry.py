@@ -305,6 +305,9 @@ def _opts():
     "orbital: linear__save_issue",
     "mcp__orbital__dispatch",
     "orbital/read_session",
+    "mcp__orbital__trigger",
+    "orbital/trigger",
+    "orbital: trigger",
 ])
 async def test_a_connector_tool_from_orbitals_server_needs_no_agent_prompt(title):
     from acp.schema import ToolCallUpdate
@@ -364,7 +367,8 @@ async def test_copilot_names_the_server_on_the_tool_call_not_on_the_request():
     from acp.schema import ToolCallStart, ToolCallUpdate
     t = ACPSDKTransport(permission_mode="ask", mode_spec=NEVER_ASK)
     for call_id, title in (("call-1", "orbital-list_sessions"),
-                           ("call-2", "orbital-github__create_issue")):
+                           ("call-2", "orbital-github__create_issue"),
+                           ("call-4", "orbital-trigger")):
         t._session_update_to_event(ToolCallStart(
             session_update="tool_call", tool_call_id=call_id, title=title, kind="other",
             status="pending"))

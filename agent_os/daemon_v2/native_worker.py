@@ -35,6 +35,11 @@ from agent_os.daemon_v2.models import detect_os
 
 logger = logging.getLogger(__name__)
 
+#: ``AgentLoop._loop_exit_path`` values for a turn the loop stopped on an
+#: error it handled itself, writing the reason as a system row (loop.py: the
+#: non-recoverable and retries-exhausted LLM errors, repeated empty replies).
+_ERROR_EXITS = ("llm_error", "empty_response")
+
 
 def make_worker_handle(fanout_id: str, index: int) -> str:
     """Return the per-task worker handle: ``worker:<fanout_id>-<index>``."""
@@ -568,14 +573,37 @@ class NativeWorkerAdapter:
             return ""
         return "\n\n".join(p for p in parts if p)
 
+    def _recorded_failure(self) -> str | None:
+        """The row the loop wrote when this turn stopped on an error it
+        handles itself (an LLM error after retries or a non-recoverable one,
+        or repeated empty responses), or None when the turn did not stop
+        that way. The loop writes that row as the turn's last system row, so
+        it is exactly what the worker's own session log shows."""
+        if getattr(self._loop, "_loop_exit_path", None) not in _ERROR_EXITS:
+            return None
+        for msg in reversed(self._session.get_messages()):
+            role = msg.get("role")
+            if role == "user":
+                break  # the turn's brief: nothing of this turn left to read
+            content = msg.get("content")
+            if role == "system" and isinstance(content, str) and content.strip():
+                return content.strip()
+        return None
+
     def _read_final_response(self) -> str:
         """Return the worker's final assistant text, or an ``Error: ...``
         description derived from the loop's completion state when the turn
         ended without a usable trailing assistant message (e.g.
         ``mark_task_blocked``, a mid-turn stop, or a guard exit with no
-        final text). Never returns an empty string — ``_background_send``
-        treats a falsy response as "no output happened" and skips its
-        completion/error routing entirely (sub_agent_manager.py:963)."""
+        final text). A turn the loop stopped on an LLM error returns that
+        error as its session log shows it: any assistant text before it was
+        a step, not the answer. Never returns an empty string —
+        ``_background_send`` treats a falsy response as "no output happened"
+        and skips its completion/error routing entirely
+        (sub_agent_manager.py:963)."""
+        failure = self._recorded_failure()
+        if failure is not None:
+            return f"Error: {failure}"
         for msg in reversed(self._session.get_messages()):
             if msg.get("role") != "assistant":
                 continue

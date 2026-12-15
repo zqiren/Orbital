@@ -21,14 +21,31 @@ from datetime import datetime, timezone
 
 from .base import Tool, ToolResult
 
+_AGENT_DESCRIPTION = ("create, update: the project agent that runs it, e.g. "
+                      "'claude-code'; '' for Orbital's own.")
+
+
+def _runner_text(agent: str | None) -> str:
+    """The created result's last sentence: who runs it, for the user."""
+    if agent:
+        return f" When it fires, '{agent}' runs it."
+    return " When it fires, Orbital's own agent runs it."
+
 
 class CreateTriggerTool(Tool):
-    """Create a new trigger for the current project."""
+    """Create a new trigger for the current project.
 
-    def __init__(self, project_id: str, project_store, trigger_manager=None):
+    ``default_agent`` runs a trigger whose call names no ``agent`` (the
+    seat-holder's copy over the ``orbital`` MCP server passes the caller's
+    handle); None, the manager's, leaves it to Orbital's own agent.
+    """
+
+    def __init__(self, project_id: str, project_store, trigger_manager=None,
+                 default_agent: str | None = None):
         self._project_id = project_id
         self._project_store = project_store
         self._trigger_manager = trigger_manager
+        self._default_agent = default_agent
         self.name = "create_trigger"
         self.description = (
             "Create a trigger that runs a task automatically. "
@@ -81,17 +98,24 @@ class CreateTriggerTool(Tool):
                     "type": "integer",
                     "description": "Seconds to wait after last file change before firing. Default 5. file_watch type only.",
                 },
+                "agent": {"type": "string", "description": _AGENT_DESCRIPTION},
             },
             "required": ["name", "type", "task"],
         }
 
     def execute(self, **arguments) -> ToolResult:
         try:
-            from agent_os.daemon_v2.trigger_manager import generate_trigger_id, validate_trigger
+            from agent_os.daemon_v2.trigger_manager import (
+                generate_trigger_id, trigger_agent, validate_timezone, validate_trigger,
+            )
 
             name = arguments.get("name", "")
             ttype = arguments.get("type", "schedule")
             task = arguments.get("task", "")
+            try:
+                agent = trigger_agent(arguments.get("agent", self._default_agent))
+            except ValueError as exc:
+                return ToolResult(content=f"Error: {exc}")
             trigger = {
                 "id": generate_trigger_id(),
                 "name": name,
@@ -101,12 +125,17 @@ class CreateTriggerTool(Tool):
                 "last_triggered": None,
                 "trigger_count": 0,
                 "created_at": datetime.now(timezone.utc).isoformat(),
+                # Spec 079, as the REST route writes it: None = Orbital's own.
+                "agent": agent,
             }
 
             if ttype == "schedule":
                 cron = arguments.get("cron", "")
                 human = arguments.get("human", "")
                 tz = arguments.get("timezone", "UTC")
+                tz_error = validate_timezone(tz)
+                if tz_error:
+                    return ToolResult(content=f"Error: {tz_error}")
                 trigger["schedule"] = {
                     "cron": cron,
                     "human": human,
@@ -140,6 +169,7 @@ class CreateTriggerTool(Tool):
                 msg = f"Trigger '{name}' created. Watching '{trigger['watch_path']}' for file changes."
             else:
                 msg = f"Trigger '{name}' created. It will run on schedule: {trigger.get('schedule', {}).get('human', '')}"
+            msg += _runner_text(agent)
 
             return ToolResult(content=json.dumps({
                 "status": "created",
@@ -230,51 +260,36 @@ class UpdateTriggerTool(Tool):
                     "type": "boolean",
                     "description": "Enable or disable the trigger",
                 },
+                "agent": {"type": "string", "description": _AGENT_DESCRIPTION},
             },
             "required": ["trigger_id"],
         }
 
     def execute(self, **arguments) -> ToolResult:
+        """The REST route's edit (``trigger_manager.edit_trigger``): same
+        merge and validation, announced as ``trigger.updated``."""
         try:
+            from agent_os.daemon_v2.trigger_manager import TriggerEditError, edit_trigger
+
             trigger_id = arguments.get("trigger_id", "")
             if not trigger_id:
                 return ToolResult(content="Error: trigger_id is required")
 
-            project = self._project_store.get_project(self._project_id)
-            if project is None:
-                return ToolResult(content="Error: project not found")
-
-            triggers = project.get("triggers", [])
-            trigger = next((t for t in triggers if t.get("id") == trigger_id), None)
-            if trigger is None:
-                return ToolResult(content=f"Error: trigger '{trigger_id}' not found")
-
-            # Apply updates
-            if "name" in arguments:
-                trigger["name"] = arguments["name"]
-            if "task" in arguments:
-                trigger["task"] = arguments["task"]
-            if "enabled" in arguments:
-                trigger["enabled"] = arguments["enabled"]
-            # Update schedule fields
-            if "cron" in arguments or "human" in arguments or "timezone" in arguments:
-                schedule = trigger.get("schedule", {})
-                if "cron" in arguments:
-                    from croniter import croniter
-                    if not croniter.is_valid(arguments["cron"]):
-                        return ToolResult(content=f"Error: invalid cron expression: {arguments['cron']}")
-                    schedule["cron"] = arguments["cron"]
-                if "human" in arguments:
-                    schedule["human"] = arguments["human"]
-                if "timezone" in arguments:
-                    schedule["timezone"] = arguments["timezone"]
-                trigger["schedule"] = schedule
-
-            self._project_store.update_project(self._project_id, {"triggers": triggers})
-
-            # Re-register with TriggerManager
-            if self._trigger_manager is not None:
-                self._trigger_manager.register_trigger(self._project_id, trigger)
+            updates = {k: arguments[k] for k in ("name", "task", "enabled", "agent")
+                       if k in arguments}
+            schedule = {k: arguments[k] for k in ("cron", "human", "timezone")
+                        if k in arguments}
+            if schedule:
+                updates["schedule"] = schedule
+            try:
+                trigger = edit_trigger(self._project_store, self._trigger_manager,
+                                       self._project_id, trigger_id, updates)
+            except TriggerEditError as exc:
+                if exc.detail == "Trigger not found":
+                    return ToolResult(content=f"Error: trigger '{trigger_id}' not found")
+                if exc.detail == "Project not found":
+                    return ToolResult(content="Error: project not found")
+                return ToolResult(content=f"Error: {exc.detail}")
 
             return ToolResult(content=json.dumps({
                 "status": "updated",
@@ -345,9 +360,11 @@ TRIGGER_ACTIONS = ("create", "list", "update", "delete")
 class TriggerTool(Tool):
     """One tool for the four trigger actions, in the style of ``browser``."""
 
-    def __init__(self, project_id: str, project_store, trigger_manager=None):
+    def __init__(self, project_id: str, project_store, trigger_manager=None,
+                 default_agent: str | None = None):
         self._actions = {
-            "create": CreateTriggerTool(project_id, project_store, trigger_manager),
+            "create": CreateTriggerTool(project_id, project_store, trigger_manager,
+                                        default_agent=default_agent),
             "list": ListTriggersTool(project_id, project_store),
             "update": UpdateTriggerTool(project_id, project_store, trigger_manager),
             "delete": DeleteTriggerTool(project_id, project_store, trigger_manager),
@@ -425,6 +442,7 @@ class TriggerTool(Tool):
                     "type": "boolean",
                     "description": "update: turn the trigger on (true) or off (false).",
                 },
+                "agent": {"type": "string", "description": _AGENT_DESCRIPTION},
             },
             "required": ["action"],
         }

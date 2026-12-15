@@ -5448,12 +5448,11 @@ def _validate_trigger_timezone(tz_name: str) -> None:
     silent one — a form that accepts 'Asia/Shangai' would fire at the wrong
     hour forever. Reject it at the door instead.
     """
-    import pytz
+    from agent_os.daemon_v2.trigger_manager import validate_timezone
 
-    try:
-        pytz.timezone(tz_name)
-    except pytz.UnknownTimeZoneError:
-        raise HTTPException(status_code=400, detail=f"Unknown timezone: {tz_name}")
+    error = validate_timezone(tz_name)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
 
 
 @router.post("/projects/{project_id}/triggers", status_code=201)
@@ -5464,7 +5463,9 @@ async def create_trigger(project_id: str, body: TriggerCreateRequest):
     route must produce interchangeable records, since both feed the same store,
     scheduler and list surfaces.
     """
-    from agent_os.daemon_v2.trigger_manager import generate_trigger_id, validate_trigger
+    from agent_os.daemon_v2.trigger_manager import (
+        generate_trigger_id, trigger_agent, validate_trigger,
+    )
 
     project = _project_store.get_project(project_id)
     if not project:
@@ -5482,7 +5483,7 @@ async def create_trigger(project_id: str, body: TriggerCreateRequest):
         # Spec 079 — tail-additive; None keeps the management agent as runner.
         # Blank spellings collapse onto None so a stray "" can never be read
         # as a handle by the fire path.
-        "agent": (body.agent or "").strip() or None,
+        "agent": trigger_agent(body.agent),
     }
     if body.session_id:
         trigger["session_id"] = body.session_id
@@ -5529,67 +5530,17 @@ async def update_trigger(project_id: str, trigger_id: str, body: TriggerUpdateRe
     Emits `trigger.updated`, never created/deleted: the record did not appear
     or go away, and treating a disable as a delete made the row vanish from
     every live list until the next refetch.
+
+    The edit itself is ``trigger_manager.edit_trigger``, shared with the
+    ``trigger`` tool's update.
     """
-    from agent_os.daemon_v2.trigger_manager import validate_trigger
+    from agent_os.daemon_v2.trigger_manager import TriggerEditError, edit_trigger
 
-    project = _project_store.get_project(project_id)
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    triggers = project.get("triggers", [])
-    trigger = next((t for t in triggers if t.get("id") == trigger_id), None)
-    if trigger is None:
-        raise HTTPException(status_code=404, detail="Trigger not found")
-
-    updates = body.model_dump(exclude_unset=True)
-
-    # Type is immutable, so fields belonging to the other kind are noise — drop
-    # them rather than writing a schedule onto a file-watch record.
-    if trigger.get("type") == "schedule":
-        for key in ("watch_path", "patterns", "recursive", "debounce_seconds"):
-            updates.pop(key, None)
-    else:
-        updates.pop("schedule", None)
-
-    if "schedule" in updates:
-        schedule = updates.pop("schedule")
-        if schedule is not None:
-            # Merge onto the existing schedule so a body that omits `human`
-            # (or `timezone`) doesn't blank the stored caption.
-            merged_schedule = dict(trigger.get("schedule") or {})
-            merged_schedule.update({k: v for k, v in schedule.items() if v is not None})
-            merged_schedule.setdefault("timezone", "UTC")
-            merged_schedule["human"] = (
-                merged_schedule.get("human") or merged_schedule.get("cron", "")
-            )
-            _validate_trigger_timezone(merged_schedule["timezone"])
-            updates["schedule"] = merged_schedule
-
-    # A partial update must not be able to null out a required field.
-    candidate = dict(trigger)
-    candidate.update({k: v for k, v in updates.items() if v is not None})
-
-    # Spec 079: ``agent`` is the one field whose null is meaningful — it means
-    # "Orbital runs this again" — so it is applied after (and outside) the
-    # drop-the-nulls merge that protects the required fields.
-    if "agent" in updates:
-        candidate["agent"] = (updates["agent"] or "").strip() or None
-
-    workspace = project.get("workspace", "")
-    error = validate_trigger(candidate, workspace=workspace)
-    if error:
-        raise HTTPException(status_code=400, detail=error)
-
-    # Mutate in place: `triggers` is the list we persist, and the row keeps
-    # its position (an edit must not reorder the list).
-    trigger.clear()
-    trigger.update(candidate)
-    _project_store.update_project(project_id, {"triggers": triggers})
-
-    if _trigger_manager is not None:
-        _trigger_manager.apply_trigger_update(project_id, trigger)
-
-    return trigger
+    try:
+        return edit_trigger(_project_store, _trigger_manager, project_id, trigger_id,
+                            body.model_dump(exclude_unset=True))
+    except TriggerEditError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
 
 
 @router.delete("/projects/{project_id}/triggers/{trigger_id}", status_code=204)
