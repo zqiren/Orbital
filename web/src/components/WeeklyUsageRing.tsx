@@ -87,9 +87,12 @@ interface WeeklyUsageRingProps {
   /** Spec 212: the conversation's accounts (params GET). For an agent with
    *  two or more, the ring is the week of the account the message goes to. */
   sessionAccounts?: Record<string, string>;
+  /** The chat composer on a phone (max-md) keeps its row short: the ring
+   *  shows there only once the week runs low or a limit is in force. */
+  phoneOnlyWhenLow?: boolean;
 }
 
-function Ring({ slug, cardSide = 'above', compact = false, sessionAccounts }: WeeklyUsageRingProps) {
+function Ring({ slug, cardSide = 'above', compact = false, sessionAccounts, phoneOnlyWhenLow = false }: WeeklyUsageRingProps) {
   const t = useT();
   const { locale } = useLocale();
   const availability = useAgentAvailability();
@@ -144,7 +147,8 @@ function Ring({ slug, cardSide = 'above', compact = false, sessionAccounts }: We
       ref={rootRef}
       data-testid="usage-ring"
       // Tucked against the picker's pill: it reads as part of the agent.
-      className={`relative flex shrink-0 items-center ${compact ? '-ml-0.5' : '-ml-1.5 max-md:ml-0'}`}
+      className={`relative flex shrink-0 items-center ${compact ? '-ml-0.5' : '-ml-1.5 max-md:ml-0'}${
+        phoneOnlyWhenLow && ring.tone === 'ok' ? ' max-md:hidden' : ''}`}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >

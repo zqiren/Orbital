@@ -29,6 +29,40 @@ interface AccessLevelSelectProps {
   disabled?: boolean;
 }
 
+const ROW = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
+
+/** The two levels as menu rows; the pill's menu and the phone's `+` menu
+ *  (ComposerPhoneMenu) both render these. Full access keeps its warning tone. */
+export function AccessLevelChoices({ safeMode, onPick }: { safeMode: boolean; onPick: (safeMode: boolean) => void }) {
+  const t = useT();
+  return (
+    <>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={safeMode}
+        onClick={() => onPick(true)}
+        className={`${ROW} text-primary`}
+      >
+        <ShieldCheck size={16} aria-hidden="true" className="shrink-0" />
+        <span className="flex-1">{t('safeMode.label')}</span>
+        {safeMode && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+      </button>
+      <button
+        type="button"
+        role="menuitemradio"
+        aria-checked={!safeMode}
+        onClick={() => onPick(false)}
+        className={`${ROW} text-error-text`}
+      >
+        <ShieldAlert size={16} aria-hidden="true" className="shrink-0" />
+        <span className="flex-1">{t('composer.access.full')}</span>
+        {!safeMode && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+      </button>
+    </>
+  );
+}
+
 export default function AccessLevelSelect({ safeMode, onChange, disabled = false }: AccessLevelSelectProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -92,7 +126,6 @@ export default function AccessLevelSelect({ safeMode, onChange, disabled = false
 
   const Icon = safeMode ? ShieldCheck : ShieldAlert;
   const label = safeMode ? t('safeMode.label') : t('composer.access.full');
-  const row = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
 
   return (
     <div ref={rootRef} className="relative flex shrink-0">
@@ -124,28 +157,7 @@ export default function AccessLevelSelect({ safeMode, onChange, disabled = false
           aria-label={t('composer.access.aria')}
           className="surface-float-pop absolute bottom-full left-0 z-50 mb-2 flex min-w-[200px] flex-col p-1"
         >
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={safeMode}
-            onClick={() => pick(true)}
-            className={`${row} text-primary`}
-          >
-            <ShieldCheck size={16} aria-hidden="true" className="shrink-0" />
-            <span className="flex-1">{t('safeMode.label')}</span>
-            {safeMode && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
-          </button>
-          <button
-            type="button"
-            role="menuitemradio"
-            aria-checked={!safeMode}
-            onClick={() => pick(false)}
-            className={`${row} text-error-text`}
-          >
-            <ShieldAlert size={16} aria-hidden="true" className="shrink-0" />
-            <span className="flex-1">{t('composer.access.full')}</span>
-            {!safeMode && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
-          </button>
+          <AccessLevelChoices safeMode={safeMode} onPick={pick} />
         </div>
       )}
     </div>

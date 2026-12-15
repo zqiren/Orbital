@@ -7734,6 +7734,87 @@ describe('Layout 2b composer', () => {
     expect(container.querySelector('[data-testid="context-strip"]')).toBeNull();
   });
 
+  // Phone (2026-12-15): the row is +, the agent and send; model, access and
+  // folder move into the `+` menu. jsdom applies no CSS, so these read the
+  // breakpoint classes that split phone (max-md) from desktop.
+  describe('phone row', () => {
+    const phonePlus = () => bar().querySelector('[data-testid="composer-phone-plus"]') as HTMLButtonElement;
+    const desktopPlus = () => bar().querySelector('button[aria-label="Attach files"]') as HTMLButtonElement;
+    const phoneMenu = () => bar().querySelector('[data-testid="composer-phone-menu"]');
+    const phoneRows = () => Array.from(phoneMenu()!.querySelectorAll('[role="menuitem"]'))
+      .map((el) => el.getAttribute('data-testid')!.replace('composer-phone-', ''));
+    /** The pill's nearest wrapper that a phone hides. */
+    const phoneHidden = (el: Element | null) => Boolean(el?.closest('.max-md\\:hidden'));
+
+    it('desktop keeps its + (the file chooser) and every pill; a phone gets the menu + instead', async () => {
+      seedModels();
+      await renderChat({ sessionId: 's1', agents: WORKERS });
+      await flushEffects();
+      // Desktop: the + is the attach button, hidden on a phone only.
+      expect(desktopPlus().className).toContain('max-md:hidden');
+      expect(desktopPlus().className).not.toMatch(/(^|\s)hidden/);
+      const fileInput = container.querySelector('[data-testid="attachment-file-input"]') as HTMLInputElement;
+      const chooser = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+      await act(async () => { desktopPlus().click(); await Promise.resolve(); });
+      expect(chooser).toHaveBeenCalledTimes(1);
+      expect(phoneMenu()).toBeNull();
+      // Phone: the menu +, shown below md only.
+      const phoneRoot = bar().querySelector('[data-testid="composer-phone-more"]') as HTMLElement;
+      expect(phoneRoot.className).toContain('md:hidden');
+      // The model and access pills step out of the phone row; the agent stays.
+      expect(phoneHidden(bar().querySelector('[data-testid="composer-model"]'))).toBe(true);
+      expect(phoneHidden(bar().querySelector('[data-testid="composer-access"]'))).toBe(true);
+      expect(phoneHidden(bar().querySelector('[data-testid="pin-target-select"]'))).toBe(false);
+      expect(phoneHidden(bar().querySelector('[data-testid="composer-send"]'))).toBe(false);
+      // The phone + opens the menu, not the chooser.
+      await act(async () => { phonePlus().click(); });
+      expect(chooser).toHaveBeenCalledTimes(1);
+      expect(phoneRows()).toEqual(['attach', 'model', 'access']);
+      expect(phoneMenu()!.querySelector('[data-testid="composer-phone-model-value"]')?.textContent)
+        .toBe('DeepSeek v4.1 · OpenCode Go');
+      // Attach from the menu opens the same chooser.
+      await act(async () => { (phoneMenu()!.querySelector('[data-testid="composer-phone-attach"]') as HTMLButtonElement).click(); await Promise.resolve(); });
+      expect(chooser).toHaveBeenCalledTimes(2);
+      expect(phoneMenu()).toBeNull();
+    });
+
+    it('a pinned worker: no Access row; DSH: no Model row', async () => {
+      seedModels();
+      await renderChat({ sessionId: 's1', agents: WORKERS });
+      await flushEffects();
+      await pick('Claude Code');
+      await act(async () => { phonePlus().click(); });
+      expect(phoneRows()).toEqual(['attach', 'model']);
+      expect(phoneMenu()!.querySelector('[data-testid="composer-phone-model-value"]')?.textContent).toBe('Sonnet 5.5');
+      await act(async () => { phonePlus().click(); });
+      await pick('DSH');
+      await act(async () => { phonePlus().click(); });
+      expect(phoneRows()).toEqual(['attach']);
+    });
+
+    it('the Access row writes the project\'s Safe mode', async () => {
+      const onRefreshProject = vi.fn();
+      await renderChat({ sessionId: 's1', agents: WORKERS, project: { ...project, safe_mode: true }, onRefreshProject });
+      await flushEffects();
+      await act(async () => { phonePlus().click(); });
+      await act(async () => { (phoneMenu()!.querySelector('[data-testid="composer-phone-access"]') as HTMLButtonElement).click(); });
+      const full = Array.from(phoneMenu()!.querySelectorAll('[role="menuitemradio"]')).find((el) => el.textContent === 'Full access') as HTMLButtonElement;
+      await act(async () => { full.click(); });
+      await flushEffects();
+      expect(projectPutCalls).toEqual([{ path: '/api/v2/projects/p1', body: { safe_mode: false } }]);
+      await act(async () => { phonePlus().click(); });
+      expect(phoneMenu()!.querySelector('[data-testid="composer-phone-access-value"]')?.textContent).toBe('Full access');
+    });
+
+    it('under an open ask there is no phone + either', async () => {
+      seedModels();
+      sessionAsksResponse = { asks: [{ id: 'a1', text: 'Which headline?', due: null, options: ['A', 'B'], detail: '' }] };
+      await renderChat({ sessionId: 's1', agents: WORKERS });
+      await flushEffects();
+      expect(bar().querySelector('[data-testid="composer-phone-plus"]')).toBeNull();
+    });
+  });
+
   it('running with an empty box: the send slot is Stop; typing turns it back to Send', async () => {
     await renderChat({ sessionId: 's1', agents: [], agentStatus: 'running' });
     await flushEffects();

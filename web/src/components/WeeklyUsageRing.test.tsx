@@ -235,3 +235,35 @@ describe('WeeklyUsageRing: hover card', () => {
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
   });
 });
+
+describe('WeeklyUsageRing: the phone composer (phoneOnlyWhenLow)', () => {
+  const renderPhone = () => render(
+    <LocaleProvider><WeeklyUsageRing slug="claude-code" phoneOnlyWhenLow /></LocaleProvider>);
+
+  it('a week with room left hides on a phone (max-md), shows on a desktop', () => {
+    act(() => setAgentAvailability([claude(quota('claude-code', 10, 40))]));
+    renderPhone();
+    expect(fill().getAttribute('data-tone')).toBe('ok');
+    expect(ring()!.className).toContain('max-md:hidden');
+  });
+
+  it('a week running low shows on a phone', () => {
+    act(() => setAgentAvailability([claude(quota('claude-code', 10, 90))]));
+    renderPhone();
+    expect(fill().getAttribute('data-tone')).toBe('low');
+    expect(ring()!.className).not.toContain('max-md:hidden');
+  });
+
+  it('a limit in force shows on a phone', () => {
+    act(() => setAgentAvailability([claude(quota('claude-code', 100, 40, { limited: true }))]));
+    renderPhone();
+    expect(fill().getAttribute('data-tone')).toBe('out');
+    expect(ring()!.className).not.toContain('max-md:hidden');
+  });
+
+  it('without the flag (the Workbench) the ring never hides by width', () => {
+    act(() => setAgentAvailability([claude(quota('claude-code', 10, 40))]));
+    renderRing('claude-code');
+    expect(ring()!.className).not.toContain('max-md:hidden');
+  });
+});

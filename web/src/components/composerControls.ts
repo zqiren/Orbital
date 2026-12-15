@@ -14,6 +14,11 @@
  *   ≤520px  the agent name goes (its logo stays), the ring's inline offer goes
  *   ≤440px  the access label goes (its shield stays)
  *   always  the model name truncates last, with an ellipsis and a title.
+ *
+ * A phone (the viewport's max-md, not the container) keeps only +, the agent
+ * and send in the row; the model, access level and working folder move into
+ * the `+` menu (ComposerPhoneMenu), and the weekly ring shows only once the
+ * week runs low or a limit is in force.
  */
 
 const DD_BASE =

@@ -88,6 +88,7 @@ import DictationControl from './DictationControl';
 import { useDictation } from '../voice/useDictation';
 import { useVoice } from '../voice/voiceStore';
 import { canRecord } from '../voice/capability';
+import ComposerPhoneMenu from './ComposerPhoneMenu';
 import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolderSelect';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
@@ -6154,10 +6155,25 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 onClick={() => void openPicker(() => fileInputRef.current?.click())}
                 aria-label={t('chat.attachFiles')}
                 title={t('chat.attachFiles')}
-                className={COMPOSER_ICON_BTN}
+                className={`${COMPOSER_ICON_BTN} max-md:hidden`}
               >
                 <Plus size={18} />
               </button>
+            )}
+            {/* Phone (2026-12-15): the row keeps +, the agent and send; the
+                `+` opens attach, model, access and folder in one menu, under
+                the same conditions as their pills (which hide on a phone). */}
+            {!bareAsk && (
+              <ComposerPhoneMenu
+                className="md:hidden"
+                onAttach={() => void openPicker(() => fileInputRef.current?.click())}
+                model={{ target: pinnedTarget, targetName: pinnedAgentName, models: composerModels }}
+                access={pinnedTarget ? null : { safeMode, onChange: handleSafeModeChange }}
+                folder={sessionWorktree || sessionStarted
+                  ? null
+                  : { options: worktreeOptions, value: folderChoice, onChange: handleFolderChange }}
+                branch={sessionWorktree}
+              />
             )}
             {/* Spec 074 — the pin: who this chat talks to, Orbital first and
                 at rest. Renders nothing when no sub-agents are installed
@@ -6174,12 +6190,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             />}
             {/* The pinned worker's week (2026-11-30): renders nothing for
                 Orbital or without a current weekly reading. */}
-            {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} sessionAccounts={sessionAccounts} />}
+            {/* On a phone only once the week runs low or a limit is in force. */}
+            {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} sessionAccounts={sessionAccounts} phoneOnlyWhenLow />}
             {/* Safe mode speaks for Orbital's own agent only. A pinned worker
                 keeps its own permission system: its own modes take the slot
                 (none for an agent without modes, e.g. Pi). */}
+            {/* Phone: Orbital's access level is in the `+` menu instead (ComposerPhoneMenu). */}
             {!bareAsk && !pinnedTarget && (
-              <AccessLevelSelect safeMode={safeMode} onChange={handleSafeModeChange} />
+              <span className="contents max-md:hidden">
+                <AccessLevelSelect safeMode={safeMode} onChange={handleSafeModeChange} />
+              </span>
             )}
             {!bareAsk && pinnedTarget && pinnedModes && shownMode && (
               <WorkerModeSelect
@@ -6190,15 +6210,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             )}
             {/* Session worktree: where this session works. Chosen before the
                 first message; after it, the branch mark. */}
-            {!bareAsk && (sessionWorktree
-              ? <BranchMark worktree={sessionWorktree} />
-              : !sessionStarted && (
-                <WorkingFolderSelect
-                  options={worktreeOptions}
-                  value={folderChoice}
-                  onChange={handleFolderChange}
-                />
-              ))}
+            {!bareAsk && (
+              <span className="contents max-md:hidden">
+                {sessionWorktree
+                  ? <BranchMark worktree={sessionWorktree} />
+                  : !sessionStarted && (
+                    <WorkingFolderSelect
+                      options={worktreeOptions}
+                      value={folderChoice}
+                      onChange={handleFolderChange}
+                    />
+                  )}
+              </span>
+            )}
             <span className="min-w-1 flex-1" aria-hidden />
             {/* Context meter: the manager's context, so only while Orbital is
                 the target. Per-SESSION (the header is per-project). Its offer
@@ -6208,11 +6232,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               <ContextStrip usage={contextUsage} onNewSession={executeNewSession} />
             )}
             {!bareAsk && (
-              <ComposerModelPicker
-                target={pinnedTarget}
-                targetName={pinnedAgentName}
-                models={composerModels}
-              />
+              <span className="contents max-md:hidden">
+                <ComposerModelPicker
+                  target={pinnedTarget}
+                  targetName={pinnedAgentName}
+                  models={composerModels}
+                />
+              </span>
             )}
             {dictationOn && voice && (
               <DictationControl dictation={dictation} snapshot={voice} />
