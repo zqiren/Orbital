@@ -649,3 +649,143 @@ def test_dropped_queue_row_is_not_steered(tmp_path):
                                  kind="queue_dropped", summary="stopped"))
     out = _interleave_sub_agent_summaries(messages)
     assert len(_subs(out)) == 1 and _subs(out)[0]["content"] == "Yes, you can drag it now"
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15 session bleed: two sessions of one project run the same worker
+# at the same time; both append to one transcript. Each session's chat must
+# show only its own dispatches' rows.
+# ---------------------------------------------------------------------------
+
+def _row(text, ts, dispatch_id, kind="response"):
+    if kind == "tool":
+        return {"content": f"[Using tool: {text}]", "chunk_type": "tool_activity",
+                "timestamp": ts, "dispatch_id": dispatch_id}
+    return {"content": text, "chunk_type": "response", "timestamp": ts,
+            "dispatch_id": dispatch_id}
+
+
+def _all_text(rows):
+    """Every piece of transcript text a payload carries."""
+    out = []
+    for m in _subs(rows):
+        out.append(m.get("content") or "")
+        out += [r.get("content") or r.get("name") or "" for r in m.get("sub_agent_stream", [])]
+        out += [r.get("name") or "" for r in m.get("sub_agent_tool_rows", [])]
+        out += [b.get("content") or "" for b in m.get("sub_agent_thinking", [])]
+    return out
+
+
+def _two_session_transcript(tmp_path):
+    """The 2026-12-15 shape: session X's long job (Xv) starts; session Y runs
+    Y1 and closes it, then Y2 starts (no boundary yet); Xv keeps going."""
+    transcript = tmp_path / "claude-code" / "b125953c.jsonl"
+    transcript.parent.mkdir(parents=True)
+    _write_transcript(transcript, [
+        _row("Still setting up the film tools", "2026-12-15T09:04:34+00:00", "sX:Xv"),
+        _row("XBash", "2026-12-15T09:05:00+00:00", "sX:Xv", kind="tool"),
+        _row("Found the Settings page", "2026-12-15T09:11:13+00:00", "sX:Xv"),
+        _row("YRead", "2026-12-15T09:12:58+00:00", "sY:Y1", kind="tool"),
+        _row("Yes, but weekly", "2026-12-15T09:13:50+00:00", "sY:Y1"),
+        _boundary("2026-12-15T09:13:52+00:00", "sY:Y1"),
+        _row("YGrep", "2026-12-15T09:16:26+00:00", "sY:Y2", kind="tool"),
+        _row("Rendering the cut", "2026-12-15T09:19:09+00:00", "sX:Xv"),
+    ])
+    return transcript
+
+
+def test_two_sessions_on_one_transcript_never_show_each_others_rows(tmp_path):
+    transcript = _two_session_transcript(tmp_path)
+    y_messages = [
+        _routed("claude-code", "outreach?", transcript, "2026-12-15T09:12:43+00:00",
+                dispatch_id="sY:Y1", session_id="sY"),
+        _terminal("claude-code", "2026-12-15T09:13:52+00:00"),
+        _routed("claude-code", "follow up", transcript, "2026-12-15T09:16:20+00:00",
+                dispatch_id="sY:Y2", session_id="sY"),
+    ]
+    x_messages = [
+        _routed("claude-code", "product video", transcript, "2026-12-15T09:04:23+00:00",
+                dispatch_id="sX:Xv", session_id="sX"),
+    ]
+    x_text = {"Still setting up the film tools", "XBash", "Found the Settings page",
+              "Rendering the cut"}
+    y_text = {"YRead", "Yes, but weekly", "YGrep"}
+
+    y_out = _interleave_sub_agent_summaries(y_messages)
+    y_done, y_live = _subs(y_out)
+    assert y_done["content"] == "Yes, but weekly"
+    assert [r["name"] for r in y_done["sub_agent_tool_rows"]] == ["YRead"]
+    assert y_live["sub_agent_in_flight"] is True
+    assert [r["name"] for r in y_live["sub_agent_tool_rows"]] == ["YGrep"]
+    assert not x_text & set(_all_text(y_out))
+
+    x_out = _interleave_sub_agent_summaries(x_messages)
+    (x_live,) = _subs(x_out)
+    assert x_live["sub_agent_in_flight"] is True
+    assert [r["content"] for r in x_live["sub_agent_stream"] if r["kind"] == "message"] == [
+        "Still setting up the film tools", "Found the Settings page", "Rendering the cut"]
+    assert not y_text & set(_all_text(x_out))
+
+
+def test_dispatch_ended_by_its_terminal_row_without_a_boundary_is_not_running(tmp_path):
+    """A worker that died mid-turn writes a failed/error terminal row in its
+    session but no boundary in the transcript. Its rows render as a finished
+    run, never as a capsule spinning forever, even while another session's
+    dispatch is the newest thing in the file."""
+    transcript = tmp_path / "claude-code" / "crash.jsonl"
+    transcript.parent.mkdir(parents=True)
+    _write_transcript(transcript, [
+        _row("DTool", "2026-12-15T09:00:00+00:00", "sD:D", kind="tool"),
+        _row("half done", "2026-12-15T09:00:01+00:00", "sD:D"),
+        _row("other session", "2026-12-15T09:00:05+00:00", "sE:E"),
+    ])
+    messages = [
+        _routed("claude-code", "go", transcript, "2026-12-15T08:59:59+00:00",
+                dispatch_id="sD:D", session_id="sD"),
+        _terminal("claude-code", "2026-12-15T09:00:02+00:00", kind="error",
+                  summary="stream ended without a completion signal"),
+    ]
+    out = _interleave_sub_agent_summaries(messages)
+    assert not any(m.get("sub_agent_in_flight") for m in out)
+    (sub,) = _subs(out)
+    assert [r["name"] for r in sub["sub_agent_tool_rows"]] == ["DTool"]
+    assert "other session" not in _all_text(out)
+
+
+def test_open_dispatch_followed_by_a_newer_dispatch_in_its_session_is_not_running(tmp_path):
+    """A turn lost without any row saying so (daemon killed mid-turn): once
+    the session sends to that worker again, the old turn is over."""
+    transcript = tmp_path / "claude-code" / "killed.jsonl"
+    transcript.parent.mkdir(parents=True)
+    _write_transcript(transcript, [
+        _row("lost work", "2026-12-15T09:00:00+00:00", "sD:D1"),
+        _row("new work", "2026-12-15T10:00:00+00:00", "sD:D2"),
+    ])
+    messages = [
+        _routed("claude-code", "first", transcript, "2026-12-15T08:59:59+00:00",
+                dispatch_id="sD:D1", session_id="sD"),
+        _routed("claude-code", "second", transcript, "2026-12-15T09:59:59+00:00",
+                dispatch_id="sD:D2", session_id="sD"),
+    ]
+    out = _interleave_sub_agent_summaries(messages)
+    first, second = _subs(out)
+    assert "sub_agent_in_flight" not in first
+    assert first["content"] == "lost work"
+    assert second["sub_agent_in_flight"] is True
+
+
+def test_continued_or_dropped_terminal_rows_do_not_end_a_running_dispatch(tmp_path):
+    transcript = tmp_path / "claude-code" / "cont.jsonl"
+    transcript.parent.mkdir(parents=True)
+    _write_transcript(transcript, [
+        _row("working", "2026-12-15T09:00:00+00:00", "sD:D"),
+    ])
+    messages = [
+        _routed("claude-code", "go", transcript, "2026-12-15T08:59:59+00:00",
+                dispatch_id="sD:D", session_id="sD"),
+        _terminal("claude-code", "2026-12-15T09:00:01+00:00", kind="continued"),
+        _terminal("claude-code", "2026-12-15T09:00:02+00:00", kind="queue_dropped"),
+        _terminal("codex", "2026-12-15T09:00:03+00:00", kind="completed"),
+    ]
+    (sub,) = _subs(_interleave_sub_agent_summaries(messages))
+    assert sub["sub_agent_in_flight"] is True

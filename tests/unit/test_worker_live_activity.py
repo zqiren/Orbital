@@ -799,15 +799,20 @@ class TestInFlightRead:
         ])
         assert [t["dispatch_id"] for t in read_sub_agent_summary(str(p), include_in_flight=True)] == ["A"]
 
-    def test_only_the_latest_stamp_is_in_flight(self, tmp_path):
+    def test_every_open_stamp_is_its_own_in_flight_turn(self, tmp_path):
+        """Two sessions' workers can both be mid-turn on one transcript. A
+        turn that died without a boundary is returned too; the chat join
+        decides from the session whether it still runs."""
         p = tmp_path / "t.jsonl"
         self._write(p, [
             _row("tool_activity", "[Using tool: Old]", dispatch_id="DEAD"),
             _row("tool_activity", "[Using tool: New]", dispatch_id="LIVE"),
         ])
-        (turn,) = read_sub_agent_summary(str(p), include_in_flight=True)
-        assert turn["dispatch_id"] == "LIVE"
-        assert [r["name"] for r in turn["tool_rows"]] == ["New"]
+        dead, live = read_sub_agent_summary(str(p), include_in_flight=True)
+        assert (dead["dispatch_id"], dead["in_flight"]) == ("DEAD", True)
+        assert [r["name"] for r in dead["tool_rows"]] == ["Old"]
+        assert (live["dispatch_id"], live["in_flight"]) == ("LIVE", True)
+        assert [r["name"] for r in live["tool_rows"]] == ["New"]
 
 
 # ---------------------------------------------------------------------------

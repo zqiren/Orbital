@@ -265,9 +265,13 @@ def read_sub_agent_summary(transcript_path: str, *,
     """Read a sub-agent JSONL transcript → a LIST of per-turn summary dicts.
 
     The transcript is split into turns on ``chunk_type="turn_complete"``
-    boundary rows (ProcessManager appends one at each terminal turn). Each
-    completed turn is the run of chunks BEFORE a boundary; the boundary closes
-    it. Returns one ``_summarize_turn`` dict per completed turn, in order.
+    boundary rows (ProcessManager appends one at each terminal turn). A
+    boundary stamped with a dispatch_id closes the rows stamped with that
+    same id, wherever they sit: workers run per session, so two sessions'
+    turns can interleave in this one file. Unstamped rows split by position:
+    a boundary with no stamped rows of its own closes every unstamped row
+    since the previous such boundary. Returns one ``_summarize_turn`` dict
+    per completed turn, in boundary order.
 
     Each turn dict also carries ``"dispatch_id"``: the id stamped on the
     boundary row that closed it (TASK-dispatch-id-pairing), or ``None`` when
@@ -286,11 +290,14 @@ def read_sub_agent_summary(transcript_path: str, *,
     - Boundary rows are split out before summarizing, so they never count toward
       a turn's ``chunk_count`` or duration.
 
-    ``include_in_flight`` (spec 100): the trailing chunks after the last
-    boundary are also returned, as a final turn with ``"in_flight": True``,
-    when they carry the ``dispatch_id`` of the turn in flight (ProcessManager
-    stamps it on every row; only rows with the latest stamp count). Unstamped trailing chunks (written before spec
-    100) are still dropped: nothing could join them to a marker.
+    ``include_in_flight`` (spec 100): every dispatch_id with stamped rows and
+    no boundary is also returned, as a turn with ``"in_flight": True``
+    (ProcessManager stamps the id on every row). A turn that died without a
+    boundary is returned too; the chat join decides from the session whether
+    it still runs. Turns are then ordered by where they end (a boundary, or
+    an open turn's last row). Unstamped rows with no boundary after them
+    (written before spec 100) are still dropped: nothing could join them to
+    a marker.
 
     Returns ``None`` when the file does not exist, is empty, or contains no
     parseable JSON lines. Malformed individual lines are skipped, not fatal.
@@ -317,45 +324,50 @@ def read_sub_agent_summary(transcript_path: str, *,
     if not entries:
         return None
 
-    # Split on turn_complete boundary rows. Each boundary closes the turn that
-    # precedes it; trailing post-boundary chunks (in-flight) are dropped.
-    # ``boundary_ids`` tracks each closed turn's dispatch_id in lockstep with
-    # ``turns`` so it can be zipped back on below.
+    # Two sessions running the same worker append to this one file at once,
+    # so a turn is the rows stamped with ITS dispatch_id: a boundary with id
+    # X closes exactly the rows stamped X. Unstamped rows (files written
+    # before rows were stamped, self-initiated turns) keep the positional
+    # rule: the next boundary that closes no stamped rows of its own takes
+    # every unstamped row since the last such boundary. Each turn is
+    # (position it ends at, rows, dispatch_id, in_flight).
     turns: list = []
-    boundary_ids: list = []
-    current: list = []
+    open_by_id: dict = {}
+    last_row_at: dict = {}
+    loose: list = []
     boundary_seen = False
-    for e in entries:
+    for idx, e in enumerate(entries):
+        dispatch_id = e.get("dispatch_id")
         if e.get("chunk_type") == "turn_complete":
             boundary_seen = True
-            turns.append(current)
-            boundary_ids.append(e.get("dispatch_id"))
-            current = []
+            if dispatch_id and dispatch_id in open_by_id:
+                turns.append((idx, open_by_id.pop(dispatch_id), dispatch_id, False))
+            else:
+                turns.append((idx, loose, dispatch_id, False))
+                loose = []
+        elif dispatch_id:
+            open_by_id.setdefault(dispatch_id, []).append(e)
+            last_row_at[dispatch_id] = idx
         else:
-            current.append(e)
-    in_flight_id = None
-    if include_in_flight and current:
-        # The LAST stamp: rows of a turn that died without a boundary may
-        # precede the live turn's rows.
-        in_flight_id = next(
-            (e.get("dispatch_id") for e in reversed(current) if e.get("dispatch_id")),
-            None)
-    if not boundary_seen and in_flight_id is None:
+            loose.append(e)
+    if include_in_flight:
+        # Every stamped dispatch with no boundary yet. One that died without
+        # a boundary is in here too; the chat join decides from the session
+        # whether it still runs. Placed where its last row is, so a dead
+        # turn never reads as the newest one.
+        turns += [(last_row_at[d], rows, d, True) for d, rows in open_by_id.items()]
+        turns.sort(key=lambda t: t[0])
+    if not boundary_seen and not turns:
         # Legacy flat transcript (no boundary) → the whole file is one turn,
         # with no boundary to source a dispatch_id from.
-        turns = [current]
-        boundary_ids = [None]
+        turns = [(0, entries, None, False)]
 
     result = []
-    for turn_entries, dispatch_id in zip(turns, boundary_ids):
+    for _end, turn_entries, dispatch_id, in_flight in turns:
         summary = _summarize_turn(turn_entries)
         summary["dispatch_id"] = dispatch_id
-        result.append(summary)
-    if in_flight_id is not None:
-        summary = _summarize_turn(
-            [e for e in current if e.get("dispatch_id") == in_flight_id])
-        summary["dispatch_id"] = in_flight_id
-        summary["in_flight"] = True
+        if in_flight:
+            summary["in_flight"] = True
         result.append(summary)
     return result
 

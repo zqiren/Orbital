@@ -384,3 +384,139 @@ def test_stream_rows_carry_thinking_in_order(tmp_path):
     assert [r["kind"] for r in stream] == ["thinking", "tool", "message", "thinking", "message"]
     assert stream[0] == {"kind": "thinking", "content": "Look around", "timestamp": "2026-10-08T12:00:00+00:00"}
     assert stream[3]["content"] == "Second thought."
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-15 session bleed: two sessions run the same worker at once and both
+# append to the one per-(project, handle) transcript. Every row carries its own
+# dispatch_id, so a turn is the rows stamped with ITS id, never "everything
+# since the previous boundary".
+# ---------------------------------------------------------------------------
+
+def _msg(text, ts, dispatch_id=None):
+    row = {"content": text, "chunk_type": "response", "timestamp": ts}
+    if dispatch_id is not None:
+        row["dispatch_id"] = dispatch_id
+    return row
+
+
+def _texts(turn):
+    return [r["content"] for r in turn["stream_rows"] if r["kind"] == "message"]
+
+
+def test_interleaved_dispatches_each_get_only_their_own_rows(tmp_path):
+    p = tmp_path / "mixed.jsonl"
+    _write_transcript(p, [
+        _msg("a1", "2026-12-15T09:00:00+00:00", "sA:A"),
+        _msg("b1", "2026-12-15T09:00:01+00:00", "sB:B"),
+        _msg("a2", "2026-12-15T09:00:02+00:00", "sA:A"),
+        _boundary_with_id("2026-12-15T09:00:03+00:00", "sA:A"),
+        _msg("b2", "2026-12-15T09:00:04+00:00", "sB:B"),
+        _boundary_with_id("2026-12-15T09:00:05+00:00", "sB:B"),
+    ])
+    turns = read_sub_agent_summary(str(p), include_in_flight=True)
+    assert [t["dispatch_id"] for t in turns] == ["sA:A", "sB:B"]
+    assert _texts(turns[0]) == ["a1", "a2"]
+    assert _texts(turns[1]) == ["b1", "b2"]
+    assert turns[0]["response"] == "a2" and turns[1]["response"] == "b2"
+    assert not any(t.get("in_flight") for t in turns)
+
+
+def test_two_open_dispatches_are_two_in_flight_turns(tmp_path):
+    p = tmp_path / "two_open.jsonl"
+    _write_transcript(p, [
+        _msg("done", "2026-12-15T08:59:00+00:00", "sC:C"),
+        _boundary_with_id("2026-12-15T08:59:01+00:00", "sC:C"),
+        _msg("a1", "2026-12-15T09:00:00+00:00", "sA:A"),
+        _msg("b1", "2026-12-15T09:00:01+00:00", "sB:B"),
+        _msg("a2", "2026-12-15T09:00:02+00:00", "sA:A"),
+    ])
+    turns = read_sub_agent_summary(str(p), include_in_flight=True)
+    by_id = {t["dispatch_id"]: t for t in turns}
+    assert set(by_id) == {"sC:C", "sA:A", "sB:B"}
+    assert by_id["sA:A"]["in_flight"] is True and _texts(by_id["sA:A"]) == ["a1", "a2"]
+    assert by_id["sB:B"]["in_flight"] is True and _texts(by_id["sB:B"]) == ["b1"]
+    assert "in_flight" not in by_id["sC:C"]
+    # Without the flag, open turns are not returned (as before).
+    assert [t["dispatch_id"] for t in read_sub_agent_summary(str(p))] == ["sC:C"]
+
+
+def test_long_running_dispatch_keeps_rows_written_before_another_turn_closed(tmp_path):
+    """The production shape: session A's long job starts, session B runs a
+    short turn and closes it, A keeps going. A's early rows are A's."""
+    p = tmp_path / "long.jsonl"
+    _write_transcript(p, [
+        _msg("video setup", "2026-12-15T09:04:34+00:00", "sA:770688a2"),
+        _msg("short reply", "2026-12-15T09:12:58+00:00", "sB:297d8ef3"),
+        _boundary_with_id("2026-12-15T09:13:52+00:00", "sB:297d8ef3"),
+        _msg("video render", "2026-12-15T09:19:09+00:00", "sA:770688a2"),
+    ])
+    turns = read_sub_agent_summary(str(p), include_in_flight=True)
+    by_id = {t["dispatch_id"]: t for t in turns}
+    assert _texts(by_id["sB:297d8ef3"]) == ["short reply"]
+    assert _texts(by_id["sA:770688a2"]) == ["video setup", "video render"]
+    assert by_id["sA:770688a2"]["in_flight"] is True
+
+
+def test_files_without_ids_split_by_position_exactly_as_before(tmp_path):
+    """Legacy files (no ids anywhere) and pre-spec-100 files (ids on the
+    boundaries only) keep the positional rule: a boundary closes every row
+    since the previous boundary; trailing rows are dropped."""
+    rows = [
+        _msg("r1", "2026-06-13T10:00:00+00:00"),
+        _msg("r2", "2026-06-13T10:00:01+00:00"),
+        _boundary("2026-06-13T10:00:02+00:00"),
+        _boundary("2026-06-13T10:00:03+00:00"),
+        _msg("r3", "2026-06-13T10:00:04+00:00"),
+        _boundary("2026-06-13T10:00:05+00:00"),
+        _msg("trailing", "2026-06-13T10:00:06+00:00"),
+    ]
+    p = tmp_path / "noids.jsonl"
+    _write_transcript(p, rows)
+    for flag in (False, True):
+        turns = read_sub_agent_summary(str(p), include_in_flight=flag)
+        assert [_texts(t) for t in turns] == [["r1", "r2"], [], ["r3"]]
+        assert [t["dispatch_id"] for t in turns] == [None, None, None]
+
+    stamped = [dict(r) for r in rows]
+    for r, did in zip([r for r in stamped if r["chunk_type"] == "turn_complete"],
+                      ["s:1", "s:2", "s:3"]):
+        r["dispatch_id"] = did
+    p2 = tmp_path / "boundary_ids_only.jsonl"
+    _write_transcript(p2, stamped)
+    turns = read_sub_agent_summary(str(p2), include_in_flight=True)
+    assert [_texts(t) for t in turns] == [["r1", "r2"], [], ["r3"]]
+    assert [t["dispatch_id"] for t in turns] == ["s:1", "s:2", "s:3"]
+
+
+def test_unstamped_rows_wait_for_a_boundary_that_closes_no_stamped_rows(tmp_path):
+    """An unstamped row between stamped rows (a self-initiated turn of
+    another session) is not pulled into the stamped turn; the next boundary
+    with no stamped rows of its own (here the self turn's unstamped one)
+    closes it, by position as before."""
+    p = tmp_path / "self_turn.jsonl"
+    _write_transcript(p, [
+        _msg("a1", "2026-12-15T09:00:00+00:00", "sA:A"),
+        _msg("self1", "2026-12-15T09:00:01+00:00"),
+        _msg("a2", "2026-12-15T09:00:02+00:00", "sA:A"),
+        _boundary_with_id("2026-12-15T09:00:03+00:00", "sA:A"),
+        _boundary("2026-12-15T09:00:04+00:00"),
+    ])
+    turns = read_sub_agent_summary(str(p), include_in_flight=True)
+    assert [(t["dispatch_id"], _texts(t)) for t in turns] == [
+        ("sA:A", ["a1", "a2"]), (None, ["self1"])]
+
+
+def test_turns_are_ordered_by_where_they_end(tmp_path):
+    """A turn that never got a boundary sits where its last row is, not
+    after every closed turn: callers that count turns "since" an anchor
+    (the memory reminder) must not see a long-dead turn as the newest."""
+    p = tmp_path / "order.jsonl"
+    _write_transcript(p, [
+        _msg("dead", "2026-12-15T09:00:00+00:00", "sA:DEAD"),
+        _msg("b", "2026-12-15T09:00:01+00:00", "sB:B"),
+        _boundary_with_id("2026-12-15T09:00:02+00:00", "sB:B"),
+        _msg("live", "2026-12-15T09:00:03+00:00", "sC:LIVE"),
+    ])
+    turns = read_sub_agent_summary(str(p), include_in_flight=True)
+    assert [t["dispatch_id"] for t in turns] == ["sA:DEAD", "sB:B", "sC:LIVE"]

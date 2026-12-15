@@ -3929,6 +3929,9 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
       id (``include_in_flight``) renders its capsule so far — tool rows and
       thinking, ``sub_agent_in_flight: true``, no response yet — so a reload
       mid-run shows what the live view showed. Live events then extend it.
+      A turn with no boundary whose session already says it ended (a later
+      terminal row or a later dispatch to the same worker,
+      ``_dispatch_ended_in_session``) renders as a finished turn instead.
     - Spec 100: tool rows carry ``tool_call_id`` / ``arguments`` / the
       result preview when the transcript has them, and the turn's thinking
       rides ``sub_agent_thinking`` (only when non-empty). Display-only.
@@ -3993,7 +3996,8 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
         if turn is None:
             # Still in flight (no closing boundary yet) or an unknown id.
             continue
-        in_flight = bool(turn.get("in_flight"))
+        in_flight = (bool(turn.get("in_flight"))
+                     and not _dispatch_ended_in_session(messages, idx))
         if in_flight:
             if (not turn.get("tool_rows") and not turn.get("thinking")
                     and not turn.get("stream_rows")):
@@ -4053,6 +4057,38 @@ def _marker_handle_preview(msg: dict) -> "tuple[str, str] | None":
         return None
     preview = m.group(2).rsplit('". Transcript:', 1)[0]
     return (meta.get("handle") or m.group(1)), preview
+
+
+def _dispatch_ended_in_session(messages: list[dict], idx: int) -> bool:
+    """Whether the session says the dispatch whose marker is ``messages[idx]``
+    is over, though its transcript turn has no boundary: a later terminal row
+    for that worker, or a later dispatch to it (one session's worker runs one
+    turn at a time). A self-initiated turn's terminal ("continued") and a
+    dropped queued message ("queue_dropped") close no dispatch."""
+    def marker_handle(msg: dict) -> str:
+        hp = _marker_handle_preview(msg)
+        return (msg.get("_meta") or {}).get("handle") or (hp[0] if hp else "")
+
+    dispatch_id = (messages[idx].get("_meta") or {}).get("dispatch_id")
+    handle = marker_handle(messages[idx])
+    if not handle:
+        return False
+    for msg in messages[idx + 1:]:
+        later = msg.get("_meta") if isinstance(msg, dict) else None
+        if not isinstance(later, dict) or msg.get("role") != "system":
+            continue
+        if later.get("dispatch_id") and later.get("transcript_path"):
+            if later["dispatch_id"] != dispatch_id and marker_handle(msg) == handle:
+                return True
+            continue
+        if (later.get("event") != "sub_agent_terminal"
+                or later.get("kind") in ("continued", "queue_dropped")):
+            continue
+        content = later.get("display_content") or msg.get("content") or ""
+        m = _TERMINAL_HANDLE_RE.match(content) if isinstance(content, str) else None
+        if (later.get("handle") or (m.group(1) if m else "")) == handle:
+            return True
+    return False
 
 
 def _same_start(a: str, b: str) -> bool:
