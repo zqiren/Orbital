@@ -36,3 +36,15 @@ describe('DispatchCard', () => {
     expect(screen.getByTestId('dispatch-card-row').textContent).toContain('Codex');
   });
 });
+
+describe('DispatchCard — model (batch 1214)', () => {
+  it('shows the model that ran the worker', () => {
+    render(<DispatchCard card={{ ...base, handle: 'worker:aaaaaaaa-0', model: 'deepseek-v4.1-flash' }} name="Orbital" />);
+    expect(screen.getByTestId('dispatch-card-model').textContent).toBe('deepseek-v4.1-flash');
+  });
+
+  it('a card without a model shows none', () => {
+    render(<DispatchCard card={base} name="Claude Code" />);
+    expect(screen.queryByTestId('dispatch-card-model')).toBeNull();
+  });
+});

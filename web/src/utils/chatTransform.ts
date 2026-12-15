@@ -347,6 +347,8 @@ export type DisplayItem =
       label: string;
       initiator?: string;
       folded?: boolean;
+      /** The model an Orbital worker ran on (batch 1214); none for a CLI agent. */
+      model?: string;
       status: 'running' | 'completed' | 'error' | 'stopped';
       started_at: number;
       ended_at: number | null;
@@ -647,30 +649,30 @@ interface OpenCapsule {
 // [Sub-agent] lifecycle markers persisted to JSONL by the lifecycle observer.
 // Parsed and surfaced as sub_agent_activity items; without this they are
 // silently dropped along with every other non-approval system message.
-const SUB_AGENT_STARTED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+started\b/;
+const SUB_AGENT_STARTED_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+started\b/;
 // A dispatch marker ("Message sent to <handle>: …"). Never a chat line: the
 // message it previews is the bubble or tool call right above it.
-const SUB_AGENT_SENT_HANDLE_RE = /^\[Sub-agent\]\s+Message sent to\s+([\w.-]+):/;
-const SUB_AGENT_COMPLETED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+completed\.\s*Summary:\s*([\s\S]*)$/;
+const SUB_AGENT_SENT_HANDLE_RE = /^\[Sub-agent\]\s+Message sent to\s+([\w.:-]+):/;
+const SUB_AGENT_COMPLETED_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+completed\.\s*Summary:\s*([\s\S]*)$/;
 // Spec 129: the worker continued on its own (a background command it was
 // waiting on finished and the CLI ran a turn with no message from anyone).
-const SUB_AGENT_CONTINUED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+continued\.\s*Summary:\s*([\s\S]*)$/;
-const SUB_AGENT_FAILED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+failed:\s*([\s\S]*)$/;
+const SUB_AGENT_CONTINUED_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+continued\.\s*Summary:\s*([\s\S]*)$/;
+const SUB_AGENT_FAILED_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+failed:\s*([\s\S]*)$/;
 // b17edb8 (v0.16.0): a pinned send whose spawn failed writes a durable
 // "could not start" row; spec 116 gives it a rule (it rendered as nothing)
 // and, when the row's _meta names a reason, a translated sentence.
 const SUB_AGENT_COULD_NOT_START_RE =
-  /^\[Sub-agent\]\s+([\w.-]+)\s+could not start:\s*([\s\S]*)$/;
+  /^\[Sub-agent\]\s+([\w.:-]+)\s+could not start:\s*([\s\S]*)$/;
 // backlog #23 D2: on_error's marker ("stopped with error:") had no rule here
 // at all, so the durable error row rendered as nothing — the contract
 // drifted when on_error was added alongside on_failed's "failed:" shape.
-const SUB_AGENT_ERROR_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+stopped with error:\s*([\s\S]*)$/;
+const SUB_AGENT_ERROR_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+stopped with error:\s*([\s\S]*)$/;
 // backlog #35: a queued message discarded before it ever dispatched. #26 wrote
 // these through on_failed, so sessions recorded by builds before #35 still
 // read "[Sub-agent] h failed: queued message dropped: …" and still match the
 // failed rule above — correct for them, since that IS what that build wrote.
 const SUB_AGENT_QUEUE_DROPPED_RE =
-  /^\[Sub-agent\]\s+([\w.-]+)\s+queued message dropped:\s*([\s\S]*)$/;
+  /^\[Sub-agent\]\s+([\w.:-]+)\s+queued message dropped:\s*([\s\S]*)$/;
 // backlog #27: the same drift, four more times. on_user_stopped,
 // on_turn_interrupted, on_background_work_lost and on_interaction_required
 // each write a durable [Sub-agent] marker that no rule below matched, so all
@@ -684,11 +686,11 @@ const SUB_AGENT_QUEUE_DROPPED_RE =
 // failure mode these rules exist to end.
 /** The marker the daemon appends when the user stops the Orbital agent. */
 const CANCELLED_BY_USER = '[cancelled by user]';
-const SUB_AGENT_USER_STOPPED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+stopped by user\.\s*([\s\S]*)$/;
-const SUB_AGENT_INTERRUPTED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+was stopped before completing its current task\b/;
+const SUB_AGENT_USER_STOPPED_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+stopped by user\.\s*([\s\S]*)$/;
+const SUB_AGENT_INTERRUPTED_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+was stopped before completing its current task\b/;
 const SUB_AGENT_BACKGROUND_LOST_RE =
-  /^\[Sub-agent\]\s+([\w.-]+)\s+teardown terminated\s+(\d+)\s+live background process\(es\):\s*([\s\S]*)$/;
-const SUB_AGENT_INTERACTION_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+requires input\s*\(([^)]*)\):\s*([\s\S]*)$/;
+  /^\[Sub-agent\]\s+([\w.:-]+)\s+teardown terminated\s+(\d+)\s+live background process\(es\):\s*([\s\S]*)$/;
+const SUB_AGENT_INTERACTION_RE = /^\[Sub-agent\]\s+([\w.:-]+)\s+requires input\s*\(([^)]*)\):\s*([\s\S]*)$/;
 // on_user_stopped's optional tail, appended only when the kill actually
 // terminated tracked background work.
 const TERMINATED_BACKGROUND_RE = /Terminated\s+(\d+)\s+background process\(es\):\s*([\s\S]*)$/;
@@ -969,7 +971,7 @@ function isOnboardingInstructionMarker(msg: ChatMessage, prev: ChatMessage | und
   const meta = msg._meta;
   if (!meta || !meta.dispatch_id) return false;
   const content = typeof meta.display_content === 'string' ? meta.display_content : (msg.content ?? '');
-  const sent = content.match(/^\[Sub-agent\]\s+Message sent to\s+([\w.-]+):/);
+  const sent = content.match(/^\[Sub-agent\]\s+Message sent to\s+([\w.:-]+):/);
   if (!sent) return false;
   const handle = typeof meta.handle === 'string' && meta.handle ? meta.handle : sent[1];
   return handle === prevMeta.handle;
@@ -985,7 +987,7 @@ function isWorkerResultMarker(msg: ChatMessage | undefined, delivery: ChatMessag
   const meta = msg._meta;
   if (!meta || !meta.dispatch_id) return false;
   const content = typeof meta.display_content === 'string' ? meta.display_content : (msg.content ?? '');
-  const sent = content.match(/^\[Sub-agent\]\s+Message sent to\s+([\w.-]+):/);
+  const sent = content.match(/^\[Sub-agent\]\s+Message sent to\s+([\w.:-]+):/);
   if (!sent) return false;
   const handle = typeof meta.handle === 'string' && meta.handle ? meta.handle : sent[1];
   return handle === delivery.target;
@@ -1843,6 +1845,7 @@ export function transformChatHistory(
             label: cardLabel(parsed.preview),
             ...(initiator ? { initiator } : {}),
             ...(folded ? { folded: true } : {}),
+            ...(typeof markerMeta.model === 'string' && markerMeta.model ? { model: markerMeta.model } : {}),
             status: 'running',
             started_at: startedAt,
             ended_at: null,

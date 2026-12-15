@@ -47,7 +47,8 @@ export function isFoldedInitiator(initiator: string | undefined): boolean {
   return typeof initiator === 'string' && initiator.startsWith(WORKER_PREFIX);
 }
 
-const SENT_RE = /^\[Sub-agent\]\s+Message sent to\s+([\w.-]+):\s*([\s\S]*)$/;
+// `:` too: an Orbital worker's handle is `worker:<id>-0` (batch 1214).
+const SENT_RE = /^\[Sub-agent\]\s+Message sent to\s+([\w.:-]+):\s*([\s\S]*)$/;
 const TRANSCRIPT_TAIL_RE = /\.\s*Transcript:[\s\S]*$/;
 
 /** The handle and the brief's preview from a dispatch marker's text. */
@@ -116,6 +117,8 @@ export interface LiveCardSpec {
   /** The brief (or its preview); the title is its first line. */
   brief?: string;
   timestamp: string;
+  /** The model an Orbital worker runs on (batch 1214). */
+  model?: string;
 }
 
 function newCard(spec: LiveCardSpec, items: DisplayItem[]): DispatchCardItem {
@@ -130,6 +133,7 @@ function newCard(spec: LiveCardSpec, items: DisplayItem[]): DispatchCardItem {
     label: cardLabel(brief),
     ...(spec.initiator ? { initiator: spec.initiator } : {}),
     ...(isFoldedInitiator(spec.initiator) ? { folded: true } : {}),
+    ...(spec.model ? { model: spec.model } : {}),
     status: 'running',
     started_at: startedAt,
     ended_at: null,
@@ -152,7 +156,8 @@ export function ensureLiveCard(
     const needsId = !!spec.dispatchId && !card.dispatch_id;
     const betterLabel = !!spec.brief && !card.label;
     const needsInitiator = !!spec.initiator && !card.initiator;
-    if (!needsId && !betterLabel && !needsInitiator) return { items, idx };
+    const needsModel = !!spec.model && !card.model;
+    if (!needsId && !betterLabel && !needsInitiator && !needsModel) return { items, idx };
     const next = [...items];
     next[idx] = {
       ...card,
@@ -161,6 +166,7 @@ export function ensureLiveCard(
       ...(needsInitiator
         ? { initiator: spec.initiator, ...(isFoldedInitiator(spec.initiator) ? { folded: true } : {}) }
         : {}),
+      ...(needsModel ? { model: spec.model } : {}),
     };
     return { items: next, idx };
   }

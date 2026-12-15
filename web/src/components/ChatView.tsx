@@ -2032,7 +2032,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     return out;
   }, [subAgentStatus.agents, approvals]);
   const agentNameOf = useCallback(
-    (handle: string) => agents.find((a) => a.slug === handle)?.name ?? handle,
+    (handle: string) =>
+      isWorkerHandle(handle) ? 'Orbital' : agents.find((a) => a.slug === handle)?.name ?? handle,
     [agents],
   );
   const queuedHintFor = (item: Extract<DisplayItem, { type: 'user_message' }>): string | undefined => {
@@ -3923,8 +3924,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // collaborators (spec 009 §0.5-8) — their live turn output must not
       // leak into the main chat as bubbles. The progress card (fanout tool
       // call render) and the join summary are the only sanctioned surfaces;
-      // mirrors SubAgentStatusBar.tsx's own `worker:` filter.
-      if (isWorkerHandle(e.source)) return;
+      // mirrors SubAgentStatusBar.tsx's own `worker:` filter. An Orbital
+      // worker a pinned worker dispatched (batch 1214) has its own card: its
+      // reply goes into that card's steps, and only there.
+      const nativeWorker = isWorkerHandle(e.source);
 
       // Strip ANSI codes and filter empty / "(no response)" content
       const cleaned = (e.content ?? '').replace(/\x1b\[[0-9;]*m/g, '').trim();
@@ -3933,7 +3936,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       flushWorkerReasoning();
       const route = routeOf(e.source, e);
       setItems((prev) =>
-        applyWorkerEvent(prev, e.source, route, (list) => [
+        nativeWorker && findCardIndex(prev, { handle: e.source, dispatchId: route.dispatchId }) < 0
+          ? prev
+          : applyWorkerEvent(prev, e.source, route, (list) => [
           // Spec 100: the worker's text closes its live capsule, as the
           // manager's visible text closes its own.
           ...finalizeLiveCapsule(list, 'completed', e.source),
@@ -4013,7 +4018,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         }
       }
       if (!e.session_id || e.session_id !== sessionIdRef.current) return;
-      if (!e.handle || !e.initiator || isWorkerHandle(e.handle)) return;
+      // A native worker is dispatched only by a pinned worker (batch 1214:
+      // an Orbital worker, carded); fanout workers never send this event.
+      if (!e.handle || !e.initiator) return;
+      if (isWorkerHandle(e.handle) && !isCardedInitiator(e.initiator)) return;
       const { handle, initiator } = e;
       liveInitiatorRef.current.set(handle, initiator);
       if (isCardedInitiator(initiator)) {
@@ -4023,6 +4031,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           initiator,
           brief: e.preview,
           timestamp: new Date().toISOString(),
+          ...(e.model ? { model: e.model } : {}),
         }).items);
         scrollToBottom();
         return;

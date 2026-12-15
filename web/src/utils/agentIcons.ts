@@ -65,6 +65,8 @@ const ICONS: Record<string, AgentIcon> = {
 
 export function getAgentIcon(handle: string): AgentIcon {
   const h = (handle || '').trim().toLowerCase();
+  // A native worker (`worker:<id>-<n>`) is Orbital's own agent (batch 1214).
+  if (h.startsWith('worker:')) return ICONS[MAIN_AGENT_HANDLE];
 
   // Exact slug first, then drop trailing `-`-delimited segments so suffixed
   // variants ("gemini-cli", "codex-cli") land on their base agent.

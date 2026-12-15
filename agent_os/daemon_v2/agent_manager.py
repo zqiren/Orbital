@@ -63,6 +63,7 @@ from agent_os.daemon_v2.provider_errors import (
     ProviderConfigError,
     classify_llm_error,
 )
+from agent_os.daemon_v2.settings_store import card_display_name
 from agent_os.daemon_v2.models import (
     AgentConfig,
     SessionKey,
@@ -2293,7 +2294,8 @@ class AgentManager:
         except ImportError:
             pass
 
-    def build_worker_deps(self, project_id: str, session_id: str) -> "WorkerDeps":
+    def build_worker_deps(self, project_id: str, session_id: str, *,
+                          card: str | None = None) -> "WorkerDeps":
         """Build the ``WorkerDeps`` bundle a fanout batch (spec 009, W2/W3)
         shares across every ``NativeWorkerAdapter`` it constructs.
 
@@ -2311,6 +2313,12 @@ class AgentManager:
         below exists for callers/tests with no live handle and intentionally
         reuses ``_build_agent_config_from_project`` + ``_build_llm_providers``
         rather than duplicating credential/model resolution.
+
+        ``card`` (batch 1214: a seat-holder's Orbital worker) names one saved
+        credential card; the worker then runs on that card's model, built by
+        the same fallback path with the card's LLM fields in place of the
+        project's (no utility model, no fallback chain). An unknown name
+        raises ``LookupError``.
 
         Tool registry: a minimal, restricted set — read/write/edit/grep/glob/
         shell — EXCLUDING request_credential (a worker can't pause for user
@@ -2347,7 +2355,18 @@ class AgentManager:
         sk = make_session_key(project_id, session_id)
         handle = self._handles.get(sk)
         utility_provider = getattr(getattr(handle, "loop", None), "_utility_provider", None)
-        if utility_provider is not None:
+        if card:
+            chosen = next((c for c in self._runnable_cards()
+                           if card_display_name(c).casefold() == card.casefold()), None)
+            if chosen is None:
+                raise LookupError(f"no saved model named {card!r}")
+            config = dataclasses.replace(
+                self._build_agent_config_from_project(project_id),
+                utility_model=None, llm_fallback_models=[], auth_fallback=None,
+                **self._card_llm_fields(chosen))
+            provider, _, _, _ = self._build_llm_providers(config)
+            workspace = workspace or config.workspace
+        elif utility_provider is not None:
             provider = utility_provider
         else:
             config = self._build_agent_config_from_project(project_id)
@@ -2698,18 +2717,10 @@ class AgentManager:
                     )
 
         if card is not None:
-            provider = card.provider
-            model = card.model
-            api_key = cards.key_for(card.id)
-            card_id, card_name = card.id, card.name
-            # The registry's per-model endpoint override still wins over the
-            # card: an aggregator serves different models over different wire
-            # protocols under one key, so the protocol is only knowable once
-            # the model is.
-            info = self._provider_registry.get_model_info(provider, model)
-            card_base, card_sdk = resolve_card_endpoint(card, self._provider_registry)
-            base_url = info.base_url or card_base
-            sdk = info.sdk or card_sdk
+            llm = self._card_llm_fields(card)
+            provider, model, api_key = llm["provider"], llm["model"], llm["api_key"]
+            base_url, sdk = llm["base_url"], llm["sdk"]
+            card_id, card_name = llm["card_id"], llm["card_name"]
         else:
             # Nothing configured yet (fresh install, no cards at all). The
             # empty key is what surfaces the typed "missing_api_key" from
@@ -2827,6 +2838,55 @@ class AgentManager:
             unsandboxed_executables=list(project.get("unsandboxed_executables") or []),
             pending_unsandboxed_runs=list(project.get("pending_unsandboxed_runs") or []),
         )
+
+    def _card_llm_fields(self, card) -> dict:
+        """The LLM half of an ``AgentConfig`` from ONE credential card (spec
+        082 §3.4): provider, model, key, endpoint, sdk and the card's id and
+        name. The single place a card turns into config fields."""
+        from agent_os.daemon_v2.settings_store import resolve_card_endpoint
+        provider, model = card.provider, card.model
+        # The registry's per-model endpoint override still wins over the
+        # card: an aggregator serves different models over different wire
+        # protocols under one key, so the protocol is only knowable once
+        # the model is.
+        info = self._provider_registry.get_model_info(provider, model)
+        card_base, card_sdk = resolve_card_endpoint(card, self._provider_registry)
+        return {"provider": provider, "model": model,
+                "api_key": self._settings_store.key_for(card.id),
+                "base_url": info.base_url or card_base, "sdk": info.sdk or card_sdk,
+                "card_id": card.id, "card_name": card.name}
+
+    def _runnable_cards(self) -> list:
+        """Saved cards an Orbital worker can run on: a model and a key. The
+        env card first, then the store's order; one card per name."""
+        store = self._settings_store
+        if store is None or not callable(getattr(store, "list_cards", None)):
+            return []
+        has_key = getattr(store, "has_key", None)
+        out, seen = [], set()
+        for card in store.list_cards():
+            name = card_display_name(card)
+            if not card.model or name.casefold() in seen:
+                continue
+            if not (has_key(card.id) if callable(has_key) else store.key_for(card.id)):
+                continue
+            seen.add(name.casefold())
+            out.append(card)
+        return out
+
+    def orbital_worker_models(self, project_id: str) -> list[str] | None:
+        """Batch 1214: the names of the saved models a seat-holder may start
+        an Orbital worker on, or None when no model resolves for this project
+        (the keyless test is ``manager_ready``'s), so the built-in agent is
+        not offered at all. Wired to ``SubAgentManager._orbital_worker_models``."""
+        if not self.manager_ready(project_id):
+            return None
+        try:
+            return [card_display_name(c) for c in self._runnable_cards()]
+        except Exception:  # noqa: BLE001 — a failed read offers the default only
+            logger.warning("orbital_worker_models(%s): card list failed",
+                           project_id, exc_info=True)
+            return []
 
     async def _abuild_agent_config_from_project(self, project_id: str) -> AgentConfig:
         """``_build_agent_config_from_project`` off the event loop (spec 101).

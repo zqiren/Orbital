@@ -332,8 +332,13 @@ class LifecycleObserver:
     async def on_message_routed(self, project_id: str, handle: str, initiator: str,
                                 message_preview: str, transcript_path: str,
                                 *, session_id: str | None = None,
-                                dispatch_id: str | None = None) -> None:
+                                dispatch_id: str | None = None,
+                                model: str | None = None) -> None:
         """A message was routed to a sub-agent.
+
+        ``model`` (batch 1214): the model an Orbital worker runs on, which
+        its card shows; stamped on the marker's ``_meta`` and the
+        ``sub_agent.dispatched`` event. Omitted for every CLI agent.
 
         ``dispatch_id`` (TASK-dispatch-id-pairing), when given, is stamped
         onto this marker's ``_meta`` alongside ``handle``/``transcript_path``
@@ -406,6 +411,8 @@ class LifecycleObserver:
             meta["transcript_path"] = transcript_path
         if content != display_content:
             meta["display_content"] = display_content
+        if model:
+            meta["model"] = model
         if (initiator in ("user_pinned", "queue_item")
                 or initiator.startswith(_WORKER_PREFIX)):
             # worker:<parent> (spec 161): the worker at the top of the session
@@ -438,6 +445,7 @@ class LifecycleObserver:
             "dispatch_id": dispatch_id,
             # The card's title: exactly the text the marker row stores.
             "preview": preview,
+            **({"model": model} if model else {}),
         })
 
     def _runs_queue_item(self, project_id: str, session_id: str | None) -> bool:

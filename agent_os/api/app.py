@@ -595,6 +595,9 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     # per fanout batch. Bound method, not called here — dispatch_fanout invokes
     # it once per dispatch as (project_id, session_id) -> WorkerDeps.
     sub_agent_manager._worker_deps_factory = agent_manager.build_worker_deps
+    # Batch 1214: the saved models a seat-holder's Orbital worker can run on
+    # (None = keyless project: the built-in agent is not on its list).
+    sub_agent_manager._orbital_worker_models = agent_manager.orbital_worker_models
     # Session worktree: workers launch in their session's working folder.
     sub_agent_manager._working_dir_resolver = agent_manager.session_working_dir
     sub_agent_manager._worktree_resolver = agent_manager.session_worktree

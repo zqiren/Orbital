@@ -942,6 +942,8 @@ export interface SubAgentLifecycleEvent {
    *  characters of its brief (the card's title; absent from older daemons). */
   dispatch_id?: string;
   preview?: string;
+  /** Batch 1214: `sub_agent.dispatched` of an Orbital worker — its model. */
+  model?: string;
   summary?: string;
   error?: string;
   reason?: string;

@@ -86,6 +86,11 @@ class FakeCardStore:
 
     get_card = resolve_card
 
+    def list_cards(self):
+        """Every card, in the order they were added (the real store orders
+        by recency; tests only need a stable order)."""
+        return list(self.cards)
+
     def stored_default_card(self):
         return self.resolve_card(self.default_card_id)
 

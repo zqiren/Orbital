@@ -199,6 +199,11 @@ def default_card_name(provider: str, model: str, registry=None) -> str:
     return f"{display} · {model}" if model else display
 
 
+def card_display_name(card: CredentialCard, registry=None) -> str:
+    """The name the user sees for ``card``: its own, else the default."""
+    return card.name or default_card_name(card.provider, card.model, registry)
+
+
 def resolve_card_endpoint(card: CredentialCard, registry=None) -> tuple[str | None, str]:
     """Return ``(base_url, sdk)`` for ``card`` — the endpoint half of §3.4.
 

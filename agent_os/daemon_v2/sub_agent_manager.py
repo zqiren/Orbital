@@ -34,10 +34,15 @@ from agent_os.daemon_v2.job_launcher import ensure_launcher, worker_instructions
 from agent_os.daemon_v2.dispatch_tools import (
     TOKEN_ENV as DISPATCH_TOKEN_ENV,
     TOP_INITIATORS,
+    WORKER_INITIATOR_PREFIX,
     DispatchContext,
     no_dispatch_note,
     seat_note,
     session_search_note,
+)
+from agent_os.daemon_v2.fanout import (
+    MAX_RUNTIME_S as _FANOUT_MAX_RUNTIME_S,
+    STALL_AFTER_S as _FANOUT_STALL_AFTER_S,
 )
 from agent_os.daemon_v2.sub_agent_visibility import resolve_visible_sub_agent_slugs
 from agent_os.daemon_v2.models import (
@@ -139,6 +144,42 @@ def _loopback_no_proxy(env: dict | None, inherited, *,
     return out
 
 
+def _terminal_reported(adapter) -> bool:
+    """True once an Orbital worker's one terminal was reported by the cut-off
+    or the user stop (batch 1214 round 2); its send's own ending is then
+    silent. Strict ``is True``: a MagicMock adapter is never flagged."""
+    return getattr(adapter, "_terminal_reported", False) is True
+
+
+def _human_duration(seconds: float) -> str:
+    if seconds >= 120:
+        return f"{round(seconds / 60)} minutes"
+    if seconds >= 60:
+        return "1 minute"
+    return f"{seconds:g} seconds"
+
+
+#: How much of a cut-off worker's partial text its dispatcher reads.
+_PARTIAL_CAP = 2000
+
+
+def orbital_cut_off_text(reason: str, limit_s: float, partial: str) -> str:
+    """What the seat-holder (and the card) read when an Orbital worker hit a
+    limit. No trailing period: ``_did_not_finish`` continues the sentence."""
+    if reason == "stalled":
+        why = (f"Orbital stopped it after {_human_duration(limit_s)} with no "
+               "progress (it looked stuck)")
+    else:
+        why = (f"Orbital stopped it at the time limit for one worker "
+               f"({_human_duration(limit_s)})")
+    partial = (partial or "").strip()
+    if not partial:
+        return f"{why}. It produced no output before it was stopped"
+    if len(partial) > _PARTIAL_CAP:
+        partial = partial[:_PARTIAL_CAP].rstrip() + " …"
+    return f"{why}. What it wrote before it was stopped:\n{partial}\n(end of partial output)"
+
+
 class SubAgentManager:
     """Owns all sub-agent adapters. Provides interface for AgentMessageTool."""
 
@@ -161,6 +202,13 @@ class SubAgentManager:
     # caller returns; the kill keeps running to confirmation in the
     # background — waiting is bounded, killing is not abandoned.
     TEARDOWN_WAIT_BUDGET = 30.0
+    # Batch 1214 round 2: the limits of one Orbital worker a seat-holder
+    # starts, the fanout group's own (``fanout.MAX_RUNTIME_S`` /
+    # ``STALL_AFTER_S``), enforced by the same ``fanout.watch_limits`` clock.
+    # Class-level so a test (or a smoke launcher) can shorten them; there is
+    # no user setting.
+    ORBITAL_WORKER_MAX_RUNTIME_S: float = _FANOUT_MAX_RUNTIME_S
+    ORBITAL_WORKER_STALL_S: float = _FANOUT_STALL_AFTER_S
 
     def __init__(self, process_manager, adapter_configs: dict | None = None,
                  platform_provider=None, registry=None, setup_engine=None,
@@ -245,6 +293,19 @@ class SubAgentManager:
         # tasks (asyncio keeps only weak refs to bare create_task results).
         self._fanout_stagger_tasks: set[asyncio.Task] = set()
         self._worker_deps_factory = None
+        # Batch 1214: ``project_id -> [card name, ...] | None`` — the saved
+        # models an Orbital worker the seat-holder starts can run on, None
+        # when no model resolves for the project (keyless). Wired at app
+        # startup to ``AgentManager.orbital_worker_models``; None (tests, an
+        # unwired manager) offers no Orbital worker.
+        self._orbital_worker_models = None
+        # Strong refs to the reap tasks of finished Orbital workers.
+        self._orbital_reap_tasks: set[asyncio.Task] = set()
+        # Round 2: ``(project_id, session_id, handle) -> (clock, watcher)`` for
+        # every running Orbital worker. ``clock`` is the ``FanoutTask`` record
+        # ``fanout.watch_limits`` reads (status + last activity); ``watcher``
+        # is the task that cuts the worker off when a limit trips.
+        self._orbital_watch: dict[tuple[str, str, str], tuple] = {}
         # Session worktree (2026-12-03): ``(project_id, session_id) -> folder``
         # (``AgentManager.session_working_dir``), set at app startup. None
         # (tests, an unwired manager) = workers launch in the project folder.
@@ -2284,12 +2345,17 @@ class SubAgentManager:
         if self._dispatch_url:
             connector_ids = await asyncio.to_thread(
                 self._effective_connector_ids, project, handle)
+        # Batch 1214: the seat-holder can also start Orbital workers when a
+        # model resolves for the project (a key read: off the loop).
+        orbital_models = (await asyncio.to_thread(self._orbital_models_for, project_id)
+                          if self._dispatch_url and top else None)
         dispatch_token: str | None = None
         if self._dispatch_url and (top or connector_ids):
             dispatch_token = secrets.token_urlsafe(32)
             self._dispatch_tokens[dispatch_token] = DispatchContext(
                 project_id, session_id, handle, agents=peer_slugs,
-                can_dispatch=top, connectors=connector_ids)
+                can_dispatch=top, connectors=connector_ids,
+                orbital_models=orbital_models)
         dispatch_mcp = None
         if dispatch_token:
             dispatch_mcp = {"url": self._dispatch_url, "token": dispatch_token}
@@ -2481,7 +2547,7 @@ class SubAgentManager:
         if dctx is not None and dctx.can_dispatch:
             note = seat_note(dctx)
         elif (dctx is None and initiator in TOP_INITIATORS
-              and any(p != handle for p in peer_slugs)):
+              and (any(p != handle for p in peer_slugs) or orbital_models is not None)):
             # Spec 184 §5.3: a seat-holder without the tool is told so, once.
             note = no_dispatch_note()
         if dctx is not None and dctx.connectors:
@@ -4306,6 +4372,261 @@ class SubAgentManager:
             f"{labels}. Results will arrive together when all tasks finish."
         )
 
+    def _orbital_models_for(self, project_id: str) -> tuple[str, ...] | None:
+        """The saved models an Orbital worker can run on in this project, or
+        None when none resolves (keyless) or nothing is wired. Never raises."""
+        resolver = self._orbital_worker_models
+        if not callable(resolver):
+            return None
+        try:
+            names = resolver(project_id)
+        except Exception:  # noqa: BLE001 — unknown reads as "not offered"
+            logger.warning("orbital worker models for %s could not be read",
+                           project_id, exc_info=True)
+            return None
+        if names is None:
+            return None
+        return tuple(n for n in names if isinstance(n, str) and n)
+
+    async def dispatch_orbital_worker(self, project_id: str, task: str, *,
+                                      session_id: str, parent: str,
+                                      model: str | None = None) -> str:
+        """Batch 1214: the seat-holder ``parent`` hands ``task`` to Orbital's
+        own agent. Starts ONE one-shot native worker (the worker fanout uses:
+        same restricted tools, no dispatch or fanout of its own) and returns
+        at once; several calls run in parallel.
+
+        Its result reaches ``parent`` alone, as it lands, by spec 161's route:
+        the dispatch carries ``initiator="worker:<parent>"``, so the
+        lifecycle observer stamps ``suppress_wake`` on its marker and terminal
+        rows (the Orbital loop never wakes) and hands the terminal to
+        ``worker_terminal_hook`` (``AgentManager._deliver_worker_result``),
+        which queues it behind a turn ``parent`` is still running. No fanout
+        group: nothing joins.
+
+        ``model`` names one of the user's saved credential cards
+        (case-insensitive); None runs on what fanout workers get (the
+        project's utility model, else its card, else the default card). The
+        cap is ``MAX_CONCURRENT_SUBAGENTS`` live adapters in this session,
+        the seat-holder included, as for every other spawn. Errors are
+        ``"Error: ..."`` strings, never raises."""
+        models = await asyncio.to_thread(self._orbital_models_for, project_id)
+        if models is None:
+            return ("Error: Orbital cannot run in this project: no model is set up "
+                    "for it. Hand the task to another agent or tell the user.")
+        card = None
+        if model:
+            card = next((m for m in models if m.casefold() == model.casefold()), None)
+            if card is None:
+                listed = ", ".join(f'"{m}"' for m in models)
+                return (f"Error: there is no saved model named \"{model}\". Use one "
+                        f"of: {listed}, or leave `model` out for the project's model.")
+        if self._worker_deps_factory is None:
+            return "Error: Orbital workers are not available (worker factory unwired)"
+        session_id = self._resolve_session_id(session_id)
+        sk = make_session_key(project_id, session_id)
+        if sk in self._stopping:
+            return "Error: project is shutting down, cannot start new agents"
+
+        # The from-scratch deps build (no live Orbital loop in a pinned
+        # session) reads the project's config and a key: off the loop, and
+        # before the lock so a slow read never holds the session's lifecycle.
+        try:
+            deps = await asyncio.to_thread(
+                self._worker_deps_factory, project_id, session_id,
+                **({"card": card} if card else {}))
+        except Exception as e:  # noqa: BLE001 — the model gets text, never a trace
+            logger.warning("orbital worker deps for %s/%s failed", project_id,
+                           session_id, exc_info=True)
+            return f"Error: Orbital could not start a worker ({e})."
+
+        import uuid as _uuid
+
+        from agent_os.daemon_v2.native_worker import (
+            NativeWorkerAdapter,
+            make_worker_handle,
+        )
+        from agent_os.daemon_v2.sub_agent_transcript import SubAgentTranscript
+
+        handle = make_worker_handle(_uuid.uuid4().hex[:8], 0)
+        # Round 2: the worker's activity (turn start/end, every tool call)
+        # moves its own stall clock, exactly as for a fanout worker.
+        from agent_os.daemon_v2.fanout import FanoutTask
+        clock = FanoutTask(handle=handle, label="", brief="",
+                           last_activity=time.monotonic())
+
+        def _on_activity(_clock=clock) -> None:
+            if _clock.status == "running":
+                _clock.last_activity = time.monotonic()
+        deps.on_activity = _on_activity
+        initiator = f"{WORKER_INITIATOR_PREFIX}{parent}"
+        model_name = getattr(deps.provider, "model", None) or card or ""
+        label = next((ln.strip() for ln in task.splitlines() if ln.strip()), "")[:80]
+        lock = self._get_lock(project_id, session_id=session_id)
+        async with lock:
+            current = len(self._adapters.get(sk, {}))
+            if current >= MAX_CONCURRENT_SUBAGENTS:
+                return (f"Error: {current} agents are already working in this chat, "
+                        f"the limit is {MAX_CONCURRENT_SUBAGENTS}. Wait for a result "
+                        f"before starting another Orbital worker.")
+            try:
+                # The memory folder is the management session's to write
+                # (spec 013), exactly as for a fanout worker.
+                adapter = NativeWorkerAdapter(
+                    deps=deps, handle=handle, display_name=label or handle,
+                    allowed_paths=None,
+                    forbidden_paths=[ProjectPaths(deps.workspace).orbital_dir])
+                transcript = SubAgentTranscript.open_for_handle(
+                    deps.workspace, handle, fresh=True)
+            except Exception as e:  # noqa: BLE001
+                logger.exception("orbital worker construction failed for %s/%s",
+                                 project_id, session_id)
+                return f"Error: Orbital could not start a worker ({e})."
+            self._transcripts[(project_id, session_id, handle)] = transcript
+            self._adapters.setdefault(sk, {})[handle] = adapter
+            if self._lifecycle_observer is not None:
+                self._lifecycle_observer.set_dispatch_initiator(
+                    project_id, handle, initiator, session_id=session_id)
+            dispatch_id = f"{session_id}:{_uuid.uuid4().hex[:8]}"
+            # The card's marker first: the worker's result can never land
+            # before the row that opens its card.
+            if self._lifecycle_observer is not None:
+                try:
+                    await self._lifecycle_observer.on_message_routed(
+                        project_id, handle, initiator=initiator,
+                        message_preview=task[:100],
+                        transcript_path=transcript.filepath,
+                        session_id=session_id, dispatch_id=dispatch_id,
+                        model=model_name or None)
+                except Exception:
+                    logger.exception("orbital worker marker failed for %s", handle)
+            await self._dispatch_async(adapter, project_id, handle, task,
+                                       session_id=session_id)
+            self._watch_orbital_worker(project_id, session_id, handle, adapter, clock)
+            bg = getattr(adapter, "_background_send_task", None)
+            if bg is not None:
+                bg.add_done_callback(
+                    lambda _t, _a=adapter: self._schedule_orbital_reap(
+                        project_id, session_id, handle, _a))
+        logger.info("orbital worker %s started for %s in %s/%s on %s",
+                    handle, parent, project_id, session_id, model_name or "?")
+        on = f" on {model_name}" if model_name else ""
+        return f"Started an Orbital worker ({handle}){on}."
+
+    def _watch_orbital_worker(self, project_id: str, session_id: str, handle: str,
+                              adapter, clock) -> None:
+        """Round 2: run the fanout watchdog's clock (``fanout.watch_limits``)
+        over one Orbital worker; a tripped limit cuts it off. The limits are
+        read once, at start."""
+        from agent_os.daemon_v2.fanout import watch_limits
+        max_runtime_s = self.ORBITAL_WORKER_MAX_RUNTIME_S
+        stall_s = self.ORBITAL_WORKER_STALL_S
+        created_at = time.monotonic()
+        key = (project_id, session_id, handle)
+
+        async def _watch():
+            try:
+                reason = await watch_limits(
+                    lambda: (clock,), created_at=created_at,
+                    stall_after_s=stall_s, max_runtime_s=max_runtime_s,
+                    done=lambda: clock.status != "running")
+                if reason is not None:
+                    await self._cut_off_orbital_worker(
+                        project_id, session_id, handle, adapter, clock, reason,
+                        stall_s if reason == "stalled" else max_runtime_s)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("orbital worker watchdog for %s failed", handle)
+            finally:
+                if self._orbital_watch.get(key, (None,))[0] is clock:
+                    self._orbital_watch.pop(key, None)
+
+        watcher = asyncio.get_running_loop().create_task(
+            _watch(), name=f"orbital-watch-{handle}")
+        self._orbital_watch[key] = (clock, watcher)
+
+    def _end_orbital_watch(self, project_id: str, session_id: str, handle: str,
+                           status: str) -> None:
+        """The worker's one terminal is accounted for: stop its clock."""
+        entry = self._orbital_watch.pop((project_id, session_id, handle), None)
+        if entry is None:
+            return
+        clock, watcher = entry
+        if clock.status != "running":
+            # A cut-off is under way in the watcher itself (its stop ends
+            # this send): it owns the report, so never cancel it mid-way.
+            return
+        clock.status = status
+        if watcher is not asyncio.current_task() and not watcher.done():
+            watcher.cancel()
+
+    async def _cut_off_orbital_worker(self, project_id: str, session_id: str,
+                                      handle: str, adapter, clock, reason: str,
+                                      limit_s: float) -> None:
+        """A limit tripped (``reason`` is ``stalled`` or ``max_runtime``): stop
+        the worker, free its slot, and report its one terminal as an error
+        that says why and carries its partial text. The report rides the
+        ordinary ``on_error`` route, so the seat-holder is told through spec
+        161's delivery and the card closes in its error state. A worker that
+        already left the slate (a user stop, a session teardown) is left to
+        whoever removed it."""
+        if clock.status != "running":
+            return
+        sk = make_session_key(project_id, session_id)
+        if self._adapters.get(sk, {}).get(handle) is not adapter:
+            clock.status = "interrupted"
+            return
+        clock.status = "stalled"
+        adapter._terminal_reported = True
+        partial = ""
+        reader = getattr(adapter, "partial_text", None)
+        if callable(reader):
+            partial = reader()
+        text = orbital_cut_off_text(reason, limit_s, partial)
+        transcript = self._transcripts.get((project_id, session_id, handle))
+        path = transcript.filepath if transcript is not None else ""
+        logger.warning("orbital worker %s in %s/%s cut off (%s after %ss)",
+                       handle, project_id, session_id, reason, limit_s)
+        try:
+            await self.stop(project_id, handle, session_id=session_id)
+        except Exception:
+            logger.exception("stopping cut-off orbital worker %s failed", handle)
+        # A tool that never returns is not interrupted by cancelling the
+        # turn: end the send itself so nothing of the worker keeps running.
+        bg = getattr(adapter, "_background_send_task", None)
+        if isinstance(bg, asyncio.Task) and not bg.done():
+            bg.cancel()
+        if self._lifecycle_observer is not None:
+            try:
+                await self._lifecycle_observer.on_error(
+                    project_id, handle, text, path, session_id=session_id)
+            except Exception:
+                logger.exception("reporting cut-off orbital worker %s failed", handle)
+
+    def _schedule_orbital_reap(self, project_id: str, session_id: str,
+                               handle: str, adapter) -> None:
+        """A finished Orbital worker leaves the slate, so it holds no cap
+        slot: its result was already delivered (the terminal fires inside the
+        send task this follows). A user stop got there first: nothing to do."""
+        self._end_orbital_watch(project_id, session_id, handle, "completed")
+
+        async def _reap():
+            if self._adapters.get(make_session_key(project_id, session_id), {}).get(
+                    handle) is not adapter:
+                return
+            try:
+                await self.stop(project_id, handle, session_id=session_id)
+            except Exception:
+                logger.exception("reaping orbital worker %s failed", handle)
+        try:
+            task = asyncio.get_running_loop().create_task(
+                _reap(), name=f"orbital-reap-{handle}")
+        except RuntimeError:
+            return
+        self._orbital_reap_tasks.add(task)
+        task.add_done_callback(self._orbital_reap_tasks.discard)
+
     async def _dispatch_fanout_rest(self, project_id: str, session_id: str,
                                     group, lead, rest: list) -> None:
         """Start fanout workers 2..N once worker 1 (``lead``) has returned its
@@ -4437,6 +4758,12 @@ class SubAgentManager:
                 boundary_noted = False
                 # Pipe/ACP transports store the response in _last_response
                 response = getattr(adapter, '_last_response', None)
+                # Batch 1214 round 2: an Orbital worker cut off by its limits,
+                # or stopped by the user, already had its one terminal
+                # reported; the cancelled turn's "Error: task was
+                # cancelled" is not a second result.
+                if response and _terminal_reported(adapter):
+                    response = None
                 if response:
                     ts = datetime.now(timezone.utc).isoformat()
                     if transcript is not None:
@@ -4527,7 +4854,8 @@ class SubAgentManager:
                 if dispatch_id:
                     self._process_manager.clear_dispatch(
                         project_id, handle, dispatch_id, session_id=session_id)
-                if self._lifecycle_observer is not None:
+                if (self._lifecycle_observer is not None
+                        and not _terminal_reported(adapter)):
                     try:
                         # on_failed injects into the management session (not
                         # just WS) so the dispatcher learns the task died —
@@ -5505,6 +5833,15 @@ class SubAgentManager:
                     "stop_for_user: background-work termination raised for "
                     "%s/%s/%s", project_id, session_id, handle,
                 )
+        # Batch 1214 round 2: an Orbital worker's one terminal is the
+        # "stopped by user" below, as for a CLI child; its cancelled turn
+        # ending is not reported again, and its clock stops.
+        if (project_id, session_id, handle) in self._orbital_watch:
+            adapter = self._adapters.get(
+                make_session_key(project_id, session_id), {}).get(handle)
+            if adapter is not None:
+                adapter._terminal_reported = True
+            self._end_orbital_watch(project_id, session_id, handle, "interrupted")
         # stop() cancels the in-flight send (the open turn) and tears the
         # process tree down; Part E hardens it to confirmed-death.
         stop_result = await self.stop(project_id, handle, session_id=session_id)
