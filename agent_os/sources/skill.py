@@ -103,11 +103,15 @@ It must exit 0 and print JSON on stdout: a list of items (or `{"items": [...]}`)
 - The first run after the user turns it on records what is already there without making
   tasks.
 
+The body may carry `"instruction"`: what an agent should do with each item (it travels
+with every task from this source; the user sees and can edit it on the source's page).
+
 ```bash
 curl -s -X POST "http://127.0.0.1:$PORT/api/v2/sources/register" \
   -H 'content-type: application/json' \
   -d '{"type": "command", "name": "Hacker News mentions",
        "command": {"run": "python3 ~/.orbital/sources/hn-mentions/check.py", "cwd": null, "interval_s": 900},
+       "instruction": "Draft a reply to each mention",
        "registered_by": {"project_id": "'"${ORBITAL_PROJECT_ID:-}"'", "session_id": "'"${ORBITAL_SESSION_ID:-}"'", "agent": "codex"}}'
 ```
 

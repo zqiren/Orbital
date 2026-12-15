@@ -136,6 +136,13 @@ describe('connectGroups', () => {
     expect(zh.check.map((x) => x.type)).toEqual(['website']);
     expect(connectGroups(cat, 'en').bot.map((x) => x.type)).toEqual(['telegram', 'feishu']);
   });
+  it('other: a type registered from outside that carries an agent prompt (the custom source), and only then', () => {
+    expect(connectGroups(cat, 'zh').other.map((x) => x.type)).toEqual(['command']);
+    const bare: Catalog = { ...cat, types: cat.types.map((x) => (x.type === 'command' ? { ...x, agent_prompt: null } : x)) };
+    expect(connectGroups(bare, 'zh').other).toEqual([]);
+    const off: Catalog = { ...cat, types: cat.types.map((x) => (x.type === 'command' ? { ...x, available: false, unavailable_reason: 'not_built' } : x)) };
+    expect(connectGroups(off, 'zh').other).toEqual([]);
+  });
 });
 
 describe('verify errors', () => {

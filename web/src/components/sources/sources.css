@@ -242,6 +242,8 @@
 .src-panel .agb:hover { background: color-mix(in srgb, var(--color-accent) 90%, #000); }
 .src-panel .agb.ok, .src-panel .agb.ok:hover { background: var(--color-success); }
 .src-panel .ptxt { margin-top: 10px; max-height: 320px; overflow-y: auto; padding: 9px 11px; border-radius: 9px; background: color-mix(in srgb, var(--color-muted) 10%, transparent); font-size: var(--text-caption); line-height: var(--text-caption--line-height); letter-spacing: var(--text-caption--letter-spacing); color: var(--color-primary); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.src-panel .cegs { margin-top: 10px; }
+.src-panel .cegs .ceg { padding: 3px 10px; font-size: var(--text-body); line-height: 1.6; color: var(--color-secondary); }
 .src-panel .agor { display: flex; align-items: center; gap: 10px; margin: 14px 4px 2px !important; font-size: var(--text-micro); line-height: var(--text-micro--line-height); letter-spacing: var(--text-micro--letter-spacing); color: var(--color-secondary); white-space: nowrap; }
 .src-panel .agor::before, .src-panel .agor::after { content: ""; flex: 1; border-top: 1px solid var(--color-border); }
 .src-panel .sdet > .agor + .lout { margin-top: 6px; }

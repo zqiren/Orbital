@@ -25,7 +25,7 @@ vi.mock('../../hooks/useWebSocket', () => ({
 import SourcesPanel from './SourcesPanel';
 import { __resetSources, refreshSources } from './sourcesStore';
 import { ApiError } from '../../config';
-import { CALENDAR, EMAIL, FEISHU, GITHUB, TELEGRAM, WEBSITE, detail, item, summary } from './testFixtures';
+import { CALENDAR, COMMAND, EMAIL, FEISHU, GITHUB, TELEGRAM, WEBSITE, detail, item, summary } from './testFixtures';
 import type { Project } from '../../types';
 
 type Handler = (init?: { method?: string; body?: string }) => unknown;
@@ -46,7 +46,7 @@ function setApi(r: Record<string, Handler>) {
 const CATALOG = {
   platform: 'darwin',
   types: [GITHUB, { ...GITHUB, type: 'gitlab', connect: { ...GITHUB.connect, cli: 'glab', host: 'gitlab.com' } }, EMAIL, CALENDAR, TELEGRAM,
-    { ...TELEGRAM, type: 'slack', available: false, unavailable_reason: 'not_built' }, FEISHU, WEBSITE],
+    { ...TELEGRAM, type: 'slack', available: false, unavailable_reason: 'not_built' }, FEISHU, WEBSITE, COMMAND],
 };
 const SIGNED_IN = { type: 'github', cli: 'gh', state: 'signed_in', accounts: [{ login: 'mira', host: 'github.com', active: true }], sign_in_command: 'gh auth login', install_command: 'brew install gh' };
 const SIGNED_OUT = { ...SIGNED_IN, type: 'gitlab', cli: 'glab', state: 'signed_out', accounts: [] };
@@ -91,9 +91,115 @@ describe('the connect list', () => {
     await renderPanel([summary({ id: 'a' })]);
     fireEvent.click(screen.getByTestId('src-plus'));
     const rows = screen.getAllByTestId('src-kind-row');
-    expect(rows.map((r) => r.dataset.type)).toEqual(['github', 'gitlab', 'email', 'calendar', 'telegram', 'feishu', 'website']);
+    expect(rows.map((r) => r.dataset.type)).toEqual(['github', 'gitlab', 'email', 'calendar', 'telegram', 'feishu', 'website', 'command']);
     expect(screen.queryByText('Coming soon')).toBeNull();
     await waitFor(() => expect(rows.find((r) => r.dataset.type === 'gitlab')).toHaveTextContent('Not signed in'));
+  });
+});
+
+describe('a custom source (自定义)', () => {
+  const openCustom = async () => {
+    fireEvent.click(screen.getByTestId('src-plus'));
+    const add = screen.getByTestId('src-add');
+    const row = within(add).getAllByTestId('src-kind-row').find((r) => r.dataset.type === 'command')!;
+    return { add, row };
+  };
+
+  it('is the last row, in its own group Other after the website check, named Custom with a hover hint', async () => {
+    await renderPanel([summary({ id: 'a' })]);
+    const { add, row } = await openCustom();
+    const labels = Array.from(add.querySelectorAll('.kg')).map((x) => x.textContent);
+    expect(labels).toEqual(['My accounts', 'My bots', 'Other']);
+    // the group follows the website check's own card
+    const cards = Array.from(add.querySelectorAll('.kc'));
+    expect(cards[cards.length - 2].querySelector('[data-type="website"]')).not.toBeNull();
+    expect(cards[cards.length - 1].querySelectorAll('[data-testid="src-kind-row"]')).toHaveLength(1);
+    expect(cards[cards.length - 1]).toContainElement(row);
+    expect(row).toHaveTextContent('Custom');
+    expect(row.querySelector('.src-hint')).toHaveAttribute('aria-label', 'When something happens, an agent acts on it\nA script does the checking, no model is called');
+  });
+
+  it('opens a pane holding only the agent prompt, open, with four examples; no form, no divider, no add button', async () => {
+    await renderPanel([summary({ id: 'a' })]);
+    const { row } = await openCustom();
+    fireEvent.click(row);
+    const pane = screen.getByTestId('src-custom');
+    expect(within(pane).getByTestId('src-title')).toHaveTextContent('Custom');
+    expect(within(pane).getByTestId('src-agent-prompt').textContent).toBe(COMMAND.agent_prompt!.en);
+    expect(within(pane).queryByTestId('src-fields')).toBeNull();
+    expect(within(pane).queryByTestId('src-submit')).toBeNull();
+    expect(within(pane).queryByText('or fill it in')).toBeNull();
+    expect(pane.querySelector('input')).toBeNull();
+    const egs = within(pane).getByTestId('src-custom-egs');
+    expect(egs.querySelector('.kg')).toHaveTextContent('For example');
+    expect(Array.from(egs.querySelectorAll('.ceg')).map((x) => x.textContent)).toEqual([
+      'When Claude Code ships a release, write me a brief of what changed',
+      "When a competitor's pricing page changes, tell me what changed",
+      'When someone mentions my product on Hacker News, draft a reply',
+      'When my app gets a new review, list what needs fixing',
+    ]);
+    // the examples are not part of the prompt
+    expect(within(pane).getByTestId('src-agent-prompt').textContent).not.toContain('Hacker News');
+    // View / Hide still works
+    fireEvent.click(within(pane).getByTestId('src-agent-peek'));
+    expect(within(pane).queryByTestId('src-agent-prompt')).toBeNull();
+    fireEvent.click(within(pane).getByTestId('src-agent-peek'));
+    expect(within(pane).getByTestId('src-agent-prompt')).toBeInTheDocument();
+    // back returns to the connect list
+    fireEvent.click(within(pane).getByTestId('src-back'));
+    expect(screen.getByTestId('src-add')).toBeInTheDocument();
+  });
+
+  it('Copy prompt puts the exact prompt on the clipboard; without a clipboard there is no Copy', async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    try {
+      await renderPanel([summary({ id: 'a' })]);
+      fireEvent.click((await openCustom()).row);
+      await act(async () => { fireEvent.click(screen.getByTestId('src-agent-copy')); });
+      expect(writeText).toHaveBeenCalledWith(COMMAND.agent_prompt!.en);
+      expect(screen.getByTestId('src-agent-copy')).toHaveTextContent('Copied');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+    }
+    cleanup();
+    await renderPanel([summary({ id: 'a' })]);
+    fireEvent.click((await openCustom()).row);
+    expect(screen.getByTestId('src-agent-prompt')).toBeInTheDocument();
+    expect(screen.queryByTestId('src-agent-copy')).toBeNull();
+  });
+
+  it('in Chinese: 其他 / 自定义, the zh prompt and the zh examples', async () => {
+    window.localStorage.setItem('orbital.locale', 'zh');
+    try {
+      const { LocaleProvider } = await import('../../i18n/LocaleContext');
+      setApi({
+        'GET /api/v2/sources/catalog': () => CATALOG,
+        'GET /api/v2/sources': () => ({ sources: [summary({ id: 'a' })], waiting: 0 }),
+      });
+      await act(async () => { await refreshSources(); });
+      await act(async () => {
+        render(<LocaleProvider><SourcesPanel phone focus={null} projects={PROJECTS} onClose={vi.fn()} onOpenSession={vi.fn()} /></LocaleProvider>);
+      });
+      const { add, row } = await openCustom();
+      expect(Array.from(add.querySelectorAll('.kg')).map((x) => x.textContent)).toContain('其他');
+      expect(row).toHaveTextContent('自定义');
+      expect(row.querySelector('.src-hint')).toHaveAttribute('aria-label', '某件事发生时，让 Agent 去做一件事\n检查由脚本完成，不调用模型');
+      fireEvent.click(row);
+      const pane = screen.getByTestId('src-custom');
+      expect(within(pane).getByTestId('src-title')).toHaveTextContent('自定义');
+      expect(within(pane).getByTestId('src-agent-prompt').textContent).toBe(COMMAND.agent_prompt!.zh);
+      const egs = within(pane).getByTestId('src-custom-egs');
+      expect(egs.querySelector('.kg')).toHaveTextContent('例如');
+      expect(Array.from(egs.querySelectorAll('.ceg')).map((x) => x.textContent)).toEqual([
+        '当 Claude Code 发新版本时，帮我写一份更新简报',
+        '当竞品的定价页有改动时，告诉我改了什么',
+        '当 Hacker News 上有人提到我的产品时，帮我起草回复',
+        '当我的 App 收到新评论时，整理出要修的问题',
+      ]);
+    } finally {
+      window.localStorage.removeItem('orbital.locale');
+    }
   });
 });
 

@@ -94,6 +94,8 @@ function ordered(types: CatalogType[], order: string[]): CatalogType[] {
 /**
  * Only what this daemon can run: a type this platform cannot run (calendar
  * off a Mac) or this build has no adapter for is left out, not shown off.
+ * `other`: a type registered from outside (the check command) that carries
+ * an agent prompt, shown as 自定义 / Custom: its pane is that prompt only.
  */
 export function connectGroups(catalog: Catalog | null, locale: Locale) {
   const types = (catalog?.types ?? []).filter((t) => t.available);
@@ -101,6 +103,7 @@ export function connectGroups(catalog: Catalog | null, locale: Locale) {
     account: ordered(types.filter((t) => t.family === 'account'), ACCOUNT_ORDER),
     bot: ordered(types.filter((t) => t.family === 'bot'), BOT_ORDER[locale] ?? BOT_ORDER.en),
     check: types.filter((t) => t.family === 'check'),
+    other: types.filter((t) => t.family === 'external' && !!t.agent_prompt),
   };
 }
 

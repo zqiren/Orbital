@@ -56,6 +56,14 @@ _PROMPT_EXPLICIT = {
     },
 }
 
+# A custom source (自定义): the agent writes a check script and registers it
+# as a ``command`` source. The last line is the blank the user completes in
+# the agent's chat, so it stays last.
+_PROMPT_EXPLICIT["command"] = {
+    "zh": "帮我给 Orbital 加一个自定义任务来源：某件事发生时，让 Agent 去做一件事。\n{skill_zh}\n1. 写一个检查脚本，每次运行打印最近的条目；先自己跑一遍确认输出正确。\n2. 按技能里“检查命令”的方式注册，检查间隔问我（最短 60 秒）；把要 Agent 做的事写进这个来源的 instruction。\n3. 告诉我注册了什么，我去任务来源里打开它。\n不要把任何密钥打印到对话里。需要我操作的地方，一步一步告诉我。\n我想要的是：……",
+    "en": "Add a custom task source to Orbital: when something happens, an agent does something about it.\n{skill_en}\n1. Write a check script that prints the latest items each time it runs. Run it once yourself first to make sure the output is right.\n2. Register it the way the skill's \"check command\" recipe says. Ask me how often to check (at least every 60 seconds). Put what the agent should do in the source's instruction.\n3. Tell me what you registered, and I'll turn it on in Task sources.\nNever print any secret into this chat. Where I have to act, walk me through it step by step.\nWhat I want: …",
+}
+
 _TPL = {
     "zh": "帮我把{svc_}接入 Orbital，作为任务来源。\n{skill_zh}\n1. 在{svc_}那边：{setup}\n2. 用 orbital-sources 技能注册一个 {type} 来源，{creds_}直接交给技能保存；收进工作台：{picks}。\n不要把令牌或任何密钥打印到对话里。需要我操作的地方，一步一步告诉我。",
     "en": "Connect {svc} to Orbital as a task source.\n{skill_en}\n1. On {svc}: {setup}\n2. Register a {type} source with the orbital-sources skill. Hand the {creds} straight to the skill. Bring in: {picks}.\nNever print a token or any secret into this chat. Where I have to act, walk me through it step by step.",
@@ -238,7 +246,8 @@ _BASE: dict[str, dict] = {
         _f("bsec", "fl.bsec", secret=True),
     ), BOT_KINDS, lossy=True, setup_link="https://work.weixin.qq.com/wework_admin/frame"),
     # Registered from outside (an agent, through the orbital-sources skill).
-    # Never in the connect list.
+    # The connect list shows it as 自定义 / Custom with its agent prompt only:
+    # never a form (``create`` refuses it outside ``/sources/register``).
     "command": _entry("command", "external", {"method": "none"}, [
         _k("item", "kind.ext", default=True)], interval_s=300),
 }
