@@ -232,6 +232,7 @@ async def test_codex_transport_forwards_the_pairs_on_the_app_server_argv():
     seen = await _codex_exec(transport, {TOKEN_ENV: "tok-2", "ORBITAL_SESSION": "s1"})
     assert seen["argv"] == (
         "/fake/codex", "app-server",
+        "-c", "tools.update_plan.enabled=true",
         "-c", f"mcp_servers.orbital.url={URL}",
         "-c", f"mcp_servers.orbital.bearer_token_env_var={TOKEN_ENV}",
         "-c", 'mcp_servers.orbital.default_tools_approval_mode="approve"',
@@ -249,7 +250,21 @@ async def test_codex_transport_without_a_url_execs_bare_app_server():
     from agent_os.agent.transports.codex_transport import CodexTransport
     transport = CodexTransport()
     seen = await _codex_exec(transport, {"ORBITAL_SESSION": "s1"})
-    assert seen["argv"] == ("/fake/codex", "app-server")
+    assert seen["argv"] == ("/fake/codex", "app-server",
+                            "-c", "tools.update_plan.enabled=true")
+
+
+# Spec 222: Codex made its plan tool opt-in (``tools.update_plan.enabled``,
+# default false since openai/codex #41744; 0.157.1 live 2026-12-15: off by
+# default, on with the pair, turn/plan/updated then arrives). The key is a
+# bool since it exists (#35054); an older Codex without it ignores an
+# unknown key. A one-off question runs no tools, so it goes without.
+@pytest.mark.asyncio
+async def test_codex_one_off_question_has_no_plan_tool_pair():
+    from agent_os.agent.transports.codex_transport import CodexTransport
+    transport = CodexTransport(ephemeral=True)
+    seen = await _codex_exec(transport, {"ORBITAL_SESSION": "s1"})
+    assert "tools.update_plan.enabled=true" not in seen["argv"]
 
 
 # Live 2026-11-09 (v0.21.0): Codex 0.157 keeps MCP tools out of the model's

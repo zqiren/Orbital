@@ -469,7 +469,8 @@ def test_index_version_is_bumped_for_the_reply_fields():
     # "5" (spec 180): routed_by.
     # "6" (spec 193): a pin to a retired slug reads as its successor.
     # "7" (2026-12-03): worktree on a session that works in a git worktree.
-    assert si.INDEX_VERSION == "7"
+    # "8" (spec 222 §5.4): _turn_end, how the last ended turn ended.
+    assert si.INDEX_VERSION == "8"
 
 
 def test_worktree_rides_the_row_only_when_present(tmp_path):

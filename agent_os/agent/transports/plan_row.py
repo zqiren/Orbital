@@ -55,4 +55,9 @@ def plan_row_event(entries: list[dict], row_id: str) -> TransportEvent:
         "tool_input": {"description": description},
         "content": checklist(entries),
         "is_error": False,
+        # Spec 222 §5.2: the list itself, for the session row's progress.
+        # Transport metadata only: the worker transcript keeps the display
+        # slice (worker_display_meta), which does not copy it.
+        "plan_entries": [{"content": str(e.get("content", "")),
+                          "status": plan_status(e.get("status"))} for e in entries],
     }, "")

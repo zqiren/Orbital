@@ -160,6 +160,13 @@ DISPATCH_CHECK_BUDGET_S = 6.0
 #: default. Set only for a worker that got connectors (argv otherwise as before).
 CONNECTOR_TOOL_TIMEOUT_S = 3600
 
+#: Spec 222: the worker's plan (``turn/plan/updated``) only exists when the
+#: model has Codex's ``update_plan`` tool, which Codex made opt-in
+#: (openai/codex #41744; 0.157.1 live 2026-12-15: no plan without the pair,
+#: plan updates with it). ``tools.update_plan.enabled`` has been a bool since
+#: it was added (#35054); a Codex older than that ignores the unknown key.
+UPDATE_PLAN_ARGV = ("-c", "tools.update_plan.enabled=true")
+
 _APPROVAL_METHODS = {
     "item/commandExecution/requestApproval": "commandExecution",
     "item/fileChange/requestApproval": "fileChange",
@@ -1240,7 +1247,10 @@ class CodexTransport(AgentTransport):
         # given env carries (an added account's folder, spec 212).
         binary = command or "codex"
         self._popen = await asyncio.create_subprocess_exec(
-            binary, "app-server", *self._dispatch_argv(),
+            binary, "app-server",
+            # A one-off question runs no tools.
+            *(() if self._ephemeral else UPDATE_PLAN_ARGV),
+            *self._dispatch_argv(),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

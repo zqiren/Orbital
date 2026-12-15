@@ -32,7 +32,12 @@ def test_the_plan_row():
     assert ev.data == {"tool_call_id": "plan-1", "tool_name": "Plan", "status": "completed",
                        "tool_input": {"description": "1/3 · Ask the user"},
                        "content": "✓ Read the schema\n▸ Ask the user\n○ Write the config",
-                       "is_error": False}
+                       "is_error": False,
+                       # Spec 222 §5.2: the list itself, for the session row.
+                       "plan_entries": [
+                           {"content": "Read the schema", "status": "completed"},
+                           {"content": "Ask the user", "status": "in_progress"},
+                           {"content": "Write the config", "status": "pending"}]}
     assert checklist([]) == ""
 
 
