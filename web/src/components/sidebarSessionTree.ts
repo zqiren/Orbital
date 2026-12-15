@@ -32,6 +32,7 @@ import type { AgentRunStatus } from '../types';
 import { sessionKeyOf } from '../hooks/useWorkbenchFeed';
 import { getStatusDisplay, rowDisplayStatus } from './sessionStatus';
 import { isRunning, isUnchecked } from '../utils/waitingOnYou';
+import { PROJECT_DOT_WORKING } from '../utils/projectStatus';
 import { classifySessionName } from '../lib/sessionLabel';
 import type { FeedGroups, FeedItem } from './workbench/feedModel';
 
@@ -51,6 +52,8 @@ export interface TreeSession {
   status: AgentRunStatus | null;
   /** Spec 180: Orbital chose the project (opening the session clears it). */
   marked: boolean;
+  /** Spec 222: a `need` that is a failure (amber "!"), not an ask (accent "?"). */
+  failed?: boolean;
 }
 
 export interface SessionTree {
@@ -121,7 +124,7 @@ export function buildSessionTree(input: SessionTreeInput): SessionTree {
     seen.add(c.key);
     picked.push(c);
   };
-  const fromItem = (item: FeedItem, kind: TreeKind) => {
+  const fromItem = (item: FeedItem, kind: TreeKind, failed = false) => {
     const { pid, sid } = itemIds(item);
     if (!pid || !sid) return;
     let status = liveStatusOf(pid, sid);
@@ -132,10 +135,14 @@ export function buildSessionTree(input: SessionTreeInput): SessionTree {
     take({
       key: sessionKeyOf(pid, sid), projectId: pid, sessionId: sid,
       title: itemTitle(item), kind, status, marked: item.marked,
+      ...(failed ? { failed: true } : {}),
     });
   };
-  for (const item of groups.waiting) if (item.dot === 'need') fromItem(item, 'need');
-  for (const item of groups.waiting) if (item.dot !== 'need') fromItem(item, 'unread');
+  // A failure the user must fix keeps its old place among the needs (spec
+  // 222 changes only its colour: amber, where an ask is accent).
+  const isNeed = (item: FeedItem) => item.dot === 'need' || item.dot === 'fail';
+  for (const item of groups.waiting) if (isNeed(item)) fromItem(item, 'need', item.dot === 'fail');
+  for (const item of groups.waiting) if (!isNeed(item)) fromItem(item, 'unread');
   for (const item of groups.running) fromItem(item, 'running');
 
   // 2. Per project, in priority order.
@@ -179,13 +186,15 @@ export function buildSessionTree(input: SessionTreeInput): SessionTree {
     if (!liveKeys || liveKeys.size === 0) continue;
     if (![...liveKeys].every((k) => seen.has(k))) continue;
     const dot = dotOf(pid);
+    // Spec 222's colours: accent = needs you, the grey spinner = working,
+    // amber = failed.
     const explained =
-      dot === 'bg-warning-text'
-        ? kids.some((k) => k.kind === 'need' || k.status === 'pending_approval')
-        : dot === 'bg-success-text'
+      dot === 'bg-accent'
+        ? kids.some((k) => (k.kind === 'need' && !k.failed) || k.status === 'pending_approval')
+        : dot === PROJECT_DOT_WORKING
           ? kids.some((k) => k.kind === 'running' || (!!k.status && isRunning({ status: k.status })))
-          : dot === 'bg-error-text'
-            ? kids.some((k) => k.status === 'error')
+          : dot === 'bg-warning-text'
+            ? kids.some((k) => k.status === 'error' || !!k.failed)
             : false;
     if (explained) carried.add(pid);
   }

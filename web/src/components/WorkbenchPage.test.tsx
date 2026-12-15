@@ -141,8 +141,9 @@ describe('Workbench — list', () => {
     const order = cards().map((c) => c.getAttribute('data-dot'));
     // Newest first, whatever the dot (2026-11-05): the run started a minute
     // ago, the 5-minute-old ask, the 20-minute reply, the 2-hour stop, the
-    // overdue ask from Nov 1; the approval (no time) last.
-    expect(order).toEqual(['run', 'need', 'new', 'need', 'need', 'need']);
+    // overdue ask from Nov 1; the approval (no time) last. Spec 222: the
+    // stop the user must fix is amber 'fail'; asks and approvals 'need'.
+    expect(order).toEqual(['run', 'need', 'new', 'fail', 'need', 'need']);
     expect(cards()[0]).toHaveTextContent('Weekly report');
     expect(cards()[1]).toHaveTextContent('Sync the notes too?');
     expect(cards()[4]).toHaveTextContent('Renew the domain');

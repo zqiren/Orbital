@@ -244,6 +244,10 @@ class ActivityTranslator:
         self._stream_seq: dict[str, int] = {}  # project_id -> monotonic seq counter
         # Spec 100: live state of each running worker turn.
         self._workers: dict[tuple, _WorkerLive] = {}
+        # Spec 222 §5.2: the latest plan per session,
+        # (project_id, session_id) -> (handle, summary). Cleared when that
+        # worker's turn closes. In memory only.
+        self._plans: dict[tuple, tuple[str, dict]] = {}
 
     def _extract_status(self, content: str) -> str | None:
         """Extract [STATUS: ...] from agent output."""
@@ -405,10 +409,17 @@ class ActivityTranslator:
 
     # ── Spec 100: a worker's tool calls and thinking, live ────────────────
 
+    def plans_for(self, project_id: str) -> dict[str, dict]:
+        """``{session_id: plan summary}`` of the project's working sessions
+        (spec 222 §5.2)."""
+        return {sid: summary for (pid, sid), (_h, summary) in self._plans.items()
+                if pid == project_id}
+
     def on_worker_chunk(self, chunk_type: str, display: dict, text: str,
                         project_id: str, *, session_id: str | None,
                         handle: str, dispatch_id: str | None = None,
-                        initiator: str | None = None) -> None:
+                        initiator: str | None = None,
+                        plan: dict | None = None) -> None:
         """Broadcast one worker ``tool_activity`` / ``tool_result`` /
         ``thinking`` chunk (``display`` = ``worker_display_meta``).
 
@@ -441,6 +452,13 @@ class ActivityTranslator:
         # Keep the order the worker produced: pending thinking goes first.
         self._flush_worker_thinking(key)
         state.last_kind = chunk_type
+        # Spec 222 §5.2: a plan update (``plan`` = its summary) is kept per
+        # session and rides this chunk's activity events as ``plan``, the
+        # same shape for every agent.
+        plan_extra = None
+        if plan is not None and session_id:
+            self._plans[(project_id, session_id)] = (handle, plan)
+            plan_extra = {"plan": plan}
         tool_call_id = display.get("tool_call_id") or ""
         known = state.calls.get(tool_call_id) if tool_call_id else None
         name = display.get("tool_name") or (known[0] if known else "")
@@ -453,13 +471,15 @@ class ActivityTranslator:
             if tool_call_id:
                 state.calls[tool_call_id] = (name, args)
             self._broadcast_worker_tool(
-                state, "tool_call", name or "tool", args, tool_call_id)
+                state, "tool_call", name or "tool", args, tool_call_id,
+                extra=plan_extra)
         if "result_preview" in display:
             self._broadcast_worker_tool(
                 state, "tool_result", name or "tool", None, tool_call_id,
-                extra={k: display[k] for k in (
+                extra={**{k: display[k] for k in (
                     "result_preview", "result_total_chars",
-                    "result_total_lines", "is_error") if k in display})
+                    "result_total_lines", "is_error") if k in display},
+                    **(plan_extra or {})})
 
     def on_worker_turn_closed(self, project_id: str, *,
                               session_id: str | None, handle: str) -> None:
@@ -467,6 +487,10 @@ class ActivityTranslator:
         key = (project_id, session_id or "", handle)
         self._flush_worker_thinking(key)
         self._workers.pop(key, None)
+        # Spec 222 §5.2: the turn's plan ends with it.
+        held = self._plans.get((project_id, session_id))
+        if held is not None and held[0] == handle:
+            self._plans.pop((project_id, session_id), None)
 
     def _broadcast_worker_tool(self, state: _WorkerLive, worker_event: str,
                                name: str, args, tool_call_id: str,

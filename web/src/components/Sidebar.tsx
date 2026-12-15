@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronUp, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
+import { ChevronLeft, ChevronUp, CircleAlert, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
 import {
   DndContext,
   MouseSensor,
@@ -28,6 +28,7 @@ import { useUpdatePillShown } from './UpdatePill';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { getProjectDotColor } from '../utils/projectStatus';
 import { getStatusDisplay } from './sessionStatus';
+import { NeedMark } from './SessionStatusGlyph';
 import type { SessionTree, TreeSession } from './sidebarSessionTree';
 
 type ConnectionState = 'connected' | 'reconnecting' | 'disconnected' | 'daemon_offline';
@@ -162,18 +163,24 @@ function SortableProjectRow({
 }
 
 /** A session row's mark, in the 12px slot under the project name's start:
- *  the session column's own marks (⚠ waiting on you, the 6px blue unread
- *  dot, the status glyph while it runs). */
+ *  the session column's own marks at the tree's size (spec 222's one colour
+ *  rule): accent "?" waiting on you, amber "!" failed, the green unread dot,
+ *  the grey spinner while it runs. */
 function TreeGlyph({ session }: { session: TreeSession }) {
-  if (session.kind === 'need') {
-    return <span style={{ color: 'var(--color-warning-text)' }}>⚠</span>;
+  if (session.kind === 'need' && session.failed) {
+    return <CircleAlert data-testid="sidebar-session-failed" size={11} strokeWidth={2.2} className="text-warning-text" aria-hidden="true" />;
+  }
+  if (session.kind === 'need' || session.status === 'pending_approval') {
+    return <span data-testid="sidebar-session-need" className="flex text-accent"><NeedMark size={11} /></span>;
   }
   if (session.kind === 'unread') {
-    return <span data-testid="sidebar-session-unread-dot" className="h-1.5 w-1.5 rounded-full bg-accent" />;
+    return <span data-testid="sidebar-session-unread-dot" className="session-unread-dot" style={{ width: 8, height: 8 }} />;
   }
-  if (session.status) {
-    const d = getStatusDisplay(session.status);
-    if (!d.resting) return <span style={{ color: d.color }}>{d.glyph}</span>;
+  if (session.status === 'error') {
+    return <CircleAlert data-testid="sidebar-session-failed" size={11} strokeWidth={2.2} className="text-warning-text" aria-hidden="true" />;
+  }
+  if (session.status && !getStatusDisplay(session.status).resting) {
+    return <span data-testid="sidebar-session-working" className="session-spin" style={{ width: 9, height: 9 }} />;
   }
   return null;
 }
@@ -408,7 +415,8 @@ export default function Sidebar({
           // Every listed row has a state: a running row always carries a
           // live status (sidebarSessionTree draws held / pending as running).
           const state =
-            s.kind === 'need' || s.status === 'pending_approval' ? t('sidebar.session.state.need')
+            s.failed ? t('sidebar.session.state.error')
+              : s.kind === 'need' || s.status === 'pending_approval' ? t('sidebar.session.state.need')
               : s.kind === 'unread' ? t('sidebar.session.state.unread')
                 : s.status === 'error' ? t('sidebar.session.state.error')
                   : t('sidebar.session.state.running');

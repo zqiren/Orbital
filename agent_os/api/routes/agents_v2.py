@@ -2534,9 +2534,15 @@ async def list_project_sessions(project_id: str):
     # Session worktree: the branch mark is what the worktree has checked out
     # now (the agent may rename or switch it), read in the same thread and
     # outside the cached rows.
+    from agent_os.daemon_v2 import session_live
     from agent_os.daemon_v2.worktrees import live_branches
+    workspace = ((_project_store.get_project(project_id) or {}).get("workspace", "")
+                 if _project_store is not None else "")
+    # Spec 222: the open asks a session opened are read in the same thread
+    # (one ASKS.md stat per project; re-read only when it changed).
     sessions = await asyncio.to_thread(
-        lambda: live_branches(_agent_manager.list_sessions(project_id)))
+        lambda: session_live.with_ask_needs(
+            workspace, live_branches(_agent_manager.list_sessions(project_id))))
     # ``worker_running`` (spec 102, additive): a worker has an open turn in
     # this session while the manager-only ``status`` reads idle (a pinned
     # dispatch runs zero management turns). Computed HERE on the event loop,
@@ -2548,6 +2554,10 @@ async def list_project_sessions(project_id: str):
     )
     for entry in sessions:
         entry["worker_running"] = entry.get("session_id") in running
+    # Spec 222 (additive): ``needs_you``, ``plan``, ``turn_started_at``,
+    # ``last_turn`` — read from the live pending structures, on the loop.
+    session_live.annotate(project_id, sessions, agent_manager=_agent_manager,
+                          sub_agent_manager=_sub_agent_manager)
     # Spec 154 §5.1 (additive): ``checked_reply_at``, the reply the user has
     # checked in this session, from the daemon's checked store (seeded once
     # per project on its first read). One dict lookup per row.

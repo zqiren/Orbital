@@ -75,6 +75,14 @@ function makeSession(overrides: Partial<SessionListEntry> = {}): SessionListEntr
   };
 }
 
+/** Spec 222: fixtures written with fixed 2026 dates, mapped into the last
+ * few days (order kept) so the 7-day fold does not hide them: these tests
+ * are about order and grouping, not age. */
+function recent(iso: string): string {
+  const REF = Date.UTC(2026, 8, 10);
+  return new Date(Date.now() - 60_000 - (REF - Date.parse(iso)) / 60).toISOString();
+}
+
 function resetMocks() {
   mockSessions = [];
   apiMock.mockClear();
@@ -159,9 +167,9 @@ describe('SessionSidebar — unified session list', () => {
   it('sorts sessions by last-activity descending (most recent first)', () => {
     resetMocks();
     mockSessions = [
-      makeSession({ session_id: 'sess-old', session_uuid: 'u1', last_activity_at: '2026-01-01T00:00:00Z' }),
-      makeSession({ session_id: 'sess-newest', session_uuid: 'u2', last_activity_at: '2026-06-01T00:00:00Z' }),
-      makeSession({ session_id: 'sess-mid', session_uuid: 'u3', last_activity_at: '2026-03-15T00:00:00Z' }),
+      makeSession({ session_id: 'sess-old', session_uuid: 'u1', last_activity_at: recent('2026-01-01T00:00:00Z') }),
+      makeSession({ session_id: 'sess-newest', session_uuid: 'u2', last_activity_at: recent('2026-06-01T00:00:00Z') }),
+      makeSession({ session_id: 'sess-mid', session_uuid: 'u3', last_activity_at: recent('2026-03-15T00:00:00Z') }),
     ];
 
     render(<SessionSidebar projectId="proj-1" />);
@@ -181,11 +189,11 @@ describe('SessionSidebar — unified session list', () => {
     mockSessions = [
       makeSession({
         session_id: 'sess-holder', session_uuid: 'u1', status: 'running',
-        last_activity_at: '2026-06-01T00:00:00Z',
+        last_activity_at: recent('2026-06-01T00:00:00Z'),
       }),
       makeSession({
         session_id: 'sess-queued', session_uuid: 'sess-queued', status: 'queued',
-        name: 'Say hello', last_activity_at: '2026-06-01T00:05:00Z',
+        name: 'Say hello', last_activity_at: recent('2026-06-01T00:05:00Z'),
       }),
     ];
 
@@ -435,8 +443,8 @@ describe('SessionSidebar — delete + navigation', () => {
   it('calls deleteSession and onSessionDeleted with the remaining sessions', async () => {
     resetMocks();
     mockSessions = [
-      makeSession({ session_id: 'sess-keep', session_uuid: 'uk', last_activity_at: '2026-06-01T00:00:00Z' }),
-      makeSession({ session_id: 'sess-del', session_uuid: 'ud', last_activity_at: '2026-05-01T00:00:00Z' }),
+      makeSession({ session_id: 'sess-keep', session_uuid: 'uk', last_activity_at: recent('2026-06-01T00:00:00Z') }),
+      makeSession({ session_id: 'sess-del', session_uuid: 'ud', last_activity_at: recent('2026-05-01T00:00:00Z') }),
     ];
     const onSessionDeleted = vi.fn();
 
@@ -472,11 +480,11 @@ describe('SessionSidebar — pinned sessions', () => {
     mockSessions = [
       makeSession({
         session_id: 'fresh', session_uuid: 'u-fresh',
-        last_activity_at: '2026-08-20T12:00:00Z',
+        last_activity_at: recent('2026-08-20T12:00:00Z'),
       }),
       makeSession({
         session_id: 'stale-pinned', session_uuid: 'u-stale',
-        last_activity_at: '2026-01-01T00:00:00Z', pinned: true,
+        last_activity_at: recent('2026-01-01T00:00:00Z'), pinned: true,
       }),
     ];
     render(<SessionSidebar projectId="p1" />);
@@ -491,11 +499,11 @@ describe('SessionSidebar — pinned sessions', () => {
     mockSessions = [
       makeSession({
         session_id: 'running-now', session_uuid: 'u-run', status: 'running',
-        last_activity_at: '2026-08-20T12:00:00Z',
+        last_activity_at: recent('2026-08-20T12:00:00Z'),
       }),
       makeSession({
         session_id: 'pinned-idle', session_uuid: 'u-pin',
-        last_activity_at: '2026-02-02T00:00:00Z', pinned: true,
+        last_activity_at: recent('2026-02-02T00:00:00Z'), pinned: true,
       }),
     ];
     render(<SessionSidebar projectId="p1" />);
@@ -507,15 +515,15 @@ describe('SessionSidebar — pinned sessions', () => {
     mockSessions = [
       makeSession({
         session_id: 'pin-old', session_uuid: 'u-po',
-        last_activity_at: '2026-03-01T00:00:00Z', pinned: true,
+        last_activity_at: recent('2026-03-01T00:00:00Z'), pinned: true,
       }),
       makeSession({
         session_id: 'pin-new', session_uuid: 'u-pn',
-        last_activity_at: '2026-07-01T00:00:00Z', pinned: true,
+        last_activity_at: recent('2026-07-01T00:00:00Z'), pinned: true,
       }),
       makeSession({
         session_id: 'plain', session_uuid: 'u-pl',
-        last_activity_at: '2026-08-01T00:00:00Z',
+        last_activity_at: recent('2026-08-01T00:00:00Z'),
       }),
     ];
     render(<SessionSidebar projectId="p1" />);
@@ -588,7 +596,8 @@ describe('SessionSidebar — pinned sessions', () => {
     ];
     render(<SessionSidebar projectId="p1" />);
     expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
-    expect(screen.getByTestId('session-status-glyph').textContent).not.toBe('');
+    // Spec 222: the working mark is the grey spinner.
+    expect(screen.getByTestId('session-mark-working')).toBeInTheDocument();
   });
 });
 
@@ -619,12 +628,12 @@ describe('SessionSidebar — filter and automation groups', () => {
 
   // Two chats around three runs of one automation, plus a lone queue item.
   const mixed = () => [
-    daily('run-3', '2026-09-10T00:00:00Z'),
-    makeSession({ session_id: 'chat-new', session_uuid: 'u-cn', name: 'Fix the bug', last_activity_at: '2026-09-09T00:00:00Z' }),
-    daily('run-2', '2026-09-08T00:00:00Z'),
-    makeSession({ session_id: 'queue-one', session_uuid: 'u-q', origin: 'queue', last_activity_at: '2026-09-05T00:00:00Z' }),
-    makeSession({ session_id: 'chat-old', session_uuid: 'u-co', origin: 'chat', name: 'Plan the launch', last_activity_at: '2026-09-01T00:00:00Z' }),
-    daily('run-1', '2026-08-01T00:00:00Z'),
+    daily('run-3', recent('2026-09-10T00:00:00Z')),
+    makeSession({ session_id: 'chat-new', session_uuid: 'u-cn', name: 'Fix the bug', last_activity_at: recent('2026-09-09T00:00:00Z') }),
+    daily('run-2', recent('2026-09-08T00:00:00Z')),
+    makeSession({ session_id: 'queue-one', session_uuid: 'u-q', origin: 'queue', last_activity_at: recent('2026-09-05T00:00:00Z') }),
+    makeSession({ session_id: 'chat-old', session_uuid: 'u-co', origin: 'chat', name: 'Plan the launch', last_activity_at: recent('2026-09-01T00:00:00Z') }),
+    daily('run-1', recent('2026-08-01T00:00:00Z')),
   ];
 
   it("folds an automation's runs into ONE collapsed row, placed at its latest run — not parked below the chats", () => {
@@ -944,10 +953,10 @@ describe('SessionSidebar — filter and automation groups', () => {
   it('a pinned automation stays in the pinned block', () => {
     resetMocks();
     mockSessions = [
-      makeSession({ session_id: 'chat', session_uuid: 'u1', last_activity_at: '2026-09-09T00:00:00Z' }),
+      makeSession({ session_id: 'chat', session_uuid: 'u1', last_activity_at: recent('2026-09-09T00:00:00Z') }),
       makeSession({
         session_id: 'cron-pinned', session_uuid: 'u2', trigger_type: 'schedule',
-        pinned: true, last_activity_at: '2026-01-01T00:00:00Z',
+        pinned: true, last_activity_at: recent('2026-01-01T00:00:00Z'),
       }),
     ];
     render(<SessionSidebar projectId="p1" />);
@@ -1082,6 +1091,8 @@ describe('SessionSidebar — unread badge (spec 108 on the daemon checked state)
     const older = new Date(Date.now() - 16 * 24 * 60 * 60 * 1000).toISOString();
     mockSessions = [replied('a', at(10), at(0), at(10)), replied('b', old, older)];
     render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    // Spec 222: not unread, so 15 days old it sits behind Earlier.
+    fireEvent.click(screen.getByTestId('session-earlier'));
     expect(dotIn('b')).toBeNull();
   });
 
@@ -1169,13 +1180,16 @@ describe('SessionSidebar — unread badge (spec 108 on the daemon checked state)
 });
 
 // ---------------------------------------------------------------------------
-// Session import (contract §7): imported rows sit inline by recency, and the
-// whole list is capped at the 50 most recent rows with a "Show older (n)" row.
+// Spec 222 (replaces the 50-row cap of the session import, 2026-10-21): the
+// main list holds only live sessions; the rest sits behind "Earlier (N)".
+// Imported rows still sort inline by recency.
 // ---------------------------------------------------------------------------
-describe('SessionSidebar — imported rows and the 50-row cap', () => {
-  const at = (minutesAgo: number) => new Date(Date.UTC(2026, 9, 21, 12, 0) - minutesAgo * 60_000).toISOString();
+describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+  const daysAgo = (d: number) => new Date(Date.now() - d * DAY).toISOString();
   const rowIds = () =>
-    screen.getAllByTestId(/^session-list-item-/).map((el) => el.getAttribute('data-testid')!.replace('session-list-item-', ''));
+    screen.queryAllByTestId(/^session-list-item-/).map((el) => el.getAttribute('data-testid')!.replace('session-list-item-', ''));
 
   it('imported rows sort inline with everything else by last activity', () => {
     resetMocks();
@@ -1193,84 +1207,216 @@ describe('SessionSidebar — imported rows and the 50-row cap', () => {
     expect(screen.getAllByTestId('session-agent-mark')).toHaveLength(1);
   });
 
-  function manySessions(n: number) {
+  /** n sessions, one per day back from `fromDay`. */
+  function daily(n: number, fromDay: number, prefix = 's') {
     return Array.from({ length: n }, (_, k) => makeSession({
-      session_id: `s${k}`, session_uuid: `u${k}`, name: `Chat ${k}`, last_activity_at: at(k),
+      session_id: `${prefix}${k}`, session_uuid: `${prefix}u${k}`, name: `Chat ${prefix}${k}`,
+      last_activity_at: daysAgo(fromDay + k),
     }));
   }
 
-  it('shows the 50 most recent rows and a Show older row counting the rest', () => {
-    resetMocks();
-    mockSessions = manySessions(53);
-    render(<SessionSidebar projectId="p1" />);
-    const ids = rowIds();
-    expect(ids).toHaveLength(50);
-    expect(ids[0]).toBe('s0');
-    expect(ids[49]).toBe('s49');
-    expect(screen.getByTestId('session-show-older').textContent).toBe('Show older (3)');
-    // The header still counts every session.
-    expect(screen.getByTestId('session-active-count').textContent).toBe('53');
-  });
-
-  it('Show older reveals the rest', async () => {
-    resetMocks();
-    mockSessions = manySessions(53);
-    render(<SessionSidebar projectId="p1" />);
-    await userEvent.click(screen.getByTestId('session-show-older'));
-    expect(rowIds()).toHaveLength(53);
-    expect(screen.queryByTestId('session-show-older')).toBeNull();
-  });
-
-  it('no Show older row at 50 or fewer', () => {
-    resetMocks();
-    mockSessions = manySessions(50);
-    render(<SessionSidebar projectId="p1" />);
-    expect(rowIds()).toHaveLength(50);
-    expect(screen.queryByTestId('session-show-older')).toBeNull();
-  });
-
-  it('the reveal is per project: another project starts capped again', async () => {
-    resetMocks();
-    mockSessions = manySessions(53);
-    const { rerender } = render(<SessionSidebar projectId="p1" />);
-    await userEvent.click(screen.getByTestId('session-show-older'));
-    rerender(<SessionSidebar projectId="p2" />);
-    expect(rowIds()).toHaveLength(50);
-    expect(screen.getByTestId('session-show-older')).toBeTruthy();
-  });
-
-  it('pinned rows are never capped away', () => {
+  it('no row cap: every session of the last 7 days is listed, older ones behind Earlier (N)', () => {
     resetMocks();
     mockSessions = [
-      ...manySessions(55),
-      makeSession({ session_id: 'pinned-old', session_uuid: 'up', pinned: true, last_activity_at: at(500) }),
+      ...Array.from({ length: 60 }, (_, k) => makeSession({
+        session_id: `r${k}`, session_uuid: `ru${k}`, name: `Recent ${k}`, last_activity_at: at(k + 1),
+      })),
+      ...daily(3, 10, 'old'),
     ];
     render(<SessionSidebar projectId="p1" />);
-    const ids = rowIds();
-    expect(ids[0]).toBe('pinned-old');
-    expect(ids).toHaveLength(51);
-    expect(screen.getByTestId('session-show-older').textContent).toBe('Show older (5)');
+    expect(rowIds()).toHaveLength(60);
+    expect(screen.getByTestId('session-earlier').textContent).toBe('Earlier (3)');
+    expect(screen.getByTestId('session-earlier')).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('session-show-older')).toBeNull();
+    // The header still counts every session.
+    expect(screen.getByTestId('session-active-count').textContent).toBe('63');
   });
 
-  it('a capped-away automation group counts its runs in n', () => {
+  it('nothing older than the window: no Earlier row', () => {
+    resetMocks();
+    mockSessions = daily(5, 1);
+    render(<SessionSidebar projectId="p1" />);
+    expect(rowIds()).toHaveLength(5);
+    expect(screen.queryByTestId('session-earlier')).toBeNull();
+  });
+
+  it('every live state keeps a 30-day-old session in the main list', () => {
+    resetMocks();
+    const old = daysAgo(30);
+    mockSessions = [
+      makeSession({ session_id: 'pinned', session_uuid: 'a', pinned: true, last_activity_at: old }),
+      makeSession({ session_id: 'working', session_uuid: 'b', worker_running: true, last_activity_at: old }),
+      makeSession({
+        session_id: 'need', session_uuid: 'c', last_activity_at: old,
+        needs_you: { kind: 'question', text: 'Which account?', source: 'codex' },
+      }),
+      makeSession({ session_id: 'approval', session_uuid: 'd', status: 'pending_approval', last_activity_at: old }),
+      makeSession({ session_id: 'marked', session_uuid: 'e', marked_unread: true, last_activity_at: old }),
+      makeSession({ session_id: 'resting', session_uuid: 'f', last_activity_at: old }),
+    ];
+    render(<SessionSidebar projectId="p1" />);
+    expect(rowIds().sort()).toEqual(['approval', 'marked', 'need', 'pinned', 'working']);
+    expect(screen.getByTestId('session-earlier').textContent).toBe('Earlier (1)');
+  });
+
+  it('Earlier opens in place 25 at a time, Show more adds 25, a second click folds it', async () => {
+    resetMocks();
+    mockSessions = [...daily(2, 1, 'new'), ...daily(60, 10, 'old')];
+    render(<SessionSidebar projectId="p1" />);
+    expect(rowIds()).toHaveLength(2);
+    await userEvent.click(screen.getByTestId('session-earlier'));
+    expect(screen.getByTestId('session-earlier')).toHaveAttribute('aria-expanded', 'true');
+    let ids = rowIds();
+    expect(ids).toHaveLength(27);
+    // The toggle sits between the live rows and the folded ones.
+    const toggle = screen.getByTestId('session-earlier');
+    const first = screen.getByTestId('session-list-item-old0');
+    expect(toggle.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await userEvent.click(screen.getByTestId('session-earlier-more'));
+    expect(rowIds()).toHaveLength(52);
+    await userEvent.click(screen.getByTestId('session-earlier-more'));
+    ids = rowIds();
+    expect(ids).toHaveLength(62);
+    expect(screen.queryByTestId('session-earlier-more')).toBeNull();
+    await userEvent.click(screen.getByTestId('session-earlier'));
+    expect(rowIds()).toHaveLength(2);
+  });
+
+  it('the fold is per project: another project starts folded', async () => {
+    resetMocks();
+    mockSessions = [...daily(1, 1, 'new'), ...daily(3, 10, 'old')];
+    const { rerender } = render(<SessionSidebar projectId="p1" />);
+    await userEvent.click(screen.getByTestId('session-earlier'));
+    expect(rowIds()).toHaveLength(4);
+    rerender(<SessionSidebar projectId="p2" />);
+    expect(rowIds()).toHaveLength(1);
+  });
+
+  it('a folded automation group counts its runs in N', () => {
     resetMocks();
     const runs = Array.from({ length: 4 }, (_, k) => makeSession({
       session_id: `run${k}`, session_uuid: `ur${k}`, name: "[Triggered by schedule 'Nightly' (Every day)]", trigger_type: 'schedule',
-      last_activity_at: at(100 + k),
+      last_activity_at: daysAgo(10 + k),
     }));
-    mockSessions = [...manySessions(50), ...runs];
+    mockSessions = [...daily(2, 1), ...runs];
     render(<SessionSidebar projectId="p1" />);
-    expect(screen.getByTestId('session-show-older').textContent).toBe('Show older (4)');
+    expect(screen.getByTestId('session-earlier').textContent).toBe('Earlier (4)');
+  });
+
+  it('a session opened from the main list keeps its place after its unread ends', () => {
+    resetMocks();
+    // 20 days old, kept on top only by its unread reply.
+    const reply = daysAgo(20);
+    const row = makeSession({
+      session_id: 'unread-old', session_uuid: 'uo', last_activity_at: reply,
+      last_user_at: daysAgo(21), last_reply_at: reply, marked_unread: true,
+    });
+    mockSessions = [...daily(1, 1), row];
+    const { rerender } = render(<SessionSidebar projectId="p1" />);
+    expect(rowIds()).toContain('unread-old');
+    // Opened (and so checked: the daemon drops the mark): it stays in place.
+    mockSessions = [...daily(1, 1), { ...row, marked_unread: false, checked_reply_at: reply }];
+    rerender(<SessionSidebar projectId="p1" selectedSessionId="unread-old" />);
+    expect(rowIds()).toContain('unread-old');
+    expect(screen.queryByTestId('session-earlier')).toBeNull();
+    // Left: it folds.
+    rerender(<SessionSidebar projectId="p1" selectedSessionId={null} />);
+    expect(rowIds()).not.toContain('unread-old');
+  });
+
+  it('a session opened from Earlier stays in Earlier (it does not jump to the top)', async () => {
+    resetMocks();
+    mockSessions = [...daily(1, 1, 'new'), ...daily(2, 10, 'old')];
+    const { rerender } = render(<SessionSidebar projectId="p1" />);
+    await userEvent.click(screen.getByTestId('session-earlier'));
+    rerender(<SessionSidebar projectId="p1" selectedSessionId="old1" />);
+    expect(rowIds()).toEqual(['new0', 'old0', 'old1']);
+    const toggle = screen.getByTestId('session-earlier');
+    expect(toggle.compareDocumentPosition(screen.getByTestId('session-list-item-old1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  describe('search', () => {
+    function sessions() {
+      return [
+        makeSession({ session_id: 'a', session_uuid: 'a', name: 'Fix the release script', last_activity_at: daysAgo(1) }),
+        makeSession({ session_id: 'b', session_uuid: 'b', name: '我们是不是应该有一个新的发布流程', last_activity_at: daysAgo(40) }),
+        makeSession({ session_id: 'c', session_uuid: 'c', name: 'unrelated', last_activity_at: daysAgo(2) }),
+        ...Array.from({ length: 3 }, (_, k) => makeSession({
+          session_id: `run${k}`, session_uuid: `ru${k}`, name: "[Triggered by schedule 'Release digest' (Every day)]",
+          trigger_type: 'schedule', last_activity_at: daysAgo(3 + k),
+        })),
+      ];
+    }
+
+    it('the magnifier turns the header into a field in place', async () => {
+      resetMocks();
+      mockSessions = sessions();
+      render(<SessionSidebar projectId="p1" />);
+      const header = screen.getByTestId('session-sidebar-header');
+      await userEvent.click(screen.getByTestId('session-search-toggle'));
+      expect(within(header).getByTestId('session-search-input')).toHaveFocus();
+    });
+
+    it('finds folded sessions by a Chinese title, flat, and Esc returns to the list', async () => {
+      resetMocks();
+      mockSessions = sessions();
+      render(<SessionSidebar projectId="p1" />);
+      expect(rowIds()).not.toContain('b');
+      await userEvent.click(screen.getByTestId('session-search-toggle'));
+      await userEvent.type(screen.getByTestId('session-search-input'), '发布');
+      expect(rowIds()).toEqual(['b']);
+      expect(screen.getByTestId('session-list-item-b').querySelector('mark')?.textContent).toBe('发布');
+      expect(screen.queryByTestId('session-earlier')).toBeNull();
+      await userEvent.keyboard('{Escape}');
+      expect(screen.queryByTestId('session-search-input')).toBeNull();
+      expect(rowIds()).not.toContain('b');
+    });
+
+    it('an automation is one result row; results are newest first', async () => {
+      resetMocks();
+      mockSessions = sessions();
+      render(<SessionSidebar projectId="p1" />);
+      await userEvent.click(screen.getByTestId('session-search-toggle'));
+      await userEvent.type(screen.getByTestId('session-search-input'), 'RELEASE');
+      expect(rowIds()).toEqual(['a', 'run0']);
+    });
+
+    it('searches every session whatever the filter shows', async () => {
+      resetMocks();
+      window.localStorage.setItem('orbital:sessionSidebar.filter', 'automations');
+      try {
+        mockSessions = sessions();
+        render(<SessionSidebar projectId="p1" />);
+        await userEvent.click(screen.getByTestId('session-search-toggle'));
+        await userEvent.type(screen.getByTestId('session-search-input'), 'release');
+        expect(rowIds()).toEqual(['a', 'run0']);
+      } finally {
+        window.localStorage.removeItem('orbital:sessionSidebar.filter');
+      }
+    });
+
+    it('a quiet empty state; clearing returns to the list', async () => {
+      resetMocks();
+      mockSessions = sessions();
+      render(<SessionSidebar projectId="p1" />);
+      await userEvent.click(screen.getByTestId('session-search-toggle'));
+      await userEvent.type(screen.getByTestId('session-search-input'), 'zzz');
+      expect(screen.getByTestId('session-search-empty').textContent).toBe('No matching sessions');
+      await userEvent.click(screen.getByTestId('session-search-clear'));
+      expect(screen.getByTestId('session-search-input')).toHaveValue('');
+      expect(rowIds()).toContain('a');
+    });
   });
 
   it('zh copy', async () => {
     resetMocks();
-    mockSessions = manySessions(52);
+    mockSessions = [...daily(1, 1), ...daily(2, 10, 'old')];
     window.localStorage.setItem('orbital.locale', 'zh');
     try {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
       render(<LocaleProvider><SessionSidebar projectId="p1" /></LocaleProvider>);
-      expect(screen.getByTestId('session-show-older').textContent).toBe('显示更早的 2 条');
+      expect(screen.getByTestId('session-earlier').textContent).toBe('更早 (2)');
+      expect(screen.getByTestId('session-search-toggle')).toHaveAttribute('title', '搜索会话');
     } finally {
       window.localStorage.removeItem('orbital.locale');
     }
@@ -1278,7 +1424,7 @@ describe('SessionSidebar — imported rows and the 50-row cap', () => {
 
   it('zh header, New session row and filter tooltip (item 157)', async () => {
     resetMocks();
-    mockSessions = manySessions(3);
+    mockSessions = daily(3, 1);
     window.localStorage.setItem('orbital.locale', 'zh');
     window.localStorage.setItem('orbital:sessionSidebar.filter', 'chats');
     try {

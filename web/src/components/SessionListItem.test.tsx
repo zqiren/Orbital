@@ -29,62 +29,116 @@ function makeSession(overrides: Partial<SessionListEntry> = {}): SessionListEntr
 }
 
 // ---------------------------------------------------------------------------
-// Status glyph + color state coverage
+// Spec 222: one state per row — the mark, the second line, the time slot.
+// (Replaces the ◐/⟳/⚠/◔ text-glyph tests: green no longer means running and
+// an approval no longer looks like a failure.)
 // ---------------------------------------------------------------------------
 
-describe('SessionListItem — status glyph rendering', () => {
-  it('running → glyph ◐', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-running', status: 'running' })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    const glyph = screen.getByTestId('session-status-glyph');
-    expect(glyph.textContent).toBe('◐');
-    expect(glyph).toHaveStyle({ color: 'var(--color-success-text)' });
+function row(session: Partial<SessionListEntry>, props: Partial<Parameters<typeof SessionListItem>[0]> = {}) {
+  return render(
+    <SessionListItem session={makeSession(session)} selected={false} onSelect={vi.fn()} {...props} />,
+  );
+}
+
+describe('SessionListItem — row states (spec 222)', () => {
+  it('needs you: the "?" mark, a stronger title, the request on a second line, an empty time slot', () => {
+    row({ name: 'Ship it', needs_you: { kind: 'approval', text: 'tail -n 200 daemon.log', source: 'claude-code' } });
+    expect(screen.getByTestId('session-status-glyph')).toHaveAttribute('data-state', 'need');
+    expect(screen.getByTestId('session-mark-need')).toBeInTheDocument();
+    expect(screen.getByTestId('session-name').className).toContain('font-medium');
+    expect(screen.getByTestId('session-line2')).toHaveTextContent('Approve: tail -n 200 daemon.log');
+    expect(screen.queryByTestId('session-time')).toBeNull();
+    expect(screen.getByTestId('session-list-item-sess-test').className).toContain('is-two');
   });
 
-  it('waiting → glyph ⟳', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-waiting', status: 'waiting' })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    const glyph = screen.getByTestId('session-status-glyph');
-    expect(glyph.textContent).toBe('⟳');
-    expect(glyph).toHaveStyle({ color: 'var(--color-accent-text)' });
+  it('a question or an ask is its own text (no "Approve:")', () => {
+    row({ needs_you: { kind: 'question', text: 'Which account should the reply go from?', source: 'claude-code' } });
+    expect(screen.getByTestId('session-line2').textContent).toBe('Which account should the reply go from?');
+    cleanup();
+    row({ needs_you: { kind: 'ask', text: 'Pick the launch date', source: 'manager' } });
+    expect(screen.getByTestId('session-line2').textContent).toBe('Pick the launch date');
   });
 
-  // Spec 102 — a pinned worker runs zero management turns, so the backend's
-  // manager-only `status` stays idle; the additive `worker_running` field
-  // lights the row exactly like a manager run.
-  it('idle + worker_running → the running glyph ◐', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-worker', status: 'idle', worker_running: true })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    const glyph = screen.getByTestId('session-status-glyph');
-    expect(glyph.textContent).toBe('◐');
-    expect(glyph).toHaveStyle({ color: 'var(--color-success-text)' });
+  it('needs you from an older daemon (pending_approval, no field): the mark, one line', () => {
+    row({ status: 'pending_approval' });
+    expect(screen.getByTestId('session-mark-need')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-line2')).toBeNull();
+    expect(screen.getByTestId('session-list-item-sess-test').className).not.toContain('is-two');
   });
 
-  it('idle + worker_running keeps the status glyph over the pin glyph', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-wp', status: 'idle', worker_running: true, pinned: true })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId('session-status-glyph').textContent).toBe('◐');
-    expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
+  it('working: the spinner, the live activity on the second line, the elapsed time', () => {
+    const started = new Date(Date.now() - 130_000).toISOString();
+    row({ worker_running: true, turn_started_at: started }, { activity: 'Editing SessionListItem.tsx' });
+    expect(screen.getByTestId('session-mark-working').className).toContain('session-spin');
+    expect(screen.getByTestId('session-line2')).toHaveTextContent('Editing SessionListItem.tsx');
+    expect(screen.getByTestId('session-time')).toHaveTextContent('2m');
+  });
+
+  it('working with nothing reported yet: two lines, the second names who works (no jump when a step arrives)', () => {
+    row({ status: 'running' });
+    expect(screen.getByTestId('session-line2')).toHaveTextContent('Orbital');
+    expect(screen.getByTestId('session-mark-working')).toBeInTheDocument();
+    cleanup();
+    row({ worker_running: true, pinned_target: 'codex' });
+    expect(screen.getByTestId('session-line2')).toHaveTextContent('Codex');
+    expect(screen.getByTestId('session-list-item-sess-test').className).toContain('is-two');
+  });
+
+  it('working with a to-do list: "3/5" in the time slot; a live list wins over the fetched one', () => {
+    const plan = { done: 1, total: 5, current: 'a', entries: [] };
+    const live = { done: 3, total: 5, current: 'Build the fold', entries: [] };
+    row({ worker_running: true, plan }, { livePlan: live });
+    expect(screen.getByTestId('session-time')).toHaveTextContent('3/5');
+    // No activity yet: the current step says what it is doing.
+    expect(screen.getByTestId('session-line2')).toHaveTextContent('Build the fold');
+  });
+
+  it('working from an older daemon (no turn start): the relative time as before', () => {
+    row({ status: 'running', last_activity_at: new Date(Date.now() - 5 * 60_000).toISOString() });
+    expect(screen.getByTestId('session-time')).toHaveTextContent('5m ago');
+  });
+
+  it('failed: the amber mark, "Failed" in the time slot, one line', () => {
+    row({ last_turn: { kind: 'failed', resets_at: null } });
+    expect(screen.getByTestId('session-mark-failed')).toBeInTheDocument();
+    expect(screen.getByTestId('session-time')).toHaveTextContent('Failed');
+    expect(screen.queryByTestId('session-line2')).toBeNull();
+  });
+
+  it('failed from an older daemon: the manager error lights the same mark (no trailing ⚠)', () => {
+    row({ last_terminal_event: { type: 'error', timestamp: '2026-05-24T12:00:00Z', details: 'Something went wrong' } });
+    expect(screen.getByTestId('session-mark-failed')).toHaveAttribute('title', 'Session errored: Something went wrong');
+    expect(screen.queryByTestId('session-error-glyph')).toBeNull();
+  });
+
+  it('a stopped turn is not a failure', () => {
+    row({ last_terminal_event: { type: 'stopped', timestamp: '2026-05-24T12:00:00Z', details: null } });
+    expect(screen.getByTestId('session-status-glyph')).toHaveAttribute('data-state', 'idle');
+  });
+
+  it('limited: the hourglass and "until HH:MM", or the word alone without a reset time', () => {
+    const reset = new Date();
+    reset.setHours(23, 59, 0, 0);
+    const { unmount } = row({ last_turn: { kind: 'limited', resets_at: reset.toISOString() } });
+    expect(screen.getByTestId('session-mark-limited')).toBeInTheDocument();
+    expect(screen.getByTestId('session-time')).toHaveTextContent('until 23:59');
+    unmount();
+    row({ last_turn: { kind: 'limited', resets_at: null } });
+    expect(screen.getByTestId('session-time')).toHaveTextContent('Limited');
+  });
+
+  it('idle: no mark, one line, the relative time', () => {
+    row({ status: 'idle' });
+    expect(screen.getByTestId('session-status-glyph').textContent).toBe('');
+    expect(screen.queryByTestId('session-line2')).toBeNull();
+  });
+
+  it('never prints the state its mark shows', () => {
+    for (const s of [{ status: 'running' as const }, { status: 'idle' as const }, { status: 'waiting' as const }]) {
+      const { container, unmount } = row(s);
+      expect(container.textContent).not.toMatch(/Running|Idle|Waiting|Working/);
+      unmount();
+    }
   });
 
   it('rowDisplayStatus: missing worker_running reads as false; manager state wins', () => {
@@ -95,66 +149,70 @@ describe('SessionListItem — status glyph rendering', () => {
     expect(rowDisplayStatus(makeSession({ status: 'pending_approval', worker_running: true }))).toBe('pending_approval');
   });
 
-  it('pending_approval (Blocked) → glyph ⚠ with warning color', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-blocked', status: 'pending_approval' })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    const glyph = screen.getByTestId('session-status-glyph');
-    expect(glyph.textContent).toBe('⚠');
-    expect(glyph).toHaveStyle({ color: 'var(--color-warning-text)' });
-  });
-
-  // Spec 081 — a queued session has never run; it must light up, and it must
-  // read apart from `waiting` (which means "running, sub-agents pending").
-  it('queued → glyph ◔ in waiting blue, distinct from waiting', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-queued', status: 'queued' })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    const glyph = screen.getByTestId('session-status-glyph');
-    expect(glyph.textContent).toBe('◔');
-    expect(glyph).toHaveStyle({ color: 'var(--color-accent-text)' });
-  });
-
   it('queued does NOT fall back to the resting idle display', () => {
     const display = getStatusDisplay('queued');
-    expect(display.label).toBe('Queued');
-    expect(display.labelKey).toBe('session.status.queued');
     expect(display.resting).toBeFalsy();
     expect(display).not.toEqual(getStatusDisplay('nonsense' as AgentRunStatus));
   });
+});
 
-  it('a queued row still shows the pin position, not a pin glyph', () => {
-    // The pin glyph fills the slot only while resting; a queued row has
-    // something to say, so status keeps the slot (same rule as running).
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-queued-pin', status: 'queued', pinned: true })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId('session-status-glyph').textContent).toBe('◔');
-    expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
+describe('SessionListItem — the to-do checklist (spec 222)', () => {
+  const plan = {
+    done: 2, total: 4, current: 'Build the fold',
+    entries: [
+      { content: 'Read the code', status: 'completed' as const },
+      { content: 'Count sessions', status: 'completed' as const },
+      { content: 'Build the fold', status: 'in_progress' as const },
+      { content: 'Check search', status: 'pending' as const },
+    ],
+  };
+
+  it('hovering the count opens the checklist: done, current, pending', () => {
+    row({ worker_running: true, plan });
+    fireEvent.pointerEnter(screen.getByTestId('session-time'), { pointerType: 'mouse' });
+    const pop = screen.getByTestId('session-todo-pop');
+    const items = [...pop.querySelectorAll('li')];
+    expect(items.map((li) => li.getAttribute('data-status'))).toEqual(['completed', 'completed', 'in_progress', 'pending']);
+    expect(items[2].className).toContain('is-cur');
+    expect(items[0].className).toContain('is-done');
   });
 
-  it('idle → no glyph (the slot stays empty so rows read clean)', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ session_id: 'sess-idle', status: 'idle' })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    const glyph = screen.getByTestId('session-status-glyph');
-    expect(glyph.textContent).toBe('');
+  it('a tap toggles it without opening the session', () => {
+    const onSelect = vi.fn();
+    row({ worker_running: true, plan }, { onSelect });
+    const count = screen.getByTestId('session-time');
+    fireEvent.pointerDown(count, { pointerType: 'touch' });
+    fireEvent.click(count);
+    expect(screen.getByTestId('session-todo-pop')).toBeInTheDocument();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('at most 6 lines, the current step in view', () => {
+    const long = {
+      done: 8, total: 10, current: 'step 8',
+      entries: Array.from({ length: 10 }, (_, i) => ({
+        content: `step ${i}`, status: (i < 8 ? 'completed' : i === 8 ? 'in_progress' : 'pending') as 'completed' | 'in_progress' | 'pending',
+      })),
+    };
+    row({ worker_running: true, plan: long });
+    fireEvent.pointerEnter(screen.getByTestId('session-time'), { pointerType: 'mouse' });
+    const items = [...screen.getByTestId('session-todo-pop').querySelectorAll('li')];
+    expect(items).toHaveLength(6);
+    expect(items.some((li) => li.textContent === 'step 8')).toBe(true);
+  });
+
+  it('a count without a list opens nothing', () => {
+    row({ worker_running: true, plan: { done: 1, total: 3, current: null, entries: [] } });
+    fireEvent.pointerEnter(screen.getByTestId('session-time'), { pointerType: 'mouse' });
+    expect(screen.queryByTestId('session-todo-pop')).toBeNull();
+  });
+});
+
+describe('SessionListItem — search match', () => {
+  it('emphasises the match in the title', () => {
+    row({ name: 'Fix the release script' }, { query: 'release' });
+    expect(screen.getByTestId('session-name').querySelector('mark')?.textContent).toBe('release');
+    expect(screen.getByTestId('session-name').textContent).toBe('Fix the release script');
   });
 });
 
@@ -223,53 +281,6 @@ describe('SessionListItem — name and time', () => {
       />,
     );
     expect(screen.getByTestId('session-time')).toHaveTextContent('m ago');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Error indicator (SessionStatusGlyph)
-// ---------------------------------------------------------------------------
-
-describe('SessionListItem — error indicator', () => {
-  it('shows the error glyph when last_terminal_event.type === "error"', () => {
-    render(
-      <SessionListItem
-        session={makeSession({
-          last_terminal_event: {
-            type: 'error',
-            timestamp: '2026-05-24T12:00:00Z',
-            details: 'Something went wrong',
-          },
-        })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId('session-error-glyph')).toBeInTheDocument();
-  });
-
-  it('does NOT show error glyph when last_terminal_event is null', () => {
-    render(
-      <SessionListItem
-        session={makeSession({ last_terminal_event: null })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(screen.queryByTestId('session-error-glyph')).toBeNull();
-  });
-
-  it('does NOT show error glyph when last_terminal_event.type === "stopped"', () => {
-    render(
-      <SessionListItem
-        session={makeSession({
-          last_terminal_event: { type: 'stopped', timestamp: '2026-05-24T12:00:00Z', details: null },
-        })}
-        selected={false}
-        onSelect={vi.fn()}
-      />,
-    );
-    expect(screen.queryByTestId('session-error-glyph')).toBeNull();
   });
 });
 
@@ -411,8 +422,8 @@ describe('SessionListItem — kind chips and cleaned labels', () => {
     );
     expect(screen.queryByTestId('session-kind-chip')).toBeNull();
     expect(screen.getByTestId('session-name')).toHaveTextContent('write an essay');
-    // The old queue-origin desaturation is retired: status color is the token value.
-    expect(screen.getByTestId('session-status-glyph')).toHaveStyle({ color: 'var(--color-success-text)' });
+    // The old queue-origin desaturation is retired: the working mark is the spinner.
+    expect(screen.getByTestId('session-mark-working')).toBeInTheDocument();
   });
 });
 
@@ -670,7 +681,7 @@ describe('SessionListItem — context menu and delete', () => {
 // ---------------------------------------------------------------------------
 
 describe('SessionListItem — unread badge (spec 108)', () => {
-  it('unread → a dot before the time, a bold name and the unread aria-label', () => {
+  it('unread → the green dot in the mark column, a bolder name and the unread aria-label', () => {
     render(
       <SessionListItem
         session={makeSession({ session_id: 'sess-unread', name: 'Deploy notes' })}
@@ -680,10 +691,9 @@ describe('SessionListItem — unread badge (spec 108)', () => {
       />,
     );
     const dot = screen.getByTestId('session-unread-dot');
-    expect(dot).toHaveAttribute('title', 'New reply since you last looked');
-    // The dot sits inside the name+time span, right before the time.
-    const time = screen.getByTestId('session-time');
-    expect(dot.nextElementSibling).toBe(time);
+    expect(dot.className).toContain('session-unread-dot');
+    // Spec 222: it sits in the mark column, in line with the other marks.
+    expect(screen.getByTestId('session-status-glyph').contains(dot)).toBe(true);
     expect(screen.getByTestId('session-name').className).toContain('font-medium');
     expect(screen.getByTestId('session-list-item-sess-unread')).toHaveAttribute(
       'aria-label',
@@ -707,7 +717,7 @@ describe('SessionListItem — unread badge (spec 108)', () => {
     );
   });
 
-  it('unread + error → the dot AND the ⚠ (different slots)', () => {
+  it('unread + failed → the failure owns the mark (one state per row)', () => {
     render(
       <SessionListItem
         session={makeSession({
@@ -719,11 +729,11 @@ describe('SessionListItem — unread badge (spec 108)', () => {
         onSelect={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('session-unread-dot')).toBeInTheDocument();
-    expect(screen.getByTestId('session-error-glyph')).toBeInTheDocument();
+    expect(screen.getByTestId('session-mark-failed')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-unread-dot')).toBeNull();
   });
 
-  it('unread + pinned → the dot and the pin glyph both render', () => {
+  it('unread + pinned → the dot replaces the pin while unread', () => {
     render(
       <SessionListItem
         session={makeSession({ session_id: 'sess-pin', pinned: true })}
@@ -733,10 +743,10 @@ describe('SessionListItem — unread badge (spec 108)', () => {
       />,
     );
     expect(screen.getByTestId('session-unread-dot')).toBeInTheDocument();
-    expect(screen.getByTestId('session-pin-glyph')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
   });
 
-  it('the dot is not rendered while renaming', async () => {
+  it('the dot keeps its mark column while renaming', async () => {
     render(
       <SessionListItem
         session={makeSession({ session_id: 'sess-ren', name: 'Old' })}
@@ -747,7 +757,7 @@ describe('SessionListItem — unread badge (spec 108)', () => {
     );
     await userEvent.dblClick(screen.getByTestId('session-name'));
     expect(screen.getByTestId('session-rename-input')).toBeInTheDocument();
-    expect(screen.queryByTestId('session-unread-dot')).toBeNull();
+    expect(screen.getByTestId('session-unread-dot')).toBeInTheDocument();
   });
 });
 

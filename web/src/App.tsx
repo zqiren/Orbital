@@ -72,6 +72,7 @@ import { readNotificationTarget, withoutNotificationTarget } from './phone/phone
 import {
   SUB_AGENTS_RUNNING_EVENTS,
   aggregateProjectStatus,
+  approvalsWithFeedWaits,
   createSubAgentsRunningSync,
   getProjectDotColor,
   sessionStatusOf,
@@ -405,6 +406,12 @@ export default function App() {
     [feed, checkedMarks, unreadFlags],
   );
   const projectUnreadCounts = useMemo(() => unreadCounts(feedGroups), [feedGroups]);
+  // Spec 222: the project dot also counts the waits the feed rows carry (a
+  // worker's permission or question opened before this page loaded).
+  const dotApprovals = useMemo(
+    () => approvalsWithFeedWaits(pendingApprovals, feed.rows),
+    [pendingApprovals, feed.rows],
+  );
   const anythingWaiting = feedGroups.waiting.length > 0;
 
   // The project list's session tree: up to five sessions waiting on the user,
@@ -420,11 +427,11 @@ export default function App() {
       projectIds: projects.filter((p) => !p.is_scratch).map((p) => p.project_id),
       open: openProjectId && openSessionId ? { projectId: openProjectId, sessionId: openSessionId } : null,
       sessionStatuses,
-      dotOf: (pid) => getProjectDotColor(pid, agentStatuses, pendingApprovals, subAgentsRunning),
+      dotOf: (pid) => getProjectDotColor(pid, agentStatuses, dotApprovals, subAgentsRunning),
     });
   }, [
     isMobile, feedGroups, projects, openProjectId, openSessionId,
-    sessionStatuses, agentStatuses, pendingApprovals, subAgentsRunning,
+    sessionStatuses, agentStatuses, dotApprovals, subAgentsRunning,
   ]);
 
   // 1202: back at the window after being away, ask the daemon to look at the
@@ -804,7 +811,7 @@ export default function App() {
     projects,
     agentStatuses,
     statusSummaries,
-    pendingApprovals,
+    pendingApprovals: dotApprovals,
     subAgentsRunning,
     route,
     connectionState: mapConnectionState(ws.connectionState),
@@ -857,7 +864,7 @@ export default function App() {
           // A session with no project is 工作台's (2026-11-29).
           homeActive={onHome || !!selectedProject?.is_scratch}
           agentStatuses={agentStatuses}
-          pendingApprovals={pendingApprovals}
+          pendingApprovals={dotApprovals}
           subAgentsRunning={subAgentsRunning}
           pinned={effectivePinned(projectListPinned, windowCovered)}
           onTogglePin={toggleProjectListPinned}

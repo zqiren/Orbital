@@ -39,6 +39,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
 from agent_os.agent import asks, memory_entries, workbench_cards
+from agent_os.daemon_v2 import session_live
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.api.routes.agents_v2 import InjectAttachment as _InjectAttachment
 
@@ -564,7 +565,8 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
         ask = _feed_ask(project_id, open_asks[open_ids[-1]], tz, now) if open_ids else None
         live = _is_live(row)
         approval = row.get("status") == "pending_approval"
-        if not (live or approval or ask is not None or is_unchecked(row, now)):
+        needs_you = row.get("needs_you")
+        if not (live or approval or ask is not None or needs_you or is_unchecked(row, now)):
             continue
         result_line = stop = None
         if not live and not approval:
@@ -572,6 +574,8 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
                 result_line, stop = _finished_facts(workspace, row)
             except Exception:
                 logger.warning("feed: could not read %s", row.get("session_id"), exc_info=True)
+            # Spec 222 §5.5: the usage limit is decided once, by last_turn.
+            stop = session_live.workbench_stop(stop, row.get("last_turn"))
         agent = row.get("pinned_target") or None
         if agent is None and row.get("trigger_type"):
             # An automation run: the logo is the agent that ran it.
@@ -603,6 +607,11 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             # Session worktree: {path, branch} when it works in a git
             # worktree (its card offers no move to another project).
             "worktree": row.get("worktree") or None,
+            # Spec 222 §9a: the session list's four facts, as they are.
+            "needs_you": needs_you or None,
+            "plan": row.get("plan"),
+            "turn_started_at": row.get("turn_started_at"),
+            "last_turn": row.get("last_turn"),
         })
     # Asks no session opened (shell, an external agent, pre-146): their own rows.
     for ask_id, a in open_asks.items():
@@ -616,6 +625,9 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
             "marked_unread": False,
             "ask": _feed_ask(project_id, a, tz, now), "result_line": None, "stop": None,
             "source": None, "worktree": None,
+            "needs_you": {"kind": "ask", "text": session_live.one_line(a.text),
+                          "source": "manager"},
+            "plan": None, "turn_started_at": None, "last_turn": None,
         })
     return out
 
@@ -640,12 +652,18 @@ async def _project_sessions(project_id: str) -> list[dict]:
         return []
     # Session worktree: the live branch, as on the session-list route.
     from agent_os.daemon_v2.worktrees import live_branches
+    workspace = ((_project_store.get_project(project_id) or {}).get("workspace", "")
+                 if _project_store is not None else "")
     sessions = await asyncio.to_thread(
-        lambda: live_branches(_agent_manager.list_sessions(project_id)))
+        lambda: session_live.with_ask_needs(
+            workspace, live_branches(_agent_manager.list_sessions(project_id))))
     running = (_sub_agent_manager.running_session_ids(project_id, published=True)
                if _sub_agent_manager is not None else set())
     for entry in sessions:
         entry["worker_running"] = entry.get("session_id") in running
+    # Spec 222: the same four facts the session list carries.
+    session_live.annotate(project_id, sessions, agent_manager=_agent_manager,
+                          sub_agent_manager=_sub_agent_manager)
     return annotate_checked(project_id, sessions)
 
 

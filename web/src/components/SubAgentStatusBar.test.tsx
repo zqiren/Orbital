@@ -64,7 +64,7 @@ describe('SubAgentStatusBar — three-state badge', () => {
   // Spec 145: the dot is a state colour at readable contrast, not the
   // agent's brand tint; running adds the pin switcher's moving ring.
   it.each([
-    ['running', 'bg-success-text'],
+    ['running', 'bg-secondary'],
     ['background-running', 'bg-warning-text'],
     ['idle', 'bg-idle'],
   ])('%s dot uses %s', async (status, cls) => {
@@ -80,7 +80,7 @@ describe('SubAgentStatusBar — three-state badge', () => {
     apiMock.mockResolvedValue(statusPayload('running'));
     const { unmount } = render(<SubAgentStatusBar projectId="p1" sessionId="s1" />);
     const ring = await screen.findByTestId('sub-agent-ring-claude-code');
-    expect(ring).toHaveClass('motion-safe:animate-ping', 'border-success-text');
+    expect(ring).toHaveClass('motion-safe:animate-ping', 'border-secondary');
     // The ring sits inside the dot's box, not on the badge or the chip, so
     // its growth never reaches the agent name.
     const box = screen.getByTestId('sub-agent-dot-claude-code').parentElement!;
@@ -147,15 +147,15 @@ describe('SubAgentStatusBar — needs you (awaiting approval)', () => {
     ({ agents, refresh: vi.fn(async () => {}) }) as unknown as Parameters<typeof SubAgentStatusBar>[0]['live'];
   const base = { handle: 'claude-code', display_name: 'Claude Code', background_commands: [] as string[] };
 
-  it('a running turn waiting on approval reads Needs you, with a still amber dot and the stop control', () => {
+  it('a running turn waiting on approval reads Needs you, with a still accent dot and the stop control', () => {
     render(<SubAgentStatusBar projectId="p1" sessionId="s1"
       live={live([{ ...base, status: 'running', awaiting_approval: true }])} />);
     const badge = screen.getByTestId('sub-agent-badge-claude-code');
     expect(badge).toHaveTextContent('Needs you');
     expect(badge.dataset.status).toBe('running');
     expect(badge.dataset.state).toBe('needs-you');
-    expect(badge).toHaveClass('text-warning');
-    expect(screen.getByTestId('sub-agent-dot-claude-code')).toHaveClass('bg-warning-text');
+    expect(badge).toHaveClass('text-accent');
+    expect(screen.getByTestId('sub-agent-dot-claude-code')).toHaveClass('bg-accent');
     // The moving ring means producing; waiting has none.
     expect(screen.queryByTestId('sub-agent-ring-claude-code')).toBeNull();
     expect(screen.getByTestId('sub-agent-stop-claude-code')).toBeInTheDocument();

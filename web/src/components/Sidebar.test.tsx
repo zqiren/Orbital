@@ -313,7 +313,7 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
     return row.querySelector('.rounded-full') as HTMLElement;
   }
 
-  it('is green with the manager idle and a worker running', () => {
+  it('is the working spinner (spec 222: not green) with the manager idle and a worker running', () => {
     render(
       <Sidebar
         {...defaultProps}
@@ -321,7 +321,7 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
         subAgentsRunning={{ 'proj-1': true }}
       />,
     );
-    expect(rowDot()).toHaveClass('bg-success-text');
+    expect(rowDot()).toHaveClass('project-dot-working');
   });
 
   it('is grey once the worker is done', () => {
@@ -335,7 +335,7 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
     expect(rowDot()).toHaveClass('bg-idle');
   });
 
-  it('keeps a manager error red while a worker runs', () => {
+  it('keeps a manager error amber while a worker runs', () => {
     render(
       <Sidebar
         {...defaultProps}
@@ -343,7 +343,7 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
         subAgentsRunning={{ 'proj-1': true }}
       />,
     );
-    expect(rowDot()).toHaveClass('bg-error-text');
+    expect(rowDot()).toHaveClass('bg-warning-text');
   });
 });
 

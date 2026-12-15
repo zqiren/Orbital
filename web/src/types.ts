@@ -759,6 +759,45 @@ export interface SessionListEntry {
    * from older backends — the sidebar then falls back to the name prefix.
    */
   trigger_type?: 'schedule' | 'file_watch' | null;
+  /**
+   * Spec 222 §9a: what this session waits on the user for — a permission or
+   * a question form from any agent, or an open ASKS.md ask. null = nothing;
+   * absent on an older daemon (the row then reads `status` alone).
+   */
+  needs_you?: SessionNeedsYou | null;
+  /** Spec 222 §9a: the worker's latest to-do list, only while working. */
+  plan?: SessionPlan | null;
+  /** Spec 222 §9a: when the running turn started (ISO), only while working. */
+  turn_started_at?: string | null;
+  /** Spec 222 §9a: the last turn failed or hit a usage limit; null otherwise. */
+  last_turn?: SessionLastTurn | null;
+}
+
+/** Spec 222 §9a: one "needs you" fact per session. `text` is one line. */
+export interface SessionNeedsYou {
+  kind: 'approval' | 'question' | 'ask';
+  text: string;
+  /** 'manager' or the agent handle that asks. */
+  source: string;
+}
+
+export interface SessionPlanEntry {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
+/** Spec 222 §9a: a worker's to-do progress (at most 20 entries). */
+export interface SessionPlan {
+  done: number;
+  total: number;
+  current: string | null;
+  entries: SessionPlanEntry[];
+}
+
+/** Spec 222 §9a: how the last turn ended, when it did not end well. */
+export interface SessionLastTurn {
+  kind: 'failed' | 'limited';
+  resets_at: string | null;
 }
 
 export interface SessionImportInfo {
@@ -1965,6 +2004,18 @@ export interface WorkbenchFeedRow {
   /** Session worktree: the git worktree this session works in (no move to
    *  another project is offered); null/absent for any other session. */
   worktree?: SessionWorktree | null;
+  /**
+   * Spec 222 §9a: what this session waits on the user for — a permission or
+   * a question form from any agent, or an open ASKS.md ask. null = nothing;
+   * absent on an older daemon (the row then reads `status` alone).
+   */
+  needs_you?: SessionNeedsYou | null;
+  /** Spec 222 §9a: the worker's latest to-do list, only while working. */
+  plan?: SessionPlan | null;
+  /** Spec 222 §9a: when the running turn started (ISO), only while working. */
+  turn_started_at?: string | null;
+  /** Spec 222 §9a: the last turn failed or hit a usage limit; null otherwise. */
+  last_turn?: SessionLastTurn | null;
 }
 
 /** 最近 / Recent (batch 1123): a recent session that is not live, from

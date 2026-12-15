@@ -312,6 +312,10 @@ class AgentManager:
         # can render a persistent warning glyph across WS disconnects and
         # page reloads. See TASK-state-model-alignment-fixes.md §2.4.
         self._last_terminal_events: dict[SessionKey, dict] = {}
+        # Spec 222 §5.6: when Orbital's current run in a session began (ISO,
+        # UTC). Set when a run starts, kept across an approval pause (the
+        # same turn resumes), dropped when the run ends. In memory only.
+        self._turn_started_at: dict[SessionKey, str] = {}
         # Spec 124 §3.7 follow-up (2026-10-21): every Memory session this
         # daemon has started, by key. Never pruned (a handful per lifetime):
         # ``_broadcast`` drops every event addressed to one of them, so the
@@ -2063,6 +2067,7 @@ class AgentManager:
         task = asyncio.create_task(loop.run())
         task.add_done_callback(self._on_loop_done(project_id, session_id=session_id))
         project_handle.task = task
+        self._mark_turn_start(sk, fresh=True)
 
         # 14. Broadcast running
         status_event = {
@@ -4882,6 +4887,8 @@ class AgentManager:
         if error_code is not None:
             event["error_code"] = error_code
         self._last_terminal_events[make_session_key(project_id, session_id)] = event
+        # A terminal event ends the run, also one paused on an approval.
+        self._turn_starts_map().pop(make_session_key(project_id, session_id), None)
 
     def _provider_for_error(self, project_id: str, session_id: str,
                             explicit: str | None = None) -> str:
@@ -4943,6 +4950,27 @@ class AgentManager:
             "error_code": code,
             "source": "management",
         }, session_id=session_id)
+
+    def _mark_turn_start(self, sk: SessionKey, *, fresh: bool = False) -> None:
+        """Spec 222 §5.6: a run began in this session. A resume (after an
+        approval) keeps the turn's first start; a ``fresh`` start (a new
+        handle) never inherits one."""
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc).isoformat()
+        if fresh:
+            self._turn_starts_map()[sk] = now
+        else:
+            self._turn_starts_map().setdefault(sk, now)
+
+    def _turn_starts_map(self) -> dict:
+        # Test doubles built without __init__ get theirs on first use.
+        return self.__dict__.setdefault("_turn_started_at", {})
+
+    def turn_starts(self, project_id: str) -> dict[str, str]:
+        """``{session_id: ISO start}`` of Orbital's runs in flight in this
+        project (spec 222 §5.6)."""
+        return {sid: at for (pid, sid), at in self._turn_starts_map().items()
+                if pid == project_id}
 
     def _clear_last_terminal_event(self, project_id: str,
                                    session_id: str) -> None:
@@ -6656,6 +6684,7 @@ class AgentManager:
         from agent_os.daemon_v2.session_index import (
             ask_card_id, is_reply_row, is_user_row,
         )
+        from agent_os.daemon_v2.session_live import TurnEndTracker
         # Session import (2026-10-21): the first list per project per daemon
         # lifetime also imports the folder's Codex automations.
         self._lazy_sync_imports(project_id)
@@ -6696,9 +6725,13 @@ class AgentManager:
                 if last_user_at is not None and last_reply_at is not None:
                     break
             # Spec 154 §5.3: the asks this session opened, oldest first.
+            # Spec 222 §5.4: the last ended turn, the same fold the session
+            # index keeps for a session on disk.
             ask_ids: list[str] = []
+            turn_end = TurnEndTracker()
             for rec in msgs:
                 if isinstance(rec, dict):
+                    turn_end.feed(rec)
                     ask_id = ask_card_id(rec)
                     if ask_id is not None and ask_id not in ask_ids:
                         ask_ids.append(ask_id)
@@ -6739,6 +6772,7 @@ class AgentManager:
                 # entry carries it too so the sidebar can render it inline.
                 "scope": self.get_session_scope(pid, sid),
                 **({"ask_ids": ask_ids} if ask_ids else {}),
+                **({"_turn_end": turn_end.last} if turn_end.last is not None else {}),
                 # Session worktree (2026-12-03): the branch mark. Absent for a
                 # session in the project folder, as on a disk entry.
                 **self._worktree_entry(getattr(handle.session, "worktree", None)),
@@ -7734,6 +7768,7 @@ class AgentManager:
             self._on_loop_done(project_id, session_id=session_id)
         )
         handle.task = task
+        self._mark_turn_start(make_session_key(project_id, session_id))
 
         self._broadcast(project_id, {
             "type": "agent.status",
@@ -7914,6 +7949,12 @@ class AgentManager:
             # Consume this turn's wake decision before any early return below,
             # so it can never carry into a later turn (spec 091 §4).
             wake_after_turn = self._consume_wake_after_turn(sk)
+            # Spec 222 §5.6: the run is over unless it paused on an approval
+            # (the same turn resumes after the answer).
+            paused = self._handles.get(sk)
+            if not (paused is not None and getattr(
+                    paused.session, "_paused_for_approval", False) is True):
+                self._turn_starts_map().pop(sk, None)
             try:
                 exc = task.exception()
             except asyncio.CancelledError:

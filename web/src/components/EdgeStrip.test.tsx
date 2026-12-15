@@ -337,20 +337,20 @@ describe('EdgeStrip — aggregate dot', () => {
     expect(screen.queryByTestId('strip-dot')).not.toBeInTheDocument();
   });
 
-  it('shows amber when another project has a pending approval', () => {
+  it('shows accent (needs you, spec 222) when another project has a pending approval', () => {
     renderStrip({
       agentStatuses: {},
       pendingApprovals: { 'proj-2': 1 },
     });
-    expect(screen.getByTestId('strip-dot')).toHaveClass('bg-warning-text');
+    expect(screen.getByTestId('strip-dot')).toHaveClass('bg-accent');
   });
 
-  it('prefers red over amber when both are present among other projects', () => {
+  it('prefers failed (amber) over needs you (accent) when both are present among other projects', () => {
     renderStrip({
       agentStatuses: { 'proj-2': 'error' },
       pendingApprovals: { 'proj-3': 1 },
     });
-    expect(screen.getByTestId('strip-dot')).toHaveClass('bg-error-text');
+    expect(screen.getByTestId('strip-dot')).toHaveClass('bg-warning-text');
   });
 
   it('excludes the current project from the aggregate', () => {
@@ -379,13 +379,13 @@ describe('EdgeStrip — aggregate dot', () => {
     expect(screen.queryByTestId('strip-dot')).not.toBeInTheDocument();
   });
 
-  it('keeps a manager error red when that project also has a worker running', () => {
+  it('keeps a manager error amber when that project also has a worker running', () => {
     renderStrip({
       agentStatuses: { 'proj-2': 'error' },
       subAgentsRunning: { 'proj-2': true },
       pendingApprovals: {},
     });
-    expect(screen.getByTestId('strip-dot')).toHaveClass('bg-error-text');
+    expect(screen.getByTestId('strip-dot')).toHaveClass('bg-warning-text');
   });
 });
 

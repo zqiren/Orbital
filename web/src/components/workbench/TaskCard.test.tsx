@@ -188,3 +188,16 @@ describe('TaskCard — move to another project', () => {
     expect(slot).toHaveTextContent('Marketing');
   });
 });
+
+describe('TaskCard — a worker waiting on the user (spec 222 needs_you)', () => {
+  it('a permission names the command, accent not amber, and offers no reply field', () => {
+    renderCard(row({ worker_running: true, needs_you: { kind: 'approval', text: 'rm -rf build', source: 'claude-code' } }));
+    expect(screen.getByText('Approve: rm -rf build')).toBeInTheDocument();
+    expect(document.querySelector('.wb-warn')).toBeNull();
+    expect(screen.queryByTestId('wb-card-reply')).toBeNull();
+  });
+  it('a question form shows its question as is', () => {
+    renderCard(row({ worker_running: true, needs_you: { kind: 'question', text: 'Which DB?', source: 'codex' } }));
+    expect(screen.getByText('Which DB?')).toBeInTheDocument();
+  });
+});

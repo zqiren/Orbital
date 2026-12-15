@@ -87,29 +87,30 @@ interface EdgeStripProps {
 type HoverZone = 'strip' | 'flyout';
 
 /** Aggregate dot color + count over every project except `currentProjectId`.
- *  Precedence: error beats pending-approval beats nothing (running elsewhere
- *  is not shown — D4). Uses the same `getProjectDotColor` as Sidebar's rows
- *  so the two agree byte-for-byte on what "red"/"amber" mean. */
+ *  Precedence: failed beats needs-you beats nothing (running elsewhere is not
+ *  shown — D4). Uses the same `getProjectDotColor` as Sidebar's rows so the
+ *  two agree byte-for-byte; spec 222's colour rule: amber = failed, accent =
+ *  needs you. */
 function aggregateDot(
   projects: Project[],
   currentProjectId: string | undefined,
   agentStatuses: Record<string, AgentRunStatus>,
   pendingApprovals: Record<string, number>,
   subAgentsRunning: Record<string, boolean>,
-): { color: 'bg-error-text' | 'bg-warning-text' | null; count: number } {
-  let color: 'bg-error-text' | 'bg-warning-text' | null = null;
+): { color: 'bg-warning-text' | 'bg-accent' | null; count: number } {
+  let color: 'bg-warning-text' | 'bg-accent' | null = null;
   let count = 0;
   for (const project of projects) {
     if (project.project_id === currentProjectId) continue;
     const dot = getProjectDotColor(
       project.project_id, agentStatuses, pendingApprovals, subAgentsRunning,
     );
-    if (dot !== 'bg-error-text' && dot !== 'bg-warning-text') continue;
+    if (dot !== 'bg-warning-text' && dot !== 'bg-accent') continue;
     count += 1;
-    if (dot === 'bg-error-text') {
-      color = 'bg-error-text';
-    } else if (color !== 'bg-error-text') {
+    if (dot === 'bg-warning-text') {
       color = 'bg-warning-text';
+    } else if (color !== 'bg-warning-text') {
+      color = 'bg-accent';
     }
   }
   return { color, count };

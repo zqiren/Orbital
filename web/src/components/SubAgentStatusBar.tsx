@@ -69,8 +69,10 @@ const BADGE_LABEL_KEY: Record<ChipState, 'subAgentBar.working' | 'subAgentBar.ne
  *  so only `running` has it. Stable state colours at readable contrast in
  *  both themes; the chip's name carries the identity. */
 const DOT_CLASS: Record<ChipState, string> = {
-  running: 'bg-success-text',
-  'needs-you': 'bg-warning-text',
+  // Spec 222's one colour rule: grey motion = working, accent = needs you
+  // (green now means a finished reply nobody has seen).
+  running: 'bg-secondary',
+  'needs-you': 'bg-accent',
   'background-running': 'bg-warning-text',
   idle: 'bg-idle',
 };
@@ -149,7 +151,7 @@ export default function SubAgentStatusBar({ projectId, sessionId, live }: Props)
               data-status={a.status}
               data-state={state}
               className={`inline-flex items-center gap-1.5 text-micro leading-4 ${
-                state === 'needs-you' ? 'text-warning' : 'text-secondary'}`}
+                state === 'needs-you' ? 'text-accent' : 'text-secondary'}`}
             >
               {/* The dot sits in a 12px box so the ring grows inside room of
                   its own, clear of the name and the word; the box is under
@@ -158,7 +160,7 @@ export default function SubAgentStatusBar({ projectId, sessionId, live }: Props)
                 {state === 'running' && (
                   <span
                     data-testid={`sub-agent-ring-${a.handle}`}
-                    className="absolute inset-[2.5px] rounded-full border-[1.5px] border-success-text
+                    className="absolute inset-[2.5px] rounded-full border-[1.5px] border-secondary
                                motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40"
                   />
                 )}

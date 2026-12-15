@@ -29,11 +29,18 @@
  */
 
 import type { WorkbenchFeedRow } from '../../types';
-import { isRunning, isUnchecked, isWaiting, laterOf, needsAction } from '../../utils/waitingOnYou';
+import { isAsking, isRunning, isStoppedOnFailure, isUnchecked, isWaiting, laterOf } from '../../utils/waitingOnYou';
 import { sessionKeyOf, type FeedState, type PendingTask } from '../../hooks/useWorkbenchFeed';
 import { resolveMarkedUnread, type UnreadFlags } from '../../hooks/useSeenReplies';
 
-export type CardDot = 'need' | 'new' | 'run';
+/**
+ * The card's dot, by spec 222's one colour rule: `need` accent (a permission,
+ * a question or an ask waits on the user), `fail` amber (the last turn failed
+ * or stopped on something only the user can fix), `run` the grey spinner
+ * (working), `new` green (finished, not seen). `fail` is a "needs you" card
+ * as before (same group, same place); only its colour says why.
+ */
+export type CardDot = 'need' | 'fail' | 'new' | 'run';
 
 export interface FeedItem {
   key: string;
@@ -127,7 +134,9 @@ export function buildFeedGroups(
     const live = isRunning(row) || held;
     const wait = !held && isWaiting(row, now);
     if (!wait && !live) continue;
-    const dot: CardDot = wait && needsAction(row) ? 'need' : live ? 'run' : 'new';
+    const dot: CardDot = wait && isAsking(row) ? 'need'
+      : wait && isStoppedOnFailure(row) ? 'fail'
+        : live ? 'run' : 'new';
     // A card just answered here is as recent as the answer, even before the
     // daemon reports the new turn's last_user_at.
     // A move that restarted the work is not an answer: the card keeps its time.

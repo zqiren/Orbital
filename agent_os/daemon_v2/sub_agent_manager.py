@@ -5346,6 +5346,9 @@ class SubAgentManager:
                 # its successor; the chip stays as it was
                 # (``_takeover_rebuild`` publishes once it is over).
                 return
+            # Spec 222 §5.6: the worker's turn start, kept while it works
+            # (also through an approval wait and its background work).
+            self._note_turn_state(key, status)
             snapshot = (status, awaiting, tuple(commands), name, mode)
             if self._last_status.get(key) == snapshot:
                 return
@@ -5789,6 +5792,57 @@ class SubAgentManager:
                 if job["state"] == "running" and job["session_id"]
             )
         return running
+
+    # ── Spec 222: what a session needs, for the list rows ─────────────
+
+    def _turn_starts_map(self) -> dict:
+        # Test doubles built without __init__ get theirs on first use.
+        return self.__dict__.setdefault("_turn_started_at", {})
+
+    def _note_turn_state(self, key: tuple, status: str) -> None:
+        """Record when a worker's turn began (the first published status
+        that works), drop it when the worker rests or leaves."""
+        starts = self._turn_starts_map()
+        if status in ("running", "background-running"):
+            if key not in starts:
+                starts[key] = datetime.now(timezone.utc).isoformat()
+        else:
+            starts.pop(key, None)
+
+    def turn_starts(self, project_id: str) -> dict[str, str]:
+        """``{session_id: ISO}``: the earliest open worker turn per session."""
+        out: dict[str, str] = {}
+        for (pid, sid, _handle), at in self._turn_starts_map().items():
+            if pid != project_id or not sid:
+                continue
+            if sid not in out or at < out[sid]:
+                out[sid] = at
+        return out
+
+    def user_waits(self, project_id: str) -> dict[str, dict]:
+        """``{session_id: card}`` for each session where a worker's open turn
+        waits on the user: a permission prompt, a question the user answers
+        (spec 195) or a connector write. ``card`` is what
+        ``get_pending_sub_agent_approval`` returns for the approval card.
+        Read live from the pending structures; call on the event loop."""
+        out: dict[str, dict] = {}
+        for (pid, sid), adapters in list(self._adapters.items()):
+            if pid != project_id or sid in out:
+                continue
+            for handle, adapter in list(adapters.items()):
+                try:
+                    if not adapter.is_alive() or adapter.is_idle():
+                        continue
+                    if not self._awaiting_approval(adapter, pid, sid, handle):
+                        continue
+                    card = self.get_pending_sub_agent_approval(pid, session_id=sid)
+                except Exception:  # noqa: BLE001 — display data
+                    logger.debug("user_waits: %s/%s failed", sid, handle, exc_info=True)
+                    continue
+                if card is not None:
+                    out[sid] = {**card, "source": card.get("source") or handle}
+                    break
+        return out
 
     def has_running_sub_agents(self, project_id: str, *,
                                published: bool = False) -> bool:

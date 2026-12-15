@@ -176,7 +176,10 @@ export default function TaskCard({
   const [leaving, setLeaving] = useState(false);
   const row: WorkbenchFeedRow | null = item.row;
   const pending = item.pending;
-  const approval = row?.status === 'pending_approval';
+  // Spec 222: a worker's permission or question form waits on the user just
+  // as Orbital's own approval does (answered in the session, not here).
+  const approval = row?.status === 'pending_approval'
+    || (!!row?.needs_you && row.needs_you.kind !== 'ask');
   const ask = row?.ask ?? null;
   const canReply = item.waiting && !approval && !pending;
   const canConfirm = item.waiting && !approval && !pending;
@@ -246,7 +249,14 @@ export default function TaskCard({
       const name = automation || row.name;
       detail = name ? { text: name, warn: false } : null;
     } else if (approval) {
-      detail = { text: t('workbench.card.approval'), warn: true };
+      // What is asked, when the daemon says (spec 222); accent, not amber:
+      // amber is for failures.
+      detail = {
+        text: row.needs_you?.text
+          ? (row.needs_you.kind === 'approval' ? t('sessionItem.need.approve', { text: row.needs_you.text }) : row.needs_you.text)
+          : t('workbench.card.approval'),
+        warn: false,
+      };
     } else if (item.dot === 'run') {
       detail = activity ? { text: activity, warn: false } : null;
     } else if (row.result_line && !runLine) {

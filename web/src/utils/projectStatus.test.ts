@@ -7,6 +7,7 @@ import type { AgentRunStatus } from '../types';
 import {
   SUB_AGENTS_RUNNING_EVENTS,
   aggregateProjectStatus,
+  approvalsWithFeedWaits,
   createSubAgentsRunningSync,
   displayRunStatus,
   getProjectDotColor,
@@ -25,26 +26,26 @@ describe('getProjectDotColor — precedence (spec 095)', () => {
       { p: workers },
     );
 
-  it('shows green while a worker runs with the manager idle', () => {
-    expect(dot('idle', { workers: true })).toBe('bg-success-text');
-    expect(dot(undefined, { workers: true })).toBe('bg-success-text');
+  it('shows the working spinner while a worker runs with the manager idle (spec 222: not green)', () => {
+    expect(dot('idle', { workers: true })).toBe('project-dot-working');
+    expect(dot(undefined, { workers: true })).toBe('project-dot-working');
   });
 
   it('stays grey with the manager idle and no worker running', () => {
     expect(dot('idle')).toBe('bg-idle');
   });
 
-  it('keeps a manager error red while a worker runs', () => {
-    expect(dot('error', { workers: true })).toBe('bg-error-text');
+  it('keeps a manager error amber (failed) while a worker runs', () => {
+    expect(dot('error', { workers: true })).toBe('bg-warning-text');
   });
 
-  it('keeps pending approvals amber over a running worker', () => {
-    expect(dot('idle', { approvals: 1, workers: true })).toBe('bg-warning-text');
+  it('keeps pending approvals accent (needs you) over a running worker', () => {
+    expect(dot('idle', { approvals: 1, workers: true })).toBe('bg-accent');
   });
 
   it('is unchanged for manager-running states', () => {
-    expect(dot('running')).toBe('bg-success-text');
-    expect(dot('waiting')).toBe('bg-success-text');
+    expect(dot('running')).toBe('project-dot-working');
+    expect(dot('waiting')).toBe('project-dot-working');
   });
 
   it('treats a missing map as no worker running (older callers)', () => {
@@ -183,10 +184,10 @@ describe('spec 147: background jobs refresh the running flag', () => {
 describe('spec 155: per-session status and the project aggregate', () => {
   const dotOf = (status: AgentRunStatus) => getProjectDotColor('p', { p: status }, {}, {});
 
-  it('stays green while either of two sessions runs, grey once both end', () => {
+  it('stays working while either of two sessions runs, grey once both end', () => {
     // A finished (its idle is the newest event) while B still runs.
     expect(aggregateProjectStatus('idle', { A: 'idle', B: 'running' })).toBe('running');
-    expect(dotOf(aggregateProjectStatus('idle', { A: 'idle', B: 'running' }))).toBe('bg-success-text');
+    expect(dotOf(aggregateProjectStatus('idle', { A: 'idle', B: 'running' }))).toBe('project-dot-working');
     expect(aggregateProjectStatus('idle', { A: 'idle', B: 'idle' })).toBe('idle');
     expect(dotOf(aggregateProjectStatus('idle', { A: 'idle', B: 'idle' }))).toBe('bg-idle');
   });
@@ -216,9 +217,32 @@ describe('spec 155: per-session status and the project aggregate', () => {
 
 describe('spec 155: a hydrated approval lights the dot', () => {
   it('pending_approval shows the approval colour with no live approval event', () => {
-    expect(getProjectDotColor('p', { p: 'pending_approval' }, {}, {})).toBe('bg-warning-text');
+    expect(getProjectDotColor('p', { p: 'pending_approval' }, {}, {})).toBe('bg-accent');
     expect(getProjectDotColor('p', {
       p: aggregateProjectStatus('idle', { A: 'pending_approval', B: 'idle' }),
-    }, {}, {})).toBe('bg-warning-text');
+    }, {}, {})).toBe('bg-accent');
+  });
+});
+
+describe('approvalsWithFeedWaits (spec 222: a worker waiting lights the dot after a reload)', () => {
+  const pending = { p1: 1 };
+  it('adds a worker permission or question the feed reports, per project', () => {
+    const out = approvalsWithFeedWaits({}, [
+      { project_id: 'p2', status: 'idle', needs_you: { kind: 'approval', text: 'ls', source: 'claude-code' } },
+      { project_id: 'p2', status: 'idle', needs_you: { kind: 'question', text: 'Which?', source: 'codex' } },
+      { project_id: 'p3', status: 'pending_approval', needs_you: null },
+    ]);
+    expect(out).toEqual({ p2: 2, p3: 1 });
+    expect(getProjectDotColor('p2', {}, out, { p2: true })).toBe('bg-accent');
+  });
+  it('an open ask does not light the dot (it never did)', () => {
+    const out = approvalsWithFeedWaits({}, [
+      { project_id: 'p2', status: 'idle', needs_you: { kind: 'ask', text: 'Pick a date', source: 'manager' } },
+    ]);
+    expect(out).toEqual({});
+  });
+  it('the same wait counted by the live event and the feed counts once; no change returns the same object', () => {
+    const rows = [{ project_id: 'p1', status: 'idle', needs_you: { kind: 'approval' as const, text: 'ls', source: 'claude-code' } }];
+    expect(approvalsWithFeedWaits(pending, rows)).toBe(pending);
   });
 });

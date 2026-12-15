@@ -14,7 +14,7 @@
  *   idle         → #A1A1AA                  (idle; resting rows show no glyph)
  */
 
-import type { AgentRunStatus, SessionListEntry } from '../types';
+import type { AgentRunStatus, SessionListEntry, SessionPlan } from '../types';
 import type { StringKey } from '../i18n/strings';
 import { displayRunStatus } from '../utils/projectStatus';
 
@@ -84,4 +84,91 @@ export function rowDisplayStatus(
   entry: Pick<SessionListEntry, 'status' | 'worker_running'>,
 ): AgentRunStatus {
   return displayRunStatus(entry.status, entry.worker_running ?? false);
+}
+
+// ── Spec 222: one state per row ─────────────────────────────────────────
+
+/**
+ * What a session-list row says, one state at a time (spec 222 §4.2). The
+ * mark in the glyph slot, the second line and the time slot are all drawn
+ * from this, so a row can never print a state its mark already shows.
+ *
+ * Precedence: needs you → working → failed → limited → unread → idle.
+ * Working sits above failed/limited (the spec's table lists them first):
+ * `last_turn` clears only when a later turn ENDS well, so while the retry
+ * runs the row would otherwise still say "Failed" over a session that is
+ * visibly working again.
+ *
+ * Every new field may be absent (an older daemon): needs-you then comes from
+ * `status === 'pending_approval'` alone, failed from the manager's
+ * `last_terminal_event`, working from the status glyph's own rule, and a
+ * working row shows no timer it cannot back.
+ */
+export type RowState =
+  | { kind: 'need'; text: string | null; about: 'approval' | 'question' | 'ask' }
+  | { kind: 'working'; plan: SessionPlan | null; startedAt: string | null }
+  | { kind: 'failed' }
+  | { kind: 'limited'; resetsAt: string | null }
+  | { kind: 'unread' }
+  | { kind: 'idle' };
+
+export function sessionRowState(
+  entry: Pick<
+    SessionListEntry,
+    'status' | 'worker_running' | 'needs_you' | 'plan' | 'turn_started_at' | 'last_turn' | 'last_terminal_event'
+  >,
+  unread: boolean,
+  now: number = Date.now(),
+): RowState {
+  if (entry.needs_you) {
+    return { kind: 'need', text: entry.needs_you.text?.trim() || null, about: entry.needs_you.kind };
+  }
+  if (entry.status === 'pending_approval') return { kind: 'need', text: null, about: 'approval' };
+  const shown = rowDisplayStatus(entry);
+  if (!getStatusDisplay(shown).resting && shown !== 'error') {
+    const plan = entry.plan && entry.plan.total > 0 ? entry.plan : null;
+    return { kind: 'working', plan, startedAt: entry.turn_started_at ?? null };
+  }
+  if (entry.last_turn?.kind === 'limited') {
+    // No event fires when a limit lifts: a reset in the past reads as over.
+    const reset = entry.last_turn.resets_at ? Date.parse(entry.last_turn.resets_at) : NaN;
+    if (Number.isNaN(reset) || reset > now) return { kind: 'limited', resetsAt: entry.last_turn.resets_at ?? null };
+    return unread ? { kind: 'unread' } : { kind: 'idle' };
+  }
+  if (entry.last_turn?.kind === 'failed') return { kind: 'failed' };
+  // An older daemon has no last_turn: the manager's error is the only signal.
+  if (entry.last_turn === undefined && (entry.last_terminal_event?.type === 'error' || shown === 'error')) {
+    return { kind: 'failed' };
+  }
+  return unread ? { kind: 'unread' } : { kind: 'idle' };
+}
+
+/** Elapsed working time, short: "12s", "2m", "1h" (zh "12 秒"…). */
+export function formatElapsed(
+  startedAt: string | null | undefined,
+  t: (key: StringKey, vars?: Record<string, string | number>) => string,
+  now: number = Date.now(),
+): string | null {
+  if (!startedAt) return null;
+  const at = Date.parse(startedAt);
+  if (Number.isNaN(at)) return null;
+  const sec = Math.max(0, Math.floor((now - at) / 1000));
+  if (sec < 60) return t('sessionItem.elapsed.seconds', { n: sec });
+  const min = Math.floor(sec / 60);
+  if (min < 60) return t('sessionItem.elapsed.minutes', { n: min });
+  return t('sessionItem.elapsed.hours', { n: Math.floor(min / 60) });
+}
+
+/** A usage limit's reset, as the time slot shows it: the clock time today,
+ *  "12/16 21:00" on another day. null when the agent reported none. */
+export function formatResetTime(resetsAt: string | null | undefined, now: number = Date.now()): string | null {
+  if (!resetsAt) return null;
+  const d = new Date(resetsAt);
+  if (Number.isNaN(d.getTime())) return null;
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const today = new Date(now);
+  const sameDay = d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth()
+    && d.getDate() === today.getDate();
+  return sameDay ? `${hh}:${mm}` : `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }

@@ -23,7 +23,10 @@ from fastapi import FastAPI
 
 from agent_os.agent import asks
 from agent_os.api.routes import workbench as wb
+from agent_os.daemon_v2 import quota_store
 from agent_os.daemon_v2.checked_store import CheckedStore
+from agent_os.daemon_v2.quota_store import QuotaStore
+from agent_os.daemon_v2.session_live import last_turn_end
 
 NOW = datetime(2026, 11, 4, 12, 0, 0, tzinfo=timezone.utc)
 T_USER = "2026-11-04T08:00:00+00:00"
@@ -122,13 +125,16 @@ def world(tmp_path):
         {"role": "assistant", "_kind": "memory_record", "content": "Recorded.",
          "timestamp": "2026-11-04T08:07:00+00:00"},
     ])
-    # proj_a: a usage-limit stop.
-    _write_session(a, "s_limit", [
+    # proj_a: a usage-limit stop, as the daemon writes it since spec 197
+    # (the structured reason and reset on the row's meta).
+    limit_rows = [
         {"role": "user", "content": "run smoke", "target": "codex", "timestamp": T_USER},
         {"role": "system", "source": "daemon", "timestamp": T_REPLY,
          "content": "[Sub-agent] codex stopped with error: You've hit your usage limit. resets 21:00",
-         "_meta": {"event": "sub_agent_terminal", "kind": "error"}},
-    ])
+         "_meta": {"event": "sub_agent_terminal", "kind": "error",
+                   "reason": "usage_limit", "resets_at": "2026-11-04T21:00:00+00:00"}},
+    ]
+    _write_session(a, "s_limit", limit_rows)
     # proj_a: an ask opened in a session; plus a shell-written ask with no session.
     _asks_file(a, [
         "- open a1b2c3 2026-11-04 Should I sync the release notes too?",
@@ -137,7 +143,9 @@ def world(tmp_path):
     sessions = {
         "proj_a": [
             _row("s_done", pinned_target="codex"),
-            _row("s_limit", pinned_target="codex"),
+            # Spec 222: the list carries the last ended turn (session index).
+            _row("s_limit", pinned_target="codex",
+                 _turn_end=last_turn_end(limit_rows)),
             _row("s_ask", ask_ids=["a1b2c3"]),
             _row("s_old", user=T_OLD_USER, reply=T_OLD_REPLY),          # 15 days: gone
             _row("s_user_last", user="2026-11-04T09:00:00+00:00"),      # user spoke last: gone
@@ -162,8 +170,19 @@ async def _feed(client):
     return {(row["project_id"], row["session_id"]): row for row in body["rows"]}
 
 
+@pytest.fixture
+def codex_limited():
+    """Spec 222 §5.5: the quota store holds codex limited until 21:00 (the
+    feed's usage-limit stop follows the store, as the session row does)."""
+    store = QuotaStore(None, clock=lambda: NOW.timestamp())
+    store.mark_limited("codex", "2026-11-04T21:00:00+00:00")
+    quota_store.install(store)
+    yield store
+    quota_store.install(None)
+
+
 @pytest.mark.asyncio
-async def test_feed_selection_rules(tmp_path, world):
+async def test_feed_selection_rules(tmp_path, world, codex_limited):
     projects, sessions = world
     # Seed proj_a as already visited with nothing checked, so its replies count.
     store = CheckedStore.in_dir(str(tmp_path / "data"), now_fn=lambda: NOW)
@@ -187,7 +206,8 @@ async def test_feed_selection_rules(tmp_path, world):
     assert done["result_line"] == "Fixed safe-mode cwd"   # markdown stripped, record turn skipped
     assert done["stop"] is None
     limit = rows[("proj_a", "s_limit")]
-    assert limit["stop"]["cause"] == "usage_limit"
+    assert limit["stop"] == {"cause": "usage_limit", "resets_at": "2026-11-04T21:00:00+00:00"}
+    assert limit["last_turn"] == {"kind": "limited", "resets_at": "2026-11-04T21:00:00+00:00"}
     assert limit["result_line"] is None
     ask = rows[("proj_a", "s_ask")]["ask"]
     assert ask["id"] == "a1b2c3" and ask["text"].startswith("Should I sync")

@@ -45,7 +45,8 @@ INDEX_FILENAME = ".session-index.sqlite"
 #   "5": ``routed_by`` — "Orbital chose this project" (spec 180).
 #   "6": a pin to a retired slug reads as its successor (spec 193).
 #   "7": ``worktree`` on a session that works in a git worktree (2026-12-03).
-INDEX_VERSION = "7"
+#   "8": ``_turn_end`` — how the last ended turn ended (spec 222 §5.4).
+INDEX_VERSION = "8"
 
 # ``_kind`` tags of daemon bookkeeping rows (spec 112 A6, 124, 146). Some are
 # ``role: "user"`` (the record turn's [MEMORY] ask), but none is the user's
@@ -293,6 +294,7 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
         _derive_name, is_machine_derived_name, trigger_type_of,
     )
     from agent_os.agents.retired import current_slug
+    from agent_os.daemon_v2.session_live import TurnEndTracker
 
     stored_name = None  # name on the session_start meta, if present
     stored_pinned = False  # `pinned` on the same meta (spec 067)
@@ -309,6 +311,7 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
     last_user_at = None  # timestamp of the last user row (spec 108)
     last_reply_at = None  # timestamp of the last reply-class row (spec 108)
     ask_ids: list[str] = []  # asks this session opened, in order (spec 154)
+    turn_end = TurnEndTracker()  # the last ended turn (spec 222 §5.4)
     with open(path, "r", encoding="utf-8") as fh:
         for raw in fh:
             raw = raw.strip()
@@ -352,6 +355,7 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
                 continue
             if first_real is None:
                 first_real = rec
+            turn_end.feed(rec)
             ask_id = ask_card_id(rec)
             if ask_id is not None and ask_id not in ask_ids:
                 ask_ids.append(ask_id)
@@ -404,6 +408,11 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
         # ASKS.md open event carries no session). Only when non-empty, so
         # almost every row keeps its exact shape.
         entry["ask_ids"] = ask_ids
+    if turn_end.last is not None:
+        # Spec 222 §5.4: the last ended turn, so "failed" survives a restart
+        # without reading the log again. Internal: the list routes turn it
+        # into ``last_turn`` and drop it.
+        entry["_turn_end"] = turn_end.last
     if worktree is not None:
         # The session's working folder (2026-12-03): only such sessions
         # carry the key, so every other row keeps its exact shape.

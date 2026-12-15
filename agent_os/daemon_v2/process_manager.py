@@ -14,6 +14,7 @@ from collections import deque
 from datetime import datetime, timezone
 
 from agent_os.daemon_v2.activity_translator import worker_display_meta
+from agent_os.daemon_v2.session_live import plan_of_chunk
 
 logger = logging.getLogger(__name__)
 
@@ -667,9 +668,13 @@ class ProcessManager:
                     elif display is not None and on_worker_chunk is not None:
                         # Spec 100: live capsule rows / thinking, in place of
                         # the agent_output echo every frontend drops.
+                        # Spec 222 §5.2: a plan update rides along.
+                        plan = plan_of_chunk(chunk.chunk_type,
+                                             getattr(chunk, "metadata", None))
                         on_worker_chunk(
                             chunk.chunk_type, display, chunk.text, project_id,
                             session_id=session_id, handle=handle, **live_ids,
+                            **({"plan": plan} if plan is not None else {}),
                         )
                     else:
                         self._activity_translator.on_message(

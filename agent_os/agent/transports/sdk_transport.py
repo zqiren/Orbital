@@ -84,6 +84,16 @@ logger = logging.getLogger(__name__)
 #: waits there for the user's approval).
 CONNECTOR_TOOL_TIMEOUT_MS = 3_600_000
 
+#: Spec 222: Claude Code (2.1.345, live 2026-12-15) gives a headless SDK
+#: session no to-do tool unless this is set; with it the session gets
+#: TaskCreate / TaskUpdate / TaskList / TaskGet. A CLI that does not know the
+#: variable ignores it (and keeps TodoWrite, handled as before).
+TODO_TOOLS_ENV = "CLAUDE_CODE_ENABLE_TODO_TOOLS"
+_TASK_TOOLS = frozenset({"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"})
+# Claude Code's own result texts (the CLI matches the same ones).
+_TASK_CREATED_RE = re.compile(r"^Task #(\S+) created successfully")
+_TASK_LIST_LINE_RE = re.compile(r"^#(\S+) \[([a-z_]+)\] (.*)$")
+
 
 class _NoWindowAnyio:
     """``anyio`` as the SDK's subprocess transport sees it, except that
@@ -276,6 +286,19 @@ class SDKTransport(AgentTransport):
         self._pending_interactions: dict[str, dict] = {}
         # TodoWrite calls awaiting their result: tool id -> the todos.
         self._todo_inputs: dict[str, list] = {}
+        # Spec 222: Claude Code's task list (TaskCreate / TaskUpdate /
+        # TaskList), which it keeps for the life of the session (across turns
+        # and a --resume). Each call names one task, so the list is kept
+        # here: task id -> {"content", "status"}. Calls wait for their result
+        # (the id of a new task is in it): tool id -> (name, input).
+        self._tasks: dict[str, dict] = {}
+        self._task_calls: dict[str, tuple[str, dict]] = {}
+        self._tasks_seeded: bool = False
+        # The Plan row this turn's task changes rewrite (one per turn).
+        self._task_plan_row_id: str | None = None
+        # The worker's CLAUDE_CONFIG_DIR (an added account's folder), where
+        # Claude Code stores a session's tasks; None = the default.
+        self._claude_config_dir: str | None = None
         # Event queue for streaming events (tool use, permission requests)
         self._event_queue: asyncio.Queue[TransportEvent] = asyncio.Queue()
         # Claude Code's own permission mode (2026-12-09): the user's pick for
@@ -447,6 +470,12 @@ class SDKTransport(AgentTransport):
         sdk_env = dict(env) if env else {}
         sdk_env.pop("CLAUDECODE", None)
         sdk_env["CLAUDECODE"] = ""  # Override os.environ value in subprocess
+        self._claude_config_dir = sdk_env.get("CLAUDE_CONFIG_DIR") or None
+        if (not self._ephemeral and TODO_TOOLS_ENV not in sdk_env
+                and TODO_TOOLS_ENV not in os.environ):
+            # The worker's to-do list is its plan on the session row (spec
+            # 222). A value the user set themselves is left alone.
+            sdk_env[TODO_TOOLS_ENV] = "1"
         options_kwargs: dict = dict(
             cwd=workspace,
             can_use_tool=self._handle_permission,
@@ -1489,6 +1518,8 @@ class SDKTransport(AgentTransport):
                         # Its result reads "Todos have been modified": the
                         # row shows the checklist instead (the worker's plan).
                         self._todo_inputs[block.id] = block.input.get("todos") or []
+                    elif block.name in _TASK_TOOLS and isinstance(block.input, dict):
+                        self._task_calls[block.id] = (block.name, block.input)
                     events.append(TransportEvent(
                         event_type="tool_use",
                         data={
@@ -1523,9 +1554,15 @@ class SDKTransport(AgentTransport):
             # Spec 100: tool results come back as a user turn. Paired with
             # their tool_use by id; display-only (never the turn's summary).
             if isinstance(msg.content, list):
+                results = [b for b in msg.content if isinstance(b, ToolResultBlock)]
+                # The structured result is the message's, so it is a call's
+                # own only when the message answers one call.
+                structured = (getattr(msg, "tool_use_result", None)
+                              if len(results) == 1 else None)
                 for block in msg.content:
                     if isinstance(block, ToolResultBlock):
                         content = _tool_result_text(block.content)
+                        task_call = self._task_calls.pop(block.tool_use_id, None)
                         todos = self._todo_inputs.pop(block.tool_use_id, None)
                         if todos is not None and not block.is_error:
                             from agent_os.agent.transports.plan_row import checklist
@@ -1538,8 +1575,15 @@ class SDKTransport(AgentTransport):
                                 "is_error": bool(block.is_error),
                             },
                         ))
+                        if task_call is not None and not block.is_error:
+                            row = self._task_result(*task_call, content, structured,
+                                                    block.tool_use_id)
+                            if row is not None:
+                                events.append(row)
 
         elif isinstance(msg, ResultMessage):
+            # Spec 222: the next turn's task changes open a new Plan row.
+            self._task_plan_row_id = None
             self._session_id = getattr(msg, 'session_id', None)
             # Display-only usage capture (P3-B). Never affects enforcement
             # (guard counts management only) and never raises — a capture
@@ -1623,6 +1667,117 @@ class SDKTransport(AgentTransport):
                     f"rate_limit_event rejected resets_at={getattr(info, 'resets_at', None)}")
 
         return events
+
+    # ── Spec 222: Claude Code's task list as the worker's plan ────────────
+
+    def _task_result(self, name: str, tool_input: dict, text: str, structured,
+                     tool_id: str) -> "TransportEvent | None":
+        """Apply one answered task call to the kept list; the Plan row with
+        the whole list when it changed, else None. Never raises."""
+        try:
+            if not self._tasks_seeded:
+                self._seed_tasks()
+            if not self._apply_task_call(name, tool_input, text, structured):
+                return None
+            entries = [self._tasks[k] for k in sorted(self._tasks, key=_task_order)]
+            if not entries:
+                return None
+            if self._task_plan_row_id is None:
+                self._task_plan_row_id = f"plan-{tool_id}"
+            from agent_os.agent.transports.plan_row import plan_row_event
+            return plan_row_event(entries, self._task_plan_row_id)
+        except Exception:  # noqa: BLE001 — the plan is display-only
+            logger.warning("SDKTransport: task list update failed", exc_info=True)
+            return None
+
+    def _apply_task_call(self, name: str, tool_input: dict, text: str, structured) -> bool:
+        from agent_os.agent.transports.plan_row import plan_status
+        data = structured if isinstance(structured, dict) else {}
+        if name == "TaskCreate":
+            task = data.get("task") if isinstance(data.get("task"), dict) else {}
+            task_id = task.get("id")
+            if task_id is None:
+                match = _TASK_CREATED_RE.match(text.strip())
+                task_id = match.group(1) if match else None
+            subject = task.get("subject") or tool_input.get("subject")
+            if task_id is None or not isinstance(subject, str):
+                return False
+            self._tasks[str(task_id)] = {"content": subject, "status": "pending"}
+            return True
+        if name == "TaskUpdate":
+            if data.get("success") is False:
+                return False
+            key = str(tool_input.get("taskId", data.get("taskId")))
+            task = self._tasks.get(key)
+            if task is None:
+                # A task this worker never saw: no list built on a guess.
+                return False
+            status, subject = tool_input.get("status"), tool_input.get("subject")
+            if status == "deleted":
+                del self._tasks[key]
+                return True
+            changed = False
+            if isinstance(status, str) and status:
+                task["status"] = plan_status(status)
+                changed = True
+            if isinstance(subject, str) and subject.strip():
+                task["content"] = subject
+                changed = True
+            return changed
+        if name == "TaskList":
+            listed = data.get("tasks")
+            if isinstance(listed, list):
+                rows = [(t.get("id"), t.get("subject"), t.get("status"))
+                        for t in listed if isinstance(t, dict)]
+            else:
+                rows = [(m.group(1), m.group(3), m.group(2))
+                        for m in map(_TASK_LIST_LINE_RE.match, text.splitlines()) if m]
+                if not rows:
+                    return False
+            self._tasks = {str(i): {"content": s, "status": plan_status(st)}
+                           for i, s, st in rows
+                           if i is not None and isinstance(s, str) and st != "deleted"}
+            return True
+        if name == "TaskGet":
+            task = data.get("task")
+            if not (isinstance(task, dict) and task.get("id") is not None
+                    and isinstance(task.get("subject"), str) and task.get("status")):
+                return False
+            if task["status"] == "deleted":
+                return self._tasks.pop(str(task["id"]), None) is not None
+            self._tasks[str(task["id"])] = {"content": task["subject"],
+                                            "status": plan_status(task["status"])}
+            return True
+        return False
+
+    def _seed_tasks(self) -> None:
+        """A resumed session's tasks, read back once from where Claude Code
+        keeps them (``<config dir>/tasks/<session id>/<id>.json``, live
+        2.1.345), so the first row after a restart is the whole list."""
+        self._tasks_seeded = True
+        sid = self._session_id or self._resume_session_id
+        if not self._resume_session_id or not sid or os.path.basename(sid) != sid:
+            return
+        root = (self._claude_config_dir or os.environ.get("CLAUDE_CONFIG_DIR")
+                or os.path.join(os.path.expanduser("~"), ".claude"))
+        folder = os.path.join(root, "tasks", sid)
+        from agent_os.agent.transports.plan_row import plan_status
+        try:
+            names = [n for n in os.listdir(folder)
+                     if n.endswith(".json") and not n.startswith(".")]
+        except OSError:
+            return
+        for name in names:
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                    task = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if (isinstance(task, dict) and task.get("id") is not None
+                    and isinstance(task.get("subject"), str)
+                    and task.get("status") != "deleted"):
+                self._tasks.setdefault(str(task["id"]), {
+                    "content": task["subject"], "status": plan_status(task.get("status"))})
 
     def _note_reported_context(self, msg) -> None:
         """Spec 181: remember ``(window, in use)`` as Claude Code reported them
@@ -1728,6 +1883,11 @@ class SDKTransport(AgentTransport):
 
 # Claude Code's question tool (Agent SDK "Handle approvals and user input").
 ASK_USER_QUESTION = "AskUserQuestion"
+
+
+def _task_order(task_id: str):
+    """Claude Code numbers its tasks; order them by number."""
+    return (0, int(task_id), "") if task_id.isdigit() else (1, 0, task_id)
 
 
 def _tool_result_text(content) -> str:

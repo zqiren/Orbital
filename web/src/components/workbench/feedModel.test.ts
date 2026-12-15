@@ -159,3 +159,35 @@ describe('marked unread', () => {
     expect(unreadCounts(groups, NOW)).toEqual({ p1: 1 });
   });
 });
+
+describe('spec 222: one colour rule on the cards, and needs_you', () => {
+  it('a worker waiting on a permission is a "needs you" card, not a running one', () => {
+    const r = row({
+      session_id: 'w', worker_running: true, last_reply_at: null,
+      needs_you: { kind: 'approval', text: 'rm -rf build', source: 'claude-code' },
+    });
+    const g = buildFeedGroups(feed([r]), new Map(), NOW);
+    expect(g.waiting.map((i) => i.dot)).toEqual(['need']);
+    expect(g.running).toHaveLength(0);
+  });
+
+  it('a question form or an ask: need (accent)', () => {
+    const r = row({ session_id: 'q', needs_you: { kind: 'question', text: 'Which DB?', source: 'codex' } });
+    expect(buildFeedGroups(feed([r]), new Map(), NOW).items[0].dot).toBe('need');
+  });
+
+  it('a failed or limited last turn: fail (amber), still waiting on the user', () => {
+    const failed = row({ session_id: 'f', last_turn: { kind: 'failed', resets_at: null } });
+    const limited = row({ session_id: 'l', last_turn: { kind: 'limited', resets_at: null } });
+    const g = buildFeedGroups(feed([failed, limited]), new Map(), NOW);
+    expect(g.waiting.map((i) => i.dot)).toEqual(['fail', 'fail']);
+  });
+
+  it('an older daemon (no new fields): a usage-limit stop is fail, a plain reply new, a run run', () => {
+    const stop = row({ session_id: 'st', stop: { cause: 'usage_limit', resets_at: null } });
+    const plain = row({ session_id: 'pl' });
+    const running = row({ session_id: 'rn', status: 'running', last_reply_at: null });
+    const dots = Object.fromEntries(buildFeedGroups(feed([stop, plain, running]), new Map(), NOW).items.map((i) => [i.row!.session_id, i.dot]));
+    expect(dots).toEqual({ st: 'fail', pl: 'new', rn: 'run' });
+  });
+});
