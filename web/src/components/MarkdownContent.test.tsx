@@ -6,7 +6,7 @@ import type { ReactElement } from 'react';
 import { act, render, screen, fireEvent, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import MarkdownContent from './MarkdownContent';
-import { PathProjectContext } from './filePreviewContext';
+import { PathProjectContext, PathSessionContext } from './filePreviewContext';
 import { FilesSessionContext } from '../hooks/filesSession';
 import type { PathCheckAnswer } from '../utils/pathCheckStore';
 
@@ -14,14 +14,28 @@ import type { PathCheckAnswer } from '../utils/pathCheckStore';
 // file. The check is answered here from `onDisk` (path -> answer); anything
 // not in it is `none`. Every call is recorded.
 let onDisk: Record<string, PathCheckAnswer> = {};
-const checkCalls: Array<{ url: string; paths: string[]; session_id: string | null }> = [];
+const checkCalls: Array<{ url: string; paths: string[]; session_id: string | null; chat_session_id?: string }> = [];
+// Reveal calls (2026-12-16): url + body.
+const revealCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+// Whether this client can reveal (jsdom has no platform; tests choose).
+const platform = vi.hoisted(() => ({ canReveal: true }));
+vi.mock('../utils/clientPlatform', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../utils/clientPlatform')>();
+  return { ...actual, canRevealInFileManager: () => platform.canReveal };
+});
 vi.mock('../config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../config')>();
   return {
     ...actual,
     api: vi.fn(async (url: string, opts?: { body?: string }) => {
+      if (url.endsWith('/reveal')) {
+        revealCalls.push({ url, body: JSON.parse(opts?.body ?? '{}') });
+        return { revealed: true };
+      }
       if (url.endsWith('/files/check-paths')) {
-        const body = JSON.parse(opts?.body ?? '{}') as { paths: string[]; session_id: string | null };
+        const body = JSON.parse(opts?.body ?? '{}') as {
+          paths: string[]; session_id: string | null; chat_session_id?: string;
+        };
         checkCalls.push({ url, ...body });
         return {
           results: Object.fromEntries(
@@ -60,6 +74,8 @@ async function checked() {
 beforeEach(() => {
   onDisk = {};
   checkCalls.length = 0;
+  revealCalls.length = 0;
+  platform.canReveal = true;
 });
 
 describe('MarkdownContent — kind-aware clickable paths (spec 002)', () => {
@@ -168,7 +184,7 @@ describe('MarkdownContent — kind-aware clickable paths (spec 002)', () => {
     expect(checkCalls).toEqual([]);
   });
 
-  it('does NOT linkify a path outside the workspace', async () => {
+  it('does NOT ask about a path outside the workspace with no chat session', async () => {
     const onOpenPath = vi.fn();
     inProject(
       <MarkdownContent
@@ -609,5 +625,160 @@ describe('MarkdownContent — fenced code block copy', () => {
     const btn = screen.getByTestId('code-block-copy');
     expect(container.querySelector('pre')?.contains(btn)).toBe(false);
     expect(btn.closest('.group.relative')?.querySelector('pre')).not.toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2026-12-16: outside-project paths, folders, looser shapes
+// ---------------------------------------------------------------------------
+
+const outside = (p: string): PathCheckAnswer => ({ status: 'outside', matches: [p] });
+const outsideDir = (p: string): PathCheckAnswer => ({ status: 'outside_dir', matches: [p] });
+
+function inChat(ui: ReactElement, chatSession = 'sess-1', filesSession?: string) {
+  return inProject(<PathSessionContext.Provider value={chatSession}>{ui}</PathSessionContext.Provider>, filesSession);
+}
+
+describe('MarkdownContent — paths outside the project (2026-12-16)', () => {
+  it('an outside file the daemon confirms is a link that opens its absolute path', async () => {
+    onDisk = { '/tmp/cred-smoke/suite.log': outside('/tmp/cred-smoke/suite.log') };
+    const onOpenPath = vi.fn();
+    inChat(<MarkdownContent content="Log: `/tmp/cred-smoke/suite.log`." workspace={WS} onOpenPath={onOpenPath} />);
+    await checked();
+    expect(checkCalls[0].chat_session_id).toBe('sess-1');
+    fireEvent.click(screen.getByRole('button', { name: 'Open /tmp/cred-smoke/suite.log in the preview panel' }));
+    expect(onOpenPath).toHaveBeenCalledWith('/tmp/cred-smoke/suite.log');
+  });
+
+  it('a ~ path is sent as written and opens the path the daemon expanded', async () => {
+    onDisk = { '~/orbital-wt/run/x.html': outside('/Users/me/orbital-wt/run/x.html') };
+    const onOpenPath = vi.fn();
+    inChat(<MarkdownContent content="See [the prototype](~/orbital-wt/run/x.html)." workspace={WS} onOpenPath={onOpenPath} />);
+    await checked();
+    expect(checkCalls[0].paths).toEqual(['~/orbital-wt/run/x.html']);
+    fireEvent.click(screen.getByRole('button', { name: /Open ~\/orbital-wt\/run\/x\.html/ }));
+    expect(onOpenPath).toHaveBeenCalledWith('/Users/me/orbital-wt/run/x.html');
+  });
+
+  it('an outside path the daemon does not confirm stays plain code', async () => {
+    inChat(<MarkdownContent content="Not here: `/etc/hosts`." workspace={WS} onOpenPath={vi.fn()} />);
+    await checked();
+    expect(checkCalls[0].paths).toEqual(['/etc/hosts']);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByText('/etc/hosts').tagName).toBe('CODE');
+  });
+
+  it('an outside folder (an .app too) reveals it, never opens it', async () => {
+    onDisk = { '/Applications/Orbital.app': outsideDir('/Applications/Orbital.app') };
+    const onOpenPath = vi.fn();
+    inChat(<MarkdownContent content="Installed to `/Applications/Orbital.app`." workspace={WS} onOpenPath={onOpenPath} />);
+    await checked();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reveal /Applications/Orbital.app in Finder' }));
+    });
+    expect(onOpenPath).not.toHaveBeenCalled();
+    expect(revealCalls).toEqual([{
+      url: expect.stringMatching(/\/files\/outside\/reveal$/),
+      body: { path: '/Applications/Orbital.app', session_id: 'sess-1' },
+    }]);
+  });
+
+  it('a folder stays plain where reveal cannot work (a phone)', async () => {
+    platform.canReveal = false;
+    onDisk = { '/tmp/run/': outsideDir('/tmp/run'), 'docs/': { status: 'dir', matches: ['docs'] } };
+    inChat(<MarkdownContent content="In `/tmp/run/` and `docs/`." workspace={WS} onOpenPath={vi.fn()} />);
+    await checked();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('a project folder reveals through the project route', async () => {
+    onDisk = { 'web/src': { status: 'dir', matches: ['web/src'] } };
+    inChat(<MarkdownContent content="Look in `web/src`." workspace={WS} onOpenPath={vi.fn()} />);
+    await checked();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Reveal web/src in Finder' }));
+    });
+    expect(revealCalls[0].url).toMatch(/\/files\/reveal$/);
+    expect(revealCalls[0].body).toEqual({ path: 'web/src' });
+  });
+
+  it('a bare name the project lacks is found in the outside folder its message names', async () => {
+    onDisk = { '/tmp/run/1209-nav/390-dark.png': outside('/tmp/run/1209-nav/390-dark.png') };
+    const onOpenPath = vi.fn();
+    inChat(
+      <MarkdownContent
+        content={'Shots are in `/tmp/run/1209-nav/`: `390-dark.png` and `missing.png`.'}
+        workspace={WS}
+        onOpenPath={onOpenPath}
+      />,
+    );
+    await checked(); // the project answers none
+    await checked(); // then the joins are asked
+    const asked = checkCalls.flatMap((c) => c.paths);
+    expect(asked).toContain('/tmp/run/1209-nav/390-dark.png');
+    expect(asked).toContain('/tmp/run/1209-nav/missing.png');
+    fireEvent.click(screen.getByRole('button', { name: /Open 390-dark\.png/ }));
+    expect(onOpenPath).toHaveBeenCalledWith('/tmp/run/1209-nav/390-dark.png');
+    expect(screen.getByText('missing.png').tagName).toBe('CODE');
+  });
+
+  it('a bare name found in two named folders stays plain', async () => {
+    onDisk = { '/tmp/a/x.png': outside('/tmp/a/x.png'), '/tmp/b/x.png': outside('/tmp/b/x.png') };
+    inChat(<MarkdownContent content="`/tmp/a/` and `/tmp/b/` both have `x.png`." workspace={WS} onOpenPath={vi.fn()} />);
+    await checked();
+    await checked();
+    expect(screen.queryByRole('button', { name: /x\.png/ })).toBeNull();
+  });
+
+  it('a project file never asks the outside folders', async () => {
+    onDisk = { 'x.png': exact('x.png') };
+    inChat(<MarkdownContent content="`/tmp/a/` and `x.png`." workspace={WS} onOpenPath={vi.fn()} />);
+    await checked();
+    await checked();
+    expect(checkCalls.flatMap((c) => c.paths)).not.toContain('/tmp/a/x.png');
+  });
+
+  it('an absolute path the daemon places in the worktree opens its relative file', async () => {
+    onDisk = { '/Users/you/orbital-wt/wt/src/a.ts': exact('src/a.ts') };
+    const onOpenPath = vi.fn();
+    inChat(<MarkdownContent content="`/Users/you/orbital-wt/wt/src/a.ts`" workspace={WS} onOpenPath={onOpenPath} />, 'wt', 'wt');
+    await checked();
+    fireEvent.click(screen.getByRole('button'));
+    expect(onOpenPath).toHaveBeenCalledWith('src/a.ts');
+  });
+});
+
+describe('MarkdownContent — looser shapes, existence is the gate (2026-12-16)', () => {
+  it('a Chinese name is asked about and linked when it exists', async () => {
+    onDisk = { '调研/报告.md': exact('调研/报告.md') };
+    const onOpenPath = vi.fn();
+    inChat(<MarkdownContent content="见 `调研/报告.md`。" workspace={WS} onOpenPath={onOpenPath} />);
+    await checked();
+    fireEvent.click(screen.getByRole('button'));
+    expect(onOpenPath).toHaveBeenCalledWith('调研/报告.md');
+  });
+
+  it('a name with spaces links only as a whole span that exists', async () => {
+    onDisk = { 'My Notes/plan v2.md': exact('My Notes/plan v2.md') };
+    inChat(
+      <MarkdownContent content="Open `My Notes/plan v2.md`, then run `python3 scripts/x.py`." workspace={WS} onOpenPath={vi.fn()} />,
+    );
+    await checked();
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+    expect(screen.getByText('python3 scripts/x.py').tagName).toBe('CODE');
+  });
+
+  it('a link target with %20 or <…> is asked about decoded', async () => {
+    inChat(
+      <MarkdownContent content="[a](My%20Notes/a.md) and [b](<My Notes/b.md>)" workspace={WS} onOpenPath={vi.fn()} />,
+    );
+    await checked();
+    expect(checkCalls[0].paths.sort()).toEqual(['My Notes/a.md', 'My Notes/b.md']);
+  });
+
+  it('URLs, versions and bare words are still never asked about', async () => {
+    inChat(<MarkdownContent content="`https://x.io/a.md` `3.11` `v0.26.0` `useState` `npm install`" workspace={WS} onOpenPath={vi.fn()} />);
+    await checked();
+    expect(checkCalls).toEqual([]);
   });
 });

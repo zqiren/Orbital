@@ -15,7 +15,7 @@
  * flight or answered costs nothing, so a span re-rendered on every streamed
  * token stays one request.
  *
- * `exact` / `unique` / `ambiguous` last the page's lifetime (a file that
+ * `exact` / `unique` / `ambiguous` (and the folder / outside answers) last the page's lifetime (a file that
  * goes away later is caught on click: the opener toasts and `drop`s it).
  * `none` lasts `NONE_TTL_MS` and is dropped early for a project when one of
  * its turns ends or a file may have changed: an agent often names a file a
@@ -25,11 +25,17 @@
 import { api } from '../config';
 import type { WebSocketEvent } from '../types';
 
-export type PathCheckStatus = 'exact' | 'unique' | 'ambiguous' | 'none';
+/**
+ * 2026-12-16 adds three answers: `dir` (a folder in the project; `matches`
+ * holds its relative path), `outside` / `outside_dir` (a file / folder
+ * outside the project that the chat session names; `matches` holds the
+ * absolute path the daemon serves, `~` already expanded).
+ */
+export type PathCheckStatus = 'exact' | 'unique' | 'ambiguous' | 'none' | 'dir' | 'outside' | 'outside_dir';
 
 export interface PathCheckAnswer {
   status: PathCheckStatus;
-  /** Workspace-relative files the path stands for, in the daemon's order. */
+  /** Files (or the folder) the path stands for, in the daemon's order. */
   matches: string[];
 }
 
@@ -37,6 +43,7 @@ export type CheckPathsSend = (
   projectId: string,
   filesSession: string | undefined,
   paths: string[],
+  chatSession?: string,
 ) => Promise<Record<string, PathCheckAnswer>>;
 
 export const BATCH_WINDOW_MS = 50;
@@ -44,18 +51,39 @@ export const MAX_PATHS_PER_CALL = 200;
 export const NONE_TTL_MS = 30_000;
 
 const NONE: PathCheckAnswer = { status: 'none', matches: [] };
-const STATUSES = new Set<PathCheckStatus>(['exact', 'unique', 'ambiguous', 'none']);
+const STATUSES = new Set<PathCheckStatus>(['exact', 'unique', 'ambiguous', 'none', 'dir', 'outside', 'outside_dir']);
 
-/** `projectId | filesSession | relativePath` (the session part empty outside a worktree session). */
-export function pathCheckKey(projectId: string, filesSession: string | undefined, path: string): string {
-  return `${projectId}|${filesSession ?? ''}|${path}`;
+/**
+ * `projectId | filesSession | chatSession | path`: the files session is set
+ * only in a worktree session; the chat session (2026-12-16) is the one whose
+ * transcript must name an outside path. Both empty when absent.
+ */
+export function pathCheckKey(
+  projectId: string,
+  filesSession: string | undefined,
+  path: string,
+  chatSession?: string,
+): string {
+  return `${projectId}|${filesSession ?? ''}|${chatSession ?? ''}|${path}`;
 }
 
-function parseKey(key: string): { projectId: string; filesSession: string | undefined; path: string } {
+interface ParsedKey {
+  projectId: string;
+  filesSession: string | undefined;
+  chatSession: string | undefined;
+  path: string;
+}
+
+function parseKey(key: string): ParsedKey {
   const a = key.indexOf('|');
   const b = key.indexOf('|', a + 1);
-  const session = key.slice(a + 1, b);
-  return { projectId: key.slice(0, a), filesSession: session || undefined, path: key.slice(b + 1) };
+  const c = key.indexOf('|', b + 1);
+  return {
+    projectId: key.slice(0, a),
+    filesSession: key.slice(a + 1, b) || undefined,
+    chatSession: key.slice(b + 1, c) || undefined,
+    path: key.slice(c + 1),
+  };
 }
 
 function wellFormed(answer: unknown): answer is PathCheckAnswer {
@@ -68,10 +96,12 @@ async function sendCheckPaths(
   projectId: string,
   filesSession: string | undefined,
   paths: string[],
+  chatSession?: string,
 ): Promise<Record<string, PathCheckAnswer>> {
+  const body = { paths, session_id: filesSession ?? null, ...(chatSession && { chat_session_id: chatSession }) };
   const data = await api<{ results?: Record<string, PathCheckAnswer> }>(
     `/api/v2/projects/${encodeURIComponent(projectId)}/files/check-paths`,
-    { method: 'POST', body: JSON.stringify({ paths, session_id: filesSession ?? null }) },
+    { method: 'POST', body: JSON.stringify(body) },
   );
   return data?.results ?? {};
 }
@@ -118,28 +148,35 @@ export function createPathCheckStore(
 
   function flush(): void {
     timer = null;
-    const groups = new Map<string, { projectId: string; filesSession: string | undefined; paths: string[] }>();
+    const groups = new Map<string, Omit<ParsedKey, 'path'> & { paths: string[] }>();
     for (const key of queued) {
-      const { projectId, filesSession, path } = parseKey(key);
-      const group = pathCheckKey(projectId, filesSession, '');
-      if (!groups.has(group)) groups.set(group, { projectId, filesSession, paths: [] });
+      const { projectId, filesSession, chatSession, path } = parseKey(key);
+      const group = pathCheckKey(projectId, filesSession, '', chatSession);
+      if (!groups.has(group)) groups.set(group, { projectId, filesSession, chatSession, paths: [] });
       groups.get(group)!.paths.push(path);
     }
     queued.clear();
-    for (const { projectId, filesSession, paths } of groups.values()) {
+    for (const { projectId, filesSession, chatSession, paths } of groups.values()) {
       for (let i = 0; i < paths.length; i += MAX_PATHS_PER_CALL) {
-        void sendChunk(projectId, filesSession, paths.slice(i, i + MAX_PATHS_PER_CALL));
+        void sendChunk(projectId, filesSession, chatSession, paths.slice(i, i + MAX_PATHS_PER_CALL));
       }
     }
   }
 
-  async function sendChunk(projectId: string, filesSession: string | undefined, paths: string[]) {
+  async function sendChunk(
+    projectId: string,
+    filesSession: string | undefined,
+    chatSession: string | undefined,
+    paths: string[],
+  ) {
     const sentAt = generation.get(projectId) ?? 0;
-    const keys = paths.map((p) => pathCheckKey(projectId, filesSession, p));
+    const keys = paths.map((p) => pathCheckKey(projectId, filesSession, p, chatSession));
     for (const key of keys) inFlight.set(key, sentAt);
     let results: Record<string, PathCheckAnswer> | null = null;
     try {
-      results = await send(projectId, filesSession, paths);
+      results = chatSession === undefined
+        ? await send(projectId, filesSession, paths)
+        : await send(projectId, filesSession, paths, chatSession);
     } catch {
       // An older daemon without the route, or the network: no link, and
       // asked again once the `none` expires.

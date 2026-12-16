@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, it, expect } from 'vitest';
-import { detectWorkspacePath } from './pathDetection';
+import { detectWorkspacePath, joinUnder, namedAbsolutePaths } from './pathDetection';
 
 const WS = '/Users/you/repo';
 
@@ -63,8 +63,10 @@ describe('detectWorkspacePath — absolute paths', () => {
     });
   });
 
-  it('does NOT link an absolute path outside the workspace', () => {
-    expect(detectWorkspacePath('/etc/hosts', WS)).toBeNull();
+  // 2026-12-16: an absolute path outside the workspace is the daemon's to
+  // answer (a worktree, or a path the chat named), sent as written.
+  it('hands an absolute path outside the workspace to the daemon as written', () => {
+    expect(detectWorkspacePath('/etc/hosts', WS)).toEqual({ relativePath: '/etc/hosts', kind: 'chip', absolute: true });
   });
 
   it('does NOT link the workspace root itself (no file)', () => {
@@ -93,10 +95,10 @@ describe('detectWorkspacePath — Windows separators', () => {
     expect(result).toEqual({ relativePath: 'reports/q3.html', kind: 'card' });
   });
 
-  it('does NOT link a Windows absolute path outside the workspace', () => {
+  it('hands a Windows absolute path outside the workspace to the daemon as written', () => {
     expect(
       detectWorkspacePath('C:\\Windows\\System32\\drivers\\etc\\hosts', 'C:\\Users\\you\\repo'),
-    ).toBeNull();
+    ).toEqual({ relativePath: 'C:\\Windows\\System32\\drivers\\etc\\hosts', kind: 'chip', absolute: true });
   });
 });
 
@@ -113,8 +115,10 @@ describe('detectWorkspacePath — non-paths and false-positive guards', () => {
     expect(detectWorkspacePath('useState', WS)).toBeNull();
   });
 
-  it('does NOT match a bare directory with no file extension', () => {
-    expect(detectWorkspacePath('src/components', WS)).toBeNull();
+  // 2026-12-16: folders are asked about too (the daemon answers `dir`).
+  it('asks about a folder: a segment path with no extension, or a trailing slash', () => {
+    expect(detectWorkspacePath('src/components', WS)).toEqual({ relativePath: 'src/components', kind: 'chip' });
+    expect(detectWorkspacePath('docs/', WS)).toEqual({ relativePath: 'docs', kind: 'chip' });
   });
 
   it('does NOT match an http(s) URL', () => {
@@ -133,10 +137,12 @@ describe('detectWorkspacePath — non-paths and false-positive guards', () => {
     expect(detectWorkspacePath('../secret.txt', WS)).toBeNull();
   });
 
-  it('rejects an absolute path that escapes via the workspace prefix boundary', () => {
+  it('never strips a sibling that only shares the workspace prefix', () => {
     // "/Users/you/repo-evil/x.md" shares a string prefix with the workspace
-    // but is a sibling directory, not inside it.
-    expect(detectWorkspacePath('/Users/you/repo-evil/x.md', WS)).toBeNull();
+    // but is a sibling directory: it stays absolute (the daemon decides).
+    expect(detectWorkspacePath('/Users/you/repo-evil/x.md', WS)).toEqual({
+      relativePath: '/Users/you/repo-evil/x.md', kind: 'card', absolute: true,
+    });
   });
 
   it('trims surrounding whitespace before matching', () => {
@@ -233,5 +239,84 @@ describe('detectWorkspacePath — :line / :line:col suffixes (spec 076)', () => 
       relativePath: '2024.csv',
       kind: 'card',
     });
+  });
+});
+
+describe('detectWorkspacePath — outside paths, folders, looser shapes (2026-12-16)', () => {
+  it('sends ~ paths as written (the daemon expands ~, never the browser)', () => {
+    expect(detectWorkspacePath('~/orbital-wt/run/1209-nav/prototype.html', WS)).toEqual({
+      relativePath: '~/orbital-wt/run/1209-nav/prototype.html', kind: 'card', absolute: true,
+    });
+    expect(detectWorkspacePath('~/Desktop/orbital-test-installer/', WS)).toEqual({
+      relativePath: '~/Desktop/orbital-test-installer/', kind: 'chip', absolute: true,
+    });
+  });
+
+  it('keeps the :line suffix handling on absolute paths, and the original spelling', () => {
+    expect(detectWorkspacePath('/tmp/cred-smoke/suite.log:12:3', WS)?.relativePath).toBe('/tmp/cred-smoke/suite.log');
+    expect(detectWorkspacePath('C:\\Users\\k\\out\\a.py:7', WS)?.relativePath).toBe('C:\\Users\\k\\out\\a.py');
+  });
+
+  it('an .app bundle is asked about (the daemon says it is a folder)', () => {
+    expect(detectWorkspacePath('/Applications/Orbital.app', WS)).toEqual({
+      relativePath: '/Applications/Orbital.app', kind: 'chip', absolute: true,
+    });
+  });
+
+  it('never sends the bare root, ~ or a drive alone', () => {
+    for (const p of ['/', '~', '~/', 'C:\\', 'C:/']) expect(detectWorkspacePath(p, WS)).toBeNull();
+  });
+
+  it('accepts Chinese and other non-ASCII names', () => {
+    expect(detectWorkspacePath('调研/报告.md', WS)).toEqual({ relativePath: '调研/报告.md', kind: 'card' });
+    expect(detectWorkspacePath('/Users/you/文档/计划.txt', WS)).toEqual({
+      relativePath: '/Users/you/文档/计划.txt', kind: 'chip', absolute: true,
+    });
+  });
+
+  it('accepts a span with spaces that ends like a file or folder, as a whole', () => {
+    expect(detectWorkspacePath('My Notes/plan v2.md', WS)).toEqual({ relativePath: 'My Notes/plan v2.md', kind: 'card' });
+    expect(detectWorkspacePath('Screenshot 2026-12-01 at 10.00.png', WS)?.relativePath).toBe(
+      'Screenshot 2026-12-01 at 10.00.png',
+    );
+    expect(detectWorkspacePath('Shots 2/', WS)).toEqual({ relativePath: 'Shots 2', kind: 'chip' });
+  });
+
+  it('a multi-word command is only ever asked about whole (existence decides)', () => {
+    // Never split into `scripts/x.py`; the whole span is sent and the daemon
+    // answers none unless a file with that whole name exists.
+    expect(detectWorkspacePath('python3 scripts/x.py', WS)?.relativePath).toBe('python3 scripts/x.py');
+    expect(detectWorkspacePath('npm run build', WS)).toBeNull();
+    expect(detectWorkspacePath('ls -la | grep x.py', WS)).toBeNull();
+    expect(detectWorkspacePath('FOO=1 node a.js', WS)).toBeNull();
+  });
+
+  it('still rejects URLs, versions and bare words', () => {
+    for (const p of ['https://x.io/a.md', 'file:///tmp/a.md', '//cdn/x.js', '3.11', 'v0.26.0', 'useState', 'src']) {
+      expect(detectWorkspacePath(p, WS)).toBeNull();
+    }
+  });
+
+  it('rejects a climb inside an absolute path', () => {
+    expect(detectWorkspacePath('/tmp/run/../etc/passwd', WS)).toBeNull();
+  });
+});
+
+describe('namedAbsolutePaths / joinUnder (a bare name beside an outside folder)', () => {
+  it('collects absolute and ~ spellings from tokens, code spans and link targets', () => {
+    const text = 'Shots in ~/run/1209-nav/shots/, log at `/tmp/a b/suite.log:3`; see [x](/tmp/My%20Dir/) and C:\\out\\.';
+    expect(namedAbsolutePaths(text)).toEqual(expect.arrayContaining([
+      '~/run/1209-nav/shots/', '/tmp/a b/suite.log', '/tmp/My Dir/', 'C:\\out\\',
+    ]));
+  });
+
+  it('ignores URLs and relative names', () => {
+    expect(namedAbsolutePaths('https://x.io/a and `docs/a.md` and //cdn/x')).toEqual([]);
+  });
+
+  it('joins in the folder\'s own separator style', () => {
+    expect(joinUnder('~/run/shots/', '1-row.png')).toBe('~/run/shots/1-row.png');
+    expect(joinUnder('/tmp/run', 'shots/1.png')).toBe('/tmp/run/shots/1.png');
+    expect(joinUnder('C:\\out\\', 'shots/1.png')).toBe('C:\\out\\shots\\1.png');
   });
 });

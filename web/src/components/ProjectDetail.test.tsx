@@ -74,11 +74,14 @@ const filesMock = vi.hoisted(() => ({
   on: false,
   files: {} as Record<string, string>,
   getFileContent: vi.fn(),
+  // 2026-12-16: the outside read (always mocked; null unless a test serves one).
+  getOutside: vi.fn(async (..._args: unknown[]) => null as unknown),
 }));
 vi.mock('../hooks/useFiles', async (importOriginal) => {
   const real = await importOriginal<typeof import('../hooks/useFiles')>();
   return {
     ...real,
+    getOutsideFileContent: (...args: unknown[]) => filesMock.getOutside(...args),
     useFiles: () => {
       const hook = real.useFiles();
       if (!filesMock.on) return hook;
@@ -1163,7 +1166,53 @@ describe('ProjectDetail — chat path links (spec 213)', () => {
       fireEvent.click(screen.getByText('chat-in-proj-42'));
     });
     expect(await screen.findByText('File not found in this workspace')).toBeInTheDocument();
-    expect(drop).toHaveBeenCalledWith(pathCheckKey('proj-42', undefined, 'gone.md'));
+    // Keyed by the chat session on screen too (2026-12-16: it scopes outside paths).
+    expect(drop).toHaveBeenCalledWith(pathCheckKey('proj-42', undefined, 'gone.md', 'sess-xyz'));
+  });
+
+  // 2026-12-16: a link the daemon answered `outside` for opens read-only,
+  // read for the chat session on screen.
+  it('an outside path opens read-only, read for the session on screen', async () => {
+    setViewportWidth(390);
+    const OUT = '/tmp/run/notes.md';
+    filesMock.getOutside.mockImplementation(async () => ({
+      path: OUT, content: '# Notes', size: 7, truncated: false, type: 'text', outside: true,
+    }));
+    function OutsideChat() {
+      const open = useContext(OpenPathContext);
+      return <button type="button" onClick={() => open?.(OUT)}>open-outside</button>;
+    }
+    render(
+      <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={vi.fn()}>
+        <OutsideChat />
+      </ProjectDetail>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-outside'));
+    });
+    expect(filesMock.getOutside).toHaveBeenCalledWith('proj-42', 'sess-xyz', OUT);
+    expect(filesMock.getFileContent).not.toHaveBeenCalled();
+    expect(await screen.findByText('Notes', {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Edit', hidden: true })).toBeNull();
+    filesMock.getOutside.mockReset();
+  });
+
+  it('an outside path the daemon refuses toasts not found', async () => {
+    filesMock.getOutside.mockResolvedValue(null);
+    function OutsideChat() {
+      const open = useContext(OpenPathContext);
+      return <button type="button" onClick={() => open?.('/etc/passwd')}>open-refused</button>;
+    }
+    render(
+      <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={vi.fn()}>
+        <OutsideChat />
+      </ProjectDetail>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByText('open-refused'));
+    });
+    expect(await screen.findByText('File not found in this workspace')).toBeInTheDocument();
+    filesMock.getOutside.mockReset();
   });
 });
 

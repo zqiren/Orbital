@@ -30,7 +30,9 @@ import { SessionRail, SessionSidebar } from './SessionSidebar';
 import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
 import type { SessionListEntry } from '../types';
 import { shownFilesSession } from '../hooks/filesSession';
-import { fetchPathWithFallback } from '../utils/openPathWithFallback';
+import { fetchPathWithFallback, isOutsidePath, type OpenPathOutcome } from '../utils/openPathWithFallback';
+import { getOutsideFileContent, revealOutsidePath } from '../hooks/useFiles';
+import { canRevealInFileManager } from '../utils/clientPlatform';
 import { pathCheckKey, pathCheckStore } from '../utils/pathCheckStore';
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
@@ -218,11 +220,20 @@ export default function ProjectDetail({
       // a unique suffix match.
       // Session worktree: a worktree session's links open its worktree's files.
       const filesSession = shownFilesSession(project.project_id);
-      const outcome = await fetchPathWithFallback(
-        (p) => getFileContent(project.project_id, p, undefined, filesSession),
-        (p) => resolvePath(project.project_id, p, filesSession),
-        path,
-      );
+      // 2026-12-16: an absolute path is one the daemon answered `outside`
+      // for: read-only, read for the chat session on screen that named it.
+      const chatSession = route.sessionId;
+      let outcome: OpenPathOutcome;
+      if (isOutsidePath(path)) {
+        const content = chatSession ? await getOutsideFileContent(project.project_id, chatSession, path) : null;
+        outcome = content ? { status: 'ok', content, path } : { status: 'not_found' };
+      } else {
+        outcome = await fetchPathWithFallback(
+          (p) => getFileContent(project.project_id, p, undefined, filesSession),
+          (p) => resolvePath(project.project_id, p, filesSession),
+          path,
+        );
+      }
       // Drop the result if a newer open superseded this one.
       if (latestPreviewReqRef.current !== path) return;
       setPreviewLoading(false);
@@ -234,7 +245,7 @@ export default function ProjectDetail({
         );
         // Spec 213: the link's check is out of date (the file went away, or
         // another file of that name appeared): check it again.
-        pathCheckStore.drop(pathCheckKey(project.project_id, filesSession, path));
+        pathCheckStore.drop(pathCheckKey(project.project_id, filesSession, path, chatSession));
         return;
       }
       const data = outcome.content;
@@ -256,7 +267,7 @@ export default function ProjectDetail({
         }),
       );
     },
-    [getFileContent, resolvePath, project.project_id, setRoute, t],
+    [getFileContent, resolvePath, project.project_id, route.sessionId, setRoute, t],
   );
 
   const handleClosePreview = useCallback(() => {
@@ -452,9 +463,14 @@ export default function ProjectDetail({
           fileContent={previewContent}
           loading={previewLoading}
           onClose={handleClosePreview}
-          onSave={(path, content) => saveFileContent(project.project_id, path, content,
-            shownFilesSession(project.project_id))}
-          historyProjectId={project.project_id}
+          // A file outside the project (2026-12-16) is read-only: no save, no
+          // history; Reveal where reveal works.
+          onSave={previewContent?.outside ? undefined : (path, content) => saveFileContent(
+            project.project_id, path, content, shownFilesSession(project.project_id))}
+          historyProjectId={previewContent?.outside ? undefined : project.project_id}
+          onReveal={previewContent?.outside && route.sessionId && canRevealInFileManager()
+            ? (path) => void revealOutsidePath(project.project_id, route.sessionId!, path)
+            : undefined}
         />
       </PathProjectContext.Provider>
       </OpenPathContext.Provider>

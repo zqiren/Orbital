@@ -19,14 +19,15 @@
  * `flushSync` for (CLAUDE.md, React anti-patterns): nothing here reads a
  * variable an updater wrote.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, File, Folder } from 'lucide-react';
 import type { FileContent, FileEntry, RecentFile, WebSocketEvent } from '../../types';
 import type { AnnotationDraft } from '../../utils/annotations';
 import type { TouchedFile, TouchedOp } from '../../utils/panelSelectors';
-import { fetchPathWithFallback } from '../../utils/openPathWithFallback';
+import { fetchPathWithFallback, isOutsidePath } from '../../utils/openPathWithFallback';
 import { canRevealInFileManager } from '../../utils/clientPlatform';
-import { useFiles, useRecentFiles } from '../../hooks/useFiles';
+import { getOutsideFileContent, revealOutsidePath, useFiles, useRecentFiles } from '../../hooks/useFiles';
+import { PathSessionContext } from '../filePreviewContext';
 import { useWebSocket } from '../../hooks/useWebSocket';
 import { bumpFileHistory, SETTLE_MS } from '../../hooks/useFileHistory';
 import { translate, useT } from '../../i18n/useT';
@@ -207,6 +208,24 @@ export default function FilesView({
 }: FilesViewProps) {
   const t = useT();
   const { listDirectory, getFileContent, resolvePath, revealPath, openInBrowser } = useFiles();
+  // 2026-12-16: a chat link to a file outside the project selects its
+  // absolute path; it is read (read-only) for the chat session that named it.
+  const chatSession = useContext(PathSessionContext);
+  const readFile = useCallback(
+    (path: string, revisionOf?: (p: string) => string | undefined) => {
+      if (!isOutsidePath(path)) {
+        return fetchPathWithFallback(
+          (p) => (revisionOf ? getFileContent(projectId, p, revisionOf(p)) : getFileContent(projectId, p)),
+          (p) => resolvePath(projectId, p),
+          path,
+        );
+      }
+      if (!chatSession) return Promise.resolve({ status: 'not_found' as const });
+      return getOutsideFileContent(projectId, chatSession, path, revisionOf?.(path)).then((content) =>
+        content ? { status: 'ok' as const, content, path } : { status: 'not_found' as const });
+    },
+    [projectId, chatSession, getFileContent, resolvePath],
+  );
 
   // ── tree state ──────────────────────────────────────────────────────────
   const [dirs, setDirs] = useState<Map<string, FileEntry[]>>(() => new Map());
@@ -393,17 +412,13 @@ export default function FilesView({
     }
     latestRequestRef.current = file;
     setContentLoading(true);
-    void fetchPathWithFallback(
-      (p) => getFileContent(projectId, p),
-      (p) => resolvePath(projectId, p),
-      file,
-    ).then((outcome) => {
+    void readFile(file).then((outcome) => {
       // Drop a slow fetch that a newer selection superseded.
       if (latestRequestRef.current !== file) return;
       setContentLoading(false);
       setContent(outcome.status === 'ok' ? outcome.content : null);
     });
-  }, [file, projectId, getFileContent, resolvePath]);
+  }, [file, readFile]);
 
   // Silent re-read of the open file: no loading state (the view must not
   // flash, and FilePreview keeps its scroll position), and the content object
@@ -425,13 +440,9 @@ export default function FilesView({
     if (refreshTick === 0 || file === null) return;
     // Spec 065: the same moments may have added a version of this file; the
     // watcher records it after its quiet window, hence the second read.
-    bumpFileHistory(projectId, { again: SETTLE_MS });
+    if (!isOutsidePath(file)) bumpFileHistory(projectId, { again: SETTLE_MS });
     const held = contentRef.current;
-    void fetchPathWithFallback(
-      (p) => getFileContent(projectId, p, held !== null && held.path === p ? held.revision : undefined),
-      (p) => resolvePath(projectId, p),
-      file,
-    ).then((outcome) => {
+    void readFile(file, (p) => (held !== null && held.path === p ? held.revision : undefined)).then((outcome) => {
       if (latestRequestRef.current !== file) return;
       // The first read is still in flight — it will land fresh on its own.
       const next = outcome.status === 'ok' ? outcome.content : null;
@@ -509,6 +520,14 @@ ${file}`;
     (path: string) => runFileAction(openInBrowser, path, 'fileExplorer.openInBrowserFailed'),
     [runFileAction, openInBrowser],
   );
+  const handleRevealOutside = useCallback(
+    (path: string) => runFileAction(
+      (pid, p) => (chatSession ? revealOutsidePath(pid, chatSession, p) : Promise.resolve(false)),
+      path,
+      'fileExplorer.revealFailed',
+    ),
+    [runFileAction, chatSession],
+  );
   useEffect(() => {
     if (actionFailure === null) return;
     const timer = setTimeout(() => setActionFailure(null), 4000);
@@ -525,6 +544,10 @@ ${file}`
   // Spec 093: "Reveal in Finder" joins them in More where the reveal can work,
   // and an HTML file's "Open in browser" after it.
   if (file !== null) {
+    // 2026-12-16: a file outside the project is read-only: no edit, no
+    // history, no quoting, no full-width tree, no "open with" of any kind;
+    // only Reveal, where reveal works.
+    const outsideFile = isOutsidePath(file);
     return (
       <div className="flex flex-col h-full min-h-0" data-testid="files-view-preview">
         <div className="flex-1 overflow-y-auto min-h-0">
@@ -532,21 +555,21 @@ ${file}`
             fileContent={content}
             loading={contentLoading}
             selectedPath={content?.path ?? file}
-            onSave={onSave}
-            quoting
+            onSave={outsideFile ? undefined : onSave}
+            quoting={!outsideFile}
             onQuote={handleQuote}
-            history={historyOpts}
+            history={outsideFile ? undefined : historyOpts}
             panelHeader={{
               onBack: () => onSelectFile(null),
-              onOpenInFiles: onOpenInFiles && (() => onOpenInFiles(content?.path ?? file)),
+              onOpenInFiles: outsideFile ? undefined : onOpenInFiles && (() => onOpenInFiles(content?.path ?? file)),
             }}
             onReveal={
               canRevealInFileManager()
-                ? (path) => void handleReveal(path)
+                ? (path) => void (outsideFile ? handleRevealOutside(path) : handleReveal(path))
                 : undefined
             }
             onOpenInBrowser={
-              canRevealInFileManager()
+              canRevealInFileManager() && !outsideFile
                 ? (path) => void handleOpenInBrowser(path)
                 : undefined
             }

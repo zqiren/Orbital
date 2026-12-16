@@ -60,6 +60,8 @@ interface FilePreviewDrawerProps {
   onClose: () => void;
   /** Persist an edited `.md` file (last-write-wins); forwarded to FilePreview. */
   onSave?: (path: string, content: string) => Promise<boolean>;
+  /** Show the previewed file in Finder / File Explorer; forwarded to FilePreview. */
+  onReveal?: (path: string) => void;
   /**
    * Spec 078 D13 — docked mode: the drawer becomes ChatTab's third grid
    * column instead of an overlay. In flow (no absolute positioning, no
@@ -128,6 +130,7 @@ export default function FilePreviewDrawer({
   loading,
   onClose,
   onSave,
+  onReveal,
   docked = false,
   minWidth,
   header,
@@ -347,6 +350,7 @@ export default function FilePreviewDrawer({
       selectedPath={selectedPath}
       onSave={onSave}
       history={historyOpts}
+      onReveal={onReveal}
     />
   );
 

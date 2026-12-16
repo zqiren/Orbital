@@ -3,6 +3,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { FileContent } from '../types';
+import { isAbsoluteSpelling } from './pathDetection';
+
+/**
+ * 2026-12-16: whether an opener was handed an outside path. A chat link to a
+ * project file always opens its workspace-relative path (the daemon's check
+ * answers with it), so an absolute or `~` spelling here is one the daemon
+ * answered `outside` for: it is read through the outside routes.
+ */
+export function isOutsidePath(path: string): boolean {
+  return isAbsoluteSpelling(path);
+}
 
 export type OpenPathOutcome =
   | { status: 'ok'; content: FileContent; path: string }

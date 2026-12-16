@@ -26,6 +26,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.api import chat_named_paths
 from agent_os.history import rules as history_rules
 from agent_os.queue.models import ItemState, QueueRunState
 from agent_os.utils.subprocess_flags import win_no_window_flags
@@ -360,6 +361,9 @@ MAX_CHECK_PATHS = 200
 class CheckPathsRequest(BaseModel):
     paths: list[str] = Field(default_factory=list, max_length=MAX_CHECK_PATHS)
     session_id: str | None = None  # a worktree session: its working folder
+    # 2026-12-16: the chat session the spans come from. Only with it can a
+    # path outside the project answer, and only when that session names it.
+    chat_session_id: str | None = None
 
 
 @router.post("/projects/{project_id}/files/check-paths")
@@ -371,27 +375,56 @@ async def check_paths(project_id: str, req: CheckPathsRequest):
     rule; ``matches`` lists them, at most ``MAX_RESOLVE_MATCHES``), or
     ``none``. A path that fails containment answers ``none`` without failing
     the batch. Everything not exact is answered from one walk, off the loop.
+
+    2026-12-16, additive (an older client reads an unknown status as
+    ``none``): ``dir`` for a folder inside the project (``matches``: its
+    relative path); a leading ``~`` is expanded here, never in the browser;
+    and with ``chat_session_id``, a path outside the project that the chat
+    session names (``chat_named_paths``) answers ``outside`` (a file) or
+    ``outside_dir`` (a folder), ``matches`` holding the absolute path the
+    outside routes serve.
     """
-    return await asyncio.to_thread(_check_paths_sync, project_id, req.paths, req.session_id)
+    return await asyncio.to_thread(
+        _check_paths_sync, project_id, req.paths, req.session_id, req.chat_session_id)
 
 
-def _check_paths_sync(project_id: str, paths: list[str], session_id: str | None = None):
+def _expand_home(path: str) -> str:
+    """``path`` with a leading ``~`` expanded on the daemon; the same object
+    otherwise."""
+    if path == "~" or path.startswith("~/") or path.startswith("~\\"):
+        return os.path.expanduser(path)
+    return path
+
+
+def _check_paths_sync(project_id: str, paths: list[str], session_id: str | None = None,
+                      chat_session_id: str | None = None):
     workspace, _root = _resolve_path(project_id, "", session_id)
     results: dict[str, dict] = {}
     # Base name -> the (path as sent, its segments) waiting on the walk.
     wanted: dict[str, list[tuple[str, list[str]]]] = {}
+    # Paths that left the project: asked of the chat session afterwards.
+    outside: list[str] = []
     for path in paths:
         if path in results:
             continue
         results[path] = {"status": "none", "matches": []}
+        probe = _expand_home(path)
         try:
-            target = _contained_target(workspace, path)
+            target = _contained_target(workspace, probe)
         except HTTPException:
+            outside.append(path)
             continue
         if os.path.isfile(target):
             rel_exact = os.path.relpath(target, workspace).replace(os.sep, "/")
             results[path] = {"status": "exact", "matches": [rel_exact]}
             continue
+        if os.path.isdir(target):
+            rel_dir = os.path.relpath(target, workspace).replace(os.sep, "/")
+            if rel_dir != ".":
+                results[path] = {"status": "dir", "matches": [rel_dir]}
+            continue
+        if probe is not path:
+            continue  # a ``~`` path is exact or nothing, never a suffix
         rel = path.replace("\\", "/")
         while rel.startswith("./"):
             rel = rel[2:]
@@ -411,6 +444,20 @@ def _check_paths_sync(project_id: str, paths: list[str], session_id: str | None 
             if hits:
                 status = "unique" if len(hits) == 1 else "ambiguous"
                 results[path] = {"status": status, "matches": sorted(hits)}
+
+    if outside and chat_session_id:
+        project = _project_store.get_project(project_id) or {}
+        named = chat_named_paths.cache.named(project.get("workspace") or "", chat_session_id)
+        for path in outside if named is not None else ():
+            if _is_network_or_device_path(path):
+                continue
+            allowed = named.allows(path)
+            if allowed is None:
+                continue
+            if os.path.isfile(allowed):
+                results[path] = {"status": "outside", "matches": [allowed]}
+            elif os.path.isdir(allowed):
+                results[path] = {"status": "outside_dir", "matches": [allowed]}
 
     return {"results": results}
 
@@ -472,6 +519,25 @@ def _get_file_content_sync(
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
 
+    encoded_path = quote(path, safe="/")
+    base = f"/api/v2/projects/{project_id}/files"
+
+    def url_for(kind: str, revision: str | None = None) -> str:
+        if kind == "preview":
+            return f"{base}/preview?path={encoded_path}&v={revision}{in_session}"
+        if kind == "download":
+            return f"{base}/download?path={encoded_path}{in_session}"
+        return f"{base}/download?path={path}{in_session}"  # the binary card's, as it always was
+
+    return _content_envelope(target, path, document_preview, if_revision, url_for)
+
+
+def _content_envelope(target: str, path: str, document_preview: bool,
+                      if_revision: str | None, url_for) -> dict:
+    """The preview envelope for the file at ``target`` (named ``path`` in the
+    answer). ``url_for(kind, revision)`` builds the document preview /
+    download links, so the in-project and outside routes each link to
+    themselves. Blocking; run it off the loop."""
     stat = os.stat(target)
     size = stat.st_size
     # Same revision the /files/preview ETag uses. The workspace panel compares
@@ -500,7 +566,6 @@ def _get_file_content_sync(
     document = DOCUMENT_FORMATS.get(ext) if document_preview else None
     if document is not None:
         doc_format, doc_mime = document
-        encoded_path = quote(path, safe="/")
         envelope = {
             "path": path,
             "type": "document",
@@ -512,8 +577,8 @@ def _get_file_content_sync(
             "truncated": False,
             # `v` is ignored by the route: it makes a changed document a new URL,
             # which is what the client keys its byte fetch on.
-            "preview_url": f"/api/v2/projects/{project_id}/files/preview?path={encoded_path}&v={revision}{in_session}",
-            "download_url": f"/api/v2/projects/{project_id}/files/download?path={encoded_path}{in_session}",
+            "preview_url": url_for("preview", revision),
+            "download_url": url_for("download"),
         }
         if size > MAX_DOWNLOAD_BYTES:
             envelope["preview_unavailable"] = "too_large"
@@ -581,7 +646,7 @@ def _get_file_content_sync(
             "size": size,
             "revision": revision,
             "content": content_b64,
-            "download_url": f"/api/v2/projects/{project_id}/files/download?path={path}{in_session}",
+            "download_url": url_for("binary"),
         }
     except OSError as e:
         raise HTTPException(status_code=400, detail=f"Cannot read file: {e}")
@@ -800,6 +865,12 @@ async def preview_file(
     old relay's base64 envelope is gone.
     """
     _workspace, target = _resolve_path(project_id, path, session_id)
+    return _document_response(target, request)
+
+
+def _document_response(target: str, request: Request):
+    """The raw bytes of the document at ``target`` (spec 090), or the 404 /
+    415 / 413 / 304 the preview route answers."""
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
 
@@ -911,6 +982,110 @@ async def reveal_path(project_id: str, req: RevealRequest, request: Request):
         logger.warning("reveal failed for %s: %s", target, e)
         raise HTTPException(status_code=500, detail="Could not open the file manager")
     return {"revealed": True, "path": req.path}
+
+
+# ---- Paths outside the project that the chat names (2026-12-16) ----
+#
+# Read-only: content, document bytes, download and reveal. There is no write
+# route here, and every write route above stays behind ``_resolve_path``'s
+# containment. ``session_id`` on these routes is the CHAT session whose
+# transcript must name the path (``chat_named_paths``), never a files scope.
+
+
+def _outside_target(project_id: str, path: str, session_id: str | None) -> str:
+    """The absolute path to serve for ``path``, or an HTTPException: 404 for
+    an unknown project, 400 for a UNC / device spelling (before any
+    filesystem call), 403 unless the chat session names it. Blocking (reads
+    the transcript); run it off the loop."""
+    project = _project_store.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if _is_network_or_device_path(path):
+        raise HTTPException(status_code=400, detail="Path cannot be opened")
+    named = chat_named_paths.cache.named(project.get("workspace") or "", session_id)
+    allowed = named.allows(path) if named is not None else None
+    if allowed is None:
+        raise HTTPException(status_code=403, detail="Path is not named in this chat")
+    return allowed
+
+
+@router.get("/projects/{project_id}/files/outside/content")
+async def get_outside_file_content(
+    project_id: str,
+    path: str,
+    session_id: str,
+    document_preview: bool = False,
+    if_revision: str | None = None,
+):
+    """The preview envelope of a file outside the project that the chat
+    session names: the in-project envelope plus ``outside: true`` (the client
+    shows it read-only). Documents link to the outside preview route."""
+    return await asyncio.to_thread(
+        _outside_content_sync, project_id, path, session_id, document_preview, if_revision)
+
+
+def _outside_content_sync(project_id: str, path: str, session_id: str,
+                          document_preview: bool, if_revision: str | None) -> dict:
+    target = _outside_target(project_id, path, session_id)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="File not found")
+    query = f"path={quote(target, safe='/')}&session_id={quote(session_id, safe='')}"
+    base = f"/api/v2/projects/{project_id}/files/outside"
+
+    def url_for(kind: str, revision: str | None = None) -> str:
+        if kind == "preview":
+            return f"{base}/preview?{query}&v={revision}"
+        return f"{base}/download?{query}"
+
+    envelope = _content_envelope(target, target, document_preview, if_revision, url_for)
+    envelope["outside"] = True
+    return envelope
+
+
+@router.get("/projects/{project_id}/files/outside/preview")
+async def preview_outside_file(project_id: str, path: str, session_id: str, request: Request):
+    """Raw document bytes (spec 090) of an outside file the chat names."""
+    target = await asyncio.to_thread(_outside_target, project_id, path, session_id)
+    return _document_response(target, request)
+
+
+@router.get("/projects/{project_id}/files/outside/download")
+async def download_outside_file(project_id: str, path: str, session_id: str):
+    target = await asyncio.to_thread(_outside_target, project_id, path, session_id)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="File not found")
+    mime_type = mimetypes.guess_type(target)[0] or "application/octet-stream"
+    return FileResponse(target, media_type=mime_type)
+
+
+class OutsideRevealRequest(BaseModel):
+    path: str
+    session_id: str  # the chat session that names the path
+
+
+@router.post("/projects/{project_id}/files/outside/reveal")
+async def reveal_outside_path(project_id: str, req: OutsideRevealRequest, request: Request):
+    """Show an outside file or folder the chat names in Finder / File
+    Explorer, selected in its parent (an ``.app`` bundle included: it is
+    revealed, never launched). Refused to a paired phone, like the in-project
+    reveal."""
+    if _via_relay(request):
+        raise HTTPException(
+            status_code=403,
+            detail="Reveal is only available on the computer running Orbital",
+        )
+    target = await asyncio.to_thread(_outside_target, project_id, req.path, req.session_id)
+    if not os.path.exists(target):
+        raise HTTPException(status_code=404, detail="Path not found")
+    platform = sys.platform
+    if platform not in _REVEAL_PLATFORMS:
+        raise HTTPException(status_code=501, detail="Reveal not supported on this platform")
+    try:
+        await asyncio.to_thread(_spawn_reveal, target, False, platform)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning("reveal failed for %s: %s", target, e)
+        raise HTTPException(status_code=500, detail="Could not open the file manager")
+    return {"revealed": True, "path": target}
 
 
 # ---- Open an HTML file in the browser (next to Reveal) ----

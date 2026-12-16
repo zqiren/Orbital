@@ -22,14 +22,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowRight, Maximize2, Minimize2, X } from 'lucide-react';
 import type { AgentRunStatus, FileContent, Project } from '../../types';
 import { useT } from '../../i18n/useT';
-import { useFiles } from '../../hooks/useFiles';
+import { getOutsideFileContent, revealOutsidePath, useFiles } from '../../hooks/useFiles';
 import { useCoverWindow } from '../../hooks/useWindowCover';
-import { fetchPathWithFallback } from '../../utils/openPathWithFallback';
+import { fetchPathWithFallback, isOutsidePath, type OpenPathOutcome } from '../../utils/openPathWithFallback';
+import { canRevealInFileManager } from '../../utils/clientPlatform';
 import { pathCheckKey, pathCheckStore } from '../../utils/pathCheckStore';
 import { useFilesSession } from '../../hooks/filesSession';
 import ChatView from '../ChatView';
 import FilePreview from '../FilePreview';
-import { OpenPathContext, PathProjectContext } from '../filePreviewContext';
+import { OpenPathContext, PathProjectContext, PathSessionContext } from '../filePreviewContext';
 import type { CardDot } from './feedModel';
 
 export interface WorkbenchPaneProps {
@@ -72,18 +73,25 @@ export default function WorkbenchPane({
   const openPath = useCallback(
     async (path: string) => {
       latestRef.current = path;
-      const outcome = await fetchPathWithFallback(
-        (p) => getFileContent(projectId, p),
-        (p) => resolvePath(projectId, p),
-        path,
-      );
+      let outcome: OpenPathOutcome;
+      if (isOutsidePath(path)) {
+        // 2026-12-16: outside the project, read-only, for this session.
+        const content = await getOutsideFileContent(projectId, sessionId, path);
+        outcome = content ? { status: 'ok', content, path } : { status: 'not_found' };
+      } else {
+        outcome = await fetchPathWithFallback(
+          (p) => getFileContent(projectId, p),
+          (p) => resolvePath(projectId, p),
+          path,
+        );
+      }
       if (latestRef.current !== path) return;
       if (outcome.status !== 'ok') {
         setToast(outcome.status === 'ambiguous'
           ? t('chat.path.ambiguous', { name: path })
           : t('chat.path.notFound'));
         // Spec 213: the link's check is out of date: check it again.
-        pathCheckStore.drop(pathCheckKey(projectId, filesSession, path));
+        pathCheckStore.drop(pathCheckKey(projectId, filesSession, path, sessionId));
         return;
       }
       setDoc({ session: sessionId, path: outcome.path, content: outcome.content });
@@ -160,6 +168,7 @@ export default function WorkbenchPane({
       <div className="wb-pbody">
         <OpenPathContext.Provider value={openPath}>
           <PathProjectContext.Provider value={projectId}>
+          <PathSessionContext.Provider value={sessionId}>
           <ChatView
             key={`${projectId}:${sessionId}`}
             projectId={projectId}
@@ -172,6 +181,7 @@ export default function WorkbenchPane({
             checksOnView={false}
             onUserSend={onUserSend}
           />
+          </PathSessionContext.Provider>
           </PathProjectContext.Provider>
         </OpenPathContext.Provider>
       </div>
@@ -188,10 +198,13 @@ export default function WorkbenchPane({
               fileContent={shownDoc.content}
               loading={false}
               selectedPath={shownDoc.path}
-              onSave={(path, content) => saveFileContent(projectId, path, content)}
+              onSave={shownDoc.content.outside ? undefined : (path, content) => saveFileContent(projectId, path, content)}
               panelHeader={{ onBack: closeDoc, backLabel: t('workbench.pane.back') }}
               headerExtras={maximizeButton}
-              history={{ projectId }}
+              history={shownDoc.content.outside ? undefined : { projectId }}
+              onReveal={shownDoc.content.outside && canRevealInFileManager()
+                ? (path) => void revealOutsidePath(projectId, sessionId, path)
+                : undefined}
             />
           </OpenPathContext.Provider>
         </div>

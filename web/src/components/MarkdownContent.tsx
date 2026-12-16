@@ -4,19 +4,23 @@
 
 import type { KeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from 'react';
 import {
-  isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef,
-  useState, useSyncExternalStore,
+  createContext, isValidElement, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo,
+  useRef, useState, useSyncExternalStore,
 } from 'react';
 import { createPortal } from 'react-dom';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, PanelRightOpen } from 'lucide-react';
-import { detectWorkspacePath, type PathKind } from '../utils/pathDetection';
+import {
+  decodeHref, detectWorkspacePath, joinUnder, namedAbsolutePaths, type DetectedPath, type PathKind,
+} from '../utils/pathDetection';
 import { pathCheckKey, pathCheckStore, type PathCheckAnswer } from '../utils/pathCheckStore';
 import { useFilesSession } from '../hooks/filesSession';
+import { revealOutsidePath, revealPath } from '../hooks/useFiles';
+import { canRevealInFileManager, isWindowsClient } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
 import CopyButton from './CopyButton';
-import { PathProjectContext } from './filePreviewContext';
+import { PathProjectContext, PathSessionContext } from './filePreviewContext';
 
 interface MarkdownContentProps {
   content: string;
@@ -75,6 +79,8 @@ interface PathButtonProps {
   onClick: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   /** Set when the click opens a menu of matches (spec 213 §6.3). */
   menu?: { open: boolean; id: string };
+  /** A folder: the click shows it in Finder / File Explorer. */
+  reveal?: boolean;
 }
 
 function menuAttrs(menu: PathButtonProps['menu']) {
@@ -93,16 +99,19 @@ function menuAttrs(menu: PathButtonProps['menu']) {
  * growing the line by ~2px, which moved the text when the span became a link
  * (measured in WebKit and Chromium).
  */
-function PathChip({ path, label, onClick, menu }: PathButtonProps) {
+function PathChip({ path, label, onClick, menu, reveal }: PathButtonProps) {
   const t = useT();
+  const aria = reveal
+    ? t(isWindowsClient() ? 'chat.path.revealAria.explorer' : 'chat.path.revealAria.finder', { path })
+    : t('chat.path.openAria', { path });
   return (
     <button
       type="button"
       onClick={onClick}
-      title={t('chat.path.openAria', { path })}
-      aria-label={t('chat.path.openAria', { path })}
+      title={aria}
+      aria-label={aria}
       {...menuAttrs(menu)}
-      className="font-mono text-[0.85em] leading-[1.3] text-accent bg-sidebar rounded px-[0.35em] py-[0.15em] hover:underline cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+      className="text-left font-mono text-[0.85em] leading-[1.3] text-accent bg-sidebar rounded px-[0.35em] py-[0.15em] hover:underline cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
       {label}
     </button>
@@ -262,22 +271,70 @@ function usePathCheck(key: string): PathCheckAnswer | undefined {
   return answer;
 }
 
+const OUTSIDE = new Set(['outside', 'outside_dir']);
+
+/**
+ * 2026-12-16: a relative span the project does not have, tried in each
+ * outside folder its message names (`keys`, one exact join each). The
+ * answer when exactly one join is an outside file or folder; `null` when
+ * none or several are; `undefined` while any is unanswered. Nothing is
+ * asked while `keys` is empty.
+ */
+function useJoinedCheck(keys: readonly string[]): PathCheckAnswer | null | undefined {
+  const id = keys.join('\n');
+  const snapshot = useSyncExternalStore(
+    pathCheckStore.subscribe,
+    () => keys.map((k) => pathCheckStore.get(k)?.status ?? '?').join('|'),
+  );
+  useEffect(() => {
+    for (const key of id ? id.split('\n') : []) if (!pathCheckStore.get(key)) pathCheckStore.request(key);
+  }, [id, snapshot]);
+  if (keys.length === 0) return null;
+  if (snapshot.split('|').includes('?')) return undefined;
+  const hits = keys.map((k) => pathCheckStore.get(k)).filter((a) => a && OUTSIDE.has(a.status));
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/** The outside folders a chat message names (rule: the same message only). */
+const MessageFoldersContext = createContext<readonly string[]>([]);
+
+const NO_KEYS: readonly string[] = [];
+
+/** What a checked path needs from the message renderer: keys, open, reveal. */
+interface PathScope {
+  /** The store key for `path`, or null where nothing is checked. */
+  keyOf: (path: string) => string | null;
+  /** Keys for this relative path joined onto the message's outside folders. */
+  joinedKeys: (path: string, folders: readonly string[]) => readonly string[];
+  open: (path: string) => void;
+  /** Reveal a folder; null where reveal cannot work (a phone, Linux). */
+  reveal: ((path: string, outside: boolean) => void) | null;
+}
+
 /**
  * Spec 213: a detected path, drawn as a link only once the daemon confirms a
- * click opens a file. Before the answer, and when it is `none`, `plain` (the
- * same code span or inert text any other span is).
+ * click opens something. Before the answer, and when it is `none`, `plain`
+ * (the same code span or inert text any other span is). 2026-12-16: a folder
+ * (in or outside the project) is a link that reveals it, where reveal works;
+ * an outside file opens read-only; a relative span the project lacks may be
+ * found in an outside folder its message names.
  */
 function CheckedPath({
-  checkKey, path, kind, label, onOpen, plain,
+  detected, kind, label, scope, plain,
 }: {
-  checkKey: string;
-  path: string;
+  detected: DetectedPath;
   kind: PathKind;
   label: ReactNode;
-  onOpen: (p: string) => void;
+  scope: PathScope;
   plain: ReactNode;
 }) {
+  const path = detected.relativePath;
+  const checkKey = scope.keyOf(path)!;
   const answer = usePathCheck(checkKey);
+  const folders = useContext(MessageFoldersContext);
+  const joined = useJoinedCheck(
+    answer?.status === 'none' && !detected.absolute ? scope.joinedKeys(path, folders) : NO_KEYS,
+  );
   const menuId = useId();
   // The chip whose menu is open (null = closed).
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
@@ -287,10 +344,28 @@ function CheckedPath({
       return null;
     });
   }, []);
-  if (!answer || answer.status === 'none') return <>{plain}</>;
+  const settled = answer?.status === 'none' ? joined : answer;
+  if (!settled || settled.status === 'none') return <>{plain}</>;
 
-  const ambiguous = answer.status === 'ambiguous';
+  const target = settled.matches[0];
+  if (settled.status === 'dir' || settled.status === 'outside_dir') {
+    const reveal = scope.reveal;
+    if (!reveal || !target) return <>{plain}</>;
+    return (
+      <PathChip path={path} label={label} reveal onClick={() => reveal(target, settled.status === 'outside_dir')} />
+    );
+  }
+  if (settled.status === 'outside') {
+    if (!target) return <>{plain}</>;
+    const Button = kind === 'card' ? PathCard : PathChip;
+    return <Button path={path} label={label} onClick={() => scope.open(target)} />;
+  }
+
+  const ambiguous = settled.status === 'ambiguous';
   const Button = kind === 'card' ? PathCard : PathChip;
+  // An absolute spelling the daemon placed in the project (a worktree's
+  // own path): open the workspace-relative file it answered with.
+  const opened = detected.absolute && settled.status === 'exact' && target ? target : path;
   return (
     <>
       <Button
@@ -301,16 +376,16 @@ function CheckedPath({
               const chip = event.currentTarget;
               setMenuAnchor((open) => (open ? null : chip));
             }
-          : () => onOpen(path)}
+          : () => scope.open(opened)}
         menu={ambiguous ? { open: menuAnchor !== null, id: menuId } : undefined}
       />
       {ambiguous && menuAnchor && (
         <PathMatchMenu
           id={menuId}
           name={path.split('/').pop() || path}
-          matches={answer.matches}
+          matches={settled.matches}
           anchor={menuAnchor}
-          onPick={onOpen}
+          onPick={scope.open}
           onClose={closeMenu}
         />
       )}
@@ -376,6 +451,13 @@ export default memo(function MarkdownContent({
   // worktree session, its worktree) before it is drawn as a link.
   const projectId = useContext(PathProjectContext);
   const filesSession = useFilesSession();
+  // 2026-12-16: the chat session whose own rows must name an outside path.
+  const chatSession = useContext(PathSessionContext);
+  // The outside folders this message names (a relative span may sit in one).
+  const folders = useMemo(
+    () => (chatSession && workspace && onOpenPath ? namedAbsolutePaths(content) : NO_KEYS),
+    [chatSession, workspace, onOpenPath, content],
+  );
   // Kind-aware path renderers are installed ONLY when a workspace + open
   // handler are supplied (i.e. in chat) — without them, react-markdown falls
   // back to the original bare behavior for paths, so reused surfaces
@@ -410,29 +492,42 @@ export default memo(function MarkdownContent({
         },
       };
     }
-    const open = onOpenPath;
     const ws = workspace;
     // No project, nothing to check against: nothing is linked.
-    const checkKeyOf = (path: string) => (projectId ? pathCheckKey(projectId, filesSession, path) : null);
+    const keyOf = (path: string) => (projectId ? pathCheckKey(projectId, filesSession, path, chatSession) : null);
+    // An absolute path the workspace prefix did not cover can only be a
+    // worktree's (with a files session) or one the chat names (with a chat
+    // session); with neither there is nothing to ask.
+    const checkable = (detected: DetectedPath | null): detected is DetectedPath =>
+      !!detected && !!keyOf(detected.relativePath) && (!detected.absolute || !!chatSession || !!filesSession);
+    const scope: PathScope = {
+      keyOf,
+      joinedKeys: (path, messageFolders) =>
+        projectId && chatSession
+          ? messageFolders.map((folder) => pathCheckKey(projectId, filesSession, joinUnder(folder, path), chatSession))
+          : NO_KEYS,
+      open: onOpenPath,
+      reveal: projectId && canRevealInFileManager()
+        ? (path, outside) => {
+            if (outside) {
+              if (chatSession) void revealOutsidePath(projectId, chatSession, path);
+            } else {
+              void revealPath(projectId, path, filesSession);
+            }
+          }
+        : null,
+    };
     return {
       a({ href, children }) {
-        const detected = href ? detectWorkspacePath(href, ws) : null;
-        const checkKey = detected && checkKeyOf(detected.relativePath);
+        const detected = href ? detectWorkspacePath(decodeHref(href), ws) : null;
         // Non-workspace link, or one not confirmed yet → plain anchor,
         // externalized if external.
         const plain = renderAnchor(href, children);
-        if (!detected || !checkKey) return plain;
+        if (!checkable(detected)) return plain;
         // The markdown link text is the label (always present); the card also
         // shows the filename as a subtitle, so an empty label degrades cleanly.
         return (
-          <CheckedPath
-            checkKey={checkKey}
-            path={detected.relativePath}
-            kind={detected.kind}
-            label={children}
-            onOpen={open}
-            plain={plain}
-          />
+          <CheckedPath detected={detected} kind={detected.kind} label={children} scope={scope} plain={plain} />
         );
       },
       code({ className, children }) {
@@ -442,32 +537,24 @@ export default memo(function MarkdownContent({
         const isFenced = !!className && /\blanguage-/.test(className);
         const isInline = !isFenced && !text.includes('\n');
         const detected = isInline ? detectWorkspacePath(text, ws) : null;
-        const checkKey = detected && checkKeyOf(detected.relativePath);
         const plain = <code className={className}>{children}</code>;
-        if (!detected || !checkKey) return plain;
+        if (!checkable(detected)) return plain;
         // Inline code always renders as a chip (never a card mid-sentence).
-        return (
-          <CheckedPath
-            checkKey={checkKey}
-            path={detected.relativePath}
-            kind="chip"
-            label={children}
-            onOpen={open}
-            plain={plain}
-          />
-        );
+        return <CheckedPath detected={detected} kind="chip" label={children} scope={scope} plain={plain} />;
       },
       pre({ children }) {
         return <CodeBlock>{children}</CodeBlock>;
       },
     };
-  }, [workspace, onOpenPath, relativeLink, projectId, filesSession]);
+  }, [workspace, onOpenPath, relativeLink, projectId, filesSession, chatSession]);
 
   return (
     <div className="markdown-content">
-      <ReactMarkdown remarkPlugins={[remarkGfm, ...(remarkPlugins ?? [])]} components={components}>
-        {content}
-      </ReactMarkdown>
+      <MessageFoldersContext.Provider value={folders}>
+        <ReactMarkdown remarkPlugins={[remarkGfm, ...(remarkPlugins ?? [])]} components={components}>
+          {content}
+        </ReactMarkdown>
+      </MessageFoldersContext.Provider>
     </div>
   );
 });

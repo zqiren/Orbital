@@ -90,8 +90,13 @@ class TestStatuses:
         for p in ("latest.json", "release/v0.23.0", "sync.md"):
             assert r[p] == {"status": "none", "matches": []}
 
-    def test_a_folder_is_not_a_file(self, client):
-        assert _check(client, ["content"])["content"]["status"] == "none"
+    def test_a_folder_answers_dir_not_exact(self, client):
+        # 2026-12-16: a folder is its own answer (the chat reveals it); it
+        # is never "exact", and the project root itself is nothing.
+        r = _check(client, ["content", "content/drafts/", "."])
+        assert r["content"] == {"status": "dir", "matches": ["content"]}
+        assert r["content/drafts/"] == {"status": "dir", "matches": ["content/drafts"]}
+        assert r["."]["status"] == "none"
 
     def test_skip_list_folders_never_match(self, client):
         r = _check(client, ["config.toml", "lib.js"])
