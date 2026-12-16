@@ -113,6 +113,12 @@ export function buildSessionList(
 export const LIVE_WINDOW_DAYS = 7;
 const LIVE_WINDOW_MS = LIVE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
+/** The main list (pinned rows + live nodes, a group being one row) shows at
+ *  least this many rows when the project has them: a project opened rarely
+ *  has nothing inside the window, and an empty list above "Earlier" hides
+ *  everything. The shortfall is filled with the most recent folded nodes. */
+export const MIN_VISIBLE_ROWS = 5;
+
 /** Rows the Earlier fold opens at a time ("Show more" adds as many). */
 export const EARLIER_PAGE = 25;
 
@@ -148,19 +154,36 @@ export function nodeSessionCount(node: SessionListNode): number {
  * inside the window is one such case). `keep` is the session being viewed
  * that was live when it was opened: it holds its place even once it has
  * aged out (opening it checked its reply, which can end its "unread").
+ *
+ * `minRows` is the fewest nodes the main list should hold (the sidebar passes
+ * MIN_VISIBLE_ROWS minus its pinned rows): when fewer are live, the first
+ * folded nodes in the caller's order (the most recent) are moved up until
+ * there are `minRows` or nothing is left folded. They keep their place in the
+ * original order. `earlierCount` counts only what stays folded. 0 (the
+ * default) means no minimum.
  */
 export function foldSessionNodes(
   nodes: readonly SessionListNode[],
   isLive: (s: SessionListEntry) => boolean,
   keep: string | null = null,
+  minRows = 0,
 ): { live: SessionListNode[]; earlier: SessionListNode[]; earlierCount: number } {
   const alive = (s: SessionListEntry) => s.session_id === keep || isLive(s);
+  const on = nodes.map((node) =>
+    node.type === 'session' ? alive(node.session) : node.group.runs.some(alive),
+  );
+  let shortfall = minRows - on.filter(Boolean).length;
+  for (let i = 0; i < on.length && shortfall > 0; i++) {
+    if (!on[i]) {
+      on[i] = true;
+      shortfall--;
+    }
+  }
   const live: SessionListNode[] = [];
   const earlier: SessionListNode[] = [];
   let earlierCount = 0;
-  for (const node of nodes) {
-    const on = node.type === 'session' ? alive(node.session) : node.group.runs.some(alive);
-    if (on) live.push(node);
+  for (const [i, node] of nodes.entries()) {
+    if (on[i]) live.push(node);
     else {
       earlier.push(node);
       earlierCount += nodeSessionCount(node);
