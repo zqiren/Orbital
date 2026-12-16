@@ -96,6 +96,7 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
             ? t('chat.queuedBehind', { agent: agentName(row.handle) })
             : null;
           const chip = row.chips[0];
+          const chipName = (c: typeof chip) => (c.pastedText !== undefined ? t('paste.chip.name') : c.filename);
           const sendNow = t(row.sendNowSteers ? 'chat.queued.steerNow' : 'chat.queued.sendNow');
           return (
             <div key={row.key} className="qrow" data-testid="queue-row" data-kind={row.kind}>
@@ -119,7 +120,7 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
               {chip && (
                 <span className="qchip" data-testid="queue-row-chip">
                   <Paperclip size={12} strokeWidth={2} aria-hidden="true" className="shrink-0" />
-                  <span>{row.chips.length > 1 ? `${chip.filename} +${row.chips.length - 1}` : chip.filename}</span>
+                  <span>{row.chips.length > 1 ? `${chipName(chip)} +${row.chips.length - 1}` : chipName(chip)}</span>
                 </span>
               )}
               <span className="qacts">

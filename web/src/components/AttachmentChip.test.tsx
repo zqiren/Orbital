@@ -148,3 +148,67 @@ describe('AttachmentChip', () => {
     expect(span?.textContent?.length).toBeLessThan(longName.length);
   });
 });
+
+describe('AttachmentChip preview', () => {
+  it('a pasted chip shows its line count and opens its text; Esc closes', async () => {
+    const text = Array(312).fill('row').join('\n');
+    render(<AttachmentChip filename="" mime="text/plain" size={1248} pastedText={text} status="done" />);
+    expect(screen.getByText('Pasted text')).toBeInTheDocument();
+    expect(screen.getByTestId('chip-meta').textContent).toBe('312 lines · 1.2 KB');
+    expect(screen.queryByTestId('chip-check')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Pasted text' }));
+    const dialog = screen.getByRole('dialog', { name: 'Pasted text' });
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByTestId('attachment-preview-text').textContent).toBe(text);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('the remove and retry buttons never open the preview', () => {
+    const onRemove = vi.fn();
+    const onRetry = vi.fn();
+    render(
+      <AttachmentChip
+        filename="" mime="text/plain" size={3} pastedText="abc" status="error"
+        onRemove={onRemove} onRetry={onRetry}
+      />,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /remove attachment/i }));
+    fireEvent.click(screen.getByRole('button', { name: /retry upload/i }));
+    expect(onRemove).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('a staged image opens at full size from its object URL', () => {
+    render(<AttachmentChip filename="cat.png" mime="image/png" size={10} thumbnailUrl="blob:cat" status="done" />);
+    fireEvent.click(screen.getByTestId('chip-open'));
+    expect(screen.getByTestId('attachment-preview-image').getAttribute('src')).toBe('blob:cat');
+    fireEvent.click(screen.getByTestId('attachment-preview-close'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('a staged text file shows its content read from the page', async () => {
+    const file = new File(['hello from the file'], 'notes.md', { type: '' });
+    render(<AttachmentChip filename="notes.md" mime="application/octet-stream" size={19} file={file} status="pending" />);
+    fireEvent.click(screen.getByTestId('chip-open'));
+    expect(await screen.findByText('hello from the file')).toBeInTheDocument();
+  });
+
+  it('a binary or path-only chip is not clickable', () => {
+    const pdf = new File(['%PDF'], 'a.pdf', { type: 'application/pdf' });
+    const { unmount } = render(<AttachmentChip filename="a.pdf" mime="application/pdf" size={4} file={pdf} status="done" />);
+    expect(screen.queryByTestId('chip-open')).toBeNull();
+    unmount();
+    render(<AttachmentChip filename="b.txt" mime="text/plain" size={4} localPath="/Users/me/b.txt" status="done" />);
+    expect(screen.queryByTestId('chip-open')).toBeNull();
+  });
+
+  it('a sent attachment calls onOpen instead of previewing', () => {
+    const onOpen = vi.fn();
+    render(<AttachmentChip filename="r.pdf" mime="application/pdf" size={4} status="done" onOpen={onOpen} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open r.pdf' }));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});

@@ -192,3 +192,10 @@ describe('uncoveredWorkerTiles (the worker line under the title)', () => {
     expect(uncoveredWorkerTiles(agents, [cardOf('pi', 'completed')])).toEqual([]);
   });
 });
+
+describe('cardLabel — pasted text', () => {
+  it('a brief with a paste is titled by its words, or the paste\'s first line', () => {
+    expect(cardLabel('fix this\n\n<pasted_text chars="5000">\nTraceback')).toBe('fix this');
+    expect(cardLabel('<pasted_text chars="5000">\nTraceback (most recent')).toBe('Traceback (most recent');
+  });
+});

@@ -11,6 +11,7 @@ import { parseAttachmentsBlock } from '../lib/attachment-parsing';
 import { parseTriggerHeader } from '../lib/trigger-parsing';
 import { parseSkillBlock } from '../lib/skill-parsing';
 import { splitQuotesBlock } from '../utils/annotations';
+import { dropPasteSeparator, pastedByteSize, splitPastedBlocks } from '../lib/pasted-text';
 import AttachmentChip from './AttachmentChip';
 import SkillChip from './SkillChip';
 import MarkdownContent, { renderAnchor } from './MarkdownContent';
@@ -242,6 +243,17 @@ function basename(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+/** A sent attachment's path as the open-path handler takes it: relative to
+ *  the workspace when it lies inside it (a worktree session's uploads are
+ *  absolute under the project folder). */
+function openablePath(path: string, workspace: string | undefined): string {
+  if (!workspace) return path;
+  const norm = (p: string) => p.replace(/\\/g, '/');
+  const ws = norm(workspace).replace(/\/+$/, '');
+  const p = norm(path);
+  return p.startsWith(`${ws}/`) ? p.slice(ws.length + 1) : path;
+}
+
 function inferSize(label: string): number {
   // Best-effort: parse the same human label format we produce. Used only for
   // chip display in the user message.
@@ -392,16 +404,23 @@ export default function ChatMessage({
     // Spec 188: a routed task's framing renders as the item it quotes.
     const sourceTask = parseSourceTask(stripTurnNote(message.content));
     if (sourceTask) return <SourceTaskMessage task={sourceTask} timestamp={message.timestamp} />;
+    // Long text pastes ride last as `<pasted_text>` blocks: split them off
+    // before the other parsers read the message (their text may hold
+    // anything). The separator stays on for the prefix blocks below.
+    const { head: wireHead, sep: pasteSep, pasted } = splitPastedBlocks(message.content);
+    const wire = wireHead + pasteSep;
     // An automation run's header line: the heading and the list row already
     // name the automation, so the bubble carries the task text only.
-    const { strippedContent: afterTrigger } = parseTriggerHeader(stripTurnNote(message.content));
+    const { strippedContent: afterTrigger } = parseTriggerHeader(stripTurnNote(wire));
     const { strippedContent: afterAttachments, attachments } = parseAttachmentsBlock(afterTrigger);
     // Spec 132: a `/`-picked skill's block follows the attachments block.
     const { strippedContent, skill } = parseSkillBlock(afterAttachments);
     // Spec 146: a message answering an ask shows the question above the words.
     const { question: askQuestion, rest: afterAsk } = parseAskAnswer(strippedContent);
-    const { text: bodyText, quotes, count: annotationCount } = splitQuotesBlock(afterAsk);
-    const hasChips = attachments.length > 0 || skill !== null;
+    const { text: bodyText, quotes, count: annotationCount } = splitQuotesBlock(
+      dropPasteSeparator(afterAsk, pasteSep),
+    );
+    const hasChips = attachments.length > 0 || skill !== null || pasted.length > 0;
     const hasText = bodyText.length > 0;
     const senderLabel = message.target
       ? t('chat.message.youTo', { target: message.target })
@@ -420,10 +439,22 @@ export default function ChatMessage({
             size={inferSize(a.sizeLabel)}
             status="done"
             localPath={a.local ? a.path : undefined}
+            onOpen={onOpenPath ? () => onOpenPath(openablePath(a.path, workspace)) : undefined}
+          />
+        ))}
+        {pasted.map((p, i) => (
+          <AttachmentChip
+            key={`pasted-${i}`}
+            filename=""
+            mime="text/plain"
+            size={pastedByteSize(p)}
+            pastedText={p}
           />
         ))}
       </div>
     );
+    // Copy carries what the user wrote: the typed words and the pasted texts.
+    const copyText = [bodyText, ...pasted].filter(Boolean).join('\n\n');
     const showEditor = editing && canEdit && onEditSend !== undefined;
     const showEdit = canEdit && onEdit !== undefined;
     const showRetry = canRetry && onRetry !== undefined;
@@ -499,15 +530,16 @@ export default function ChatMessage({
             )}
           </div>
         )}
-        {!showEditor && (hasText || showRetry || showEdit || showUndoSince) && (
+        {!showEditor && (copyText.length > 0 || showRetry || showEdit || showUndoSince) && (
           <ActionRow side="right">
             {/* Copy carries the message's own text, with the <attached_files>
                 and <use_skill> blocks already stripped — that block is machine
-                markup the user never typed and must not be pasted back. An
+                markup the user never typed and must not be pasted back. A
+                pasted text is copied as itself, without its tags. An
                 attachment-only message has no body to copy. */}
-            {hasText && (
+            {copyText.length > 0 && (
               <CopyButton
-                text={bodyText}
+                text={copyText}
                 ariaLabel={t('chat.message.copyAria')}
                 data-testid="user-message-copy"
                 className={COPY_BTN}

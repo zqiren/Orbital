@@ -41,3 +41,11 @@ describe('displayAnswerText (batch 1110, left-off cards)', () => {
     expect(displayAnswerText('[Answer to ask d0425a, already closed: "Q?"]\n')).toBe('[Answer to ask d0425a, already closed: "Q?"]\n');
   });
 });
+
+describe('displayAnswerText — pasted text', () => {
+  it('quotes the typed words, or the paste when there are none', () => {
+    expect(displayAnswerText('fix this\n\n<pasted_text chars="3">\nabc\n</pasted_text>')).toBe('fix this');
+    expect(displayAnswerText('<pasted_text chars="3">\nabc\n</pasted_text>')).toBe('abc');
+    expect(displayAnswerText('fix this\n\n<pasted_text chars="900">\nab')).toBe('fix this');
+  });
+});

@@ -65,7 +65,7 @@ import {
 } from '../../hooks/useConversationModels';
 import { restoreComposer, useWorkbenchFeed } from '../../hooks/useWorkbenchFeed';
 import { projectAgents } from '../../hooks/useAgentAvailability';
-import { overUploadCap, useAttachments } from '../../hooks/useAttachments';
+import { isPastedChip, overUploadCap, pastedTexts, useAttachments } from '../../hooks/useAttachments';
 import AttachmentChip from '../AttachmentChip';
 import SendButton from '../SendButton';
 import SkillChip from '../SkillChip';
@@ -375,11 +375,13 @@ export default function WorkbenchComposer({
 
   async function send() {
     const body = text.trim();
-    const files = sendable.map((a) => ({ id: a.id, filename: a.filename }));
-    if (!body && files.length === 0 && !skill) return;
+    // A pasted-text chip goes into the message; the rest upload.
+    const files = sendable.filter((a) => !isPastedChip(a)).map((a) => ({ id: a.id, filename: a.filename }));
+    const pasted = pastedTexts(sendable);
+    if (!body && files.length === 0 && pasted.length === 0 && !skill) return;
     const picked = skill;
     const choice: SendChoice = {
-      text: body, projectId: effectiveProjectId, agent, files,
+      text: body, projectId: effectiveProjectId, agent, files, pasted,
       skill: picked, fallbackProjectId: slashProject?.project_id ?? null,
     };
     if (effectiveProjectId) {
@@ -393,7 +395,9 @@ export default function WorkbenchComposer({
     setPop('none');
     setAttError(null);
     setRouteError(false);
-    const ids = files.map((f) => f.id);
+    // Every chip of this task, the pasted ones too: shown as sending, gone
+    // once it went out, back for the retry otherwise.
+    const ids = sendable.map((a) => a.id);
     if (ids.length > 0) setInFlight((cur) => new Set([...cur, ...ids]));
     let ok = false;
     try {
@@ -489,6 +493,8 @@ export default function WorkbenchComposer({
                   thumbnailUrl={a.thumbnailUrl}
                   errorMessage={a.errorMessage}
                   localPath={a.localPath}
+                  pastedText={a.pastedText}
+                  file={a.file}
                   onRemove={sending ? undefined : () => removeAttachment(a.id)}
                   onRetry={a.status === 'error' && !sending && !overUploadCap(a)
                     ? () => retryAttachment(a.id) : undefined}

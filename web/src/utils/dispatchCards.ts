@@ -18,6 +18,7 @@
  */
 import type { DisplayItem } from './chatTransform';
 import { skillAwarePreview } from '../lib/skill-parsing';
+import { pastedAwareName } from '../lib/pasted-text';
 
 export type DispatchCardItem = Extract<DisplayItem, { type: 'dispatch_card' }>;
 export type CardStatus = DispatchCardItem['status'];
@@ -63,7 +64,9 @@ export function parseDispatchMarker(content: string): { handle: string; preview:
 
 /** The card's title: the first non-empty line of the brief. */
 export function cardLabel(brief: string): string {
-  const shown = skillAwarePreview(brief);
+  // A pinned send's brief is the user's message: a `<pasted_text>` block
+  // after the words is no title (the preview is cut, so cut at its tag).
+  const shown = pastedAwareName(skillAwarePreview(brief)) ?? '';
   for (const line of shown.split('\n')) {
     const t = line.trim();
     if (t) return t;

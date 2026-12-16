@@ -8,6 +8,7 @@ import {
   type OwnQueued, type WorkerQueued,
 } from './composerQueue';
 import { STRINGS } from '../i18n/strings';
+import { appendPastedBlocks } from '../lib/pasted-text';
 
 const own = (sessionId: string, text: string, queuedAt: string): OwnQueued => ({
   sessionId, text, chips: [], editable: true, queuedAt,
@@ -85,6 +86,18 @@ describe('fromPendingWire', () => {
     expect(chipsFromWire([{ path: '/Users/me/r.pdf', mime: 'application/pdf', size: 9, local: true }])).toEqual([
       { filename: 'r.pdf', mime: 'application/pdf', size: 9, localPath: '/Users/me/r.pdf' },
     ]);
+  });
+});
+
+describe('fromPendingWire — pasted texts', () => {
+  it('a reloaded row gets its pasted texts back as chips, its words without them', () => {
+    const text = appendPastedBlocks('look at this', ['trace\nline 2']);
+    const out = fromPendingWire({ content: text, text });
+    expect(out.text).toBe('look at this');
+    expect(out.chips).toEqual([
+      { filename: 'Pasted text', mime: 'text/plain', size: 12, pastedText: 'trace\nline 2' },
+    ]);
+    expect(out.editable).toBe(true);
   });
 });
 

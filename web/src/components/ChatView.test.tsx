@@ -396,6 +396,7 @@ import type { DisplayItem } from '../utils/chatTransform';
 import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import type { Project } from '../types';
 import { OpenPathContext } from './filePreviewContext';
+import { appendPastedBlocks } from '../lib/pasted-text';
 import { LocaleProvider } from '../i18n/LocaleContext';
 // Producer↔renderer parity fixture (backlog #23 D2 / #27) — the same file the
 // transform tests and the pytest read. See the marker-row tests at the end.
@@ -1379,6 +1380,74 @@ describe('ChatView composer attachments', () => {
       await Promise.resolve();
     });
     expect(injectCalls.length).toBe(0);
+  });
+
+  /** Paste plain text into the composer the way a browser does. */
+  function pasteText(text: string): Event {
+    const ta = container.querySelector('textarea') as HTMLTextAreaElement;
+    const ev = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'clipboardData', {
+      value: { items: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+    });
+    ta.dispatchEvent(ev);
+    return ev;
+  }
+
+  it('a long paste is a chip; it is sent inside the content, after the words, not as an attachment', async () => {
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    const long = Array(80).fill('stack frame').join('\n');
+    let ev: Event | null = null;
+    await act(async () => { ev = pasteText(long); });
+    expect(ev!.defaultPrevented).toBe(true);
+    expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+    expect(container.querySelector('[data-testid="chip-strip"] [data-pasted="true"]')).toBeTruthy();
+    await act(async () => { typeInComposer('why'); });
+    const send = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    await act(async () => { send.click(); await Promise.resolve(); });
+    expect(injectCalls.length).toBe(1);
+    expect(injectCalls[0][1]).toBe(appendPastedBlocks('why', [long]));
+    expect(injectCalls[0][4]).toBeUndefined();
+    // The bubble shows a chip, not the wall of text.
+    expect(container.querySelector('[data-testid="chip-strip"]')).toBeNull();
+    const bubble = container.querySelector('[data-testid="user-message"]');
+    expect(bubble?.querySelector('[data-pasted="true"]')).toBeTruthy();
+    expect(bubble?.textContent ?? '').not.toContain('stack frame');
+  });
+
+  it('a short paste stays text; a paste-only message can be sent', async () => {
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    let ev: Event | null = null;
+    await act(async () => { ev = pasteText('short'); });
+    expect(ev!.defaultPrevented).toBe(false);
+    expect(container.querySelector('[data-testid="chip-strip"]')).toBeNull();
+    const long = 'q'.repeat(3000);
+    await act(async () => { pasteText(long); });
+    const send = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    await act(async () => { send.click(); await Promise.resolve(); });
+    expect(injectCalls.length).toBe(1);
+    expect(injectCalls[0][1]).toBe(appendPastedBlocks('', [long]));
+  });
+
+  it('a send that queues comes back on edit with its pasted chip, not duplicated in the text', async () => {
+    injectMessageMock = async () => ({ status: 'queued_same_session' });
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    const long = 'r'.repeat(2500);
+    await act(async () => { pasteText(long); });
+    await act(async () => { typeInComposer('later'); });
+    const send = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    await act(async () => { send.click(); await Promise.resolve(); });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="queue-row-chip"]')?.textContent).toContain('Pasted text');
+    const edit = container.querySelector('[data-testid="queue-row-edit"]') as HTMLButtonElement;
+    await act(async () => { edit.click(); await Promise.resolve(); });
+    await flushEffects();
+    expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('later');
+    const chips = container.querySelectorAll('[data-testid="chip-strip"] [data-pasted="true"]');
+    expect(chips.length).toBe(1);
   });
 });
 

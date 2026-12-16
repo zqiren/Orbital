@@ -126,6 +126,16 @@ describe('classifySessionName', () => {
 // list has it. Expected values are what agent_os/agent/session.py
 // `_derive_name` returns for the same text, so the title never changes when
 // the real name arrives.
+describe('classifySessionName — pasted text', () => {
+  it('a name the daemon cut from words + a paste shows the words', () => {
+    expect(classifySessionName('fix this\n\n<pasted_text…')).toEqual({ kind: 'plain', displayName: 'fix this' });
+  });
+
+  it('a paste-only name shows the start of the pasted text', () => {
+    expect(classifySessionName('<pasted_text chars="4100">\nTraceback (most…').displayName).toBe('Traceback (most…');
+  });
+});
+
 describe('provisionalSessionName', () => {
   it('matches the daemon for short, long, CJK and one-long-word text', () => {
     expect(provisionalSessionName('  Fix the hero copy  ')).toBe('Fix the hero copy');

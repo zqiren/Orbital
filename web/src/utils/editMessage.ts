@@ -20,12 +20,15 @@
  *   ask-answer prefix  [Answer to ask …]     kept
  *   body                                     replaced
  *   quotes block       annotation quotes     kept, after the body
+ *   pasted blocks      <pasted_text …>…      kept, last (split off first, so
+ *                                            no parser above reads inside them)
  */
 
 import { parseAskAnswer, stripTurnNote } from './askAnswer';
 import { splitQuotesBlock } from './annotations';
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
 import { parseSkillBlock } from '../lib/skill-parsing';
+import { appendPastedBlocks, dropPasteSeparator, splitPastedBlocks } from '../lib/pasted-text';
 import { parseTriggerHeader } from '../lib/trigger-parsing';
 import { translate, type TVars } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -39,11 +42,17 @@ export interface UserWireParts {
   quotesSep: string;
   /** The annotation quotes block, verbatim; null when there is none. */
   quotes: string | null;
+  /** The pasted texts (`<pasted_text>` blocks), in order. */
+  pasted: string[];
 }
 
 /** Split a user row's wire content with the same parsers the bubble uses. */
 export function splitUserWire(content: string): UserWireParts {
-  const s0 = stripTurnNote(content);
+  // The pasted blocks first: their text may hold anything, so no parser
+  // below may see it. Their separator stays on for the prefix parsers (an
+  // attachments or skill block ends with it) and comes off the body.
+  const { head, sep, pasted } = splitPastedBlocks(content);
+  const s0 = stripTurnNote(head + sep);
   const s1 = parseTriggerHeader(s0).strippedContent;
   const s2 = parseAttachmentsBlock(s1).strippedContent;
   const s3 = parseSkillBlock(s2).strippedContent;
@@ -52,10 +61,11 @@ export function splitUserWire(content: string): UserWireParts {
   // a prefix that can be cut off and put back.
   const afterPrefix = question !== null && s3.endsWith(rest) ? rest : s3;
   const prefix = s0.slice(0, s0.length - afterPrefix.length);
-  const { text, quotes } = splitQuotesBlock(afterPrefix);
-  if (quotes === null) return { prefix, body: text, quotesSep: '', quotes: null };
-  const start = afterPrefix.length - quotes.length;
-  return { prefix, body: text, quotesSep: afterPrefix.slice(text.length, start), quotes };
+  const region = dropPasteSeparator(afterPrefix, sep);
+  const { text, quotes } = splitQuotesBlock(region);
+  if (quotes === null) return { prefix, body: text, quotesSep: '', quotes: null, pasted };
+  const start = region.length - quotes.length;
+  return { prefix, body: text, quotesSep: region.slice(text.length, start), quotes, pasted };
 }
 
 /**
@@ -68,6 +78,12 @@ export function rebuildEditedContent(original: string, newBody: string): string 
   if (parts.quotes !== null) {
     // As the composer joins them: `${text}\n\n${quotes}`, or the quotes alone.
     out += newBody ? (parts.quotesSep || '\n\n') + parts.quotes : parts.quotes;
+  }
+  if (parts.pasted.length > 0) {
+    // As the composer adds them: after the words, or alone after a prefix
+    // block (which already ends with its own blank line).
+    const words = out.slice(parts.prefix.length);
+    out = parts.prefix + appendPastedBlocks(words, parts.pasted);
   }
   return out;
 }

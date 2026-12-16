@@ -20,9 +20,11 @@ vi.mock('../lib/attachment-upload', async (importOriginal) => {
 import { uploadFile } from '../lib/attachment-upload';
 import {
   useAttachments,
+  pastedTexts,
   MAX_ATTACHMENTS,
   MAX_ATTACHMENT_BYTES,
 } from './useAttachments';
+import { PASTE_CHIP_MIN_CHARS, PASTE_CHIP_MIN_LINES } from '../lib/pasted-text';
 
 const uploadMock = vi.mocked(uploadFile);
 
@@ -324,5 +326,93 @@ describe('useAttachments — desktop app attach by path', () => {
       clipboardData: { items: [{ kind: 'file', getAsFile: () => file }] },
     } as unknown as React.ClipboardEvent<HTMLElement>));
     await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('long text paste → chip', () => {
+  function pasteEvent(text: string, files: File[] = []) {
+    const preventDefault = vi.fn();
+    const e = {
+      preventDefault,
+      clipboardData: {
+        items: [
+          ...files.map((f) => ({ kind: 'file', getAsFile: () => f })),
+          { kind: 'string', getAsFile: () => null },
+        ],
+        getData: (type: string) => (type === 'text/plain' ? text : ''),
+      },
+    } as unknown as React.ClipboardEvent<HTMLElement>;
+    return { e, preventDefault };
+  }
+
+  it('a short paste lands in the field as before', () => {
+    const { result } = renderHook(() => useAttachments('p1'));
+    const { e, preventDefault } = pasteEvent('just a line');
+    act(() => result.current.handlePaste(e));
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(result.current.attachments).toHaveLength(0);
+  });
+
+  it('a long paste becomes a ready chip, nothing uploaded', async () => {
+    const { result } = renderHook(() => useAttachments('p1'));
+    const text = Array(PASTE_CHIP_MIN_LINES).fill('row').join('\r\n');
+    const { e, preventDefault } = pasteEvent(text);
+    act(() => result.current.handlePaste(e));
+    expect(preventDefault).toHaveBeenCalled();
+    expect(result.current.attachments).toHaveLength(1);
+    const chip = result.current.attachments[0];
+    expect(chip.pastedText).toBe(text.replace(/\r\n/g, '\n'));
+    expect(chip.status).toBe('done');
+    expect(chip.file).toBeUndefined();
+    expect(result.current.anyDone).toBe(true);
+    expect(pastedTexts(result.current.attachments)).toEqual([chip.pastedText]);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('a long text paste of 2,000+ characters on one line is a chip too', () => {
+    const { result } = renderHook(() => useAttachments('p1'));
+    act(() => result.current.handlePaste(pasteEvent('y'.repeat(PASTE_CHIP_MIN_CHARS)).e));
+    expect(result.current.attachments[0].pastedText).toHaveLength(PASTE_CHIP_MIN_CHARS);
+  });
+
+  it('files on the clipboard win over its text', async () => {
+    const { result } = renderHook(() => useAttachments('p1'));
+    act(() => result.current.handlePaste(pasteEvent('z'.repeat(5000), [imageFile()]).e));
+    expect(result.current.attachments).toHaveLength(1);
+    expect(result.current.attachments[0].pastedText).toBeUndefined();
+    await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1));
+  });
+
+  it('a pasted chip counts against MAX_ATTACHMENTS', () => {
+    const onError = vi.fn();
+    const { result } = renderHook(() => useAttachments('p1', { onError }));
+    act(() => {
+      for (let i = 0; i < MAX_ATTACHMENTS; i++) result.current.addPastedText(`t${i}`);
+    });
+    expect(result.current.attachments).toHaveLength(MAX_ATTACHMENTS);
+    act(() => result.current.handlePaste(pasteEvent('w'.repeat(PASTE_CHIP_MIN_CHARS)).e));
+    expect(result.current.attachments).toHaveLength(MAX_ATTACHMENTS);
+    expect(onError).toHaveBeenCalled();
+  });
+
+  it('uploadAll skips pasted chips (deferUpload)', async () => {
+    const { result } = renderHook(() => useAttachments('', { deferUpload: true }));
+    act(() => {
+      result.current.addPastedText('a'.repeat(3000));
+      result.current.addAttachments([textFile('n.txt')]);
+    });
+    let out: Awaited<ReturnType<typeof result.current.uploadAll>> = [];
+    await act(async () => { out = await result.current.uploadAll('p9'); });
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+    expect(out).toHaveLength(1);
+  });
+
+  it('restoreAttachments brings a pasted chip back as itself', () => {
+    const { result } = renderHook(() => useAttachments('p1'));
+    act(() => result.current.restoreAttachments([
+      { filename: 'Pasted text', mime: 'text/plain', size: 3, pastedText: 'abc' },
+    ]));
+    expect(result.current.attachments[0]).toMatchObject({ pastedText: 'abc', status: 'done' });
   });
 });
