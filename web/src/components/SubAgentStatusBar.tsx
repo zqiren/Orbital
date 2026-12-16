@@ -177,7 +177,7 @@ export default function SubAgentStatusBar({ projectId, sessionId, live }: Props)
                 aria-label={t('subAgentBar.stopTitle', { name: a.display_name })}
                 disabled={stopping === a.handle}
                 onClick={() => setConfirming(a)}
-                className="grid place-items-center h-5 w-5 rounded text-micro text-secondary hover:text-error-text hover:bg-error-surface disabled:opacity-40"
+                className="grid place-items-center h-5 w-5 rounded text-micro text-secondary dark:text-error-text hover:text-error-text hover:bg-error-surface disabled:opacity-40"
               >
                 ■
               </button>

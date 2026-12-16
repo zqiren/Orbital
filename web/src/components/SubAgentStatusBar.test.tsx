@@ -44,6 +44,14 @@ describe('SubAgentStatusBar — three-state badge', () => {
     expect(screen.getByTestId('sub-agent-stop-claude-code')).toBeInTheDocument();
   });
 
+  it('the stop button rests red in dark mode, grey in light (red on hover)', async () => {
+    apiMock.mockResolvedValue(statusPayload('running'));
+    render(<SubAgentStatusBar projectId="p1" sessionId="s1" />);
+    const stop = await screen.findByTestId('sub-agent-stop-claude-code');
+    expect(stop).toHaveClass('text-secondary', 'dark:text-error-text', 'hover:text-error-text');
+    expect(stop).not.toHaveClass('text-error-text');
+  });
+
   it('renders Background for turn-done-but-work-alive (the live-bug shape)', async () => {
     apiMock.mockResolvedValue(
       statusPayload('background-running', ['gh api search loop']));
