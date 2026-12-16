@@ -1091,8 +1091,9 @@ describe('SessionSidebar — unread badge (spec 108 on the daemon checked state)
     const older = new Date(Date.now() - 16 * 24 * 60 * 60 * 1000).toISOString();
     mockSessions = [replied('a', at(10), at(0), at(10)), replied('b', old, older)];
     render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    // Spec 222: not unread, so 15 days old it sits behind Earlier.
-    fireEvent.click(screen.getByTestId('session-earlier'));
+    // Not unread; with only two sessions the main list's minimum of five
+    // rows still lists it.
+    expect(screen.getByTestId('session-list-item-b')).toBeTruthy();
     expect(dotIn('b')).toBeNull();
   });
 
@@ -1240,6 +1241,35 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
     expect(screen.queryByTestId('session-earlier')).toBeNull();
   });
 
+  it('a project opened rarely still lists its five newest rows; pins count toward the five', () => {
+    resetMocks();
+    mockSessions = daily(8, 10, 'old');
+    const { unmount } = render(<SessionSidebar projectId="p1" />);
+    expect(rowIds()).toEqual(['old0', 'old1', 'old2', 'old3', 'old4']);
+    expect(screen.getByTestId('session-earlier').textContent).toBe('Earlier (3)');
+    unmount();
+    mockSessions = [
+      makeSession({ session_id: 'pin', session_uuid: 'pin', pinned: true, last_activity_at: daysAgo(30) }),
+      ...daily(8, 10, 'old'),
+    ];
+    render(<SessionSidebar projectId="p1" />);
+    expect(rowIds()).toEqual(['pin', 'old0', 'old1', 'old2', 'old3']);
+    expect(screen.getByTestId('session-earlier').textContent).toBe('Earlier (4)');
+  });
+
+  it('a topped-up row opened keeps its place like any main-list row', () => {
+    resetMocks();
+    mockSessions = daily(8, 10, 'old');
+    const { rerender } = render(<SessionSidebar projectId="p1" />);
+    rerender(<SessionSidebar projectId="p1" selectedSessionId="old4" />);
+    // Five new sessions arrive: the minimum no longer lifts old4, but it is open.
+    mockSessions = [...daily(5, 1, 'new'), ...daily(8, 10, 'old')];
+    rerender(<SessionSidebar projectId="p1" selectedSessionId="old4" />);
+    expect(rowIds()).toContain('old4');
+    rerender(<SessionSidebar projectId="p1" selectedSessionId={null} />);
+    expect(rowIds()).not.toContain('old4');
+  });
+
   it('every live state keeps a 30-day-old session in the main list', () => {
     resetMocks();
     const old = daysAgo(30);
@@ -1261,35 +1291,35 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
 
   it('Earlier opens in place 25 at a time, Show more adds 25, a second click folds it', async () => {
     resetMocks();
-    mockSessions = [...daily(2, 1, 'new'), ...daily(60, 10, 'old')];
+    mockSessions = [...daily(5, 1, 'new'), ...daily(60, 10, 'old')];
     render(<SessionSidebar projectId="p1" />);
-    expect(rowIds()).toHaveLength(2);
+    expect(rowIds()).toHaveLength(5);
     await userEvent.click(screen.getByTestId('session-earlier'));
     expect(screen.getByTestId('session-earlier')).toHaveAttribute('aria-expanded', 'true');
     let ids = rowIds();
-    expect(ids).toHaveLength(27);
+    expect(ids).toHaveLength(30);
     // The toggle sits between the live rows and the folded ones.
     const toggle = screen.getByTestId('session-earlier');
     const first = screen.getByTestId('session-list-item-old0');
     expect(toggle.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await userEvent.click(screen.getByTestId('session-earlier-more'));
-    expect(rowIds()).toHaveLength(52);
+    expect(rowIds()).toHaveLength(55);
     await userEvent.click(screen.getByTestId('session-earlier-more'));
     ids = rowIds();
-    expect(ids).toHaveLength(62);
+    expect(ids).toHaveLength(65);
     expect(screen.queryByTestId('session-earlier-more')).toBeNull();
     await userEvent.click(screen.getByTestId('session-earlier'));
-    expect(rowIds()).toHaveLength(2);
+    expect(rowIds()).toHaveLength(5);
   });
 
   it('the fold is per project: another project starts folded', async () => {
     resetMocks();
-    mockSessions = [...daily(1, 1, 'new'), ...daily(3, 10, 'old')];
+    mockSessions = [...daily(5, 1, 'new'), ...daily(3, 10, 'old')];
     const { rerender } = render(<SessionSidebar projectId="p1" />);
     await userEvent.click(screen.getByTestId('session-earlier'));
-    expect(rowIds()).toHaveLength(4);
+    expect(rowIds()).toHaveLength(8);
     rerender(<SessionSidebar projectId="p2" />);
-    expect(rowIds()).toHaveLength(1);
+    expect(rowIds()).toHaveLength(5);
   });
 
   it('a folded automation group counts its runs in N', () => {
@@ -1298,7 +1328,7 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
       session_id: `run${k}`, session_uuid: `ur${k}`, name: "[Triggered by schedule 'Nightly' (Every day)]", trigger_type: 'schedule',
       last_activity_at: daysAgo(10 + k),
     }));
-    mockSessions = [...daily(2, 1), ...runs];
+    mockSessions = [...daily(5, 1), ...runs];
     render(<SessionSidebar projectId="p1" />);
     expect(screen.getByTestId('session-earlier').textContent).toBe('Earlier (4)');
   });
@@ -1311,11 +1341,12 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
       session_id: 'unread-old', session_uuid: 'uo', last_activity_at: reply,
       last_user_at: daysAgo(21), last_reply_at: reply, marked_unread: true,
     });
-    mockSessions = [...daily(1, 1), row];
+    // Five recent rows, so the five-row minimum does not hold it up either.
+    mockSessions = [...daily(5, 1), row];
     const { rerender } = render(<SessionSidebar projectId="p1" />);
     expect(rowIds()).toContain('unread-old');
     // Opened (and so checked: the daemon drops the mark): it stays in place.
-    mockSessions = [...daily(1, 1), { ...row, marked_unread: false, checked_reply_at: reply }];
+    mockSessions = [...daily(5, 1), { ...row, marked_unread: false, checked_reply_at: reply }];
     rerender(<SessionSidebar projectId="p1" selectedSessionId="unread-old" />);
     expect(rowIds()).toContain('unread-old');
     expect(screen.queryByTestId('session-earlier')).toBeNull();
@@ -1326,11 +1357,11 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
 
   it('a session opened from Earlier stays in Earlier (it does not jump to the top)', async () => {
     resetMocks();
-    mockSessions = [...daily(1, 1, 'new'), ...daily(2, 10, 'old')];
+    mockSessions = [...daily(5, 1, 'new'), ...daily(2, 10, 'old')];
     const { rerender } = render(<SessionSidebar projectId="p1" />);
     await userEvent.click(screen.getByTestId('session-earlier'));
     rerender(<SessionSidebar projectId="p1" selectedSessionId="old1" />);
-    expect(rowIds()).toEqual(['new0', 'old0', 'old1']);
+    expect(rowIds()).toEqual(['new0', 'new1', 'new2', 'new3', 'new4', 'old0', 'old1']);
     const toggle = screen.getByTestId('session-earlier');
     expect(toggle.compareDocumentPosition(screen.getByTestId('session-list-item-old1')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -1341,6 +1372,9 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
         makeSession({ session_id: 'a', session_uuid: 'a', name: 'Fix the release script', last_activity_at: daysAgo(1) }),
         makeSession({ session_id: 'b', session_uuid: 'b', name: '我们是不是应该有一个新的发布流程', last_activity_at: daysAgo(40) }),
         makeSession({ session_id: 'c', session_uuid: 'c', name: 'unrelated', last_activity_at: daysAgo(2) }),
+        // Two more recent rows so the five-row minimum does not lift 'b'.
+        makeSession({ session_id: 'd', session_uuid: 'd', name: 'Notes one', last_activity_at: daysAgo(2) }),
+        makeSession({ session_id: 'e', session_uuid: 'e', name: 'Notes two', last_activity_at: daysAgo(2) }),
         ...Array.from({ length: 3 }, (_, k) => makeSession({
           session_id: `run${k}`, session_uuid: `ru${k}`, name: "[Triggered by schedule 'Release digest' (Every day)]",
           trigger_type: 'schedule', last_activity_at: daysAgo(3 + k),
@@ -1410,7 +1444,7 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
 
   it('zh copy', async () => {
     resetMocks();
-    mockSessions = [...daily(1, 1), ...daily(2, 10, 'old')];
+    mockSessions = [...daily(5, 1), ...daily(2, 10, 'old')];
     window.localStorage.setItem('orbital.locale', 'zh');
     try {
       const { LocaleProvider } = await import('../i18n/LocaleContext');

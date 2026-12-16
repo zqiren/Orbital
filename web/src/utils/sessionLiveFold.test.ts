@@ -7,7 +7,8 @@
 import { describe, it, expect } from 'vitest';
 import type { SessionListEntry } from '../types';
 import {
-  buildSessionList, foldSessionNodes, isLiveSession, leadStarts, matchRange, searchSessions,
+  buildSessionList, foldSessionNodes, isLiveSession, leadStarts, matchRange, MIN_VISIBLE_ROWS, searchSessions,
+  type SessionListNode,
 } from './sessionGroups';
 
 const NOW = Date.UTC(2026, 11, 15, 12, 0, 0);
@@ -75,6 +76,89 @@ describe('foldSessionNodes', () => {
     const f = foldSessionNodes(nodes, (x) => isLiveSession(x, false, NOW), 'b');
     expect(f.live).toHaveLength(2);
     expect(f.earlierCount).toBe(0);
+  });
+});
+
+describe('foldSessionNodes — the main list shows at least MIN_VISIBLE_ROWS rows', () => {
+  const live = (x: SessionListEntry) => isLiveSession(x, false, NOW);
+  const ids = (ns: SessionListNode[]) => ns.map((n) => (n.type === 'session' ? n.session.session_id : n.group.key));
+  const run = (id: string, days: number) =>
+    s(id, days, { name: "[Triggered by schedule 'Daily' (Every day)]", trigger_type: 'schedule' });
+  const olds = (n: number, from = 10) => Array.from({ length: n }, (_, i) => s(`o${i + 1}`, from + i));
+  const min = (pinnedRows: number) => Math.max(0, MIN_VISIBLE_ROWS - pinnedRows);
+
+  it('the minimum is five', () => expect(MIN_VISIBLE_ROWS).toBe(5));
+
+  it('no live nodes, 8 old sessions: the 5 newest in the main list, 3 folded', () => {
+    const { nodes } = buildSessionList(olds(8), 'all');
+    const f = foldSessionNodes(nodes, live, null, min(0));
+    expect(ids(f.live)).toEqual(['o1', 'o2', 'o3', 'o4', 'o5']);
+    expect(ids(f.earlier)).toEqual(['o6', 'o7', 'o8']);
+    expect(f.earlierCount).toBe(3);
+  });
+
+  it('2 live + 8 old: the 2 live and the 3 newest old, in the original order', () => {
+    // A state-live session (running, 40 days old) sits after the old ones in
+    // recency order: the topped-up rows keep their place relative to it.
+    const sorted = [s('a', 1), ...olds(8), s('busy', 40, { status: 'running' })];
+    const { nodes } = buildSessionList(sorted, 'all');
+    const f = foldSessionNodes(nodes, live, null, min(0));
+    expect(ids(f.live)).toEqual(['a', 'o1', 'o2', 'o3', 'busy']);
+    expect(ids(f.earlier)).toEqual(['o4', 'o5', 'o6', 'o7', 'o8']);
+    expect(f.earlierCount).toBe(5);
+  });
+
+  it('6 live: no top-up', () => {
+    const sorted = [...Array.from({ length: 6 }, (_, i) => s(`l${i}`, i)), ...olds(3)];
+    const f = foldSessionNodes(buildSessionList(sorted, 'all').nodes, live, null, min(0));
+    expect(f.live).toHaveLength(6);
+    expect(ids(f.earlier)).toEqual(['o1', 'o2', 'o3']);
+    expect(f.earlierCount).toBe(3);
+  });
+
+  it('fewer than 5 sessions, all old: all in the main list, nothing folded', () => {
+    const f = foldSessionNodes(buildSessionList(olds(3), 'all').nodes, live, null, min(0));
+    expect(ids(f.live)).toEqual(['o1', 'o2', 'o3']);
+    expect(f.earlier).toEqual([]);
+    expect(f.earlierCount).toBe(0);
+  });
+
+  it('pins count toward the 5: 3 pinned, 0 live, 6 old → 2 topped up', () => {
+    const sorted = [
+      s('p1', 30, { pinned: true }), s('p2', 31, { pinned: true }), s('p3', 32, { pinned: true }),
+      ...olds(6),
+    ];
+    const { pinned, nodes } = buildSessionList(sorted, 'all');
+    expect(pinned).toHaveLength(3);
+    const f = foldSessionNodes(nodes, live, null, min(pinned.length));
+    expect(ids(f.live)).toEqual(['o1', 'o2']);
+    expect(f.earlierCount).toBe(4);
+  });
+
+  it('a group counts as one row; earlierCount counts the sessions still folded', () => {
+    // All old: group(r1..r3) then o1..o6. Five rows = the group + 4 sessions.
+    const sorted = [run('r1', 10), run('r2', 11), run('r3', 12), ...olds(6, 13)];
+    const { nodes } = buildSessionList(sorted, 'all');
+    expect(nodes[0].type).toBe('group');
+    const f = foldSessionNodes(nodes, live, null, min(0));
+    expect(ids(f.live)).toEqual(['schedule:Daily', 'o1', 'o2', 'o3', 'o4']);
+    expect(ids(f.earlier)).toEqual(['o5', 'o6']);
+    expect(f.earlierCount).toBe(2);
+
+    // A group still folded counts all its runs.
+    const sorted2 = [...olds(5), run('r1', 30), run('r2', 31), run('r3', 32)];
+    const f2 = foldSessionNodes(buildSessionList(sorted2, 'all').nodes, live, null, min(0));
+    expect(f2.live).toHaveLength(5);
+    expect(ids(f2.earlier)).toEqual(['schedule:Daily']);
+    expect(f2.earlierCount).toBe(3);
+  });
+
+  it('omitting the minimum keeps the old behaviour (nothing topped up)', () => {
+    const { nodes } = buildSessionList(olds(8), 'all');
+    const f = foldSessionNodes(nodes, live);
+    expect(f.live).toEqual([]);
+    expect(f.earlierCount).toBe(8);
+    expect(foldSessionNodes(nodes, live, null)).toEqual(f);
   });
 });
 

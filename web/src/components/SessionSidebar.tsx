@@ -33,7 +33,12 @@
  *   unread, or were active in the last 7 days (utils/sessionGroups
  *   `isLiveSession`); everything else sits behind ONE row at the bottom,
  *   "Earlier (N)", which opens in place 25 at a time ("Show more") and stays
- *   where it is when clicked. A session opened from the main list keeps its
+ *   where it is when clicked. The main list always shows at least 5 rows
+ *   (`MIN_VISIBLE_ROWS`: pinned rows + live nodes, a group being one row, in
+ *   the current filter) when there are that many: a project opened rarely
+ *   has nothing inside the window, so the newest folded rows are moved up,
+ *   in their own place in the order, and N counts only what stays folded.
+ *   They are ordinary rows. A session opened from the main list keeps its
  *   place while it is open. Nothing is stored: the fold is computed.
  *   Inside an opened automation group the run cap stays at 5 (spec 201).
  * Search (spec 222): the header's magnifier turns the header line into a
@@ -101,6 +106,7 @@ import {
   EARLIER_PAGE,
   foldSessionNodes,
   isLiveSession,
+  MIN_VISIBLE_ROWS,
   searchSessions,
   type AutomationGroup,
   type SessionFilter,
@@ -329,11 +335,13 @@ export function SessionSidebar({
   const keep = keepRef.current.keep;
 
   // The fold. A clock for the 7-day window, read once per list change: the
-  // fold never moves on its own under the pointer.
+  // fold never moves on its own under the pointer. The main list (pins
+  // included) is topped up to MIN_VISIBLE_ROWS from the newest folded rows.
   const { live, earlier, earlierCount } = useMemo(() => {
     const now = Date.now();
-    return foldSessionNodes(nodes, (s) => isLiveSession(s, unreadOf(s), now), keep);
-  }, [nodes, unreadOf, keep]);
+    const minRows = Math.max(0, MIN_VISIBLE_ROWS - pinned.length);
+    return foldSessionNodes(nodes, (s) => isLiveSession(s, unreadOf(s), now), keep, minRows);
+  }, [nodes, pinned.length, unreadOf, keep]);
   liveIdsRef.current = useMemo(() => {
     const ids = new Set<string>(pinned.map((p) => p.session_id));
     for (const n of live) {
