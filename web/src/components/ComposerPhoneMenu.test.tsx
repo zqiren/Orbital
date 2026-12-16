@@ -6,8 +6,9 @@
 
 /**
  * The composer's `+` on a phone (2026-12-15): one menu with attach, the
- * model, the access level and the working folder. Each row shows under the
- * same condition as its desktop pill; each opens the pill's own choices.
+ * model, the access level and the new-worktree toggle (2026-12-16). Each row
+ * shows under the same condition as its desktop pill; Model and Access open
+ * the pill's own choices, Worktree flips in place.
  */
 
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
@@ -50,18 +51,14 @@ function models(over: Partial<ComposerModels> = {}): ComposerModels {
   };
 }
 
-const OPTS: WorktreeOptions = {
-  available: true,
-  can_create: true,
-  worktrees: [{ path: '/repo-feature', branch: 'feature/login', main: false }],
-};
+const OPTS: WorktreeOptions = { available: true, can_create: true };
 
 function props(over: Partial<ComposerPhoneMenuProps> = {}): ComposerPhoneMenuProps {
   return {
     onAttach: vi.fn(),
     model: { target: null, models: models() },
     access: { safeMode: true, onChange: vi.fn() },
-    folder: { options: OPTS, value: { kind: 'project' }, onChange: vi.fn() },
+    folder: { options: OPTS, on: false, onChange: vi.fn() },
     branch: null,
     ...over,
   };
@@ -77,7 +74,7 @@ const row = (id: string) => screen.queryByTestId(`composer-phone-${id}`);
 const value = (id: string) => screen.getByTestId(`composer-phone-${id}-value`).textContent;
 
 describe('ComposerPhoneMenu', () => {
-  it('+ opens the menu (not the file chooser): attach, model, access, folder', () => {
+  it('+ opens the menu (not the file chooser): attach, model, access, worktree', () => {
     const p = props();
     renderMenu(p);
     expect(menu()).toBeNull();
@@ -85,15 +82,17 @@ describe('ComposerPhoneMenu', () => {
     expect(p.onAttach).not.toHaveBeenCalled();
     expect(menu()).not.toBeNull();
     expect(plus().getAttribute('aria-expanded')).toBe('true');
-    const order = Array.from(menu()!.querySelectorAll('[role="menuitem"]')).map((el) => el.getAttribute('data-testid'));
+    const order = Array.from(menu()!.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]'))
+      .map((el) => el.getAttribute('data-testid'));
     expect(order).toEqual(['composer-phone-attach', 'composer-phone-model', 'composer-phone-access', 'composer-phone-folder']);
     expect(value('model')).toBe('DeepSeek v4.1 · OpenCode Go');
     expect(value('access')).toBe('Safe mode');
-    expect(value('folder')).toBe('Current folder');
     // Single-word labels.
     expect(row('model')!.textContent).toContain('Model');
     expect(row('access')!.textContent).toContain('Access');
-    expect(row('folder')!.textContent).toContain('Folder');
+    expect(row('folder')!.textContent).toBe('Worktree');
+    expect(row('folder')!.getAttribute('role')).toBe('menuitemcheckbox');
+    expect(row('folder')!.getAttribute('aria-checked')).toBe('false');
   });
 
   it('Attach files runs the attach action and closes the menu', () => {
@@ -201,14 +200,17 @@ describe('ComposerPhoneMenu', () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it('Folder opens the checkouts; a pick hands the choice on', () => {
+  it('Worktree flips the toggle in place and the menu stays open', () => {
     const onChange = vi.fn();
-    renderMenu(props({ folder: { options: OPTS, value: { kind: 'project' }, onChange } }));
+    const { rerender } = renderMenu(props({ folder: { options: OPTS, on: false, onChange } }));
     fireEvent.click(plus());
     fireEvent.click(row('folder')!);
-    fireEvent.click(screen.getByTestId('composer-folder-worktree'));
-    expect(onChange).toHaveBeenCalledWith({ kind: 'existing', path: '/repo-feature', branch: 'feature/login' });
-    expect(menu()).toBeNull();
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(menu()).not.toBeNull();
+    rerender(<LocaleProvider><ComposerPhoneMenu {...props({ folder: { options: OPTS, on: true, onChange } })} /></LocaleProvider>);
+    expect(row('folder')!.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(row('folder')!);
+    expect(onChange).toHaveBeenLastCalledWith(false);
   });
 
   it('rows hide under their pills\' conditions', () => {
@@ -216,7 +218,7 @@ describe('ComposerPhoneMenu', () => {
     renderMenu(props({
       model: { target: 'dsh', models: models() },
       access: null,
-      folder: { options: { available: false }, value: { kind: 'project' }, onChange: vi.fn() },
+      folder: { options: { available: false }, on: false, onChange: vi.fn() },
     }));
     fireEvent.click(plus());
     expect(row('attach')).not.toBeNull();
@@ -231,9 +233,9 @@ describe('ComposerPhoneMenu', () => {
     expect(row('model')).toBeNull();
   });
 
-  it('no other checkout and no new worktree: no Folder row', () => {
+  it('no new worktree possible (a repository without a commit): no Worktree row', () => {
     renderMenu(props({
-      folder: { options: { available: true, can_create: false, worktrees: [] }, value: { kind: 'project' }, onChange: vi.fn() },
+      folder: { options: { available: true, can_create: false }, on: true, onChange: vi.fn() },
     }));
     fireEvent.click(plus());
     expect(row('folder')).toBeNull();
@@ -273,6 +275,6 @@ describe('ComposerPhoneMenu', () => {
     expect(row('model')!.textContent).toContain('模型');
     expect(row('access')!.textContent).toContain('权限');
     expect(value('access')).toBe('完全访问');
-    expect(row('folder')!.textContent).toContain('文件夹');
+    expect(row('folder')!.textContent).toBe('Worktree');
   });
 });

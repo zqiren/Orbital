@@ -494,9 +494,10 @@ export function SessionSidebar({
   );
 
   const handleDelete = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, opts?: { removeWorktree?: boolean }) => {
       try {
-        await deleteSession(sessionId);
+        if (opts?.removeWorktree) await deleteSession(sessionId, { removeWorktree: true });
+        else await deleteSession(sessionId);
         // Compute the remaining set (sorted, most-recent first) so ChatTab can
         // navigate to the most recent remaining session if the deleted one was
         // being viewed.

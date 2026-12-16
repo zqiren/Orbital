@@ -6,35 +6,36 @@
  * The composer's `+` on a phone (2026-12-15). The owner: on a phone "we
  * don't need to expose so many settings — it's mostly done on the laptop."
  * So the phone row keeps attach, the agent and send; the model, the access
- * level and the working folder move into this one menu, which opens upward
- * like the row's other menus:
+ * level and the new-worktree toggle move into this one menu, which opens
+ * upward like the row's other menus:
  *
  *   Attach files
  *   Model      <current model>   ›
  *   Access     <current level>   ›
- *   Folder     <current folder>  ›
+ *   Worktree                     ✓  (an on/off row, like the desktop toggle)
  *
- * A row opens its choices in place (a back row on top). The choices are the
- * desktop pills' own (ComposerModelChoices, AccessLevelChoices,
- * WorkingFolderChoices), so a pick saves exactly as there. Each row shows
- * under the same condition as its pill: no model choice in Orbital (DSH) = no
- * Model row, a pinned worker = no Access row, no other checkout = no Folder
- * row. ChatView renders this `md:hidden`; the desktop `+` still opens the
- * file chooser directly.
+ * Model and Access open their choices in place (a back row on top). The
+ * choices are the desktop pills' own (ComposerModelChoices,
+ * AccessLevelChoices), so a pick saves exactly as there; the Worktree row
+ * flips the same remembered toggle as the desktop WorktreeToggle. Each row
+ * shows under the same condition as its pill: no model choice in Orbital
+ * (DSH) = no Model row, a pinned worker = no Access row, no new worktree
+ * possible = no Worktree row. ChatView renders this `md:hidden`; the desktop
+ * `+` still opens the file chooser directly.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, GitBranch, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react';
 import { useT } from '../i18n/useT';
-import type { SessionWorktree, WorkingFolderChoice, WorktreeOptions } from '../types';
+import type { SessionWorktree, WorktreeOptions } from '../types';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
 import ProviderLogo from './connect/ProviderLogo';
 import { ComposerModelChoices, composerModelSummary, type ComposerModels } from './ComposerModelPicker';
 import { AccessLevelChoices } from './AccessLevelSelect';
-import { checkoutName, folderSummary, hasFolderChoices, WorkingFolderChoices } from './WorkingFolderSelect';
+import { canCreateWorktree, checkoutName } from './WorktreeToggle';
 
-type Panel = 'root' | 'model' | 'access' | 'folder';
+type Panel = 'root' | 'model' | 'access';
 
 export interface ComposerPhoneMenuProps {
   /** The attach action (the desktop `+`'s). */
@@ -43,8 +44,8 @@ export interface ComposerPhoneMenuProps {
   model: { target: string | null; targetName?: string | null; models: ComposerModels } | null;
   /** The access level's inputs; null = no Access row (a pinned worker). */
   access: { safeMode: boolean; onChange: (safeMode: boolean) => Promise<boolean> | void } | null;
-  /** The working folder's inputs before the first message; null = none. */
-  folder: { options: WorktreeOptions | null; value: WorkingFolderChoice; onChange: (choice: WorkingFolderChoice) => void } | null;
+  /** The new-worktree toggle's inputs before the first message; null = none. */
+  folder: { options: WorktreeOptions | null; on: boolean; onChange: (on: boolean) => void } | null;
   /** A started session's worktree: shown, not chosen. */
   branch?: SessionWorktree | null;
   className?: string;
@@ -122,10 +123,7 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
   }, [open, panel]);
 
   const summary = model ? composerModelSummary(model.target, model.targetName, model.models, t) : null;
-  const folderOptions = folder?.options && folder.options.available && hasFolderChoices(folder.options)
-    ? folder.options
-    : null;
-  const folderNow = folder && folderOptions ? folderSummary(folderOptions, folder.value, t) : null;
+  const worktreeRow = !!folder && canCreateWorktree(folder.options);
 
   const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const next = nextMenuRow(menuRows(menuRef.current), e.key);
@@ -141,7 +139,7 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
 
   const title = panel === 'model'
     ? t('pinAgent.model.section.model')
-    : panel === 'access' ? t('composer.menu.access') : t('composer.menu.folder');
+    : t('composer.menu.access');
 
   return (
     <div ref={rootRef} className={`relative flex shrink-0 ${className}`} data-testid="composer-phone-more">
@@ -211,16 +209,26 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
                   onClick={() => setPanel('access')}
                 />
               )}
-              {folderNow && (
-                <SettingRow
-                  testId="composer-phone-folder"
-                  icon={<folderNow.Icon size={16} />}
-                  label={t('composer.menu.folder')}
-                  value={folderNow.label}
-                  onClick={() => setPanel('folder')}
-                />
+              {worktreeRow && folder && (
+                // An on/off row: it flips in place and the menu stays open,
+                // so the tick shows the new position.
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={folder.on}
+                  data-testid="composer-phone-folder"
+                  data-on={folder.on ? 'true' : 'false'}
+                  onClick={() => folder.onChange(!folder.on)}
+                  className={ROW}
+                >
+                  <span aria-hidden className={`grid w-4 shrink-0 place-items-center ${folder.on ? 'text-accent' : 'text-secondary'}`}>
+                    <GitBranchPlus size={16} />
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{t('composer.folder.new')}</span>
+                  {folder.on && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+                </button>
               )}
-              {!folderNow && branch && (
+              {!worktreeRow && branch && (
                 <div
                   data-testid="composer-phone-branch"
                   aria-label={t('composer.folder.mark', { branch: checkoutName(branch.path, branch.branch) })}
@@ -259,16 +267,6 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
                   onPick={(next) => {
                     close();
                     if (next !== access.safeMode) void access.onChange(next);
-                  }}
-                />
-              )}
-              {panel === 'folder' && folder && folderNow && folderOptions && (
-                <WorkingFolderChoices
-                  options={folderOptions}
-                  current={folderNow.current}
-                  onPick={(choice) => {
-                    close();
-                    folder.onChange(choice);
                   }}
                 />
               )}

@@ -89,7 +89,7 @@ import { useDictation } from '../voice/useDictation';
 import { useVoice } from '../voice/voiceStore';
 import { canRecord } from '../voice/capability';
 import ComposerPhoneMenu from './ComposerPhoneMenu';
-import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolderSelect';
+import WorktreeToggle, { BranchMark, canCreateWorktree, readNewWorktree, writeNewWorktree } from './WorktreeToggle';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import { useContextUsage } from '../hooks/useContextUsage';
@@ -1123,7 +1123,6 @@ import type {
   FanoutCompletedEvent,
   WebSocketEvent,
   Project,
-  WorkingFolderChoice,
 } from '../types';
 import ChatMessage from './ChatMessage';
 import { OpenPathContext } from './filePreviewContext';
@@ -1341,9 +1340,9 @@ interface InjectSend {
   attachments?: AttachmentPayload[];
   skill?: { key: string; path: string };
   answering?: { id: string; words: string };
-  /** Session worktree: the composer's working-folder choice, sent only by
+  /** Session worktree: the composer's new-worktree toggle, sent only by
    *  the message that creates the session. */
-  worktree?: { new: true } | { path: string };
+  worktree?: { new: true };
   /** The typed words, put back by edit if the message queues. */
   rawText: string;
   /** Its attachments as chips, restored by edit if the message queues. */
@@ -1574,22 +1573,25 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // The session's own pin record; undefined = no record yet.
   const recordedPin = viewedEntry?.pinned_target;
   // Session worktree (2026-12-03): a started session's working folder is
-  // fixed (a branch mark); an unstarted one offers the choice when the
-  // project folder is in a git repository. `items` covers a minted session
-  // whose first message is on screen before the list carries it.
+  // fixed (a branch mark); an unstarted one offers a new-worktree toggle when
+  // the project folder is in a git repository. `items` covers a minted
+  // session whose first message is on screen before the list carries it.
   const sessionWorktree = viewedEntry?.worktree;
   const sessionStarted = viewedEntry !== undefined || items.length > 0
     || (sessionId !== undefined && loading);
   const worktreeOptions = useWorktreeOptions(projectId, !sessionStarted && !project.is_scratch);
-  const [folderPick, setFolderPick] = useState<{ sessionId: string | undefined; choice: WorkingFolderChoice }>(
-    () => ({ sessionId, choice: { kind: 'project' } }),
+  // The toggle's position is remembered per project on this device, so a
+  // new session starts where the last one left it. Ignored (project folder)
+  // when no new worktree can be made.
+  const [worktreePick, setWorktreePick] = useState<{ projectId: string; on: boolean }>(
+    () => ({ projectId, on: readNewWorktree(projectId) }),
   );
-  const folderChoice: WorkingFolderChoice =
-    folderPick.sessionId === sessionId ? folderPick.choice : { kind: 'project' };
-  const handleFolderChange = useCallback(
-    (choice: WorkingFolderChoice) => setFolderPick({ sessionId, choice }),
-    [sessionId],
-  );
+  const newWorktree = worktreePick.projectId === projectId ? worktreePick.on : readNewWorktree(projectId);
+  const handleNewWorktreeChange = useCallback((on: boolean) => {
+    writeNewWorktree(projectId, on);
+    setWorktreePick({ projectId, on });
+  }, [projectId]);
+  const sendNewWorktree = newWorktree && canCreateWorktree(worktreeOptions);
   // Keyless onboarding (contract §2/§3): a session with no pin record starts
   // on the project's effective pin — its sticky choice, or with no key the
   // first available worker. An older daemon sends neither (→ Orbital).
@@ -4866,7 +4868,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       attachments: attachmentsPayload.length > 0 ? attachmentsPayload : undefined,
       skill: skillPayload,
       answering,
-      ...(!sessionStarted && { worktree: choiceToInject(folderChoice) }),
+      ...(!sessionStarted && sendNewWorktree && { worktree: { new: true } as const }),
       // An annotated send keeps its quotes in the text edit puts back.
       rawText: pendingAnnotations.length > 0 ? content.slice(skillParts.contentPrefix.length) : text,
       chips: queuedChips,
@@ -6161,7 +6163,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               </button>
             )}
             {/* Phone (2026-12-15): the row keeps +, the agent and send; the
-                `+` opens attach, model, access and folder in one menu, under
+                `+` opens attach, model, access and the worktree toggle in one menu, under
                 the same conditions as their pills (which hide on a phone). */}
             {!bareAsk && (
               <ComposerPhoneMenu
@@ -6171,7 +6173,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 access={pinnedTarget ? null : { safeMode, onChange: handleSafeModeChange }}
                 folder={sessionWorktree || sessionStarted
                   ? null
-                  : { options: worktreeOptions, value: folderChoice, onChange: handleFolderChange }}
+                  : { options: worktreeOptions, on: newWorktree, onChange: handleNewWorktreeChange }}
                 branch={sessionWorktree}
               />
             )}
@@ -6215,10 +6217,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 {sessionWorktree
                   ? <BranchMark worktree={sessionWorktree} />
                   : !sessionStarted && (
-                    <WorkingFolderSelect
+                    <WorktreeToggle
                       options={worktreeOptions}
-                      value={folderChoice}
-                      onChange={handleFolderChange}
+                      on={newWorktree}
+                      onChange={handleNewWorktreeChange}
                     />
                   )}
               </span>

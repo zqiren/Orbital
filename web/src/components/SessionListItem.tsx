@@ -40,7 +40,8 @@
  * Inline rename: double-click the name (or pick Rename from the menu) → editable
  * input → Enter or blur saves via onRename; Escape cancels.
  *
- * Delete: pick Delete from the menu → confirmation dialog → Delete confirms via
+ * Delete: pick Delete from the menu → confirmation dialog (SessionDeleteDialog,
+ * which may offer to delete the session's worktree too) → Delete confirms via
  * onDelete.
  *
  * Move (spec 180): 移动到项目… opens the Workbench's project picker (no 自动
@@ -65,8 +66,9 @@ import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { formatRelativeTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
-import { BranchMark } from './WorkingFolderSelect';
 import { agentDisplayName } from '../utils/onboarding';
+import { SessionDeleteDialog } from './SessionDeleteDialog';
+import { BranchMark } from './WorktreeToggle';
 
 export interface SessionListItemProps {
   session: SessionListEntry;
@@ -85,8 +87,9 @@ export interface SessionListItemProps {
   onRename?: (sessionId: string, name: string) => void | Promise<void>;
   /** Pin/unpin this session. Receives (sessionId, nextPinnedState). */
   onPin?: (sessionId: string, pinned: boolean) => void | Promise<void>;
-  /** Delete this session. Receives the sessionId. */
-  onDelete?: (sessionId: string) => void | Promise<void>;
+  /** Delete this session. Receives the sessionId, plus `{ removeWorktree:
+   *  true }` when the user ticked "Also delete this worktree". */
+  onDelete?: (sessionId: string, opts?: { removeWorktree?: boolean }) => void | Promise<void>;
   /**
    * #207: put the unread dot back on this session. Offered only while the
    * row is not showing as unread. Absent: not in the menu.
@@ -280,9 +283,10 @@ function SessionListItemBase({
     }
   }
 
-  function confirmDelete() {
+  function confirmDelete(removeWorktree: boolean) {
     setConfirmingDelete(false);
-    void onDelete?.(session.session_id);
+    if (removeWorktree) void onDelete?.(session.session_id, { removeWorktree: true });
+    else void onDelete?.(session.session_id);
   }
 
   return (
@@ -538,51 +542,13 @@ function SessionListItemBase({
 
       {/* Delete confirmation dialog */}
       {confirmingDelete && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('sessionItem.deleteConfirm.aria')}
-          data-testid="session-delete-confirm"
-          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30"
-          onClick={(e) => {
-            e.stopPropagation();
-            setConfirmingDelete(false);
-          }}
-        >
-          <div
-            className="max-w-sm w-[320px] surface-float-pop p-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <p className="text-body text-primary font-medium mb-1">{t('sessionItem.deleteConfirm.title')}</p>
-            <p className="text-caption text-secondary mb-4">
-              {t('sessionItem.deleteConfirm.body')}
-            </p>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                data-testid="session-delete-cancel"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setConfirmingDelete(false);
-                }}
-                className="px-3 py-1.5 text-body rounded-md border border-border text-secondary hover:bg-card-hover"
-              >
-                {t('sessionItem.deleteConfirm.cancel')}
-              </button>
-              <button
-                type="button"
-                data-testid="session-delete-confirm-button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  confirmDelete();
-                }}
-                className="px-3 py-1.5 text-body rounded-md bg-red-600 text-white hover:bg-red-700"
-              >
-                {t('sessionItem.delete')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <SessionDeleteDialog
+          projectId={projectId}
+          sessionId={session.session_id}
+          worktree={session.worktree}
+          onCancel={() => setConfirmingDelete(false)}
+          onConfirm={confirmDelete}
+        />
       )}
     </div>
   );

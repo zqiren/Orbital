@@ -79,7 +79,7 @@ import {
  *  options / menu items, minus disabled ones. */
 export function menuRows(menu: HTMLElement | null): HTMLElement[] {
   if (!menu) return [];
-  return [...menu.querySelectorAll<HTMLElement>('[role="option"], [role="menuitemradio"], [role="menuitem"]')]
+  return [...menu.querySelectorAll<HTMLElement>('[role="option"], [role="menuitemradio"], [role="menuitemcheckbox"], [role="menuitem"]')]
     .filter((el) => !(el as HTMLButtonElement).disabled);
 }
 
