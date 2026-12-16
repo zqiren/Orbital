@@ -98,6 +98,9 @@ let forkResponder: (path: string) => unknown = () => ({ session_id: 'fork1', ses
 let subAgentSettingsResponse: unknown = [];
 let settingsResponse: unknown = [];
 let contextResponse: unknown = [];
+// Session worktree toggle: GET /projects/{pid}/worktrees. Default: the old
+// catch-all answer (an empty list), which reads as no git (no toggle).
+let worktreesResponder: (path: string) => unknown = () => [];
 
 vi.mock('../config', () => ({
   api: vi.fn(async (path: string, opts?: { method?: string; body?: string }) => {
@@ -167,6 +170,7 @@ vi.mock('../config', () => ({
     if (!opts?.method && path === '/api/v2/settings/sub-agents') return subAgentSettingsResponse;
     if (!opts?.method && path === '/api/v2/settings') return settingsResponse;
     if (!opts?.method && path.endsWith('/context')) return contextResponse;
+    if (!opts?.method && path.endsWith('/worktrees')) return worktreesResponder(path);
     // Anything else → empty list.
     return [];
   }),
@@ -462,6 +466,10 @@ beforeEach(() => {
   subAgentSettingsResponse = [];
   settingsResponse = [];
   contextResponse = [];
+  worktreesResponder = () => [];
+  for (const k of Object.keys(localStorage)) {
+    if (k.startsWith('orbital.newWorktree.')) localStorage.removeItem(k);
+  }
   __resetConversationModels();
   __resetForkSendsForTests();
   __resetFileHistoryStores();
@@ -8253,4 +8261,81 @@ describe('ChatView: a session marked unread', () => {
     expect(effectiveMarkedUnread('p-open', 's1', false)).toBe(false);
   });
 
+});
+
+describe('Session worktree toggle (2026-12-16)', () => {
+  const GIT = { available: true, can_create: true, worktrees: [{ path: '/other', branch: 'x', main: false }] };
+  const toggle = () => container.querySelector('[data-testid="composer-folder"]') as HTMLButtonElement | null;
+  const viewProject = (projectId: string) => act(async () => {
+    root.render(
+      <ChatView projectId={projectId} project={{ ...project, project_id: projectId }}
+        agentStatus={'idle' as never} agents={[]} sessionId={`${projectId}-new`} />,
+    );
+  });
+  async function send(text: string) {
+    await act(async () => { typeInComposer(text); });
+    const btn = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    await act(async () => { btn.click(); });
+    await flushEffects();
+  }
+
+  it('starts off in a git project, lists no checkouts, and sends no worktree', async () => {
+    worktreesResponder = () => GIT;
+    await viewProject('wt-a');
+    await flushEffects();
+    expect(toggle()).not.toBeNull();
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false');
+    expect(toggle()!.getAttribute('data-on')).toBe('false');
+    expect(container.textContent).not.toContain('/other');
+    await send('hello');
+    expect(injectCalls.length).toBe(1);
+    // injectMessage(..., answering, routedBy, worktree)
+    expect(injectCalls[0][10]).toBeUndefined();
+  });
+
+  it('on: the first message asks for a new worktree, and the position is remembered', async () => {
+    worktreesResponder = () => GIT;
+    await viewProject('wt-b');
+    await flushEffects();
+    await act(async () => { toggle()!.click(); });
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('orbital.newWorktree.wt-b')).toBe('1');
+    await send('hello');
+    expect(injectCalls[0][10]).toEqual({ new: true });
+  });
+
+  it('remembers its position per project', async () => {
+    worktreesResponder = () => GIT;
+    localStorage.setItem('orbital.newWorktree.wt-c', '1');
+    await viewProject('wt-c');
+    await flushEffects();
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true');
+    await viewProject('wt-d');
+    await flushEffects();
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('false');
+    await viewProject('wt-c');
+    await flushEffects();
+    expect(toggle()!.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('hidden when no new worktree can be made; a remembered "on" then sends the project folder', async () => {
+    worktreesResponder = () => ({ ...GIT, can_create: false });
+    localStorage.setItem('orbital.newWorktree.wt-e', '1');
+    await viewProject('wt-e');
+    await flushEffects();
+    expect(toggle()).toBeNull();
+    await send('hello');
+    expect(injectCalls[0][10]).toBeUndefined();
+  });
+
+  it('hidden outside git and when the options never arrive', async () => {
+    worktreesResponder = () => ({ available: false });
+    await viewProject('wt-f');
+    await flushEffects();
+    expect(toggle()).toBeNull();
+    worktreesResponder = () => { throw new Error('404'); };
+    await viewProject('wt-g');
+    await flushEffects();
+    expect(toggle()).toBeNull();
+  });
 });

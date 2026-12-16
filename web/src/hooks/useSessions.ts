@@ -325,11 +325,14 @@ export function useSessions(projectId: string | null) {
   // Delete a session (removes its JSONL on disk). Removes the row from the
   // local list + cache on success. Rejects on failure (e.g. 409 for a running
   // session) so the caller can surface an error without mutating the list.
+  // `removeWorktree`: the user ticked "Also delete this worktree" (the daemon
+  // removes the session's Orbital-made worktree even with unfinished work).
   const deleteSession = useCallback(
-    async (sessionId: string): Promise<void> => {
+    async (sessionId: string, opts?: { removeWorktree?: boolean }): Promise<void> => {
       if (!projectId) throw new Error('No project selected');
+      const query = opts?.removeWorktree ? '?remove_worktree=true' : '';
       await api(
-        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`,
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}${query}`,
         { method: 'DELETE' },
       );
       dropOptimisticSession(projectId, sessionId);

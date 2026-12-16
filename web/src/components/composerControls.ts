@@ -31,6 +31,11 @@ export const COMPOSER_DD = DD_BASE + 'shrink-0 ' + DD_TONE;
  *  truncates, inside a `min-w-0 shrink` wrapper. */
 export const COMPOSER_DD_SHRINK = DD_BASE + 'shrink max-w-full ' + DD_TONE;
 
+/** An on/off pill while on (new worktree): accent tint and text, pressed. */
+export const COMPOSER_DD_ON = DD_BASE + 'shrink-0 ' +
+  'bg-accent/10 text-accent-text ring-1 ring-inset ring-accent/30 ' +
+  'hover:bg-accent/15 focus-visible:bg-accent/15';
+
 /** The same pill in the warning tone (完全访问: the agent has your access). */
 export const COMPOSER_DD_DANGER = DD_BASE + 'shrink-0 ' +
   'text-error-text hover:bg-error-surface focus-visible:bg-error-surface [&.is-open]:bg-error-surface';

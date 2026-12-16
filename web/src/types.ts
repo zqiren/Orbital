@@ -1937,21 +1937,27 @@ export interface SessionWorktree {
   branch: string | null;
 }
 
-/** `GET /projects/{pid}/worktrees`: the composer's working-folder choices.
- *  `available: false` = the project folder is not in a git repository, or no
- *  git binary was found (no control is shown). */
+/** `GET /agents/{pid}/sessions/{sid}/worktree` (`worktree` field): what a
+ *  session's Orbital-made worktree still holds, for the delete dialog.
+ *  `uncommitted`: changed/untracked files; `unmerged`: commits neither merged
+ *  into the base nor on a remote; `removable`: deleting the session removes
+ *  the worktree anyway. Null when there is nothing to say. */
+export interface SessionWorktreeState {
+  branch: string | null;
+  uncommitted: number;
+  unmerged: number;
+  removable: boolean;
+}
+
+/** `GET /projects/{pid}/worktrees`: whether the composer offers a new
+ *  worktree. `available: false` = the project folder is not in a git
+ *  repository, or no git binary was found (no toggle is shown). The daemon
+ *  also lists the repository's other checkouts (`worktrees`); the UI does
+ *  not use them. */
 export type WorktreeOptions =
   | { available: false }
   | {
       available: true;
-      /** False for a repository without a commit (no "new worktree"). */
+      /** False for a repository without a commit (no new worktree). */
       can_create: boolean;
-      /** The repository's other checkouts (never the project folder's own). */
-      worktrees: Array<{ path: string; branch: string | null; main: boolean }>;
     };
-
-/** The working folder a new session starts in. */
-export type WorkingFolderChoice =
-  | { kind: 'project' }
-  | { kind: 'new' }
-  | { kind: 'existing'; path: string; branch: string | null };

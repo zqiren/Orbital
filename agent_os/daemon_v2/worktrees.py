@@ -472,6 +472,89 @@ def remove_worktree(meta: dict) -> str:
     return "removed"
 
 
+def _merge_targets(path: str, meta: dict) -> list[str]:
+    """The refs :func:`removal_verdict` counts a commit as merged into: the
+    base branch (when it still exists) and the base commit."""
+    out: list[str] = []
+    base_branch = meta.get("base_branch")
+    if isinstance(base_branch, str) and base_branch and _branch_exists(path, base_branch):
+        out.append(f"refs/heads/{base_branch}")
+    base = meta.get("base")
+    if isinstance(base, str) and base:
+        out.append(base)
+    return out
+
+
+def worktree_state(meta: dict) -> dict | None:
+    """What an Orbital-made worktree still holds, for the delete dialog:
+    ``{"branch", "uncommitted", "unmerged", "removable"}``. ``uncommitted``
+    counts ``git status --porcelain`` entries (untracked files one by one,
+    as :func:`removal_verdict` reads them); ``unmerged`` counts the commits
+    of its HEAD that are neither in the base (branch or commit) nor on any
+    remote, so it is 0 exactly when the verdict calls the work merged.
+    ``removable``: the verdict says ``"remove"``. None for a worktree Orbital
+    did not make, a folder that is gone, or no git. Blocking (git)."""
+    if not isinstance(meta, dict) or meta.get("orbital") is not True:
+        return None
+    path = meta.get("path")
+    if not isinstance(path, str) or not os.path.isdir(path) or not git_available():
+        return None
+    status = run_git(path, "status", "--porcelain", "--untracked-files=all")
+    if status is None or status.returncode != 0:
+        return None
+    uncommitted = sum(1 for line in status.stdout.splitlines() if line.strip())
+    tip = (_out(path, "rev-parse", "HEAD") or "").strip()
+    if not tip:
+        return None
+    count = run_git(path, "rev-list", "--count", tip, "--not",
+                    *_merge_targets(path, meta), "--remotes")
+    if count is None or count.returncode != 0:
+        return None
+    try:
+        unmerged = int(count.stdout.strip() or "0")
+    except ValueError:
+        return None
+    branch = current_branch(meta, git_ok=True) or meta.get("branch")
+    return {"branch": branch if isinstance(branch, str) else None,
+            "uncommitted": uncommitted, "unmerged": unmerged,
+            "removable": removal_verdict(meta) == "remove"}
+
+
+def force_remove_worktree(meta: dict) -> str:
+    """Remove an Orbital-made worktree even with unfinished work: ``git
+    worktree remove --force`` and ``git branch -D`` of its ``orbital/…``
+    branch, run from the main repository. Only on the user's explicit ask
+    (the delete dialog's checkbox). ``meta`` is the session's stored record,
+    never a client path. Refuses anything that is not a linked worktree of
+    its repository. Returns ``"removed"`` or why not (``"not_orbital"``,
+    ``"missing"``, ``"no_git"``, ``"kept"``)."""
+    if not isinstance(meta, dict) or meta.get("orbital") is not True:
+        return "not_orbital"
+    path = meta.get("path")
+    if not isinstance(path, str) or not os.path.isdir(path):
+        return "missing"
+    if not git_available():
+        return "no_git"
+    root = (_out(path, "rev-parse", "--show-toplevel") or "").strip()
+    common = (_out(path, "rev-parse", "--path-format=absolute", "--git-common-dir") or "").strip()
+    anchor = os.path.dirname(common) if common and os.path.basename(common) == ".git" else common
+    if not root or not anchor or not os.path.isdir(anchor):
+        return "no_git"
+    # Only a linked worktree of that repository, never its main checkout.
+    linked = [w for w in list_worktrees(anchor) if not w.get("main")]
+    if not any(_key(w["root"]) == _key(root) for w in linked) or _key(root) == _key(anchor):
+        return "kept"
+    res = run_git(anchor, "worktree", "remove", "--force", root)
+    if res is None or res.returncode != 0:
+        logger.info("worktree: could not force-remove %s (%s)", root,
+                    (res.stderr if res else "no git").strip())
+        return "kept"
+    branch = meta.get("branch")
+    if isinstance(branch, str) and branch.startswith(BRANCH_PREFIX):
+        run_git(anchor, "branch", "-D", branch)
+    return "removed"
+
+
 # --------------------------------------------------------------------------
 # A linked worktree of a project's repository
 # --------------------------------------------------------------------------

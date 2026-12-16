@@ -541,6 +541,21 @@ describe('useSessions — delete', () => {
     expect(result.current.sessions.map((s) => s.session_id)).toEqual(['s2']);
   });
 
+  it('asks the daemon to remove the worktree only when told to', async () => {
+    apiFn.mockResolvedValueOnce([makeSession({ session_id: 's1' })]); // initial fetch
+    apiFn.mockResolvedValueOnce(undefined); // DELETE
+    const { result } = renderHook(() => useSessions('proj-del-wt'));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    await act(async () => {
+      await result.current.deleteSession('s1', { removeWorktree: true });
+    });
+    const delCall = apiFn.mock.calls.find(
+      (c) => (c[1] as RequestInit | undefined)?.method === 'DELETE',
+    );
+    expect(delCall![0]).toBe('/api/v2/agents/proj-del-wt/sessions/s1?remove_worktree=true');
+    expect(result.current.sessions).toEqual([]);
+  });
+
   it('does NOT remove the row when the DELETE fails (e.g. 409)', async () => {
     const sessions: SessionListEntry[] = [makeSession({ session_id: 's1' })];
     apiFn.mockResolvedValueOnce(sessions); // initial fetch

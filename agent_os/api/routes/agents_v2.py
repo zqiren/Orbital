@@ -2962,9 +2962,31 @@ async def move_session(project_id: str, session_id: str, req: MoveSessionRequest
     return result
 
 
+@router.get("/agents/{project_id}/sessions/{session_id}/worktree")
+async def get_session_worktree_state(project_id: str, session_id: str):
+    """The delete dialog's worktree line: ``{"worktree": {"branch",
+    "uncommitted", "unmerged", "removable"}}`` for a session whose
+    Orbital-made worktree still exists (counts: uncommitted files, commits
+    neither merged into the base nor on a remote), else ``{"worktree":
+    null}`` (no worktree, one Orbital did not make, folder gone, no git,
+    another session works in it). 404 for an unknown project or session."""
+    if _project_store is not None and _project_store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if await asyncio.to_thread(_agent_manager._resolve_session_uuid_on_disk,
+                               project_id, session_id) is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    state = await asyncio.to_thread(_agent_manager.session_worktree_state,
+                                    project_id, session_id)
+    return {"worktree": state}
+
+
 @router.delete("/agents/{project_id}/sessions/{session_id}")
-async def delete_session(project_id: str, session_id: str):
+async def delete_session(project_id: str, session_id: str, remove_worktree: bool = False):
     """Delete a single session (removes its JSONL from disk).
+
+    ``?remove_worktree=true``: the user ticked "Also delete this worktree" —
+    the session's own Orbital-made worktree is removed even with unfinished
+    work (forced, branch deleted). Without it, the never-lose-work rule.
 
     - 404 if no session with this id (F1 or F2/uuid) exists for the project.
     - 409 if the session is currently running — the caller must cancel first.
@@ -2978,7 +3000,11 @@ async def delete_session(project_id: str, session_id: str):
     if _project_store is not None and _project_store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
     try:
-        result = await _agent_manager.delete_session(project_id, session_id)
+        if remove_worktree:
+            result = await _agent_manager.delete_session(
+                project_id, session_id, remove_worktree=True)
+        else:
+            result = await _agent_manager.delete_session(project_id, session_id)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Session not found")
     except RuntimeError as e:

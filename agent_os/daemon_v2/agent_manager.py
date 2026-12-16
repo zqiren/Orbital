@@ -590,10 +590,14 @@ class AgentManager:
         return self._resolve_session_uuid_on_disk(project_id, session_id) is not None
 
     def remove_session_worktree(self, project_id: str, worktree: dict | None, *,
-                                except_session: str | None = None) -> str:
+                                except_session: str | None = None,
+                                force: bool = False) -> str:
         """Deleting never loses work: remove an Orbital-made worktree only
         when it is clean and merged or pushed, and no other session of the
-        project works in it. Returns the verdict. Blocking (git)."""
+        project works in it. ``force`` (the delete dialog's "Also delete
+        this worktree", ticked by the user): remove it even with unfinished
+        work — still only an Orbital-made worktree no other session works
+        in. Returns the verdict. Blocking (git)."""
         from agent_os.daemon_v2 import worktrees
         if not isinstance(worktree, dict) or worktree.get("orbital") is not True:
             return "not_orbital"
@@ -602,8 +606,29 @@ class AgentManager:
             if other != except_session:
                 return "in_use"
         verdict = worktrees.remove_worktree(worktree)
-        logger.info("session worktree %s: %s", path, verdict)
+        if force and verdict in ("dirty", "unmerged"):
+            verdict = worktrees.force_remove_worktree(worktree)
+        logger.info("session worktree %s: %s%s", path, verdict, " (forced)" if force else "")
         return verdict
+
+    def session_worktree_state(self, project_id: str, session_id: str) -> dict | None:
+        """The delete dialog's worktree line for a session:
+        ``worktrees.worktree_state`` of its stored worktree, or None when
+        there is nothing to say (no session, no worktree, not Orbital-made,
+        folder gone, no git, or another session of the project works in it
+        too — then deleting this one never removes it). Blocking (git)."""
+        from agent_os.agent.session import read_session_start
+        from agent_os.daemon_v2 import worktrees
+        resolved = self._resolve_session_uuid_on_disk(project_id, session_id)
+        if resolved is None:
+            return None
+        stem, jsonl_path = resolved
+        wt = (read_session_start(jsonl_path) or {}).get("worktree")
+        if not isinstance(wt, dict) or wt.get("orbital") is not True:
+            return None
+        if any(other != stem for other in self._sessions_in_folder(project_id, wt.get("path"))):
+            return None
+        return worktrees.worktree_state(wt)
 
     def _sessions_in_folder(self, project_id: str, path) -> list[str]:
         """Session ids of the project whose worktree path is ``path``."""
@@ -5956,8 +5981,14 @@ class AgentManager:
             )
         return stem, fpath
 
-    async def delete_session(self, project_id: str, session_id: str) -> dict:
+    async def delete_session(self, project_id: str, session_id: str, *,
+                             remove_worktree: bool = False) -> dict:
         """Delete a single session: remove its JSONL from disk.
+
+        ``remove_worktree``: the user ticked "Also delete this worktree" —
+        its Orbital-made worktree goes even with unfinished work (see
+        ``remove_session_worktree(force=True)``). Off: the never-lose-work
+        rule as before.
 
         Steps (TASK-session-naming-and-deletion.md PART 2):
           1. Resolve ``session_id`` (F1 or F2/uuid) to its JSONL path.
@@ -6046,7 +6077,7 @@ class AgentManager:
             try:
                 worktree_verdict = await asyncio.to_thread(
                     self.remove_session_worktree, project_id, worktree,
-                    except_session=session_uuid)
+                    except_session=session_uuid, force=remove_worktree)
             except Exception:
                 logger.warning("session worktree cleanup failed for %s/%s",
                                project_id, session_uuid, exc_info=True)
