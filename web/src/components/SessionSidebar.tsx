@@ -115,6 +115,20 @@ import {
 import { sessionKeyOf, useWorkbenchFeed } from '../hooks/useWorkbenchFeed';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
+import {
+  EMPTY_SELECTION,
+  isTickable,
+  pruneSelection,
+  rangeSelect,
+  toggleSelect,
+  type Selection,
+} from './sessionSelect/selection';
+import SelectionBar from './sessionSelect/SelectionBar';
+import NewProjectSheet, { type NewProjectValues } from './sessionSelect/NewProjectSheet';
+import { AnchoredProjectPicker, type Placement } from './workbench/ProjectPicker';
+import { fetchCreatedFileCount, httpDeps, moveEach, sessionsToProject } from './sessionSelect/toProject';
+import { OPEN_PROJECT_EVENT } from '../utils/launchProject';
+import './sessionSelect/sessionSelect.css';
 
 const FILTER_KEY = 'orbital:sessionSidebar.filter';
 const FILTER_OPEN_KEY = 'orbital:sessionSidebar.filterOpen';
@@ -198,6 +212,19 @@ export interface SessionSidebarProps {
 
 /** The row's fold-out (workbench.css `.session-row.is-gone`). */
 const MOVE_FOLD_MS = 340;
+
+/** 2026-12-17: the column's Move picker or new-project sheet, for the ticked
+ *  rows (opened from the bar or a ticked row's ⋯) or one row's 新建项目…. */
+interface MoveFlow {
+  kind: 'picker' | 'sheet';
+  ids: string[];
+  anchor: HTMLElement;
+  placement: Placement;
+  fromBar: boolean;
+}
+
+/** How long a "not moved" line stays. */
+const NOTICE_MS = 4000;
 
 export function SessionSidebar({
   projectId,
@@ -535,7 +562,154 @@ export function SessionSidebar({
     [moveSession, onSessionMoved],
   );
 
+  // ── Ticking sessions to move them together (2026-12-17) ──────────────
+  // Per column, in memory: a project switch starts empty; rows that left the
+  // list (moved, deleted) drop out. Off where rows have no menus (the phone)
+  // and where there is no project list to move to.
+  const selectable = rowMenus && !!projects && !!onSessionSelect;
+  const [selState, setSelState] = useState<{ project: string | null; sel: Selection }>(
+    { project: projectId, sel: EMPTY_SELECTION },
+  );
+  const sessionById = useMemo(() => new Map(sessions.map((s) => [s.session_id, s] as const)), [sessions]);
+  const sel = useMemo(() => {
+    if (selState.project !== projectId) return EMPTY_SELECTION;
+    return pruneSelection(selState.sel, new Set(sessionById.keys()));
+  }, [selState, projectId, sessionById]);
+  const selecting = selectable && sel.ids.size > 0;
+  const tickable = useCallback((id: string) => {
+    const s = sessionById.get(id);
+    return !!s && isTickable(s);
+  }, [sessionById]);
+  // The rows as drawn, top to bottom (filled while rendering): the range a
+  // Shift-click covers.
+  const orderRef = useRef<string[]>([]);
+  const order: string[] = [];
+  const onTick = useCallback((id: string, mode: 'toggle' | 'range') => {
+    setSelState({
+      project: projectId,
+      sel: mode === 'range'
+        ? rangeSelect(sel, orderRef.current, id, selectedSessionId, tickable)
+        : toggleSelect(sel, id, tickable),
+    });
+  }, [projectId, sel, selectedSessionId, tickable]);
+  const clearSelection = useCallback(() => setSelState({ project: projectId, sel: EMPTY_SELECTION }), [projectId]);
+
+  const [flow, setFlow] = useState<MoveFlow | null>(null);
+  const flowRef = useRef<MoveFlow | null>(null);
+  flowRef.current = flow;
+  const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => clearTimeout(id);
+  }, [notice]);
+  useEffect(() => { setFlow(null); }, [projectId]);
+  const barRef = useRef<HTMLDivElement>(null);
+  const isScratch = !!projects?.find((p) => p.project_id === projectId)?.is_scratch;
+
+  // Esc clears the selection — unless a picker, sheet or field takes it (they
+  // listen too; the sheet marks its Esc handled). Capture, so this runs
+  // before the picker's own listener closes it.
+  useEffect(() => {
+    if (!selecting) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || flowRef.current) return;
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      clearSelection();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [selecting, clearSelection]);
+
+  const openSelectionPicker = useCallback((anchor: HTMLElement, fromBar: boolean) => {
+    setFlow({ kind: 'picker', ids: [...sel.ids], anchor, placement: 'side', fromBar });
+  }, [sel]);
+  const onMoveSelection = useCallback((anchor: HTMLElement) => openSelectionPicker(anchor, false), [openSelectionPicker]);
+  const onRowNewProject = useCallback((sessionId: string, anchor: HTMLElement) => {
+    setFlow({ kind: 'sheet', ids: [sessionId], anchor, placement: 'side', fromBar: false });
+  }, []);
+
+  /** The ticked rows in the column's order. */
+  const rowsOf = useCallback((ids: readonly string[]) => {
+    const want = new Set(ids);
+    const ordered = orderRef.current.filter((id) => want.has(id));
+    for (const id of ids) if (!ordered.includes(id)) ordered.push(id);
+    return ordered.map((id) => sessionById.get(id)).filter((s): s is SessionListEntry => !!s);
+  }, [sessionById]);
+
+  /** After a move of several: failures stay ticked and are said once. */
+  const settle = useCallback((failed: string[], extra?: string | null) => {
+    setLeaving(new Set());
+    setSelState({ project: projectId, sel: failed.length ? { ids: new Set(failed), anchor: null } : EMPTY_SELECTION });
+    const parts: string[] = [];
+    if (failed.length) parts.push(t(failed.length === 1 ? 'sessionSelect.failed.one' : 'sessionSelect.failed.other', { n: failed.length }));
+    if (extra) parts.push(extra);
+    setNotice(parts.length ? parts.join(' · ') : null);
+  }, [projectId, t]);
+
+  const moveFlowTo = useCallback(async (toProjectId: string) => {
+    const f = flowRef.current;
+    setFlow(null);
+    if (!f || toProjectId === projectId) return;
+    const ids = rowsOf(f.ids).map((s) => s.session_id);
+    setLeaving(new Set(ids));
+    const { moved, failed } = await moveEach(ids, (id) => moveSession(id, toProjectId, 0));
+    for (const id of moved) onSessionMoved?.(id, toProjectId);
+    settle(failed);
+  }, [projectId, rowsOf, moveSession, onSessionMoved, settle]);
+
+  // The sheet's count: files the sessions created (no project only).
+  const [fileCount, setFileCount] = useState(0);
+  const sheetIds = flow?.kind === 'sheet' ? flow.ids.join('\u0000') : null;
+  useEffect(() => {
+    setFileCount(0);
+    if (sheetIds === null || !isScratch || !projectId) return;
+    let live = true;
+    fetchCreatedFileCount(projectId, rowsOf(sheetIds.split('\u0000')))
+      .then((n) => { if (live) setFileCount(n); })
+      .catch(() => { /* no box: the files stay where they are */ });
+    return () => { live = false; };
+  }, [sheetIds, isScratch, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const createFromFlow = useCallback(async (values: NewProjectValues) => {
+    const f = flowRef.current;
+    if (!f || !projectId) return;
+    const rows = rowsOf(f.ids);
+    const ids = rows.map((s) => s.session_id);
+    const base = httpDeps((id, to) => moveSession(id, to, 0));
+    const res = await sessionsToProject(
+      { fromProjectId: projectId, sessions: rows, folder: values.folder, name: values.name,
+        bring: values.bring, fromScratch: isScratch, openId: selectedSessionId },
+      {
+        ...base,
+        // The project exists: the sheet's work is done; the rows fold out.
+        findProject: async (folder) => {
+          const p = await base.findProject(folder);
+          if (p && p.project_id !== projectId) { setFlow(null); setLeaving(new Set(ids)); }
+          return p;
+        },
+        createProject: async (req) => {
+          const p = await base.createProject(req);
+          setFlow(null);
+          setLeaving(new Set(ids));
+          return p;
+        },
+      },
+    );
+    settle(res.failed, res.copyFailed ? t('sessionSelect.copyFailed') : null);
+    // Open the project on the session that was open, else the most recent
+    // one that moved (App lists the projects again, then routes).
+    if (res.openId) {
+      window.dispatchEvent(new CustomEvent(OPEN_PROJECT_EVENT, {
+        detail: { projectId: res.project.project_id, sessionId: res.openId },
+      }));
+    }
+  }, [projectId, rowsOf, moveSession, isScratch, selectedSessionId, settle, t]);
+
   function renderRow(session: SessionListEntry, inGroup = false, q = '') {
+    order.push(session.session_id);
     const current = selectedSessionId === session.session_id;
     const selected = current && !pageOpen;
     const a = liveOf(session);
@@ -562,6 +736,13 @@ export function SessionSidebar({
         moveProjects={projects}
         projectId={projectId}
         menus={rowMenus}
+        onTick={selectable ? onTick : undefined}
+        selecting={selecting}
+        checked={selecting && sel.ids.has(session.session_id)}
+        tickable={isTickable(session)}
+        onMoveSelection={selectable ? onMoveSelection : undefined}
+        onNewProject={selectable ? onRowNewProject : undefined}
+        leaving={leaving.has(session.session_id)}
       />
     );
   }
@@ -676,6 +857,7 @@ export function SessionSidebar({
     );
   }
 
+  orderRef.current = order;
   const renderNode = (node: SessionListNode) =>
     node.type === 'session' ? renderRow(node.session) : renderGroup(node.group);
 
@@ -691,7 +873,7 @@ export function SessionSidebar({
     <section
       data-testid="session-sidebar"
       aria-label={t('sessionSidebar.header')}
-      className="flex flex-col flex-1 min-h-0"
+      className="session-select-scope relative flex flex-col flex-1 min-h-0"
     >
       {/* 概览 (2026-11-29): one persistent row above the sessions, styled as
           a session row; its pill while the context page shows is the only
@@ -841,7 +1023,7 @@ export function SessionSidebar({
       <div
         ref={listRef}
         onScroll={onListScroll}
-        className={`session-list flex-1 overflow-y-auto px-1.5 pb-1.5 flex flex-col gap-0.5${searching ? ' is-searching' : ''}`}
+        className={`session-list flex-1 overflow-y-auto px-1.5 pb-1.5 flex flex-col gap-0.5${searching ? ' is-searching' : ''}${selecting ? ' has-selbar' : ''}`}
         data-testid="session-list"
       >
         {/* Item 157 + design pass D (8.7): New session is the first row, a
@@ -934,6 +1116,44 @@ export function SessionSidebar({
         <div data-testid="session-fold-spacer" aria-hidden="true" className="shrink-0" style={{ height: spacer }} />
       </div>
 
+      {selecting && (
+        <SelectionBar
+          ref={barRef}
+          count={sel.ids.size}
+          moving={!!flow?.fromBar && flow.kind === 'picker'}
+          onMove={() => {
+            if (flow?.fromBar) setFlow(null);
+            else if (barRef.current) openSelectionPicker(barRef.current, true);
+          }}
+          onClear={() => { setFlow(null); clearSelection(); }}
+        />
+      )}
+      {notice && (
+        <div className={`session-select-notice${selecting ? ' above-bar' : ''}`} role="status" data-testid="session-select-notice">
+          {notice}
+        </div>
+      )}
+      {flow?.kind === 'picker' && projects && (
+        <AnchoredProjectPicker
+          anchor={flow.anchor}
+          placement={flow.placement}
+          projects={projects}
+          selectedId={projectId}
+          onPick={(id) => void moveFlowTo(id)}
+          onNewProject={() => setFlow({ ...flow, kind: 'sheet' })}
+          onClose={() => setFlow(null)}
+          testId="session-select-picker"
+        />
+      )}
+      {flow?.kind === 'sheet' && (
+        <NewProjectSheet
+          anchor={flow.anchor}
+          placement={flow.placement}
+          fileCount={fileCount}
+          onCreate={createFromFlow}
+          onClose={() => setFlow(null)}
+        />
+      )}
     </section>
   );
 }

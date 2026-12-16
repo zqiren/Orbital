@@ -69,6 +69,8 @@ import MessageAvatar from './MessageAvatar';
 import { agentDisplayName } from '../utils/onboarding';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { BranchMark } from './WorktreeToggle';
+import { isToggleClick } from './sessionSelect/selection';
+import './sessionSelect/sessionSelect.css';
 
 export interface SessionListItemProps {
   session: SessionListEntry;
@@ -135,6 +137,29 @@ export interface SessionListItemProps {
   /** Spec 222: the search query; its match in the title is emphasised and
    *  kept in view past the ellipsis. */
   query?: string;
+  /**
+   * 2026-12-17, ticking sessions to move them together. `onTick` present:
+   * Cmd-click (Ctrl-click off the Mac) toggles this row, Shift-click ticks the
+   * range up to it, and the ⋯ menu offers 选择 above Move. Absent (the
+   * phone's sheet): no selection.
+   */
+  onTick?: (sessionId: string, mode: 'toggle' | 'range') => void;
+  /** A selection exists in the column: the mark slot is a round checkbox and
+   *  a plain click toggles instead of opening. */
+  selecting?: boolean;
+  /** This row is ticked. */
+  checked?: boolean;
+  /** The move route takes this session (default true); false: never ticked,
+   *  no checkbox. */
+  tickable?: boolean;
+  /** ⋯ → Move on a ticked row acts on the whole selection (the column opens
+   *  its picker beside this row). */
+  onMoveSelection?: (anchor: HTMLElement) => void;
+  /** The Move picker's first row 新建项目… for this one session. */
+  onNewProject?: (sessionId: string, anchor: HTMLElement) => void;
+  /** The column is moving this row with the selection: it folds out, and
+   *  comes back when the move failed. */
+  leaving?: boolean;
 }
 
 /** i18n key for each machine-session chip; attachment/plain render no chip. */
@@ -163,6 +188,13 @@ function SessionListItemBase({
   activity = null,
   livePlan = null,
   query = '',
+  onTick,
+  selecting = false,
+  checked = false,
+  tickable = true,
+  onMoveSelection,
+  onNewProject,
+  leaving = false,
 }: SessionListItemProps) {
   const [hovered, setHovered] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -175,6 +207,20 @@ function SessionListItemBase({
   const inputRef = useRef<HTMLInputElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const t = useT();
+  // The column folds this row out while it moves with the selection (from
+  // its own height, as a single move does); back in place if it failed.
+  useLayoutEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    if (leaving) {
+      el.style.height = `${el.offsetHeight}px`;
+      void el.offsetHeight;
+    } else if (!gone) {
+      el.style.height = '';
+    }
+  }, [leaving]); // eslint-disable-line react-hooks/exhaustive-deps
+  const canTick = !!onTick && tickable;
+  const showBox = selecting && canTick;
   // Spec 222: one state per row. A running worker (spec 102) reads as
   // working although the manager-only `status` stays idle.
   const state: RowState = useMemo(
@@ -298,15 +344,20 @@ function SessionListItemBase({
       aria-label={t(unread ? 'sessionItem.ariaUnread' : 'sessionItem.aria', { label: ariaLabel })}
       data-testid={`session-list-item-${session.session_id}`}
       data-was-here={wasHere || undefined}
-      onClick={() => {
+      onClick={(e) => {
         if (editing) return;
+        if (canTick) {
+          if (e.shiftKey) { onTick!(session.session_id, 'range'); return; }
+          if (isToggleClick(e) || selecting) { onTick!(session.session_id, 'toggle'); return; }
+        }
         onSelect(session.session_id);
       }}
       onKeyDown={(e) => {
         if (editing) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onSelect(session.session_id);
+          if (selecting && canTick) onTick!(session.session_id, 'toggle');
+          else onSelect(session.session_id);
         }
       }}
       onContextMenu={menus ? (e) => {
@@ -325,18 +376,34 @@ function SessionListItemBase({
         'session-row relative flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] cursor-pointer select-none transition-colors',
         line2 !== null ? 'is-two' : '',
         selected ? 'font-medium text-selected-text' : 'hover:bg-session-selected/50',
-        gone ? 'is-gone' : '',
+        gone || leaving ? 'is-gone' : '',
       ].join(' ')}
+      data-checked={showBox ? String(checked) : undefined}
     >
       {/* The mark: one state at a time (SessionMark). The 14px slot is
           always reserved so names align across the list. */}
-      <span data-testid="session-status-glyph" data-state={state.kind} className="session-mark">
-        <SessionMark
-          state={state}
-          pinned={!!session.pinned}
-          detail={session.last_terminal_event?.type === 'error' ? session.last_terminal_event.details : null}
-        />
-      </span>
+      {showBox ? (
+        // Selecting: the same 14px slot holds the round checkbox, so it sits
+        // exactly where the mark was and the row keeps its height.
+        <span data-testid="session-select-box" className="session-mark">
+          <span
+            role="checkbox"
+            aria-checked={checked}
+            aria-label={t('sessionSelect.tick')}
+            className={`session-cbox${checked ? ' is-on' : ''}`}
+          >
+            <Check size={10} strokeWidth={3} aria-hidden="true" />
+          </span>
+        </span>
+      ) : (
+        <span data-testid="session-status-glyph" data-state={state.kind} className="session-mark">
+          <SessionMark
+            state={state}
+            pinned={!!session.pinned}
+            detail={session.last_terminal_event?.type === 'error' ? session.last_terminal_event.details : null}
+          />
+        </span>
+      )}
 
       {/* Session name + time (or inline rename input). Machine-originated
           sessions (queue / triggers) carry a quiet kind chip at the FRONT of
@@ -493,9 +560,28 @@ function SessionListItemBase({
                   {t('sessionItem.markUnread')}
                 </button>
               )}
+              {/* 2026-12-17: 选择 starts a selection with this row ticked,
+                  just above Move. */}
+              {canTick && !checked && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="session-action-select"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    onTick!(session.session_id, 'toggle');
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
+                >
+                  {t('sessionSelect.select')}
+                </button>
+              )}
               {/* A worktree session stays in its repository's project: moving
-                  it elsewhere would leave its work behind (the daemon refuses). */}
-              {onMove && moveProjects && moveProjects.length > 1 && !session.worktree?.path && (
+                  it elsewhere would leave its work behind (the daemon refuses).
+                  With 新建项目… in the picker there is somewhere to go even
+                  when this is the only project. */}
+              {onMove && moveProjects && (moveProjects.length > 1 || !!onNewProject) && !session.worktree?.path && (
                 <button
                   type="button"
                   role="menuitem"
@@ -503,7 +589,8 @@ function SessionListItemBase({
                   onClick={(e) => {
                     e.stopPropagation();
                     setMenuOpen(false);
-                    setMoveOpen(true);
+                    if (checked && onMoveSelection && rowRef.current) onMoveSelection(rowRef.current);
+                    else setMoveOpen(true);
                   }}
                   className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
                 >
@@ -535,6 +622,10 @@ function SessionListItemBase({
           projects={moveProjects}
           selectedId={projectId}
           onPick={(id) => void moveTo(id)}
+          onNewProject={onNewProject ? () => {
+            setMoveOpen(false);
+            if (rowRef.current) onNewProject(session.session_id, rowRef.current);
+          } : undefined}
           onClose={() => setMoveOpen(false)}
           testId="session-move-picker"
         />

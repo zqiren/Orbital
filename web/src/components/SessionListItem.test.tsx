@@ -974,3 +974,66 @@ describe('SessionListItem — mark as unread', () => {
     expect(screen.queryByTestId('session-action-mark-unread')).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// 2026-12-17: ticking rows to move them together
+// ---------------------------------------------------------------------------
+
+describe('SessionListItem — selection', () => {
+  const PROJECTS = [
+    { project_id: 'qt', name: 'Quick Tasks', workspace: '/w/qt', is_scratch: true },
+  ] as unknown as import('../types').Project[];
+
+  it('the menu reads 置顶 · 重命名 · 选择 · 移动到项目… · 删除; with 新建项目… Move shows even with one project', async () => {
+    const onTick = vi.fn();
+    render(
+      <SessionListItem
+        session={makeSession({ session_id: 's1' })}
+        selected={false}
+        onSelect={vi.fn()}
+        onRename={vi.fn()}
+        onPin={vi.fn()}
+        onDelete={vi.fn()}
+        onMove={vi.fn(async () => {})}
+        moveProjects={PROJECTS}
+        projectId="qt"
+        onTick={onTick}
+        onNewProject={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByTestId('session-three-dot-trigger'));
+    const items = screen.getAllByRole('menuitem').map((b) => b.getAttribute('data-testid'));
+    expect(items).toEqual(['session-action-pin', 'session-action-rename', 'session-action-select', 'session-action-move', 'session-action-delete']);
+    expect(screen.getByTestId('session-action-select')).toHaveTextContent('Select');
+    await userEvent.click(screen.getByTestId('session-action-select'));
+    expect(onTick).toHaveBeenCalledWith('s1', 'toggle');
+  });
+
+  it('selecting: the checkbox takes the mark slot; a ticked row offers no 选择 and keeps its menu', async () => {
+    render(
+      <SessionListItem
+        session={makeSession({ session_id: 's1' })}
+        selected={false}
+        onSelect={vi.fn()}
+        onDelete={vi.fn()}
+        onTick={vi.fn()}
+        selecting
+        checked
+      />,
+    );
+    const box = screen.getByTestId('session-select-box');
+    expect(box.className).toBe('session-mark');
+    expect(screen.getByRole('checkbox')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByTestId('session-status-glyph')).toBeNull();
+    await userEvent.click(screen.getByTestId('session-three-dot-trigger'));
+    expect(screen.queryByTestId('session-action-select')).toBeNull();
+  });
+
+  it('leaving: the row folds out, and comes back when the move failed', () => {
+    const props = { session: makeSession({ session_id: 's1' }), selected: false, onSelect: vi.fn() };
+    const { rerender } = render(<SessionListItem {...props} leaving />);
+    expect(screen.getByTestId('session-list-item-s1').className).toContain('is-gone');
+    rerender(<SessionListItem {...props} leaving={false} />);
+    expect(screen.getByTestId('session-list-item-s1').className).not.toContain('is-gone');
+  });
+});
