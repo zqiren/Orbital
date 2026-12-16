@@ -61,10 +61,9 @@ describe('SubAgentStatusBar — three-state badge', () => {
     expect(screen.queryByTestId('sub-agent-stop-claude-code')).toBeNull();
   });
 
-  // Spec 145: the dot is a state colour at readable contrast, not the
-  // agent's brand tint; running adds the pin switcher's moving ring.
+  // Spec 145: a still state's dot is a state colour at readable contrast,
+  // not the agent's brand tint.
   it.each([
-    ['running', 'bg-secondary'],
     ['background-running', 'bg-warning-text'],
     ['idle', 'bg-idle'],
   ])('%s dot uses %s', async (status, cls) => {
@@ -72,26 +71,27 @@ describe('SubAgentStatusBar — three-state badge', () => {
     render(<SubAgentStatusBar projectId="p1" sessionId="s1" />);
     const dot = await screen.findByTestId('sub-agent-dot-claude-code');
     expect(dot).toHaveClass(cls);
-    expect(dot.className).not.toMatch(/agent-color|animate-pulse|bg-border\b/);
+    expect(dot.className).not.toMatch(/agent-color|animate-pulse|animate-ping|bg-border\b/);
     expect(dot).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.queryByTestId('sub-agent-spin-claude-code')).toBeNull();
   });
 
-  it('running dot carries the moving ring in its own box; other states do not', async () => {
+  it('running shows the session column\'s green spinner (no dot, no ping ring) inside the 12px box', async () => {
     apiMock.mockResolvedValue(statusPayload('running'));
-    const { unmount } = render(<SubAgentStatusBar projectId="p1" sessionId="s1" />);
-    const ring = await screen.findByTestId('sub-agent-ring-claude-code');
-    expect(ring).toHaveClass('motion-safe:animate-ping', 'border-secondary');
-    // The ring sits inside the dot's box, not on the badge or the chip, so
-    // its growth never reaches the agent name.
-    const box = screen.getByTestId('sub-agent-dot-claude-code').parentElement!;
-    expect(box).toContainElement(ring);
-    expect(box).toHaveClass('relative');
-    unmount();
-
-    apiMock.mockResolvedValue(statusPayload('background-running'));
     render(<SubAgentStatusBar projectId="p1" sessionId="s1" />);
-    await screen.findByTestId('sub-agent-dot-claude-code');
-    expect(screen.queryByTestId('sub-agent-ring-claude-code')).toBeNull();
+    const spin = await screen.findByTestId('sub-agent-spin-claude-code');
+    // `.session-spin` (index.css) is the green working mark everywhere.
+    expect(spin).toHaveClass('session-spin');
+    expect(spin.className).not.toMatch(/animate-ping|bg-secondary|border-secondary/);
+    expect(spin).toHaveAttribute('aria-hidden', 'true');
+    // Sized under its 12px box, which sits under the badge's 16px line, so
+    // the chip keeps its height.
+    expect(spin.style.width).toBe('10px');
+    expect(spin.style.height).toBe('10px');
+    const box = spin.parentElement!;
+    expect(box).toHaveClass('w-3', 'h-3', 'grid', 'place-items-center');
+    expect(screen.getByTestId('sub-agent-badge-claude-code')).toHaveClass('leading-4');
+    expect(screen.queryByTestId('sub-agent-dot-claude-code')).toBeNull();
   });
 
   it('filters out fanout worker handles (they render in FanoutCard instead)', async () => {
@@ -156,8 +156,8 @@ describe('SubAgentStatusBar — needs you (awaiting approval)', () => {
     expect(badge.dataset.state).toBe('needs-you');
     expect(badge).toHaveClass('text-accent');
     expect(screen.getByTestId('sub-agent-dot-claude-code')).toHaveClass('bg-accent');
-    // The moving ring means producing; waiting has none.
-    expect(screen.queryByTestId('sub-agent-ring-claude-code')).toBeNull();
+    // The spinner means producing; waiting is a still dot.
+    expect(screen.queryByTestId('sub-agent-spin-claude-code')).toBeNull();
     expect(screen.getByTestId('sub-agent-stop-claude-code')).toBeInTheDocument();
   });
 
@@ -168,7 +168,7 @@ describe('SubAgentStatusBar — needs you (awaiting approval)', () => {
     unmount();
     render(<SubAgentStatusBar projectId="p1" sessionId="s1" live={live([{ ...base, status: 'running' }])} />);
     expect(screen.getByTestId('sub-agent-badge-claude-code')).toHaveTextContent('Working');
-    expect(screen.getByTestId('sub-agent-ring-claude-code')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-agent-spin-claude-code')).toHaveClass('session-spin');
   });
 
   it('a status this build does not know renders as idle, without crashing', () => {

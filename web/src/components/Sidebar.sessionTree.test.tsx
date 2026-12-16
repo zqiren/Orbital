@@ -93,7 +93,7 @@ describe('Sidebar — session rows under their projects', () => {
     expect(within(a).getAllByRole('button').map((b) => b.textContent)).toEqual([
       'Title a-need', 'Title a-run',
     ]);
-    // Spec 222's marks: accent "?" for the need, the grey spinner for the run.
+    // Spec 222's marks: accent "?" for the need, the green spinner for the run.
     expect(within(a).getByTestId('sidebar-session-need')).toBeInTheDocument();
     expect(within(a).getByTestId('sidebar-session-working')).toBeInTheDocument();
     const c = screen.getByTestId('project-sessions-p-c');

@@ -186,7 +186,7 @@ export function buildSessionTree(input: SessionTreeInput): SessionTree {
     if (!liveKeys || liveKeys.size === 0) continue;
     if (![...liveKeys].every((k) => seen.has(k))) continue;
     const dot = dotOf(pid);
-    // Spec 222's colours: accent = needs you, the grey spinner = working,
+    // Spec 222's colours: accent = needs you, the green spinner = working,
     // amber = failed.
     const explained =
       dot === 'bg-accent'

@@ -8,7 +8,7 @@
 // background-running):
 //   running            — turn open, agent producing output ("Working")
 //     + awaiting_approval — the open turn waits on the user's permission
-//                          answer ("Needs you"; still dot, no ring)
+//                          answer ("Needs you"; still accent dot)
 //   background-running — turn done BUT tracked background work is alive
 //                        ("Background"). Looks done, isn't done.
 //   idle               — turn done, nothing real underneath.
@@ -62,16 +62,13 @@ const BADGE_LABEL_KEY: Record<ChipState, 'subAgentBar.working' | 'subAgentBar.ne
   idle: 'subAgentBar.idle',
 };
 
-/** The dot before the status word (spec 145): green while its turn runs,
- *  with the pin switcher's moving ring; amber and still when it waits on
- *  the user (the word in amber too, as the queue's "needs you"); amber for
- *  work alive after the turn; grey when idle. The ring means "producing",
- *  so only `running` has it. Stable state colours at readable contrast in
- *  both themes; the chip's name carries the identity. */
-const DOT_CLASS: Record<ChipState, string> = {
-  // Spec 222's one colour rule: grey motion = working, accent = needs you
-  // (green now means a finished reply nobody has seen).
-  running: 'bg-secondary',
+/** The mark before the status word, by the session column's colour rule:
+ *  the green spinner while the turn runs (`.session-spin`, index.css); a
+ *  still dot otherwise — accent when the open turn waits on the user (the
+ *  word in accent too), amber for work alive after the turn, grey when idle.
+ *  Only `running` moves. The `*-text` / state tokens read at 3:1 on small
+ *  marks in both themes; the chip's name carries the identity. */
+const DOT_CLASS: Record<Exclude<ChipState, 'running'>, string> = {
   'needs-you': 'bg-accent',
   'background-running': 'bg-warning-text',
   idle: 'bg-idle',
@@ -153,22 +150,23 @@ export default function SubAgentStatusBar({ projectId, sessionId, live }: Props)
               className={`inline-flex items-center gap-1.5 text-micro leading-4 ${
                 state === 'needs-you' ? 'text-accent' : 'text-secondary'}`}
             >
-              {/* The dot sits in a 12px box so the ring grows inside room of
-                  its own, clear of the name and the word; the box is under
-                  the badge's 16px line, so the chip keeps its height. */}
-              <span aria-hidden="true" className="relative grid place-items-center w-3 h-3 shrink-0">
-                {state === 'running' && (
+              {/* The mark sits in a 12px box, under the badge's 16px line,
+                  so every state keeps the chip's height. */}
+              <span aria-hidden="true" className="grid place-items-center w-3 h-3 shrink-0">
+                {state === 'running' ? (
                   <span
-                    data-testid={`sub-agent-ring-${a.handle}`}
-                    className="absolute inset-[2.5px] rounded-full border-[1.5px] border-secondary
-                               motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40"
+                    data-testid={`sub-agent-spin-${a.handle}`}
+                    aria-hidden="true"
+                    className="session-spin"
+                    style={{ width: 10, height: 10 }}
+                  />
+                ) : (
+                  <span
+                    data-testid={`sub-agent-dot-${a.handle}`}
+                    aria-hidden="true"
+                    className={`w-[7px] h-[7px] rounded-full ${DOT_CLASS[state]}`}
                   />
                 )}
-                <span
-                  data-testid={`sub-agent-dot-${a.handle}`}
-                  aria-hidden="true"
-                  className={`relative w-[7px] h-[7px] rounded-full ${DOT_CLASS[state]}`}
-                />
               </span>
               {t(BADGE_LABEL_KEY[state])}
             </span>

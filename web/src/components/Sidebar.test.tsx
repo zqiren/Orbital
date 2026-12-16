@@ -313,7 +313,7 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
     return row.querySelector('.rounded-full') as HTMLElement;
   }
 
-  it('is the working spinner (spec 222: not green) with the manager idle and a worker running', () => {
+  it('is the green working spinner with the manager idle and a worker running', () => {
     render(
       <Sidebar
         {...defaultProps}

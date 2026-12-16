@@ -237,9 +237,8 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
 .wb-time { font-size: var(--text-micro); letter-spacing: var(--text-micro--letter-spacing); line-height: var(--text-body--line-height); color: var(--color-secondary); white-space: nowrap; transition: opacity .15s, transform .15s; }
 
 /* Dot: 8px, 10px gap. Spec 222's one colour rule (the session column's
- * marks): accent = needs you; amber = failed; green = finished, unchecked;
- * the grey spinner = working. (Before: amber needs you, blue unchecked, green
- * running.) */
+ * marks): accent = needs you; amber = failed; green dot = finished,
+ * unchecked; the green spinner = working. */
 .wb-dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: calc((var(--text-body--line-height) - 8px) / 2); transition: background .35s; }
 /* Spec 180: a session being moved rests a beat before its work continues. */
 .wb-dot.is-idle { background: var(--color-idle); }
@@ -250,7 +249,7 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
   /* 10px in the 8px dot's place (same centre): an 8px ring is too thin to
    * read as motion. */
   width: 10px; height: 10px; margin: calc((var(--text-body--line-height) - 10px) / 2) -1px 0;
-  background: transparent; color: var(--color-secondary);
+  background: transparent; color: var(--color-success-text);
   border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent); border-top-color: currentColor;
   animation: session-spin 1.15s linear infinite;
 }

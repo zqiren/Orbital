@@ -13,9 +13,8 @@
 
 import type { AgentRunStatus, SessionNeedsYou } from '../types';
 
-/** Spec 222: the project dot's "working" mark — the session column's grey
- *  spinner at the dot's size (index.css). Not a colour: green no longer
- *  means running anywhere. */
+/** Spec 222: the project dot's "working" mark — the session column's green
+ *  spinner at the dot's size (index.css), a class rather than a fill. */
 export const PROJECT_DOT_WORKING = 'project-dot-working';
 
 /**
@@ -24,10 +23,9 @@ export const PROJECT_DOT_WORKING = 'project-dot-working';
  * brackets — a pinned dispatch, a queue item assigned to a worker (spec 095).
  * It ranks below a manager error, so worker activity never hides a fault.
  *
- * Spec 222's one colour rule: accent = needs you (an approval), the grey
- * spinner = working, amber = failed. (Before: amber approval, green running,
- * red error.) The `*-text` tokens, not the bright fills: an 8px dot that
- * carries meaning needs 3:1 (spec 145).
+ * Spec 222's one colour rule: accent = needs you (an approval), the green
+ * spinner = working, amber = failed. The `*-text` tokens, not the bright
+ * fills: an 8px mark that carries meaning needs 3:1 (spec 145).
  */
 export function getProjectDotColor(
   projectId: string,

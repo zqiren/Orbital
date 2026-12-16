@@ -9,8 +9,8 @@ import { useT } from '../i18n/useT';
 /**
  * The session mark (spec 222 §4.2 + §9.1): what sits in a session row's
  * 14px glyph slot. One colour rule on every surface that shows session
- * state: grey motion = working, accent = needs you, green = finished and not
- * seen, amber = failed. A usage limit is a quiet grey hourglass. An idle row
+ * state: green spinner = working, accent = needs you, green dot = finished
+ * and not seen, amber = failed. A usage limit is a quiet grey hourglass. An idle row
  * shows its pin when pinned, else nothing; an unread pinned row shows the
  * green dot instead of the pin.
  *

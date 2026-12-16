@@ -30,7 +30,7 @@ function makeSession(overrides: Partial<SessionListEntry> = {}): SessionListEntr
 
 // ---------------------------------------------------------------------------
 // Spec 222: one state per row — the mark, the second line, the time slot.
-// (Replaces the ◐/⟳/⚠/◔ text-glyph tests: green no longer means running and
+// (Replaces the ◐/⟳/⚠/◔ text-glyph tests: working is the green spinner, and
 // an approval no longer looks like a failure.)
 // ---------------------------------------------------------------------------
 

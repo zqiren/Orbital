@@ -36,8 +36,8 @@ import { resolveMarkedUnread, type UnreadFlags } from '../../hooks/useSeenReplie
 /**
  * The card's dot, by spec 222's one colour rule: `need` accent (a permission,
  * a question or an ask waits on the user), `fail` amber (the last turn failed
- * or stopped on something only the user can fix), `run` the grey spinner
- * (working), `new` green (finished, not seen). `fail` is a "needs you" card
+ * or stopped on something only the user can fix), `run` the green spinner
+ * (working), `new` the green dot (finished, not seen). `fail` is a "needs you" card
  * as before (same group, same place); only its colour says why.
  */
 export type CardDot = 'need' | 'fail' | 'new' | 'run';
