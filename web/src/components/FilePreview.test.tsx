@@ -1174,3 +1174,32 @@ describe('FilePreview — text views carry no percent min-height (spec 105)', ()
     }
   });
 });
+
+// 2026-12-16: a file outside the project the chat named is read-only, even
+// when a parent hands it a save handler.
+describe('FilePreview — an outside file is read-only', () => {
+  it('shows no Edit button even with onSave', () => {
+    render(
+      <FilePreview
+        fileContent={mdContent({ path: '/tmp/run/notes.md', outside: true })}
+        loading={false}
+        selectedPath="/tmp/run/notes.md"
+        onSave={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+    // The name shown is the file's, not the whole absolute path.
+    expect(screen.getAllByText('notes.md').length).toBeGreaterThan(0);
+  });
+
+  it('a Windows path shows its file name', () => {
+    render(
+      <FilePreview
+        fileContent={mdContent({ path: 'C:\\Users\\k\\out\\notes.md', outside: true })}
+        loading={false}
+        selectedPath={'C:\\Users\\k\\out\\notes.md'}
+      />,
+    );
+    expect(screen.getAllByText('notes.md').length).toBeGreaterThan(0);
+  });
+});

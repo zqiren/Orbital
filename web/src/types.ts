@@ -1742,6 +1742,9 @@ export interface FileContent {
    *  matched: only `path` and `revision` are present, the caller keeps what it
    *  already holds. Older daemons ignore the param and send the full body. */
   unchanged?: boolean;
+  /** 2026-12-16 — a file outside the project the chat named: read-only
+   *  (no edit, no history), served by the `files/outside/*` routes. */
+  outside?: boolean;
 }
 
 export interface PlatformStatus {

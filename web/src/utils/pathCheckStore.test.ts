@@ -262,3 +262,59 @@ describe('pathCheckStore — invalidation', () => {
     expect(handlers.size).toBe(0);
   });
 });
+
+// 2026-12-16: the chat session scopes outside paths.
+describe('pathCheckStore — the chat session (outside paths)', () => {
+  it('one call per project + files session + chat session, which carries the chat session', async () => {
+    const send = vi.fn<Send>(async (_p, _s, paths) =>
+      Object.fromEntries(paths.map((p) => [p, { status: 'none', matches: [] } as PathCheckAnswer])));
+    const store = createPathCheckStore(send, now);
+    store.request(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-1'));
+    store.request(pathCheckKey('p1', undefined, '/tmp/b.log', 'sess-1'));
+    store.request(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-2'));
+    store.request(pathCheckKey('p1', undefined, 'x.md'));
+    await settle();
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledWith('p1', undefined, ['/tmp/a.log', '/tmp/b.log'], 'sess-1');
+    expect(send).toHaveBeenCalledWith('p1', undefined, ['/tmp/a.log'], 'sess-2');
+    expect(send).toHaveBeenCalledWith('p1', undefined, ['x.md']);
+  });
+
+  it('the same path in two sessions is two answers', async () => {
+    const send = vi.fn<Send>(async (_p, _s, paths, chat?: string) =>
+      Object.fromEntries(paths.map((p) => [p, chat === 'sess-1'
+        ? { status: 'outside', matches: [p] } as PathCheckAnswer
+        : { status: 'none', matches: [] } as PathCheckAnswer])));
+    const store = createPathCheckStore(send as unknown as Send, now);
+    store.request(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-1'));
+    store.request(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-2'));
+    await settle();
+    expect(store.get(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-1'))?.status).toBe('outside');
+    expect(store.get(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-2'))?.status).toBe('none');
+  });
+
+  it('folder and outside answers are well formed and last the page lifetime', async () => {
+    const { send } = fakeSend({
+      'docs': { status: 'dir', matches: ['docs'] },
+      '/tmp/a.log': { status: 'outside', matches: ['/tmp/a.log'] },
+      '/tmp/run/': { status: 'outside_dir', matches: ['/tmp/run'] },
+    });
+    const store = createPathCheckStore(send, now);
+    for (const p of ['docs', '/tmp/a.log', '/tmp/run/']) store.request(pathCheckKey('p1', undefined, p, 's'));
+    await settle();
+    clock += 24 * 3600 * 1000;
+    store.invalidateProject('p1');
+    expect(store.get(pathCheckKey('p1', undefined, 'docs', 's'))?.status).toBe('dir');
+    expect(store.get(pathCheckKey('p1', undefined, '/tmp/a.log', 's'))?.status).toBe('outside');
+    expect(store.get(pathCheckKey('p1', undefined, '/tmp/run/', 's'))?.status).toBe('outside_dir');
+  });
+
+  it('invalidating a project drops its none answers in every session', async () => {
+    const { send } = fakeSend();
+    const store = createPathCheckStore(send, now);
+    store.request(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-1'));
+    await settle();
+    store.invalidateProject('p1');
+    expect(store.get(pathCheckKey('p1', undefined, '/tmp/a.log', 'sess-1'))).toBeUndefined();
+  });
+});

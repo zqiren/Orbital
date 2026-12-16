@@ -92,6 +92,43 @@ export async function revealPath(projectId: string, path: string, sessionId?: st
 }
 
 /**
+ * 2026-12-16 — a file outside the project that the chat session names, read
+ * only. `path` is the absolute path the daemon's check answered with; the
+ * daemon re-checks it against `chatSession`'s transcript on every read.
+ * `null` on any refusal or failure (the caller's not-found path).
+ */
+export async function getOutsideFileContent(
+  projectId: string,
+  chatSession: string,
+  path: string,
+  ifRevision?: string,
+): Promise<FileContent | null> {
+  const query = `path=${encodeURIComponent(path)}&session_id=${encodeURIComponent(chatSession)}&document_preview=1`
+    + (ifRevision ? `&if_revision=${encodeURIComponent(ifRevision)}` : '');
+  try {
+    const data = await api<FileContent>(
+      `/api/v2/projects/${encodeURIComponent(projectId)}/files/outside/content?${query}`,
+    );
+    return data ? { ...data, outside: true } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Show an outside file or folder the chat names in Finder / File Explorer. */
+export async function revealOutsidePath(projectId: string, chatSession: string, path: string): Promise<boolean> {
+  try {
+    await api(`/api/v2/projects/${encodeURIComponent(projectId)}/files/outside/reveal`, {
+      method: 'POST',
+      body: JSON.stringify({ path, session_id: chatSession }),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Open a workspace `.html` / `.htm` file in the browser on the machine running
  * the daemon. Same contract as `revealPath`: `false` when the daemon refuses
  * (not an HTML file, missing, relayed, unsupported OS) or could not open it.

@@ -266,3 +266,11 @@ describe('FilePreview history (spec 065 §5.8)', () => {
     );
   });
 });
+
+describe('FilePreview history — never for an outside file (2026-12-16)', () => {
+  it('shows no history glyph for a file outside the project', async () => {
+    renderPreview({ fileContent: md({ path: '/tmp/run/notes.md', outside: true }), selectedPath: '/tmp/run/notes.md' });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId('history-open')).toBeNull();
+  });
+});

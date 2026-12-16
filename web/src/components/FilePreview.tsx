@@ -446,13 +446,15 @@ export default function FilePreview({
   // Spec 153: a relative link in a markdown file opens the file it names
   // through the same opener chat paths use (the panel, or the drawer).
   const openPath = useContext(OpenPathContext);
+  // 2026-12-16: a file outside the project has no project-relative links.
+  const outside = !!fileContent?.outside;
   const relativeLink = useMemo(() => {
-    if (!openPath || !selectedPath) return undefined;
+    if (!openPath || !selectedPath || outside) return undefined;
     return (href: string) => {
       const target = resolveRelativeLink(selectedPath, href);
       return target ? () => openPath(target) : null;
     };
-  }, [openPath, selectedPath]);
+  }, [openPath, selectedPath, outside]);
   // HTML preview view mode. Ephemeral + shared across files (spec 003 §3.6):
   // defaults to "rendered", a toggle drops back to the source <pre>.
   const [htmlViewMode, setHtmlViewMode] = useState<'rendered' | 'source'>('rendered');
@@ -572,7 +574,8 @@ export default function FilePreview({
         : undefined,
     [historyProjectId, historyOnChanged],
   );
-  const hist = useHistoryPanel(historyOpts, selectedPath);
+  // An outside file (2026-12-16) has no history: read-only, nothing to undo.
+  const hist = useHistoryPanel(outside ? undefined : historyOpts, selectedPath);
 
   // Spec 088: in the docked panel every state below, loading and error
   // included, leads with the one contextual header row. Nothing in the Files tab.
@@ -606,7 +609,7 @@ export default function FilePreview({
     );
   }
 
-  const requestedName = selectedPath.split('/').pop() || selectedPath;
+  const requestedName = selectedPath.split(/[\\/]/).pop() || selectedPath;
 
   if (loading) {
     const skeleton = (
@@ -646,7 +649,7 @@ export default function FilePreview({
     );
   }
 
-  const fileName = fileContent.path.split('/').pop() ?? fileContent.path;
+  const fileName = fileContent.path.split(/[\\/]/).pop() || fileContent.path;
   const fileType = fileContent.type ?? 'text';
   // What a quote names. `selectedPath` is the path the caller asked for (and
   // is non-null past the guard above); `fileContent.path` is the fallback.
@@ -1010,7 +1013,8 @@ export default function FilePreview({
   // additionally EDITABLE when an `onSave` handler is supplied and the file was
   // not truncated (editing a partial draft would clobber the tail on save).
   const isMarkdown = fileName.toLowerCase().endsWith('.md');
-  const editable = isMarkdown && !!onSave && !fileContent.truncated;
+  // Never for a file outside the project (2026-12-16): those are read-only.
+  const editable = isMarkdown && !!onSave && !fileContent.truncated && !fileContent.outside;
   // View-mode content: the saved override wins over the fetched prop.
   const viewContent = override ?? fileContent.content;
 

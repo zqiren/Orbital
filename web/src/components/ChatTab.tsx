@@ -73,7 +73,8 @@ import FileExplorer from './FileExplorer';
 import TurnUndoSheet, { type TurnRef } from './history/TurnUndoSheet';
 import { WorkerPanelBody, WorkerPanelHeader } from './WorkerPanel';
 import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
-import { OpenPathContext } from './filePreviewContext';
+import { OpenPathContext, PathSessionContext } from './filePreviewContext';
+import { isOutsidePath } from '../utils/openPathWithFallback';
 import { bumpFileHistory, requestHistoryFocus, SETTLE_MS } from '../hooks/useFileHistory';
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
@@ -689,7 +690,7 @@ export default function ChatTab({
             // The explorer is moved, not rebuilt (upload + reveal included).
             <FileExplorer
               projectId={projectId}
-              initialPath={panelFile ?? undefined}
+              initialPath={panelFile && !isOutsidePath(panelFile) ? panelFile : undefined}
               onSelectFile={setPanelFile}
             />
           ) : (
@@ -711,6 +712,7 @@ export default function ChatTab({
 
   return (
     <FilesSessionContext.Provider value={filesSession}>
+    <PathSessionContext.Provider value={routeSessionId}>
     <div className="relative flex h-full min-h-0" data-testid="chat-tab">
       {/* A file opened from the context page, over the whole main area. */}
       {contextFile && (
@@ -905,6 +907,7 @@ export default function ChatTab({
         </div>
       )}
     </div>
+    </PathSessionContext.Provider>
     </FilesSessionContext.Provider>
   );
 }

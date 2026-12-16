@@ -20,3 +20,11 @@ export const OpenPathContext = createContext<((path: string) => void) | null>(nu
  * project, nothing in chat is linked.
  */
 export const PathProjectContext = createContext<string | null>(null);
+
+/**
+ * 2026-12-16: the chat session whose transcript names a path outside the
+ * project. The daemon serves such a path only when this session's own rows
+ * name it. Provided by the surfaces that show one session's chat (ChatTab,
+ * the Workbench pane). With none, nothing outside the project is linked.
+ */
+export const PathSessionContext = createContext<string | undefined>(undefined);

@@ -47,12 +47,16 @@ vi.mock('../../hooks/useFiles', async (importOriginal) => ({
 
 // Spec 187: GET /files/recent. Anything else keeps the real `api`.
 const recentApi = vi.fn<(path: string) => Promise<unknown>>();
+// 2026-12-16: the outside routes (content + reveal).
+const outsideApi = vi.fn<(path: string, options?: RequestInit) => Promise<unknown>>();
 vi.mock('../../config', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../config')>();
   return {
     ...actual,
     api: (path: string, options?: RequestInit) =>
-      path.includes('/files/recent') ? recentApi(path) : actual.api(path, options),
+      path.includes('/files/recent') ? recentApi(path)
+        : path.includes('/files/outside/') ? outsideApi(path, options)
+          : actual.api(path, options),
   };
 });
 
@@ -83,6 +87,7 @@ vi.mock('../FilePreview', () => ({
 }));
 
 import FilesView from './FilesView';
+import { PathSessionContext } from '../filePreviewContext';
 import TouchedGroup from './TouchedGroup';
 import { ApiError } from '../../config';
 import { LocaleProvider } from '../../i18n/LocaleContext';
@@ -1003,5 +1008,76 @@ describe('FilesView — no full-width target (phone sheet)', () => {
     const header = lastFilePreviewProps.panelHeader as { onOpenInFiles?: () => void };
     expect(header).toBeDefined();
     expect(header.onOpenInFiles).toBeUndefined();
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+// 2026-12-16: a file outside the project, opened from a chat link
+// ---------------------------------------------------------------------------
+
+describe('FilesView — a file outside the project is read-only', () => {
+  const OUT = '/tmp/run/suite.log';
+
+  function renderOutside(chatSession: string | null = 'sess-1') {
+    const props: React.ComponentProps<typeof FilesView> = {
+      projectId: 'proj-1',
+      touched: [],
+      file: OUT,
+      onSelectFile: vi.fn(),
+      onOpenInFiles: vi.fn(),
+      onAddAnnotation: vi.fn(),
+      onSave: vi.fn(),
+    };
+    render(
+      <PathSessionContext.Provider value={chatSession ?? undefined}>
+        <FilesView {...props} />
+      </PathSessionContext.Provider>,
+    );
+    return props;
+  }
+
+  beforeEach(() => {
+    outsideApi.mockReset();
+    outsideApi.mockImplementation(async (path) =>
+      path.includes('/outside/content')
+        ? { path: OUT, content: 'all green', size: 9, truncated: false, type: 'text', revision: 'r1' }
+        : { revealed: true });
+  });
+
+  it('reads it through the outside route for the chat session, never the project route', async () => {
+    renderOutside();
+    await settle();
+    expect(getFileContent).not.toHaveBeenCalled();
+    const url = outsideApi.mock.calls[0][0];
+    expect(url).toContain('/api/v2/projects/proj-1/files/outside/content?');
+    expect(url).toContain(`path=${encodeURIComponent(OUT)}`);
+    expect(url).toContain('session_id=sess-1');
+    expect((lastFilePreviewProps.fileContent as FileContent).outside).toBe(true);
+  });
+
+  it('offers no edit, history, quoting, full width or open-in-browser; only Reveal', async () => {
+    renderOutside();
+    await settle();
+    expect(lastFilePreviewProps.onSave).toBeUndefined();
+    expect(lastFilePreviewProps.history).toBeUndefined();
+    expect(lastFilePreviewProps.quoting).toBe(false);
+    expect(lastFilePreviewProps.onOpenInBrowser).toBeUndefined();
+    expect((lastFilePreviewProps.panelHeader as { onOpenInFiles?: unknown }).onOpenInFiles).toBeUndefined();
+    await act(async () => {
+      (lastFilePreviewProps.onReveal as (p: string) => void)(OUT);
+    });
+    const [url, options] = outsideApi.mock.calls.at(-1)!;
+    expect(url).toMatch(/\/files\/outside\/reveal$/);
+    expect(JSON.parse(String(options?.body))).toEqual({ path: OUT, session_id: 'sess-1' });
+    expect(revealPath).not.toHaveBeenCalled();
+  });
+
+  it('with no chat session it is not read at all', async () => {
+    renderOutside(null);
+    await settle();
+    expect(outsideApi).not.toHaveBeenCalled();
+    expect(getFileContent).not.toHaveBeenCalled();
+    expect(lastFilePreviewProps.fileContent).toBeNull();
   });
 });
