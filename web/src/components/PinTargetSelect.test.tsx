@@ -510,13 +510,34 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     expect(gone[0].match(/gone-agent/g)).toHaveLength(1);
   });
 
-  it('the running worker pulses green', () => {
+  it('the running worker is the green working spinner, not a dot or a ping ring', () => {
     act(() => setAgentAvailability(FOUR));
     render(<PinTargetSelect agents={ROWS} value="codex" onChange={() => {}}
       runningSlugs={['codex']} />);
     open();
     expect(dot('codex')?.dataset.color).toBe('green');
     expect(dot('codex')?.dataset.pulse).toBe('true');
+    // `.session-spin` (index.css) is the green working mark everywhere; it
+    // sits in the dot's 13px box (9px dot + its 2px card ring).
+    const spin = screen.getByTestId('pin-dot-codex-spin');
+    expect(spin.className).toContain('session-spin');
+    expect(dot('codex')!.className).toContain('w-[13px]');
+    expect(dot('codex')!.className).not.toMatch(/bg-success\b/);
+    expect(dot('codex')!.getAttribute('aria-label')).toBe('Running');
+    expect(document.body.querySelector('[class*="animate-ping"]')).toBeNull();
+    // An idle row keeps no mark at all.
+    expect(dot('claude-code')).toBeNull();
+  });
+
+  it('collapsed control: a running pinned worker shows the spinner in the 11px corner box', () => {
+    act(() => setAgentAvailability(FOUR));
+    render(<PinTargetSelect agents={ROWS} value="codex" onChange={() => {}}
+      runningSlugs={['codex']} />);
+    const control = screen.getByTestId('pin-control-dot');
+    expect(control.dataset.pulse).toBe('true');
+    expect(control.className).toContain('w-[11px]');
+    expect(screen.getByTestId('pin-control-dot-spin').className).toContain('session-spin');
+    expect(document.body.querySelector('[class*="animate-ping"]')).toBeNull();
   });
 
   it('phone rows carry both windows, tighter first', () => {

@@ -159,7 +159,7 @@ interface PinTargetSelectProps {
    *  rather than "talking to". */
   managerLabel?: string;
   /** Spec 099: slugs with an open turn in this session (from the shared
-   *  useSubAgentStatus pipeline) — their dot pulses green. */
+   *  useSubAgentStatus pipeline) — their mark is the green spinner. */
   runningSlugs?: readonly string[];
   /**
    * The project's management agent has a key (`project.manager_ready`).
@@ -196,9 +196,9 @@ type T = ReturnType<typeof useT>;
 // ---------------------------------------------------------------------------
 
 const DOT_FILL: Record<DotColor, string> = {
-  green: 'bg-success text-success',
-  amber: 'bg-warning text-warning',
-  red: 'bg-error text-error',
+  green: 'bg-success',
+  amber: 'bg-warning',
+  red: 'bg-error',
   grey: 'bg-card shadow-[inset_0_0_0_1.5px_var(--color-muted)]',
 };
 
@@ -209,28 +209,46 @@ const DOT_LABEL = {
   grey: 'pinAgent.status.needsLogin',
 } as const;
 
+/** The corner mark on an agent's logo. A running agent (`pulse`) is the
+ *  session column's green spinner (`.session-spin`, index.css), whatever its
+ *  quota colour — the row's usage text keeps the quota tone; otherwise a
+ *  still dot in the quota colour. Both fill the same box (13px, 11px small:
+ *  the dot plus its 2px card ring), so the logo never shifts. */
 function StatusDot({ color, pulse, testId, t, small = false }: {
   color: DotColor; pulse: boolean; testId: string; t: T; small?: boolean;
 }) {
+  if (pulse) {
+    return (
+      <span
+        data-testid={testId}
+        data-color={color}
+        data-pulse="true"
+        role="img"
+        aria-label={t(DOT_LABEL.green)}
+        className={`absolute -right-[3px] -bottom-[3px] grid place-items-center rounded-full bg-card ${
+          small ? 'w-[11px] h-[11px]' : 'w-[13px] h-[13px]'
+        }`}
+      >
+        <span
+          data-testid={`${testId}-spin`}
+          aria-hidden="true"
+          className="session-spin"
+          style={small ? { width: 9, height: 9 } : { width: 11, height: 11 }}
+        />
+      </span>
+    );
+  }
   return (
     <span
       data-testid={testId}
       data-color={color}
-      data-pulse={pulse ? 'true' : 'false'}
+      data-pulse="false"
       role="img"
       aria-label={t(DOT_LABEL[color])}
       className={`absolute rounded-full border-2 border-card box-content ${
         small ? '-right-[3px] -bottom-[3px] w-[7px] h-[7px]' : '-right-[3px] -bottom-[3px] w-[9px] h-[9px]'
       } ${DOT_FILL[color]}`}
-    >
-      {pulse && (
-        <span
-          aria-hidden
-          className="absolute -inset-[3px] rounded-full border-2 border-current
-                     motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40"
-        />
-      )}
-    </span>
+    />
   );
 }
 

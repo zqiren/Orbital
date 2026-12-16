@@ -107,7 +107,7 @@ describe('Sidebar — session rows under their projects', () => {
     expect(a.compareDocumentPosition(screen.getByText('Beta')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it('every row carries a mark: the green unread dot, or its state mark', () => {
+  it('every row carries a mark: the blue unread dot, or its state mark', () => {
     renderSidebar({ sessionTree: TREE, onOpenSession });
     const unreadRow = screen.getByTestId('sidebar-session-c-new');
     expect(within(unreadRow).getByTestId('sidebar-session-unread-dot').className).toContain('session-unread-dot');

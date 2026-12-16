@@ -1309,10 +1309,8 @@ body {
    One colour rule wherever a session's state shows (session column, phone
    sheet, Workbench cards, the project list's tree and its dot, the worker
    chip under the session title, dispatch cards): green spinner = working,
-   accent = needs you, green dot = finished and not seen, amber = failed.
+   accent "?" = needs you, blue dot = finished and not seen, amber = failed.
    The marks are drawn here so every surface draws the same ones. */
-:root { --color-unread-dot: #16A34A; }
-:root[data-theme="dark"] { --color-unread-dot: #4ADE80; }
 
 /* Working: a thin green spinner (a real mark, not a text glyph), in the
    `-text` green (3:1 on small marks in both themes). Still under reduced
@@ -1326,10 +1324,12 @@ body {
 }
 @keyframes session-spin { to { transform: rotate(360deg); } }
 
-/* Finished, not seen: a 10px green dot in the mark column. */
+/* Finished, not seen: a still 10px dot in the accent blue, in the mark
+   column. The "?" needs-you mark shares the colour; the shape tells them
+   apart. */
 .session-unread-dot {
   display: block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%;
-  background: var(--color-unread-dot);
+  background: var(--color-accent);
 }
 
 /* A row: one line unless live. A two-line row centres its mark on the title

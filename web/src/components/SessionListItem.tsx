@@ -6,9 +6,9 @@
  * SessionListItem — one row in the Chat-tab session sidebar.
  *
  * Renders (spec 222 §4.2: one state per row, see sessionRowState):
- *   - The mark in the 14px slot (SessionMark): accent "?" needs you, green
- *     spinner working, amber "!" failed, grey hourglass limited, the 10px
- *     green unread dot (finished, not seen), else the pin on a pinned row.
+ *   - The mark in the 14px slot (SessionMark): green spinner working,
+ *     accent "?" needs you, the 10px blue unread dot (finished, not seen),
+ *     amber "!" failed, grey hourglass limited, else the pin on a pinned row.
  *   - One line unless live: a session that needs the user or is working gets
  *     a second muted line (what is asked / what it is doing).
  *   - The time slot says the state's value: nothing (needs you), "Failed",

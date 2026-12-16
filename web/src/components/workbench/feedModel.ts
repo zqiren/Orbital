@@ -7,7 +7,7 @@
  *
  * ONE list by recency (2026-11-05, owner): pending sends first (newest
  * first), then every other card newest first by its time, whatever its
- * state; the dot (need / new / run) says the state. A task just sent from
+ * state; the mark (need / new / run) says the state. A task just sent from
  * the composer therefore never lands below the 等你 cards (spec 154's own
  * rejected-alternatives table: a just-sent task must not sit below the fold).
  *
@@ -34,11 +34,12 @@ import { sessionKeyOf, type FeedState, type PendingTask } from '../../hooks/useW
 import { resolveMarkedUnread, type UnreadFlags } from '../../hooks/useSeenReplies';
 
 /**
- * The card's dot, by spec 222's one colour rule: `need` accent (a permission,
- * a question or an ask waits on the user), `fail` amber (the last turn failed
- * or stopped on something only the user can fix), `run` the green spinner
- * (working), `new` the green dot (finished, not seen). `fail` is a "needs you" card
- * as before (same group, same place); only its colour says why.
+ * The card's mark, by spec 222's one colour rule: `run` the green spinner
+ * (working), `need` the accent "?" (a permission, a question or an ask waits
+ * on the user), `new` the blue dot (finished, not seen), `fail` amber (the
+ * last turn failed or stopped on something only the user can fix). `fail` is
+ * a "needs you" card as before (same group, same place); only its colour
+ * says why.
  */
 export type CardDot = 'need' | 'fail' | 'new' | 'run';
 

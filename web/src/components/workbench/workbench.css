@@ -237,14 +237,19 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
 .wb-time { font-size: var(--text-micro); letter-spacing: var(--text-micro--letter-spacing); line-height: var(--text-body--line-height); color: var(--color-secondary); white-space: nowrap; transition: opacity .15s, transform .15s; }
 
 /* Dot: 8px, 10px gap. Spec 222's one colour rule (the session column's
- * marks): accent = needs you; amber = failed; green dot = finished,
- * unchecked; the green spinner = working. */
+ * marks): the green spinner = working; the accent "?" = needs you; the blue
+ * dot = finished, unchecked; amber = failed. */
 .wb-dot { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; margin-top: calc((var(--text-body--line-height) - 8px) / 2); transition: background .35s; }
 /* Spec 180: a session being moved rests a beat before its work continues. */
 .wb-dot.is-idle { background: var(--color-idle); }
-.wb-dot.is-need { background: var(--color-accent); }
 .wb-dot.is-fail { background: var(--color-warning); }
-.wb-dot.is-new { background: var(--color-unread-dot); }
+.wb-dot.is-new { background: var(--color-accent); }
+/* Needs you: the session column's accent "?" (NeedMark), 10px in the 8px
+ * dot's place (same centre), so it reads apart from the blue unread dot. */
+.wb-dot.is-need {
+  display: flex; width: 10px; height: 10px; margin: calc((var(--text-body--line-height) - 10px) / 2) -1px 0;
+  background: transparent; color: var(--color-accent);
+}
 .wb-dot.is-run {
   /* 10px in the 8px dot's place (same centre): an 8px ring is too thin to
    * read as motion. */

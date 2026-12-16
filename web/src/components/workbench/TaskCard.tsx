@@ -53,6 +53,7 @@ import InlineMarkdown from '../InlineMarkdown';
 import type { FeedItem } from './feedModel';
 import { AnchoredProjectPicker } from './ProjectPicker';
 import SourceMark from '../sources/SourceMark';
+import { NeedMark } from '../SessionStatusGlyph';
 import { feedSourceName } from '../sources/sourcesText';
 
 /** How long the name swap runs (the CSS animations end inside it). */
@@ -478,7 +479,9 @@ export default function TaskCard({
       onClick={onCardClick}
     >
       <div className="wb-head">
-        <span className={`wb-dot ${dotClass}`} aria-hidden="true" />
+        <span className={`wb-dot ${dotClass}`} aria-hidden="true">
+          {dotClass === 'is-need' && <NeedMark size={10} />}
+        </span>
         <span className="wb-tx">
           <button
             type="button"

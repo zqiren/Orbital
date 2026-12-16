@@ -24,8 +24,8 @@ export type CardStatus = DispatchCardItem['status'];
 
 const WORKER_PREFIX = 'worker:';
 
-/** A card's status dot: green pulsing = working, amber = waits on you, red =
- *  failed, hollow = stopped, none = done. */
+/** A card's status mark: green spinner = working, accent = waits on you,
+ *  amber = failed, hollow = stopped, none = done. */
 export type CardDot = 'running' | 'needs-you' | 'error' | 'stopped' | 'none';
 
 export function cardDot(status: CardStatus, needsYou: boolean): CardDot {

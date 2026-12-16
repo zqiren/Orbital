@@ -201,3 +201,34 @@ describe('TaskCard — a worker waiting on the user (spec 222 needs_you)', () =>
     expect(screen.getByText('Which DB?')).toBeInTheDocument();
   });
 });
+
+describe('TaskCard — the state mark (spec 222 colour rule)', () => {
+  const draw = (dot: FeedItem['dot'], r: WorkbenchFeedRow = row()) => {
+    const item: FeedItem = { key: 'k', row: r, pending: null, dot, waiting: dot !== 'run', time: r.last_reply_at, marked: false };
+    render(
+      <TaskCard
+        item={item}
+        projectName={() => 'Marketing'}
+        agentName={(s) => s}
+        activity={null}
+        phone={false}
+        onOpen={vi.fn()}
+        onConfirm={vi.fn()}
+        onReply={vi.fn(() => Promise.resolve(true))}
+      />,
+    );
+    return screen.getByTestId('wb-card').querySelector('.wb-dot')!;
+  };
+
+  it('new (finished, not seen): a still dot with no glyph inside', () => {
+    const mark = draw('new');
+    expect(mark.className).toContain('is-new');
+    expect(mark.querySelector('svg')).toBeNull();
+  });
+
+  it('needs you: the accent "?" mark, so it reads apart from the blue unread dot', () => {
+    const mark = draw('need', row({ ask: { text: 'Which one?' } as WorkbenchFeedRow['ask'] }));
+    expect(mark.className).toContain('is-need');
+    expect(mark.querySelector('svg.session-need-mark')).not.toBeNull();
+  });
+});

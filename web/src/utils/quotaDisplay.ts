@@ -126,9 +126,10 @@ export function summarizeQuota(
 
 /**
  * One dot rule for the menu rows and the collapsed control. Precedence:
- * grey (not ready) > red > amber > green-running > none. Red and amber pulse
- * while running. `ready === undefined` (an older backend) is "no info" and
- * gets no grey dot.
+ * grey (not ready) > red > amber > green-running > none. `pulse` = the
+ * agent is running, at any colour; PinTargetSelect draws a pulsing dot as the
+ * green working spinner. `ready === undefined` (an older backend) is "no
+ * info" and gets no grey dot.
  */
 export function statusDot(args: {
   ready: boolean | undefined;

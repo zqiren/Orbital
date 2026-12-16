@@ -681,7 +681,7 @@ describe('SessionListItem — context menu and delete', () => {
 // ---------------------------------------------------------------------------
 
 describe('SessionListItem — unread badge (spec 108)', () => {
-  it('unread → the green dot in the mark column, a bolder name and the unread aria-label', () => {
+  it('unread → the blue dot in the mark column, a bolder name and the unread aria-label', () => {
     render(
       <SessionListItem
         session={makeSession({ session_id: 'sess-unread', name: 'Deploy notes' })}
