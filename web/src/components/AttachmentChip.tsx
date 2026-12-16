@@ -2,9 +2,13 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Check, FileText, Loader2, RotateCw, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Check, ClipboardList, FileText, Loader2, RotateCw, X } from 'lucide-react';
 import { humanSize } from '../lib/attachment-upload';
+import { pastedLineCount } from '../lib/pasted-text';
 import { useT } from '../i18n/useT';
+import AttachmentPreview, { type PreviewSource } from './AttachmentPreview';
+import { isTextLike } from '../lib/text-like';
 
 export interface AttachmentChipProps {
   filename: string;
@@ -16,6 +20,14 @@ export interface AttachmentChipProps {
   /** Desktop app: the file's absolute path. Shown on hover; no upload, so
    *  no uploaded check either. */
   localPath?: string;
+  /** A long text paste: the chip shows its line count, and a click opens
+   *  the text. */
+  pastedText?: string;
+  /** Staged in a composer: the picked File, so a text file can be previewed
+   *  from the page. */
+  file?: File;
+  /** A sent attachment: a click opens it (the bubble's open-path handler). */
+  onOpen?: () => void;
   onRemove?: () => void;
   onRetry?: () => void;
 }
@@ -33,14 +45,33 @@ export default function AttachmentChip({
   thumbnailUrl,
   errorMessage,
   localPath,
+  pastedText,
+  file,
+  onOpen,
   onRemove,
   onRetry,
 }: AttachmentChipProps) {
   const t = useT();
-  const isImage = mime.startsWith('image/');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const isPasted = typeof pastedText === 'string';
+  const isImage = !isPasted && mime.startsWith('image/');
   const isError = status === 'error';
   const isPendingOrUploading = status === 'pending' || status === 'uploading';
-  const isDone = status === 'done' && !localPath;
+  const isDone = status === 'done' && !localPath && !isPasted;
+  const name = isPasted ? t('paste.chip.name') : filename;
+
+  // What a click shows: the pasted text, the image, a text file's content.
+  // Anything else the page has no bytes for, so the chip is not clickable.
+  let preview: PreviewSource | null = null;
+  if (isPasted) preview = { kind: 'text', title: name, text: pastedText };
+  else if (isImage && thumbnailUrl) preview = { kind: 'image', title: name, url: thumbnailUrl };
+  else if (file && isTextLike(mime, filename)) preview = { kind: 'file', title: name, file };
+  const clickable = onOpen !== undefined || preview !== null;
+  const lines = isPasted ? pastedLineCount(pastedText) : 0;
+  const meta = isPasted
+    ? `${lines === 1 ? t('paste.chip.lines.one') : t('paste.chip.lines.other', { n: lines })} · ${humanSize(size)}`
+    : humanSize(size);
 
   const baseClass = [
     'inline-flex items-center gap-2 rounded-md border px-2 py-1 text-caption',
@@ -51,21 +82,18 @@ export default function AttachmentChip({
     .filter(Boolean)
     .join(' ');
 
-  const truncated = truncate(filename);
+  const truncated = truncate(name);
 
-  return (
-    <div
-      className={baseClass}
-      data-testid="attachment-chip"
-      data-local={localPath ? 'true' : undefined}
-      title={isError && errorMessage ? errorMessage : (localPath ?? filename)}
-    >
+  const face = (
+    <>
       {isImage && thumbnailUrl ? (
         <img
           src={thumbnailUrl}
           alt=""
           className="w-8 h-8 rounded object-cover shrink-0"
         />
+      ) : isPasted ? (
+        <ClipboardList className="w-4 h-4 shrink-0" aria-hidden="true" />
       ) : (
         <FileText
           className={`w-4 h-4 shrink-0 ${isPendingOrUploading ? 'opacity-50' : ''}`}
@@ -73,15 +101,46 @@ export default function AttachmentChip({
         />
       )}
 
-      <div className="flex flex-col min-w-0">
+      <span className="flex flex-col min-w-0">
         <span
           className="truncate max-w-[140px] font-medium"
-          title={localPath ?? filename}
+          title={localPath ?? name}
         >
           {truncated}
         </span>
-        <span className="text-micro text-secondary">{humanSize(size)}</span>
-      </div>
+        <span className="text-micro text-secondary" data-testid="chip-meta">{meta}</span>
+      </span>
+    </>
+  );
+
+  return (
+    <div
+      className={baseClass}
+      data-testid="attachment-chip"
+      data-local={localPath ? 'true' : undefined}
+      data-pasted={isPasted ? 'true' : undefined}
+      title={isError && errorMessage ? errorMessage : (localPath ?? name)}
+    >
+      {clickable ? (
+        <button
+          ref={openerRef}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (onOpen) onOpen();
+            else setPreviewOpen(true);
+          }}
+          aria-label={onOpen
+            ? t('attachmentChip.openAria', { name })
+            : t('attachmentChip.previewAria', { name })}
+          data-testid="chip-open"
+          className="flex items-center gap-2 min-w-0 text-left cursor-pointer rounded hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+        >
+          {face}
+        </button>
+      ) : (
+        <span className="flex items-center gap-2 min-w-0">{face}</span>
+      )}
 
       {isPendingOrUploading && (
         <Loader2
@@ -119,6 +178,16 @@ export default function AttachmentChip({
         >
           <X className="w-4 h-4" />
         </button>
+      )}
+
+      {previewOpen && preview && (
+        <AttachmentPreview
+          source={preview}
+          onClose={() => {
+            setPreviewOpen(false);
+            openerRef.current?.focus({ preventScroll: true });
+          }}
+        />
       )}
     </div>
   );

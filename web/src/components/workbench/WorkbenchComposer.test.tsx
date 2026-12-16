@@ -344,3 +344,31 @@ describe('WorkbenchComposer — thinking level in the UI language (2026-12-02)',
     expect(await modelLineOf('en')).toBe('Default · medium');
   });
 });
+
+describe('WorkbenchComposer — a long paste', () => {
+  function paste(el: HTMLElement, text: string) {
+    fireEvent.paste(el, { clipboardData: { items: [], getData: () => text } });
+  }
+
+  it('becomes a chip; a paste-only task sends it as `pasted`, no files, and the chip leaves after', async () => {
+    const onSend = vi.fn((_choice: SendChoice, _up: unknown) => Promise.resolve(true));
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} />);
+    const input = screen.getByTestId('wb-composer-input');
+    const long = Array(50).fill('row').join('\n');
+    paste(input, long);
+    expect(input).toHaveValue('');
+    expect(screen.getByTestId('wb-chip-strip').querySelector('[data-pasted="true"]')).not.toBeNull();
+    expect(screen.getByTestId('wb-composer-send')).not.toBeDisabled();
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 }); });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0][0]).toMatchObject({ text: '', files: [], pasted: [long] });
+    expect(screen.queryByTestId('wb-chip-strip')).toBeNull();
+  });
+
+  it('a short paste stays in the field', () => {
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={vi.fn()} />);
+    const input = screen.getByTestId('wb-composer-input');
+    paste(input, 'short');
+    expect(screen.queryByTestId('wb-chip-strip')).toBeNull();
+  });
+});

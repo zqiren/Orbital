@@ -10,6 +10,7 @@ import {
   canPickLocalFiles, nativeDropAvailable, pickLocalFiles, splitDrop, waitForNativeDrop,
 } from '../lib/localFiles';
 import type { LocalFileEntry } from '../lib/localFiles';
+import { isLongPaste, normalizePastedText, pastedByteSize } from '../lib/pasted-text';
 import { useT } from '../i18n/useT';
 
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
@@ -32,6 +33,19 @@ export interface PendingAttachment {
   uploadedProject?: string;
   thumbnailUrl?: string;
   errorMessage?: string;
+  /** A long text paste (lib/pasted-text.ts): no file, nothing uploaded; the
+   *  text goes into the message as a `<pasted_text>` block. Ready at once. */
+  pastedText?: string;
+}
+
+/** A chip that is a pasted text, not a file. */
+export function isPastedChip(a: Pick<PendingAttachment, 'pastedText'>): a is { pastedText: string } {
+  return typeof a.pastedText === 'string';
+}
+
+/** The pasted texts among the chips, in chip order. */
+export function pastedTexts(list: readonly Pick<PendingAttachment, 'pastedText'>[]): string[] {
+  return list.filter(isPastedChip).map((a) => a.pastedText);
 }
 
 function genId(): string {
@@ -69,9 +83,21 @@ export interface UploadedAttachment {
   local?: boolean;
 }
 
-/** Over the upload cap? A local-path chip never is: nothing is copied. */
-export function overUploadCap(a: Pick<PendingAttachment, 'size' | 'localPath'>): boolean {
-  return !a.localPath && a.size > MAX_ATTACHMENT_BYTES;
+/** Over the upload cap? A local-path chip never is: nothing is copied; nor
+ *  is a pasted text, which is never uploaded. */
+export function overUploadCap(a: Pick<PendingAttachment, 'size' | 'localPath' | 'pastedText'>): boolean {
+  return !a.localPath && a.pastedText === undefined && a.size > MAX_ATTACHMENT_BYTES;
+}
+
+function pastedChip(text: string, name: string): PendingAttachment {
+  return {
+    id: genId(),
+    filename: name,
+    mime: 'text/plain',
+    size: pastedByteSize(text),
+    status: 'done',
+    pastedText: text,
+  };
 }
 
 /**
@@ -85,6 +111,10 @@ export function overUploadCap(a: Pick<PendingAttachment, 'size' | 'localPath'>):
  * and lets the dispatcher build that block at dispatch time. The Workbench
  * composer stages with `deferUpload` and calls `uploadAll` once routing has
  * picked the project.
+ *
+ * A long text paste (lib/pasted-text.ts thresholds) becomes a chip with
+ * `pastedText` and no file: ready at once, never uploaded (`uploadAll` skips
+ * it), and every composer puts its text into the message content itself.
  */
 export function useAttachments(
   projectId: string,
@@ -168,7 +198,7 @@ export function useAttachments(
     async (pid: string, ids?: readonly string[]): Promise<UploadedAttachment[]> => {
       const want = ids ? new Set(ids) : null;
       const list = attachmentsRef.current.filter(
-        (a) => (!want || want.has(a.id)) && !overUploadCap(a),
+        (a) => (!want || want.has(a.id)) && !overUploadCap(a) && !isPastedChip(a),
       );
       const out: UploadedAttachment[] = [];
       for (const a of list) {
@@ -269,28 +299,43 @@ export function useAttachments(
     });
   }, []);
 
+  /** A long text paste becomes a chip (counts against MAX_ATTACHMENTS like
+   *  any chip). Nothing is uploaded: the text rides in the message. */
+  const addPastedText = useCallback((text: string) => {
+    setAttachments((prev) => {
+      if (prev.length >= MAX_ATTACHMENTS) {
+        onErrorRef.current?.(tRef.current('chat.maxAttachments', { n: MAX_ATTACHMENTS }));
+        return prev;
+      }
+      return [...prev, pastedChip(text, tRef.current('paste.chip.name'))];
+    });
+  }, []);
+
   /** The composer queue block (2026-11-24): an edited queued message gets
    *  its attachments back as finished chips (the files are already in the
    *  workspace, or attached by path), with a fresh thumbnail when this
-   *  client still has the picked image. Nothing is uploaded again. */
+   *  client still has the picked image. Nothing is uploaded again. A pasted
+   *  text comes back as its chip. */
   const restoreAttachments = useCallback((chips: readonly {
     filename: string; mime: string; size: number;
-    uploadedPath?: string; localPath?: string; file?: File;
+    uploadedPath?: string; localPath?: string; file?: File; pastedText?: string;
   }[]) => {
     if (chips.length === 0) return;
     setAttachments((prev) => {
       const room = MAX_ATTACHMENTS - prev.length;
       if (room <= 0) return prev;
-      const restored = chips.slice(0, room).map((c): PendingAttachment => ({
-        id: genId(),
-        ...(c.file && { file: c.file }),
-        ...(c.localPath ? { localPath: c.localPath } : { uploadedPath: c.uploadedPath, uploadedProject: projectId }),
-        filename: c.filename,
-        mime: c.mime,
-        size: c.size,
-        status: 'done',
-        thumbnailUrl: c.file && c.mime.startsWith('image/') ? URL.createObjectURL(c.file) : undefined,
-      }));
+      const restored = chips.slice(0, room).map((c): PendingAttachment => (isPastedChip(c)
+        ? pastedChip(c.pastedText, c.filename || tRef.current('paste.chip.name'))
+        : {
+          id: genId(),
+          ...(c.file && { file: c.file }),
+          ...(c.localPath ? { localPath: c.localPath } : { uploadedPath: c.uploadedPath, uploadedProject: projectId }),
+          filename: c.filename,
+          mime: c.mime,
+          size: c.size,
+          status: 'done',
+          thumbnailUrl: c.file && c.mime.startsWith('image/') ? URL.createObjectURL(c.file) : undefined,
+        }));
       return [...prev, ...restored];
     });
   }, [projectId]);
@@ -379,9 +424,17 @@ export function useAttachments(
       if (files.length > 0) {
         e.preventDefault();
         addAttachments(files);
+        return;
       }
+      // A long text paste becomes a chip; a short one lands in the field.
+      const raw = e.clipboardData?.getData('text/plain') ?? '';
+      if (!raw) return;
+      const text = normalizePastedText(raw);
+      if (!isLongPaste(text)) return;
+      e.preventDefault();
+      addPastedText(text);
     },
-    [addAttachments],
+    [addAttachments, addPastedText],
   );
 
   const handleDrop = useCallback(
@@ -417,6 +470,7 @@ export function useAttachments(
     allError,
     addAttachments,
     addLocalFiles,
+    addPastedText,
     openPicker,
     removeAttachment,
     retryAttachment,

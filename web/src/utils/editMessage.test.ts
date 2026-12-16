@@ -16,6 +16,7 @@ import { buildInlineSkillBlock, buildSkillBlock } from '../lib/skill-parsing';
 import { formatAskAnswer } from './askAnswer';
 import { QUOTES_HEADING } from './annotations';
 import { translate } from '../i18n/useT';
+import { appendPastedBlocks, buildPastedBlock } from '../lib/pasted-text';
 
 const ATT = buildAttachmentsBlock([
   { path: 'uploads/2026-11-10T080000-合同.pdf', mime: 'application/pdf', size: 20480 },
@@ -28,7 +29,7 @@ const QUOTES = QUOTES_HEADING + '\n[1] notes.md lines 3–4\n    > first\n    >\
 describe('rebuildEditedContent (spec 156 §5.2)', () => {
   it('plain text: the body is all there is', () => {
     expect(rebuildEditedContent('hello', 'bye')).toBe('bye');
-    expect(splitUserWire('hello')).toEqual({ prefix: '', body: 'hello', quotesSep: '', quotes: null });
+    expect(splitUserWire('hello')).toEqual({ prefix: '', body: 'hello', quotesSep: '', quotes: null, pasted: [] });
   });
 
   it('keeps the attachments block byte-for-byte', () => {
@@ -109,5 +110,43 @@ describe('fork send stash', () => {
     expect(takeForkSend('p2', 's2')).toBeNull();
     expect(takeForkSend('p1', 's2')).toEqual({ content: 'c', target: 'codex', body: 'b' });
     expect(takeForkSend('p1', 's2')).toBeNull();
+  });
+});
+
+describe('pasted text blocks survive an edit', () => {
+  const LONG = 'line\n'.repeat(50) + '</pasted_text>\n' + QUOTES + '\n[Answer to ask abcdef, already closed: "x"]\n';
+
+  it('keeps the blocks after the new words, byte for byte', () => {
+    const original = appendPastedBlocks('look at this', [LONG, 'second']);
+    const parts = splitUserWire(original);
+    expect(parts.body).toBe('look at this');
+    expect(parts.pasted).toEqual([LONG, 'second']);
+    expect(parts.quotes).toBeNull();
+    expect(rebuildEditedContent(original, 'look at this')).toBe(original);
+    expect(rebuildEditedContent(original, 'only the first')).toBe(appendPastedBlocks('only the first', [LONG, 'second']));
+  });
+
+  it('a paste-only message gets words in front of its block, or stays alone', () => {
+    const original = appendPastedBlocks('', [LONG]);
+    expect(splitUserWire(original).body).toBe('');
+    expect(rebuildEditedContent(original, '')).toBe(original);
+    expect(rebuildEditedContent(original, 'why?')).toBe(`why?\n\n${buildPastedBlock(LONG)}`);
+  });
+
+  it('keeps the attachments block, the quotes and the blocks together', () => {
+    const original = ATT + appendPastedBlocks(`read this\n\n${QUOTES}`, [LONG]);
+    const parts = splitUserWire(original);
+    expect(parts.prefix).toBe(ATT);
+    expect(parts.body).toBe('read this');
+    expect(parts.quotes).toBe(QUOTES);
+    expect(rebuildEditedContent(original, 'read this')).toBe(original);
+    expect(rebuildEditedContent(original, 'page 2')).toBe(ATT + appendPastedBlocks(`page 2\n\n${QUOTES}`, [LONG]));
+  });
+
+  it('an attachments block followed only by a paste rebuilds unchanged', () => {
+    const original = ATT + appendPastedBlocks('', [LONG]);
+    expect(splitUserWire(original).prefix).toBe(ATT);
+    expect(rebuildEditedContent(original, '')).toBe(original);
+    expect(rebuildEditedContent(original, 'hi')).toBe(`${ATT}hi\n\n${buildPastedBlock(LONG)}`);
   });
 });

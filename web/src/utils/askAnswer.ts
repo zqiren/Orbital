@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { pastedAwareName, splitPastedBlocks } from '../lib/pasted-text';
+
 /** The wire form of a message that answers an ask (spec 146). The model reads
  *  the prefix, so it knows what was answered and that it needn't close it; the
  *  chat shows the question above the user's words instead. */
@@ -28,8 +30,13 @@ const TURN_NOTE_RE = /\s*<(orbital_turn_note|orbital_picked_step)>[\s\S]*?<\/\1>
  *  with a pill reads as the word tapped, not as
  *  `[Answer to ask d0425a, already closed: "…"] red` (batch 1110, dsh pass). */
 export function displayAnswerText(content: string): string {
-  const rest = parseAskAnswer(stripTurnNote(content)).rest.trim();
-  return rest || content;
+  // A long text paste rides last as a `<pasted_text>` block: the quote is the
+  // typed words, or the pasted text when there are none.
+  // A cut-short quote cannot hold a whole block: cut at its tag.
+  const { head, pasted } = splitPastedBlocks(content);
+  const rest = parseAskAnswer(stripTurnNote(head)).rest.trim();
+  const words = pasted.length > 0 || !rest ? rest : (pastedAwareName(rest) ?? '');
+  return words || pasted[0]?.trim() || content;
 }
 
 export function stripTurnNote(content: string): string {

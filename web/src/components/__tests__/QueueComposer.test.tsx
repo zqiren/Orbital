@@ -19,6 +19,7 @@ vi.mock('../../lib/attachment-upload', async (importOriginal) => {
 
 import { uploadFile } from '../../lib/attachment-upload';
 import QueueComposer from '../QueueComposer';
+import { appendPastedBlocks } from '../../lib/pasted-text';
 
 const uploadMock = vi.mocked(uploadFile);
 
@@ -376,5 +377,36 @@ describe('QueueComposer — agent picker', () => {
     fireEvent.click(screen.getByTestId('queue-composer-submit'));
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
     expect(onSubmit.mock.calls[1][1]).toMatchObject({ agent: null });
+  });
+});
+
+describe('QueueComposer — a long paste', () => {
+  it('becomes a chip; a paste-only item submits its text as content, no file refs', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    render(<QueueComposer projectId="p1" onSubmit={onSubmit} />);
+    const input = screen.getByTestId('queue-composer-input');
+    const long = 'p'.repeat(2500);
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => long } });
+    expect(screen.getByTestId('queue-chip-strip').querySelector('[data-pasted="true"]')).not.toBeNull();
+    const submit = screen.getByTestId('queue-composer-submit') as HTMLButtonElement;
+    expect(submit.disabled).toBe(false);
+    fireEvent.click(submit);
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit).toHaveBeenCalledWith(appendPastedBlocks('', [long]), {
+      priority: 0, review: false, fileRefs: [], agent: null,
+    });
+    expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('the typed words come first, the paste after', async () => {
+    const onSubmit = vi.fn(() => Promise.resolve());
+    render(<QueueComposer projectId="p1" onSubmit={onSubmit} />);
+    const input = screen.getByTestId('queue-composer-input');
+    const long = Array(45).fill('x').join('\n');
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => long } });
+    fireEvent.change(input, { target: { value: ' check this ' } });
+    fireEvent.click(screen.getByTestId('queue-composer-submit'));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect((onSubmit.mock.calls[0] as unknown[])[0]).toBe(appendPastedBlocks('check this', [long]));
   });
 });

@@ -5,7 +5,8 @@
 import { Plus, Send } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { useT } from '../i18n/useT';
-import { useAttachments } from '../hooks/useAttachments';
+import { isPastedChip, pastedTexts, useAttachments } from '../hooks/useAttachments';
+import { appendPastedBlocks } from '../lib/pasted-text';
 import AttachmentChip from './AttachmentChip';
 import PinTargetSelect from './PinTargetSelect';
 import WeeklyUsageRing from './WeeklyUsageRing';
@@ -61,9 +62,11 @@ export default function QueueComposer({
     handlePaste,
   } = useAttachments(projectId, { onError: setAttachError });
 
-  const isEmpty = value.trim().length === 0;
   // Unlike chat, a queue item ALWAYS needs text: the backend rejects empty
-  // content (400), so an attachment-only item isn't representable.
+  // content (400), so an attachment-only item isn't representable. A pasted
+  // text is text (it rides in the content), so it alone is enough.
+  const hasPasted = attachments.some(isPastedChip);
+  const isEmpty = value.trim().length === 0 && !hasPasted;
   const canSubmit = !isEmpty && !disabled && !submitting && !anyUploading;
 
   const handleSubmit = async () => {
@@ -74,9 +77,10 @@ export default function QueueComposer({
       // <attached_files> block at dispatch time, so prepending one here
       // (the way chat does for its optimistic echo) would duplicate it.
       const fileRefs = attachments
-        .filter((a) => a.status === 'done' && a.uploadedPath)
+        .filter((a) => a.status === 'done' && a.uploadedPath && !isPastedChip(a))
         .map((a) => a.uploadedPath!);
-      await onSubmit(value.trim(), {
+      // Pasted texts are part of the content, after the typed words.
+      await onSubmit(appendPastedBlocks(value.trim(), pastedTexts(attachments)), {
         priority: pinned ? 1 : 0,
         review,
         fileRefs,
@@ -119,6 +123,8 @@ export default function QueueComposer({
               status={a.status}
               thumbnailUrl={a.thumbnailUrl}
               errorMessage={a.errorMessage}
+              pastedText={a.pastedText}
+              file={a.file}
               onRemove={() => removeAttachment(a.id)}
               onRetry={a.status === 'error' ? () => retryAttachment(a.id) : undefined}
             />

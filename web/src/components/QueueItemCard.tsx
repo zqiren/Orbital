@@ -8,6 +8,8 @@ import { useT } from '../i18n/useT';
 import MessageAvatar from './MessageAvatar';
 import type { StringKey } from '../i18n/strings';
 import { providerErrorKey } from '../utils/providerError';
+import { pastedByteSize, splitPastedBlocks } from '../lib/pasted-text';
+import AttachmentChip from './AttachmentChip';
 
 // Localizable block-reason codes (queue/dispatcher.py). `agent_declared` is
 // deliberately absent — that prose is agent content and renders verbatim. So is
@@ -173,19 +175,41 @@ function basename(ref: string): string {
  * Attached filenames, so an item composed with files shows what it carries.
  * Paths are backend data — rendered verbatim, never translated.
  */
+/** The item's words: its pasted texts (QueueComposer appends them as
+ *  `<pasted_text>` blocks) show as chips, not as text. */
+function itemText(item: QueueItem): string {
+  return splitPastedBlocks(item.content).head;
+}
+
 function AttachedFiles({ item }: { item: QueueItem }) {
   const refs = item.file_refs ?? [];
-  if (refs.length === 0) return null;
+  const pasted = splitPastedBlocks(item.content).pasted;
   return (
-    <div
-      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${META}`}
-      data-testid="queue-item-file-refs"
-    >
-      <Paperclip className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-      {refs.map((ref) => (
-        <span key={ref} className="truncate max-w-[180px]" title={ref}>
-          {basename(ref)}
-        </span>
+    <>
+      {refs.length > 0 && (
+        <div
+          className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${META}`}
+          data-testid="queue-item-file-refs"
+        >
+          <Paperclip className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+          {refs.map((ref) => (
+            <span key={ref} className="truncate max-w-[180px]" title={ref}>
+              {basename(ref)}
+            </span>
+          ))}
+        </div>
+      )}
+      <PastedChips pasted={pasted} />
+    </>
+  );
+}
+
+function PastedChips({ pasted }: { pasted: string[] }) {
+  if (pasted.length === 0) return null;
+  return (
+    <div className="flex flex-wrap gap-2" data-testid="queue-item-pasted">
+      {pasted.map((p, i) => (
+        <AttachmentChip key={i} filename="" mime="text/plain" size={pastedByteSize(p)} pastedText={p} />
       ))}
     </div>
   );
@@ -288,7 +312,7 @@ function RunningCard({
         {/* Disabled until the item idles — see RemoveButton's LOCKED BEHAVIOR note. */}
         <RemoveButton item={item} onRemove={onRemove} />
       </div>
-      <p className="text-body text-primary whitespace-pre-wrap break-words">{item.content}</p>
+      <p className="text-body text-primary whitespace-pre-wrap break-words">{itemText(item)}</p>
       <AttachedFiles item={item} />
       <TriggerOrigin item={item} />
       <InterruptedNote item={item} />
@@ -316,7 +340,7 @@ function QueuedRow({
           <span className={`w-4 shrink-0 text-right font-mono tabular-nums ${META}`}>{index}</span>
         )}
         <StateDot tone="bg-idle" />
-        <span className="min-w-0 flex-1 truncate text-body text-primary">{item.content}</span>
+        <span className="min-w-0 flex-1 truncate text-body text-primary">{itemText(item)}</span>
         <AgentChip item={item} />
         <span className={`shrink-0 text-micro ${pri.cls}`}>{t(pri.labelKey)}</span>
         {added && <span className={`shrink-0 font-mono tabular-nums ${META}`}>{added}</span>}
@@ -343,7 +367,7 @@ function BlockedRow({
     <Shell item={item} className={CARD}>
       <div className="flex items-center gap-2.5">
         <StateDot tone="bg-warning-text" />
-        <span className="min-w-0 flex-1 break-words text-body text-primary">{item.content}</span>
+        <span className="min-w-0 flex-1 break-words text-body text-primary">{itemText(item)}</span>
         <AgentChip item={item} />
         <span className="shrink-0 text-micro font-medium text-warning">
           {t('queue.item.needsYou')}
@@ -378,7 +402,7 @@ function DoneRow({
       <div className="flex items-center gap-2.5">
         <CheckCheck className="w-3.5 h-3.5 shrink-0 text-success/70" aria-hidden />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-body text-secondary">{item.content}</div>
+          <div className="truncate text-body text-secondary">{itemText(item)}</div>
           {latest?.summary && (
             <div className={`truncate ${META}`}>
               <span aria-hidden>→ </span>

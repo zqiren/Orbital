@@ -53,7 +53,8 @@ import { parseProviderError } from '../utils/providerError';
 import { markFreshSession, consumeFreshSession } from '../utils/freshSession';
 import AttachmentChip from './AttachmentChip';
 import SkillChip from './SkillChip';
-import { useAttachments } from '../hooks/useAttachments';
+import { isPastedChip, pastedTexts, useAttachments } from '../hooks/useAttachments';
+import { appendPastedBlocks, splitPastedBlocks } from '../lib/pasted-text';
 import { useAnnotations } from '../hooks/useAnnotations';
 import {
   annotationFilename,
@@ -1059,7 +1060,9 @@ export function __clearChatHistoryCacheForTests() {
  * spec 132 treats the skill block like an attachment block).
  */
 function hasMachineBlocks(content: string): boolean {
-  const { strippedContent, attachments } = parseAttachmentsBlock(content);
+  const { head, pasted } = splitPastedBlocks(content);
+  if (pasted.length > 0) return true;
+  const { strippedContent, attachments } = parseAttachmentsBlock(head);
   return attachments.length > 0 || parseSkillBlock(strippedContent).skill !== null;
 }
 
@@ -4786,19 +4789,24 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       dismissAsk(cardAsk.id);
     }
 
+    // A pasted-text chip is no file: its text rides in `content`.
+    const pasted = pastedTexts(doneAttachments);
     const attachmentsPayload: AttachmentPayload[] =
-      doneAttachments.map((a) => (a.localPath
+      doneAttachments.filter((a) => !isPastedChip(a)).map((a) => (a.localPath
         ? { path: a.localPath, mime: a.mime, size: a.size, local: true }
         : { path: a.uploadedPath!, mime: a.mime, size: a.size }));
     // If the message queues, edit puts these chips back (the composer queue
-    // block): the files are already uploaded or attached by path.
-    const queuedChips: QueuedChip[] = doneAttachments.map((a) => ({
-      filename: a.filename,
-      mime: a.mime,
-      size: a.size,
-      ...(a.localPath ? { localPath: a.localPath } : { uploadedPath: a.uploadedPath }),
-      ...(a.file && { file: a.file }),
-    }));
+    // block): the files are already uploaded or attached by path, a pasted
+    // text comes back as its chip.
+    const queuedChips: QueuedChip[] = doneAttachments.map((a) => (isPastedChip(a)
+      ? { filename: a.filename, mime: a.mime, size: a.size, pastedText: a.pastedText }
+      : {
+        filename: a.filename,
+        mime: a.mime,
+        size: a.size,
+        ...(a.localPath ? { localPath: a.localPath } : { uploadedPath: a.uploadedPath }),
+        ...(a.file && { file: a.file }),
+      }));
 
     // Spec 078 §5.4 — the annotated PNGs ride the attachments list, the quotes
     // block is appended to the text. Both must be settled BEFORE the optimistic
@@ -4817,6 +4825,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       const quotes = formatQuotes(pendingAnnotations);
       content = content ? `${content}\n\n${quotes}` : quotes;
     }
+    // What edit puts back if the message queues: the typed words (an
+    // annotated send keeps its quotes); the pasted texts come back as chips.
+    const editableText = pendingAnnotations.length > 0 ? content : text;
+    // Pasted texts last, one block each (lib/pasted-text.ts).
+    content = appendPastedBlocks(content, pasted);
 
     // Build the same prefix the backend will emit, so the optimistic local
     // user_message has the identical wire content as the WS echo will.
@@ -4869,8 +4882,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       skill: skillPayload,
       answering,
       ...(!sessionStarted && sendNewWorktree && { worktree: { new: true } as const }),
-      // An annotated send keeps its quotes in the text edit puts back.
-      rawText: pendingAnnotations.length > 0 ? content.slice(skillParts.contentPrefix.length) : text,
+      rawText: editableText,
       chips: queuedChips,
       skillEntry: skill,
       // An annotated PNG that failed to render/upload still gets sent — the
@@ -6093,6 +6105,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   thumbnailUrl={a.thumbnailUrl}
                   errorMessage={a.errorMessage}
                   localPath={a.localPath}
+                  pastedText={a.pastedText}
+                  file={a.file}
                   onRemove={() => removeAttachment(a.id)}
                   onRetry={a.status === 'error' ? () => retryAttachment(a.id) : undefined}
                 />

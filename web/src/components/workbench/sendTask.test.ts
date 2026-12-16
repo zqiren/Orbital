@@ -16,8 +16,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../../config', () => ({ api: apiMock, isRemotePhone: false, BASE_URL: '' }));
 
-import { sendWorkbenchTask, type SendDeps } from './sendTask';
-import { __resetWorkbenchFeed } from '../../hooks/useWorkbenchFeed';
+import { ROUTE_PASTE_CHARS, sendWorkbenchTask, type SendDeps } from './sendTask';
+import { __resetWorkbenchFeed, getFeedState } from '../../hooks/useWorkbenchFeed';
+import { appendPastedBlocks, buildPastedBlock } from '../../lib/pasted-text';
 import type { SkillCatalogEntry } from '../../lib/skill-catalog';
 
 function deps(pin: string | null = 'claude-code') {
@@ -158,5 +159,54 @@ describe('sendWorkbenchTask — a signed-out agent (batch 1123)', () => {
     const out = await sendWorkbenchTask({ text: 'fix the build', projectId: null, agent: null, fallbackProjectId: 'qt' }, d);
     expect(out).toMatchObject({ ok: true, projectId: 'routed' });
     expect(d.injectMessage.mock.calls[0][9]).toBe('agent');
+  });
+});
+
+describe('sendWorkbenchTask — pasted texts ride in the message', () => {
+  it('appends each paste after the text, routes with their start, uploads none of them', async () => {
+    const d = deps();
+    const uploadAll = vi.fn<NonNullable<SendDeps['uploadAll']>>(() =>
+      Promise.resolve([{ path: 'uploads/a.png', mime: 'image/png', size: 3 }]));
+    const long = 'L'.repeat(ROUTE_PASTE_CHARS + 500);
+    await sendWorkbenchTask({
+      text: 'why does this fail', projectId: null, agent: null,
+      files: [{ id: 'f1', filename: 'a.png' }], pasted: [long, 'short'],
+    }, { ...d, uploadAll });
+    expect(uploadAll).toHaveBeenCalledWith('routed', ['f1']);
+    const call = d.injectMessage.mock.calls[0];
+    expect(call[1]).toBe(appendPastedBlocks('why does this fail', [long, 'short']));
+    expect(call[4]).toEqual([{ path: 'uploads/a.png', mime: 'image/png', size: 3 }]);
+    const routed = JSON.parse(String(routeCalls()[0][1].body)).text as string;
+    expect(routed).toContain('<attached_files>\n- a.png\n</attached_files>');
+    expect(routed).toContain(buildPastedBlock(long.slice(0, ROUTE_PASTE_CHARS)));
+    expect(routed).not.toContain(long);
+  });
+
+  it('a paste-only task is sendable and named by the paste\'s first line', async () => {
+    const d = deps();
+    const seen: string[] = [];
+    const out = await sendWorkbenchTask({
+      text: '', projectId: 'p1', agent: null, pasted: ['\n  Traceback (most recent call last):\n  x'],
+    }, {
+      ...d,
+      newSession: (pid) => {
+        seen.push(getFeedState().pending[0]?.text ?? '');
+        return d.newSession(pid);
+      },
+    });
+    expect(out.ok).toBe(true);
+    expect(seen).toEqual(['Traceback (most recent call last):']);
+    expect(d.injectMessage.mock.calls[0][1]).toBe(
+      appendPastedBlocks('', ['\n  Traceback (most recent call last):\n  x']));
+  });
+
+  it('a failed send gives back the typed text only (the chips stay in the composer)', async () => {
+    const d = deps();
+    d.injectMessage.mockRejectedValueOnce(new Error('boom'));
+    apiMock.mockImplementation((path: string) =>
+      Promise.resolve(String(path).includes('/sessions') ? { sessions: [] } : {}));
+    const out = await sendWorkbenchTask({ text: 'words', projectId: 'p1', agent: null, pasted: ['p'] }, d);
+    expect(out).toEqual({ ok: false, restored: true });
+    expect(getFeedState().composerRestore).toBe('words');
   });
 });

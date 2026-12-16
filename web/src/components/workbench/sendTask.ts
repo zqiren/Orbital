@@ -72,6 +72,7 @@ import {
 } from '../../hooks/useWorkbenchFeed';
 import { skillSendParts, type SkillCatalogEntry } from '../../lib/skill-catalog';
 import { buildInlineSkillBlock, buildSkillBlock } from '../../lib/skill-parsing';
+import { appendPastedBlocks } from '../../lib/pasted-text';
 
 /**
  * Batch 1118: does the text start with a command (`/compact`, `/review 12`)?
@@ -164,11 +165,29 @@ export interface StagedFile {
   filename: string;
 }
 
-/** The task text as routing sees it: the attached filenames listed after it. */
-export function routeText(text: string, files: readonly StagedFile[]): string {
-  if (files.length === 0) return text;
-  const block = `<attached_files>\n${files.map((f) => `- ${f.filename}`).join('\n')}\n</attached_files>`;
-  return text ? `${text}\n\n${block}` : block;
+/** Routing reads this much of each pasted text: enough to tell what it is. */
+export const ROUTE_PASTE_CHARS = 2000;
+
+/** The task text as routing sees it: the attached filenames listed after it,
+ *  then the start of each pasted text. */
+export function routeText(
+  text: string, files: readonly StagedFile[], pasted: readonly string[] = [],
+): string {
+  let out = text;
+  if (files.length > 0) {
+    const block = `<attached_files>\n${files.map((f) => `- ${f.filename}`).join('\n')}\n</attached_files>`;
+    out = out ? `${out}\n\n${block}` : block;
+  }
+  return appendPastedBlocks(out, pasted.map((p) => p.slice(0, ROUTE_PASTE_CHARS)));
+}
+
+/** A pasted text's first non-empty line (a paste-only task's card name). */
+function firstLine(text: string | undefined): string {
+  for (const line of (text ?? '').split('\n')) {
+    const t = line.trim();
+    if (t) return t.length > 120 ? `${t.slice(0, 119)}…` : t;
+  }
+  return '';
 }
 
 export interface SendChoice {
@@ -179,6 +198,9 @@ export interface SendChoice {
   agent: string | null;
   /** Staged attachments (uploaded once the project is known). */
   files?: StagedFile[];
+  /** Long text pastes: they go into the message itself, after the text, as
+   *  `<pasted_text>` blocks (never uploaded). */
+  pasted?: string[];
   /** The skill or built-in picked in the `/` menu (a chip). */
   skill?: SkillCatalogEntry | null;
   /** Where a pick from the `/` menu goes when the project is 自动: the
@@ -277,6 +299,7 @@ function decide(nonce: string, route: Promise<Decision>): Promise<Decision> {
 export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Promise<SendOutcome> {
   const text = choice.text.trim();
   const files = choice.files ?? [];
+  const pasted = choice.pasted ?? [];
   const skill = choice.skill ?? null;
   const nonce = newNonce();
   // Batch 1118: a pick from the `/` menu (a command typed or prefilled, a
@@ -289,8 +312,11 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
   const draft: Draft = { text, nonce, project_id: projectId, session_id: null };
   saveDraft(draft);
   addPending({
-    // An attachment-only task is named by its files on the pending card.
-    nonce, text: text || (skill ? skill.name : files.map((f) => f.filename).join(', ')),
+    // An attachment-only task is named by its files on the pending card; a
+    // paste-only one by its first line.
+    nonce,
+    text: text || (skill ? skill.name
+      : files.length > 0 ? files.map((f) => f.filename).join(', ') : firstLine(pasted[0])),
     project_id: projectId, session_id: null,
     agent: choice.agent, created_at: Date.now(),
     routing: !projectId && !direct,
@@ -307,7 +333,7 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
     if (!projectId) {
       const route = api<{ project_id?: string | null; by?: unknown }>('/api/v2/workbench/route', {
         method: 'POST',
-        body: JSON.stringify({ text: routeText(text, files) }),
+        body: JSON.stringify({ text: routeText(text, files, pasted) }),
       }).then(
         (r): Decision => ({ kind: 'route', projectId: r?.project_id ?? null, by: r?.by }),
         (): Decision => ({ kind: 'routeError' }),
@@ -354,7 +380,7 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
     // daemon re-resolves, a built-in an inline block in the text.
     const parts = skillSendParts(skill, buildSkillBlock, buildInlineSkillBlock);
     await deps.injectMessage(
-      projectId, parts.contentPrefix + text, target, nonce,
+      projectId, parts.contentPrefix + appendPastedBlocks(text, pasted), target, nonce,
       attachments && attachments.length > 0 ? attachments : undefined,
       sessionId, !!target, parts.payload, undefined, routedBy,
     );

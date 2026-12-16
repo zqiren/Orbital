@@ -20,6 +20,9 @@
  *   attachment"<attached_files>\n- path (mime, size)…"
  *             (agent_os/api/routes/_attachment_formatter.py — the file
  *             basename is recoverable)
+ *   pasted    a long text paste rides as a `<pasted_text …>` block after
+ *             the typed words (lib/pasted-text.ts); the name keeps the
+ *             words, or for a paste-only message the pasted text's start
  *   memory    the project's Memory session (spec 124 §3.7): origin
  *             `memory`, named "Memory" by the daemon; the chip carries the
  *             kind, so the fixed name renders as chip only and a user
@@ -34,6 +37,8 @@
  * intentionally disappear on rename — the queue chip survives because its
  * signal is the origin field, and the renamed text then wins as the label.
  */
+
+import { pastedAwareName } from './pasted-text';
 
 export type SessionKind = 'plain' | 'queue' | 'schedule' | 'file_watch' | 'attachment' | 'memory';
 
@@ -118,7 +123,7 @@ export function classifySessionName(
     return { kind: 'queue', displayName: QUEUE_RE.test(n) ? null : n || null };
   }
 
-  return { kind: 'plain', displayName: n || null };
+  return { kind: 'plain', displayName: n ? pastedAwareName(n) : null };
 }
 
 /** The daemon's title budget (`_NAME_MAX_LEN` in agent_os/agent/session.py). */

@@ -17,6 +17,7 @@
  */
 
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
+import { pastedByteSize } from '../lib/pasted-text';
 import { splitUserWire } from './editMessage';
 
 /** One attachment of a queued message, enough to restore it as a chip. */
@@ -30,6 +31,8 @@ export interface QueuedChip {
   localPath?: string;
   /** The picked File, when this client still has it (image thumbnail). */
   file?: File;
+  /** A long text paste: no file; the text rides in the message. */
+  pastedText?: string;
 }
 
 /** One attachment on the wire / in GET /pending (exact size). */
@@ -186,10 +189,16 @@ export interface PendingWire {
  * size could not be sent again).
  */
 export function fromPendingWire(p: PendingWire): { text: string; chips: QueuedChip[]; editable: boolean } {
-  const chips = chipsFromWire(p.attachments ?? undefined);
+  const files = chipsFromWire(p.attachments ?? undefined);
   const text = typeof p.text === 'string' ? p.text : splitUserWire(p.content).body;
-  const unrecoverable = chips.length === 0 && parseAttachmentsBlock(p.content).attachments.length > 0;
-  return { text: splitUserWire(text).body, chips, editable: !unrecoverable };
+  const unrecoverable = files.length === 0 && parseAttachmentsBlock(p.content).attachments.length > 0;
+  // The pasted texts are in the words themselves: they come back as chips.
+  const parts = splitUserWire(text);
+  const pasted = parts.pasted.map((s): QueuedChip => ({
+    // The chip and the queue row name it in the UI language themselves.
+    filename: 'Pasted text', mime: 'text/plain', size: pastedByteSize(s), pastedText: s,
+  }));
+  return { text: parts.body, chips: [...files, ...pasted], editable: !unrecoverable };
 }
 
 /** An edited message goes back into the composer; a draft already there

@@ -48,6 +48,7 @@ import { formatRelativeTime } from '../../utils/relativeTime';
 import { getAgentIcon, MAIN_AGENT_HANDLE } from '../../utils/agentIcons';
 import { needsAction } from '../../utils/waitingOnYou';
 import { classifySessionName } from '../../lib/sessionLabel';
+import { pastedAwareName } from '../../lib/pasted-text';
 import MarkdownContent from '../MarkdownContent';
 import InlineMarkdown from '../InlineMarkdown';
 import type { FeedItem } from './feedModel';
@@ -223,7 +224,7 @@ export default function TaskCard({
   const runLine = automation && !ask ? row?.result_line ?? null : null;
   const taskTitle = pending?.text
     ?? (automation ? (runLine ? `${automation} · ${runLine}` : automation) : null)
-    ?? row?.name ?? t('workbench.card.untitled');
+    ?? (row?.name ? pastedAwareName(row.name) : null) ?? t('workbench.card.untitled');
   // An ask's question is the agent's own line, often with `**bold**` and
   // `code` in it: inline markdown inside the quotes.
   // The 2-line clamp sits on an inner span: WebKit ignores line-clamp on a
