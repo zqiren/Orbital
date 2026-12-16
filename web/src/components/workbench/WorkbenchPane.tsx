@@ -30,6 +30,7 @@ import { useFilesSession } from '../../hooks/filesSession';
 import ChatView from '../ChatView';
 import FilePreview from '../FilePreview';
 import { OpenPathContext, PathProjectContext } from '../filePreviewContext';
+import { NeedMark } from '../SessionStatusGlyph';
 import type { CardDot } from './feedModel';
 
 export interface WorkbenchPaneProps {
@@ -135,7 +136,9 @@ export default function WorkbenchPane({
     >
       {phone && <div className="wb-grab" aria-hidden="true" />}
       <div className="wb-ph">
-        <span className={`wb-dot is-${dot}`} aria-hidden="true" />
+        <span className={`wb-dot is-${dot}`} aria-hidden="true">
+          {dot === 'need' && <NeedMark size={10} />}
+        </span>
         <span className="wb-pttl" data-testid="wb-pane-title" title={title}>{title}</span>
         <button
           type="button"

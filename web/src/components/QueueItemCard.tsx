@@ -97,7 +97,7 @@ function SourceIcon({
  * Workbench "Today" strip. Previously each of the four states had its OWN
  * container: running and blocked carried saturated 3px coloured rails plus
  * tinted borders, queued was a dense bordered strip, and done had no surface at
- * all. State is now carried by a small dot and a quiet label, exactly as the
+ * all. State is now carried by a small mark and a quiet label, exactly as the
  * sidebar and the Workbench cards do it.
  */
 const CARD =
@@ -107,17 +107,22 @@ const CARD =
 /** Quiet metadata line — matches the Workbench card's meta row. */
 const META = 'text-micro text-secondary';
 
-/** State marker: a 6px dot, optionally pulsing. Replaces the coloured rails. */
-function StateDot({ tone, pulse = false }: { tone: string; pulse?: boolean }) {
+/** State marker: a still 6px dot. Replaces the coloured rails. */
+function StateDot({ tone }: { tone: string }) {
+  return <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone}`} aria-hidden="true" />;
+}
+
+/** Running: the session column's green spinner (`.session-spin`, index.css),
+ *  10px drawn in the 6px dot's box (negative margins), so the row's layout is
+ *  the same as the still dots'. */
+function RunningMark() {
   return (
-    <span className="relative h-1.5 w-1.5 shrink-0" aria-hidden="true">
-      {pulse && (
-        <span
-          className={`absolute inset-0 rounded-full ${tone} opacity-40 motion-safe:animate-ping motion-reduce:hidden`}
-        />
-      )}
-      <span className={`absolute inset-0 rounded-full ${tone}`} />
-    </span>
+    <span
+      data-testid="queue-item-running-spin"
+      aria-hidden="true"
+      className="session-spin"
+      style={{ width: 10, height: 10, margin: -2 }}
+    />
   );
 }
 
@@ -256,7 +261,7 @@ function Shell({
   );
 }
 
-/** Running — accent-railed card with a live pulse, started-at, and source chip. */
+/** Running — the green working spinner, started-at, and source chip. */
 function RunningCard({
   item,
   onRemove,
@@ -270,7 +275,7 @@ function RunningCard({
   return (
     <Shell item={item} className={CARD}>
       <div className="flex items-center gap-2">
-        <StateDot tone="bg-success-text" pulse />
+        <RunningMark />
         <span className="text-micro font-medium text-secondary">{t('queue.item.running')}</span>
         {started && (
           <span className={`font-mono tabular-nums ${META}`}>

@@ -26,7 +26,7 @@ describe('getProjectDotColor — precedence (spec 095)', () => {
       { p: workers },
     );
 
-  it('shows the working spinner while a worker runs with the manager idle (spec 222: not green)', () => {
+  it('shows the working spinner while a worker runs with the manager idle (the green spinner class)', () => {
     expect(dot('idle', { workers: true })).toBe('project-dot-working');
     expect(dot(undefined, { workers: true })).toBe('project-dot-working');
   });

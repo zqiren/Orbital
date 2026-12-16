@@ -164,8 +164,8 @@ function SortableProjectRow({
 
 /** A session row's mark, in the 12px slot under the project name's start:
  *  the session column's own marks at the tree's size (spec 222's one colour
- *  rule): accent "?" waiting on you, amber "!" failed, the green unread dot,
- *  the grey spinner while it runs. */
+ *  rule): the green spinner while it runs, accent "?" waiting on you, the
+ *  blue unread dot, amber "!" failed. */
 function TreeGlyph({ session }: { session: TreeSession }) {
   if (session.kind === 'need' && session.failed) {
     return <CircleAlert data-testid="sidebar-session-failed" size={11} strokeWidth={2.2} className="text-warning-text" aria-hidden="true" />;

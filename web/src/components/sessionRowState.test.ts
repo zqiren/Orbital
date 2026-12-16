@@ -32,7 +32,10 @@ describe('sessionRowState — precedence', () => {
     expect(st).toEqual({ kind: 'working', plan: null, startedAt: null });
   });
   it('limited, then failed, beat unread', () => {
-    expect(sessionRowState(e({ last_turn: { kind: 'limited', resets_at: '2026-12-15T21:00:00Z' } }), true))
+    // A fixed "now" before the reset, so the limit still holds whatever the
+    // wall clock says.
+    const now = Date.parse('2026-12-15T18:00:00Z');
+    expect(sessionRowState(e({ last_turn: { kind: 'limited', resets_at: '2026-12-15T21:00:00Z' } }), true, now))
       .toEqual({ kind: 'limited', resetsAt: '2026-12-15T21:00:00Z' });
     expect(sessionRowState(e({ last_turn: { kind: 'failed', resets_at: null } }), true)).toEqual({ kind: 'failed' });
   });

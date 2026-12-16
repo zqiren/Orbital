@@ -7,12 +7,12 @@
  * capsule family FanoutCard and the agent_run capsule use (2px bar, then the
  * row): the agent's mark with a status dot, the first line of its brief, the
  * time it has taken, a chevron. The dot carries the state, so there is no
- * status word: green pulsing = working, amber = waits on you, red = failed,
- * hollow = stopped, none = done (the time freezes). A click opens the
+ * status word: green spinner = working, accent = waits on you, amber =
+ * failed, hollow = stopped, none = done (the time freezes). A click opens the
  * agent's steps in the docked panel (ChatTab). No stop here: Stop sits in the
  * panel header, and Stop on the conversation stops every agent.
  *
- * WKWebView: no percent min-heights and no composited layers here — the ring
+ * WKWebView: no percent min-heights and no composited layers here — the dot
  * is a small absolutely-placed span inside the 20px mark box.
  */
 import { memo, useEffect, useState } from 'react';
@@ -46,22 +46,21 @@ export function AgentMarkWithDot({ handle, dot, name }: { handle: string; dot: C
       )}
       {dot !== 'none' && (
         <span aria-hidden className="absolute -right-[3px] -bottom-[3px] grid place-items-center w-[11px] h-[11px] rounded-full bg-card">
-          {dot === 'running' && (
-            <span className="absolute inset-0 rounded-full border-[1.5px] border-secondary motion-safe:animate-ping [animation-duration:1.6s] motion-reduce:opacity-40" />
-          )}
-          <span
-            className={`relative w-[7px] h-[7px] rounded-full ${
-              // Spec 222's one colour rule: grey motion = working, accent =
-              // needs you, amber = failed.
-              dot === 'running'
-                ? 'bg-secondary'
-                : dot === 'needs-you'
+          {dot === 'running' ? (
+            <span data-testid="dispatch-card-spin" className="session-spin" style={{ width: 9, height: 9 }} />
+          ) : (
+            <span
+              className={`w-[7px] h-[7px] rounded-full ${
+                // The session column's colour rule: accent = needs you,
+                // amber = failed; working is the green spinner above.
+                dot === 'needs-you'
                   ? 'bg-accent'
                   : dot === 'error'
                     ? 'bg-warning-text'
                     : 'bg-card shadow-[inset_0_0_0_1.5px_var(--color-muted)]'
-            }`}
-          />
+              }`}
+            />
+          )}
         </span>
       )}
     </span>

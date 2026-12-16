@@ -596,7 +596,7 @@ describe('SessionSidebar — pinned sessions', () => {
     ];
     render(<SessionSidebar projectId="p1" />);
     expect(screen.queryByTestId('session-pin-glyph')).toBeNull();
-    // Spec 222: the working mark is the grey spinner.
+    // Spec 222: the working mark is the green spinner.
     expect(screen.getByTestId('session-mark-working')).toBeInTheDocument();
   });
 });

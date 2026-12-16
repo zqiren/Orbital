@@ -115,6 +115,27 @@ describe('QueueItemCard — state coverage with trigger origin', () => {
     expect(screen.getByTestId('queue-item-trigger-origin')).toBeInTheDocument();
   });
 
+  it('running: the green working spinner in the 6px dot box, no dot and no ping ring', () => {
+    const item = makeItem({ state: 'running', id: 'tq-spin' });
+    const { container } = render(<QueueItemCard item={item} />);
+    const spin = screen.getByTestId('queue-item-running-spin');
+    // `.session-spin` (index.css) is the green working mark everywhere.
+    expect(spin.className).toContain('session-spin');
+    // 10px drawn in the 6px box: -2px on every side, so the row keeps its layout.
+    expect(spin.style.width).toBe('10px');
+    expect(spin.style.margin).toBe('-2px');
+    expect(container.querySelector('[class*="animate-ping"]')).toBeNull();
+    expect(container.querySelector('[class*="bg-success"]')).toBeNull();
+  });
+
+  it('only running spins: queued and blocked keep their still dots', () => {
+    for (const state of ['queued', 'blocked'] as const) {
+      const { unmount } = render(<QueueItemCard item={makeItem({ state, id: `tq-${state}` })} />);
+      expect(screen.queryByTestId('queue-item-running-spin')).toBeNull();
+      unmount();
+    }
+  });
+
   it('done state renders correctly (shows summary when present)', () => {
     const item = makeItem({
       ...triggerBase,

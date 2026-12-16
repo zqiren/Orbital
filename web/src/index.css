@@ -1307,27 +1307,29 @@ body {
 
 /* ── Spec 222: session marks and rows ──
    One colour rule wherever a session's state shows (session column, phone
-   sheet, Workbench cards, the project list's tree and its dot): grey motion
-   = working, accent = needs you, green = finished and not seen, amber =
-   failed. The marks are drawn here so every surface draws the same ones. */
-:root { --color-unread-dot: #16A34A; }
-:root[data-theme="dark"] { --color-unread-dot: #4ADE80; }
+   sheet, Workbench cards, the project list's tree and its dot, the worker
+   chip under the session title, dispatch cards): green spinner = working,
+   accent "?" = needs you, blue dot = finished and not seen, amber = failed.
+   The marks are drawn here so every surface draws the same ones. */
 
-/* Working: a thin grey spinner (a real mark, not a text glyph). Still under
-   reduced motion. */
+/* Working: a thin green spinner (a real mark, not a text glyph), in the
+   `-text` green (3:1 on small marks in both themes). Still under reduced
+   motion. */
 .session-spin {
   display: block; flex-shrink: 0; width: 11px; height: 11px; border-radius: 50%;
-  color: var(--color-secondary);
+  color: var(--color-success-text);
   border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent);
   border-top-color: currentColor;
   animation: session-spin 1.15s linear infinite;
 }
 @keyframes session-spin { to { transform: rotate(360deg); } }
 
-/* Finished, not seen: a 10px green dot in the mark column. */
+/* Finished, not seen: a still 10px dot in the accent blue, in the mark
+   column. The "?" needs-you mark shares the colour; the shape tells them
+   apart. */
 .session-unread-dot {
   display: block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%;
-  background: var(--color-unread-dot);
+  background: var(--color-accent);
 }
 
 /* A row: one line unless live. A two-line row centres its mark on the title
@@ -1393,12 +1395,12 @@ body {
 }
 .session-search-field button:hover { color: var(--color-primary); background: var(--color-chrome-hover); }
 
-/* The project dot while a session works (getProjectDotColor): the grey
+/* The project dot while a session works (getProjectDotColor): the green
    spinner at the dot's 8px. */
 .project-dot-working {
   /* 10px in the 8px dot's place: an 8px ring is too thin to read as motion. */
   width: 10px; height: 10px; margin: -1px; flex-shrink: 0;
-  background: transparent; color: var(--color-secondary);
+  background: transparent; color: var(--color-success-text);
   border: 1.5px solid color-mix(in srgb, currentColor 22%, transparent); border-top-color: currentColor;
   animation: session-spin 1.15s linear infinite;
 }

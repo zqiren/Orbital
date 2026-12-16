@@ -30,7 +30,7 @@ function makeSession(overrides: Partial<SessionListEntry> = {}): SessionListEntr
 
 // ---------------------------------------------------------------------------
 // Spec 222: one state per row — the mark, the second line, the time slot.
-// (Replaces the ◐/⟳/⚠/◔ text-glyph tests: green no longer means running and
+// (Replaces the ◐/⟳/⚠/◔ text-glyph tests: working is the green spinner, and
 // an approval no longer looks like a failure.)
 // ---------------------------------------------------------------------------
 
@@ -681,7 +681,7 @@ describe('SessionListItem — context menu and delete', () => {
 // ---------------------------------------------------------------------------
 
 describe('SessionListItem — unread badge (spec 108)', () => {
-  it('unread → the green dot in the mark column, a bolder name and the unread aria-label', () => {
+  it('unread → the blue dot in the mark column, a bolder name and the unread aria-label', () => {
     render(
       <SessionListItem
         session={makeSession({ session_id: 'sess-unread', name: 'Deploy notes' })}
