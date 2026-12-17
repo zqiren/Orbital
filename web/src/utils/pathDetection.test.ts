@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, it, expect } from 'vitest';
-import { detectWorkspacePath, joinUnder, namedAbsolutePaths } from './pathDetection';
+import { detectWorkspaceImage, detectWorkspacePath, joinUnder, namedAbsolutePaths } from './pathDetection';
 
 const WS = '/Users/you/repo';
 
@@ -318,5 +318,38 @@ describe('namedAbsolutePaths / joinUnder (a bare name beside an outside folder)'
     expect(joinUnder('~/run/shots/', '1-row.png')).toBe('~/run/shots/1-row.png');
     expect(joinUnder('/tmp/run', 'shots/1.png')).toBe('/tmp/run/shots/1.png');
     expect(joinUnder('C:\\out\\', 'shots/1.png')).toBe('C:\\out\\shots\\1.png');
+  });
+});
+
+describe('detectWorkspaceImage — markdown image src', () => {
+  it('accepts a relative image path, dropping a leading ./', () => {
+    expect(detectWorkspaceImage('docs/design/shot.png', WS)).toBe('docs/design/shot.png');
+    expect(detectWorkspaceImage('./docs/shot.JPG', WS)).toBe('docs/shot.JPG');
+  });
+
+  it('strips the workspace prefix from an absolute path inside it', () => {
+    expect(detectWorkspaceImage('/Users/you/repo/assets/a.webp', WS)).toBe('assets/a.webp');
+  });
+
+  it('decodes the percent-encoding react-markdown applies (CJK, spaces)', () => {
+    expect(detectWorkspaceImage('prototypes/%E5%B0%8F%E6%A9%98.png', WS)).toBe('prototypes/小橘.png');
+    expect(detectWorkspaceImage('my%20shots/a%20b.svg', WS)).toBe('my shots/a b.svg');
+  });
+
+  it('refuses paths outside the workspace, URLs, traversal and non-images', () => {
+    expect(detectWorkspaceImage('/tmp/x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('~/shots/x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('file:///Users/you/repo/x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('https://example.com/x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('//example.com/x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('../x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('a/%2E%2E/x.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('docs/report.pdf', WS)).toBeNull();
+    expect(detectWorkspaceImage('docs/.png', WS)).toBeNull();
+    expect(detectWorkspaceImage('', WS)).toBeNull();
+  });
+
+  it('leaves link detection as it was (no decoding there)', () => {
+    expect(detectWorkspacePath('prototypes/%E5%B0%8F.png', WS)).toBeNull();
   });
 });

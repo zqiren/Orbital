@@ -28,3 +28,11 @@ export const PathProjectContext = createContext<string | null>(null);
  * the Workbench pane). With none, nothing outside the project is linked.
  */
 export const PathSessionContext = createContext<string | undefined>(undefined);
+
+/**
+ * The project whose files the chat's MarkdownContent reads, for a workspace
+ * image (`![alt](docs/shot.png)`) drawn inline. Provided by `ChatView`; the
+ * worktree session, when there is one, comes from `FilesSessionContext`.
+ * Default `undefined`: the image falls back to its file card.
+ */
+export const ChatProjectContext = createContext<string | undefined>(undefined);

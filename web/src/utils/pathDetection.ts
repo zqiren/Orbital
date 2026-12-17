@@ -91,6 +91,72 @@ function kindOf(name: string): PathKind {
 }
 
 /**
+ * The workspace-relative form of a markdown image `src`, before any shape
+ * check: URLs, anchors, `mailto:` and protocol-relative values are rejected,
+ * an absolute or `~` path is kept only inside `workspace` (prefix stripped),
+ * and a relative one loses a leading `./`. `null` when it cannot be a
+ * workspace path at all. Images only: an outside path is never drawn inline
+ * (`detectWorkspacePath` decides whether it is a read-only link instead).
+ */
+function toWorkspaceRelative(raw: string, workspace: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Reject obvious non-paths up front (URLs, mailto:, anchors, protocol-relative).
+  if (URL_SCHEME_RE.test(trimmed)) return null;
+  if (trimmed.startsWith('#') || trimmed.toLowerCase().startsWith('mailto:')) return null;
+
+  let candidate = normalize(trimmed);
+  if (candidate.startsWith('//')) return null; // protocol-relative
+
+  const ws = stripTrailingSlash(normalize(workspace));
+  if (isAbsoluteSpelling(candidate)) {
+    // Only absolute paths INSIDE the workspace are reachable; strip the prefix.
+    // Compare case-insensitively (macOS/Windows are case-preserving but
+    // case-insensitive) — mirrors chatTransform.ts's workspace check.
+    if (!ws) return null;
+    const lc = candidate.toLowerCase();
+    const lcWs = ws.toLowerCase();
+    if (!lc.startsWith(lcWs + '/')) return null; // outside, `~`, or the root itself
+    candidate = candidate.slice(ws.length + 1);
+  } else if (candidate.startsWith('./')) {
+    // Relative path: drop a leading "./".
+    candidate = candidate.slice(2);
+  }
+  return candidate;
+}
+
+/** The extensions the files API answers as `type: "image"` (files_v2.py). */
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp']);
+
+/**
+ * A markdown image `src` that names an image file in the workspace → its
+ * workspace-relative path, else `null`. Looser than `detectWorkspacePath` on
+ * purpose: react-markdown percent-encodes the src (`小橘.png` arrives as
+ * `%E5%B0%8F%E6%A9%98.png`, `<my shot.png>` as `my%20shot.png`), so it is
+ * decoded first, and any character but a control character may appear in a
+ * segment. Traversal (`..`) and paths outside the workspace are still refused.
+ */
+export function detectWorkspaceImage(src: string, workspace: string): string | null {
+  let decoded = src;
+  try {
+    decoded = decodeURIComponent(src);
+  } catch {
+    // A stray `%` that is not an escape: use the value as written.
+  }
+  const candidate = toWorkspaceRelative(decoded, workspace);
+  if (!candidate) return null;
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
+  if (/[\u0000-\u001f\u007f]/.test(candidate)) return null;
+  const segments = candidate.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) return null;
+  const name = segments[segments.length - 1];
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return null;
+  return IMAGE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase()) ? candidate : null;
+}
+
+/**
  * Decide whether `raw` may name a workspace file or folder (or an outside
  * one) and, if so, its kind. Returns `null` when it is not worth asking.
  */

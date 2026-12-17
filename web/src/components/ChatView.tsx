@@ -1128,7 +1128,7 @@ import type {
   Project,
 } from '../types';
 import ChatMessage from './ChatMessage';
-import { OpenPathContext } from './filePreviewContext';
+import { ChatProjectContext, OpenPathContext } from './filePreviewContext';
 import StreamingMessage from './StreamingMessage';
 import MessageAvatar from './MessageAvatar';
 import ApprovalCard from './ApprovalCard';
@@ -5305,6 +5305,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   );
 
   return (
+    // A workspace image in a message reads this project's files.
+    <ChatProjectContext.Provider value={projectId}>
     <div
       ref={chatRootRef}
       data-testid="chat-root"
@@ -6302,5 +6304,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       </>
       )}
     </div>
+    </ChatProjectContext.Provider>
   );
 }
