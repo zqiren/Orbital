@@ -838,6 +838,61 @@ class FileHistory:
         with open(os.path.join(proj.workspace, rel), "rb") as f:
             return f.read()
 
+    # ── spec 224: read paths for the record message and INDEX upkeep ──
+
+    def _watched(self, workspace: str) -> _Project | None:
+        """The ready project whose folder is ``workspace``, else None."""
+        if not workspace:
+            return None
+        try:
+            real = os.path.realpath(workspace)
+        except (OSError, ValueError):
+            return None
+        for proj in list(self._projects.values()):
+            if proj.ws_real == real and proj.ready and not proj.closed and proj.store is not None:
+                return proj
+        return None
+
+    def session_changes(self, workspace: str, session_id: str, since: float,
+                        until: float | None) -> dict | None:
+        """What the log holds for ``session_id`` between ``since`` and
+        ``until`` (``views.session_changes``), or None when the folder is not
+        watched and ready (the caller then keeps its own list). Reads only;
+        safe from a worker thread (the store lock guards the snapshot)."""
+        from agent_os.history import views
+        proj = self._watched(workspace)
+        if proj is None:
+            return None
+        store = proj.store
+        with store.lock:  # the flush appends all three under this lock
+            versions = list(store.versions)
+            seen = list(store.seen)
+            skips = list(proj.skip_events)
+        return views.session_changes(
+            versions, seen, session_id, since, until, skip_events=skips,
+            exists=lambda rel: os.path.lexists(os.path.join(proj.workspace, rel)))
+
+    def has_pending(self, workspace: str, session_id: str, until: float | None) -> bool:
+        """A change ``session_id`` may have made before ``until`` that the
+        watcher has not recorded yet (still settling, or being flushed).
+        Call on the event loop."""
+        proj = self._watched(workspace)
+        if proj is None:
+            return False
+        if proj.flush_task is not None and not proj.flush_task.done():
+            return True
+        end = float("inf") if until is None else until
+        return any(session_id in p.cands and p.first_ts <= end
+                   for p in list(proj.pending.values()))
+
+    def tracked_files(self, workspace: str) -> list[str] | None:
+        """The current tracked listing (gitignore + deny list) the watcher
+        keeps for ``workspace``, or None when it has none to offer."""
+        proj = self._watched(workspace)
+        if proj is None or proj.listing_stale:
+            return None
+        return list(proj.listed)
+
     def set_name(self, pid: str, rel: str, sha: str, name: str) -> dict:
         proj = self._projects.get(pid)
         if proj is None or proj.store is None:

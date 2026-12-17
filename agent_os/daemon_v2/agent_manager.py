@@ -166,6 +166,32 @@ def worker_turn_changed_files(tool_rows: list[dict], workspace: str,
     return changed, wrote_memory
 
 
+def worker_record_since(rows, handle: str) -> float | None:
+    """Spec 224 B1: where a pinned worker's record window starts — the last
+    ``[Orbital memory]`` message the session sent it, else the session's
+    first message to it (the turns today's tool list covers too). None when
+    neither is found: the message then names the tool list alone.
+
+    Only a fallback: the window starts at the first unrecorded turn when
+    the session's dispatch markers name one (``_record_window_start``); a
+    fork's record leaves no row here, so this is never used once a fork
+    has recorded the session."""
+    from agent_os.agent.record_files import iso_epoch
+    first = last_record = None
+    for row in rows or ():
+        if (not isinstance(row, dict) or row.get("role") != "user"
+                or row.get("target") != handle):
+            continue
+        t = iso_epoch(row.get("timestamp"))
+        if t is None:
+            continue
+        if first is None:
+            first = t
+        if row.get("_kind") == MEMORY_RECORD_KIND:
+            last_record = t
+    return last_record if last_record is not None else first
+
+
 def _terminal_handle(meta: dict, content) -> str | None:
     """The worker a lifecycle row is about: ``_meta.handle`` when stamped,
     else the second token of its ``[Sub-agent] <handle> …`` marker text."""
@@ -2051,6 +2077,8 @@ class AgentManager:
             loop.trigger_id = trigger_id
         # Spec 167: the record turn that creates the goals file gets the card.
         loop.on_goals_created = self._goals_confirm_hook(project_id, session_id)
+        # Spec 224 B1: the id the version history credits this session's writes to.
+        loop.history_session_id = session_id
         self._note_goals_state_at_run_start(project_id, loop)
 
         # 13. Store handle
@@ -3434,10 +3462,13 @@ class AgentManager:
             changed, wrote_memory = worker_turn_changed_files(
                 tool_rows or [], workspace, cwd if in_worktree else None)
             # Spec 224: the turn this record covers up to, and where a fork
-            # of the agent's session is cut, both as of this terminal.
+            # of the agent's session is cut, both as of this terminal. The
+            # version history's window (B1) ends now; where it starts (the
+            # first unrecorded turn) is settled when the record is built.
             through = self._last_turn_dispatch(session, handle)
             cut = getattr(self._worker_transport(project_id, session_id, handle),
                           "record_cut", None)
+            until = time.time()
             # Spec 167: missing goals override "this turn already recorded".
             goals_missing = project_goals_missing(workspace)
             if wrote_memory and not goals_missing:
@@ -3454,7 +3485,7 @@ class AgentManager:
                 project_id, session_id, handle, changed, goals_draft=goals_missing,
                 workspace=workspace, files_root=cwd,
                 memory_dir=os.path.join(workspace, "orbital") if in_worktree else None,
-                session=session, through=through, cut=cut))
+                session=session, through=through, cut=cut, until=until))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
         except Exception:  # noqa: BLE001 — a reminder must never break a completion
@@ -3467,7 +3498,8 @@ class AgentManager:
                                          files_root: str | None = None,
                                          memory_dir: str | None = None,
                                          session=None, through: str | None = None,
-                                         cut: str | None = None) -> None:
+                                         cut: str | None = None,
+                                         until: float | None = None) -> None:
         """Build the worker's record row and send it. Spec 221: the daemon's
         INDEX checks run first (off the loop, bounded; the row goes out
         without them on any trouble); the places it names are remembered as
@@ -3478,21 +3510,25 @@ class AgentManager:
         the record runs on a throwaway fork (``_record_on_fork``) and the
         session itself takes no message. Every other agent, and a session
         whose fork once failed, gets the row as its next turn, as before.
-        Both carry the boundary line (which turns this record covers)."""
-        from agent_os.agent import memory_editor
-        notes = None
-        if workspace:
-            notes = await memory_editor.index_notes_async(
-                workspace, changed, files_root=files_root or workspace)
+        Both carry the boundary line (which turns this record covers) and the
+        changed files of every unrecorded turn, from the version history
+        between the first unrecorded turn's start and ``until``."""
+        from agent_os.daemon_v2 import record_fork
         if self._record_fork_wanted(project_id, session_id, handle, workspace):
             await self._record_on_fork(
-                project_id, session_id, handle, changed, notes=notes,
-                goals_draft=goals_draft, workspace=workspace, memory_dir=memory_dir,
-                session=session, through=through, cut=cut)
+                project_id, session_id, handle, changed,
+                goals_draft=goals_draft, workspace=workspace, files_root=files_root,
+                memory_dir=memory_dir, session=session, through=through, cut=cut,
+                until=until)
             return
+        from agent_os.agent import memory_editor
+        span = self._record_span(project_id, session_id, handle, session, through)
+        files, notes = await self._record_files_and_notes(
+            project_id, session_id, handle, changed, session=session, span=span,
+            fork=False, workspace=workspace, files_root=files_root, until=until)
         text = build_worker_memory_record_text(
             changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes,
-            boundary=self._record_boundary(project_id, session_id, handle, session, through))
+            record_files=files, boundary=record_fork.boundary_line(span))
         key = (project_id, session_id, handle)
         before = memory_editor.read_index(workspace) if workspace else None
         if before is not None:
@@ -3557,12 +3593,6 @@ class AgentManager:
         return record_fork.record_span(
             rows, handle, self._recorded_through(project_id, session_id, handle), through)
 
-    def _record_boundary(self, project_id: str, session_id: str | None, handle: str,
-                         session, through: str | None) -> str | None:
-        from agent_os.daemon_v2 import record_fork
-        return record_fork.boundary_line(
-            self._record_span(project_id, session_id, handle, session, through))
-
     def _record_fork_wanted(self, project_id: str, session_id: str | None, handle: str,
                             workspace: str) -> bool:
         """The agent can fork its session and this session has not fallen
@@ -3575,10 +3605,55 @@ class AgentManager:
         return store is not None and not store.fork_off(
             record_fork.session_key(project_id, session_id, handle))
 
+    def _record_window_start(self, project_id: str, session_id: str | None,
+                             handle: str, session, span, *, fork: bool) -> float | None:
+        """Spec 224: where a pinned worker's changed-files window starts —
+        when the first unrecorded turn began (``span.first_started_at``, from
+        the "last recorded" marker), so after a missed or failed record the
+        line covers every unrecorded turn. Without a span: on the fork path
+        no window (the tool list alone; never the session's first message),
+        and on the in-session path the last record row sent to the worker
+        (``worker_record_since``), unless a fork has recorded this session
+        before (its records leave no row, so that rule would reach back past
+        them)."""
+        from agent_os.agent.record_files import iso_epoch
+        if span is not None and span.first_started_at:
+            start = iso_epoch(span.first_started_at)
+            if start is not None:
+                return start
+        if fork or self._recorded_through(project_id, session_id, handle):
+            return None
+        try:
+            rows = session.get_messages() if session is not None else []
+        except Exception:  # noqa: BLE001 — a mock session is "no window"
+            rows = []
+        return worker_record_since(rows, handle)
+
+    async def _record_files_and_notes(self, project_id: str, session_id: str | None,
+                                      handle: str, changed: list[str], *, session, span,
+                                      fork: bool, workspace: str, files_root: str | None,
+                                      until: float | None):
+        """Spec 224 B1 + 221: the changed files of the unrecorded turns (the
+        version history unioned with the tool list) and the INDEX checks run
+        on them. Both bounded and off the loop; on any trouble the tool list
+        and no notes."""
+        from agent_os.agent import memory_editor, record_files
+        since = self._record_window_start(project_id, session_id, handle, session, span,
+                                          fork=fork)
+        files = await record_files.collect_async(workspace, session_id, since, until, changed)
+        notes = None
+        if workspace:
+            notes = await memory_editor.index_notes_async(
+                workspace, files.paths, files_root=files_root or workspace,
+                created=files.created)
+        return files, notes
+
     async def _record_on_fork(self, project_id: str, session_id: str | None, handle: str,
-                              changed: list[str], *, notes, goals_draft: bool,
-                              workspace: str, memory_dir: str | None, session,
-                              through: str | None, cut: str | None) -> None:
+                              changed: list[str], *, goals_draft: bool,
+                              workspace: str, files_root: str | None,
+                              memory_dir: str | None, session,
+                              through: str | None, cut: str | None,
+                              until: float | None = None) -> None:
         """Spec 224 A1–A3: run the record on a fork, one record of the project
         at a time (the record lock the manager's record turn takes), and keep
         everything that hangs off a record turn: INDEX archive lines put
@@ -3592,10 +3667,17 @@ class AgentManager:
         skey = record_fork.session_key(project_id, session_id, handle)
         try:
             async with memory_editor.record_lock(workspace):
+                # Inside the lock: a record that waited for this session's
+                # previous fork sees the marker that fork moved, so its span
+                # and its files window start after what that fork recorded.
                 span = self._record_span(project_id, session_id, handle, session, through)
+                files, notes = await self._record_files_and_notes(
+                    project_id, session_id, handle, changed, session=session, span=span,
+                    fork=True, workspace=workspace, files_root=files_root, until=until)
                 text = build_worker_memory_record_text(
                     changed, goals_missing=goals_draft, memory_dir=memory_dir,
-                    index_notes=notes, boundary=record_fork.boundary_line(span))
+                    index_notes=notes, record_files=files,
+                    boundary=record_fork.boundary_line(span))
                 before = memory_editor.read_index(workspace)
                 logger.info("memory record of %s/%s (%s) on a fork: %s", project_id,
                             session_id, handle,
