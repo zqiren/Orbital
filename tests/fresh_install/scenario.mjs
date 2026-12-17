@@ -232,20 +232,24 @@ async function stepLaunch(id = '3-launch', needs = ['2-install']) {
 
 // uiModel: only for a build older than v0.22.0 (spec 172 B): those override
 // ~/.codex/config.toml's model, so a Go user had to choose it in Orbital.
-async function stepKeyless({ id = '4-keyless', projectName = 'Fresh Keyless', prompt, needs = ['3-launch'], uiModel = '' } = {}) {
+// oldBuild: the upgrade run's previous release, which may still land on the
+// Workbench; the build under test must land on the New session page.
+async function stepKeyless({ id = '4-keyless', projectName = 'Fresh Keyless', prompt, needs = ['3-launch'], uiModel = '', oldBuild = false } = {}) {
   return run.step(
     id,
     'Keyless: skip the key in onboarding, pin Codex, get a real reply',
     async (note) => {
       needKey(); // Codex itself runs on the Go key (its own login)
       const page = S.page;
-      const { flow } = await ui.onboardingSkipKey(page, note, (name) => run.shot(`${id}-${name}`));
+      const { flow, landing } = await ui.onboardingSkipKey(page, note, (name) => run.shot(`${id}-${name}`));
       await run.shot(`${id}-after-wizard`);
       const st = await S.api.settings();
       note(`settings after first run (${flow}): api_key_set=${st?.llm?.api_key_set} api_key_skipped=${st?.setup?.api_key_skipped}`);
       if (flow === 'welcome') {
         // Batch 1123: Start without a key persists "skipped" (else the page
-        // comes back) and lands on the Workbench, never the New project dialog.
+        // comes back) and lands on the app's landing, never the New project
+        // dialog. 2026-12-17: that landing is the New session page.
+        if (!oldBuild && landing !== 'new-session') throw new Error(`Start landed on the ${landing} page, not the New session page`);
         if (st?.setup?.api_key_skipped !== true) throw new Error('Start without a key did not persist setup.api_key_skipped');
         if (await page.getByRole('dialog', { name: 'New project' }).isVisible().catch(() => false)) {
           throw new Error('the New project dialog opened after the Welcome page');
@@ -470,7 +474,7 @@ async function stepUpgrade() {
   await stepInstall(opts.oldInstaller, '7a-install-old');
   await stepLaunch('7b-launch-old', ['7a-install-old']);
   const prompt = 'Reply with the single word PONG and nothing else.';
-  await stepKeyless({ id: '7c-old-history', projectName: 'Upgrade Check', prompt, needs: ['7b-launch-old'], uiModel: opts.codexModel });
+  await stepKeyless({ id: '7c-old-history', projectName: 'Upgrade Check', prompt, needs: ['7b-launch-old'], uiModel: opts.codexModel, oldBuild: true });
   await run.step(
     '7d-record',
     'Record the old build\'s project + history, then quit',

@@ -32,8 +32,10 @@ export async function openApp(page, port) {
 
 /**
  * First run, keyless. Two shapes, by build:
- *  - Welcome (batch 1123 on): ONE page; Start with no key lands on the
- *    Workbench at once. Returns `{ flow: 'welcome' }`.
+ *  - Welcome (batch 1123 on): ONE page; Start with no key lands at once on
+ *    the app's landing: the New session page from 2026-12-17 on, the
+ *    Workbench before it. Returns `{ flow: 'welcome', landing }` with
+ *    `landing` 'new-session' or 'workbench' (see landingAfterStart).
  *  - the four-page setup wizard (every release before it; the upgrade run
  *    still starts on one): agents -> (projects) -> skip key -> accounts.
  *    Returns `{ flow: 'wizard' }`.
@@ -101,9 +103,49 @@ async function welcomeSkipKey(page, note, shot) {
   await start.click();
   note(`pressed "${label}" with no key`);
   await page.getByTestId('welcome-page').waitFor({ state: 'detached', timeout: LONG });
-  await page.getByTestId('workbench-page').waitFor({ timeout: LONG });
-  note('landed on the Workbench');
-  return { agents, flow: 'welcome' };
+  const landing = await landingAfterStart(page, note);
+  return { agents, flow: 'welcome', landing };
+}
+
+/**
+ * Where Start lands. Two shapes, by build:
+ *  - the New session page (2026-12-17 on: `new-session-page`, the app's
+ *    landing). Its composer carries the Workbench test ids; the project chip
+ *    starts EMPTY (no project, `data-value="none"`), and its picker offers a
+ *    No project row and an Auto row. Returns 'new-session'.
+ *  - the Workbench with its composer (batch 1123 until then; the upgrade
+ *    run's old installer). Returns 'workbench'.
+ * From 2026-12-17 on the Workbench (`workbench-page`) is a separate
+ * arrivals-only page with no composer, so it is never the landing.
+ */
+async function landingAfterStart(page, note) {
+  const fresh = page.getByTestId('new-session-page');
+  const old = page.getByTestId('workbench-page');
+  await fresh.or(old).first().waitFor({ timeout: LONG });
+  if (!(await fresh.isVisible().catch(() => false))) {
+    note('landed on the Workbench (a build before the New session page)');
+    return 'workbench';
+  }
+  const box = fresh.getByTestId('wb-composer-input');
+  await box.waitFor({ timeout: 30_000 });
+  const chip = fresh.getByTestId('wb-chip-project');
+  const value = await chip.getAttribute('data-value');
+  if (value !== 'none') throw new Error(`the New session page's project chip starts on "${value}", not empty (no project)`);
+  await chip.click();
+  const pop = fresh.getByTestId('wb-pop-project');
+  await pop.waitFor({ timeout: 30_000 });
+  const none = pop.getByTestId('wb-opt-none');
+  const auto = pop.getByTestId('wb-opt-auto');
+  if (!(await none.isVisible().catch(() => false))) throw new Error('the project picker has no "No project" row');
+  if (!(await auto.isVisible().catch(() => false))) throw new Error('the project picker has no "Auto" row');
+  const autoOff = (await auto.getAttribute('aria-disabled')) === 'true';
+  await page.keyboard.press('Escape');
+  await pop.waitFor({ state: 'hidden', timeout: 15_000 });
+  note(
+    `landed on the New session page: composer shown, project chip empty, picker offers No project + Auto` +
+      `${autoOff ? ' (Auto needs a key)' : ''}`,
+  );
+  return 'new-session';
 }
 
 async function wizardSkipKey(page, note) {
