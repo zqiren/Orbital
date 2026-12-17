@@ -26,8 +26,8 @@ import { projectDisplayName } from '../../utils/projectDisplayName';
 import SourceMark from './SourceMark';
 import ConnectForm, { CustomPane } from './ConnectForm';
 import SourceDetail from './SourceDetail';
-import { Hint, Switch } from './parts';
-import { connectGroups } from './formModel';
+import { Dots, Hint, Switch } from './parts';
+import { connectGroups, isWaitingNew, listOrder } from './formModel';
 import { fetchAccounts, patchSource } from './sourcesApi';
 import { loadCatalog, loadDetail, putDetail, setOpenDetail, useSources } from './sourcesStore';
 import { relTime, sourceName, typeName } from './sourcesText';
@@ -50,7 +50,9 @@ export type SourcesFocus =
   }
   /** 2026-12-17: the connect form of one type (a ghost tile on the
    *  Workbench's stage), as the connect list's row for it opens it. */
-  | { connectType: string; nonce: number };
+  | { connectType: string; nonce: number }
+  /** 2026-12-17: the list of sources (the stage's fold and new tiles). */
+  | { list: true; nonce: number };
 
 export interface SourcesPanelProps {
   phone: boolean;
@@ -134,6 +136,12 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
   const [flash, setFlash] = useState<string | null>(null);
   const [toastText, setToastText] = useState<string | null>(null);
   const [accounts, setAccounts] = useState<Record<string, AccountsResponse | null>>({});
+  // Sources seen new while the panel is open: listed first, and they stay
+  // there once switched on (adjusted during render, not in an effect).
+  const [newGroup, setNewGroup] = useState<ReadonlySet<string>>(() => new Set());
+  const unseenNew = store.list.filter((s) => isWaitingNew(s) && !newGroup.has(s.id));
+  if (unseenNew.length) setNewGroup(new Set([...newGroup, ...unseenNew.map((s) => s.id)]));
+  const [turningOn, setTurningOn] = useState(false);
   // A card's mark opens its source at the entry it came from (a new focus
   // replaces the stack; adjusted during render, not in an effect).
   const [seenFocus, setSeenFocus] = useState<SourcesFocus | null>(null);
@@ -141,7 +149,8 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
     setSeenFocus(focus);
     setStack('connectType' in focus
       ? [{ v: 'add' }, { v: 'new', type: focus.connectType }]
-      : [{ v: 'detail', id: focus.sourceId, arrival: focus.arrivalId }]);
+      : 'list' in focus ? []
+        : [{ v: 'detail', id: focus.sourceId, arrival: focus.arrivalId }]);
   }
   const view: SourcesView = useMemo(() => stack[stack.length - 1] ?? { v: 'list' }, [stack]);
 
@@ -212,6 +221,16 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
   }, [stack.length, back, onClose]);
 
   const groups = useMemo(() => connectGroups(catalog, locale), [catalog, locale]);
+
+  // 全部打开: the row switch's own PATCH, once per new source; the ones that
+  // failed are named in one toast.
+  const turnOnAll = async (list: SourceSummary[]) => {
+    setTurningOn(true);
+    const failed: string[] = [];
+    await Promise.all(list.map((s) => patchSource(s.id, { on: true }).then(putDetail).catch(() => { failed.push(sourceName(t, s)); })));
+    setTurningOn(false);
+    if (failed.length) toast(t('sources.turnOnAll.failed', { names: failed.join(', ') }));
+  };
   const header = (title: string, opts: { back?: boolean; plus?: boolean }) => (
     <div className={`wb-ph${opts.back ? ' hb' : ''}`}>
       {opts.back && (
@@ -301,7 +320,17 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
         <div className="src-body">
           {has ? (
             <div className="slist">
-              {store.list.map((s) => (
+              {(() => {
+                const waiting = store.list.filter(isWaitingNew);
+                return waiting.length >= 2 ? (
+                  <div className="sallon">
+                    <button type="button" className="tbtn acc" disabled={turningOn} onClick={() => void turnOnAll(waiting)} data-testid="src-turn-on-all">
+                      {turningOn ? <Dots /> : t('sources.turnOnAll')}
+                    </button>
+                  </div>
+                ) : null;
+              })()}
+              {listOrder(store.list, newGroup).map((s) => (
                 <SourceRow key={s.id} s={s} flash={flash === s.id} onOpen={() => push({ v: 'detail', id: s.id })} />
               ))}
             </div>

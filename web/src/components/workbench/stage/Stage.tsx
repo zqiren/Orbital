@@ -24,7 +24,7 @@ import { useT } from '../../../i18n/useT';
 import SourceMark from '../../sources/SourceMark';
 import { NeedMark } from '../../SessionStatusGlyph';
 import {
-  AUTOMATION_KEY, filterKey, itemsFor, tileOf,
+  AUTOMATION_KEY, SOURCE_MORE_KEY, filterKey, itemsFor, routeKey, tileOf,
   type ArrivalItem, type ProjectTile, type StageFilter, type StageModel,
 } from './arrivalsModel';
 import { THREAD_INSET, leftPath, rightPath, strokeFor, type Pt } from './geometry';
@@ -48,6 +48,12 @@ export interface StageProps {
   onHover: (f: StageFilter | null) => void;
   onPin: (f: StageFilter) => void;
   onConnect: (type: string) => void;
+  /** A source tile clicked: that source's details. */
+  onOpenSource: (sourceId: string) => void;
+  /** The source fold tile clicked: the sources list. */
+  onOpenSourceList: () => void;
+  /** The "new" tile clicked: the sources list, the new ones first. */
+  onOpenNewSources: () => void;
 }
 
 interface Drawn {
@@ -139,6 +145,7 @@ function ProjectMark({ text }: { text?: string }) {
 
 export default function Stage({
   model, ghostSources, ghostProjects, projectLabel, active, pinned, rowHover, onHover, onPin, onConnect,
+  onOpenSource, onOpenSourceList, onOpenNewSources,
 }: StageProps) {
   const t = useT();
   const stageRef = useRef<HTMLDivElement>(null);
@@ -151,7 +158,7 @@ export default function Stage({
   const zero = model.zero;
   const ghost = model.ghost;
   const ghostSrc = zero ? ghostSources : [];
-  const ghostPj = ghost ? ghostProjects.slice(0, Math.max(1, Math.min(4, zero ? ghostSrc.length : model.sources.length))) : [];
+  const ghostPj = ghost ? ghostProjects.slice(0, Math.max(1, Math.min(4, zero ? ghostSrc.length : model.srcRows))) : [];
 
   // The theme flips the ground's ink: repaint.
   useEffect(() => {
@@ -180,7 +187,7 @@ export default function Stage({
     const Rp = pb.l + (parseFloat(getComputedStyle(pjCell).paddingLeft) || 0) - THREAD_INSET;
     const next: Drawn = { w, h, c, r, lp: Lp, rp: Rp, base: [], routes: [], ghost: [] };
     if (ghost) {
-      for (const el of f.querySelectorAll('.st-cell.src .st-tile')) next.ghost.push(leftPath(Lp, box(el, root).cy, c, r - 4));
+      for (const el of f.querySelectorAll('.st-cell.src .st-tile:not(.is-new)')) next.ghost.push(leftPath(Lp, box(el, root).cy, c, r - 4));
       for (const el of f.querySelectorAll('.st-cell.pj .st-tile')) {
         const b = box(el, root);
         next.ghost.push(rightPath(b.l - THREAD_INSET, b.cy, c, r - 4));
@@ -191,7 +198,7 @@ export default function Stage({
         const key = el.dataset.src!;
         const y = box(el, root).cy;
         srcY.set(key, y);
-        const n = model.sources.find((s) => s.key === key)?.n ?? 0;
+        const n = key === SOURCE_MORE_KEY ? model.sourceMore?.n ?? 0 : model.sources.find((s) => s.key === key)?.n ?? 0;
         next.base.push({ key: `s:${key}`, d: leftPath(Lp, y, c, r), sw: strokeFor(n), empty: n === 0 });
       }
       const pj = new Map<string, { y: number; x: number }>();
@@ -305,17 +312,18 @@ export default function Stage({
     const paths = new Set<string>();
     const add = (i: ArrivalItem, withNeed: boolean) => {
       nodes.add('router');
-      if (i.srcKey) nodes.add(`src:${i.srcKey}`);
+      if (i.srcTile) nodes.add(`src:${i.srcTile}`);
       const tile = tileOf(i.row.project_id, model);
       if (tile) nodes.add(`proj:${tile}`);
       if (withNeed && i.dot === 'need' && tile) nodes.add(`need:${tile}`);
-      paths.add(`${i.srcKey ?? '·'}|${i.row.project_id}`);
+      paths.add(routeKey(i));
     };
     if (rowHover) add(rowHover, true);
     else if (active) {
       const keep = itemsFor(active, model);
       for (const i of model.items) if (keep.has(i.key)) add(i, active.kind === 'need');
       if (active.kind === 'src') nodes.add(`src:${active.key}`);
+      if (active.kind === 'srcMore') nodes.add(`src:${SOURCE_MORE_KEY}`);
       if (active.kind === 'proj') nodes.add(`proj:${active.projectId}`);
       if (active.kind === 'need') { nodes.add(`need:${active.projectId}`); nodes.add(`proj:${active.projectId}`); }
       if (active.kind === 'more') nodes.add('proj:more');
@@ -449,26 +457,72 @@ export default function Stage({
                 <span className="meta" />
               </button>
             ))
-            : model.sources.map((s) => {
-              const f: StageFilter = { kind: 'src', key: s.key };
-              return (
-                <div
-                  key={s.key}
-                  role="button"
-                  tabIndex={0}
-                  className={`st-tile ${nodeCls(`src:${s.key}`, filterKey(f))}`}
-                  data-src={s.key}
-                  data-testid={`wb-stage-source-${s.key}`}
-                  title={s.name}
-                  {...bind(f)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') onPin(f); }}
-                >
-                  {s.key === AUTOMATION_KEY ? automation : <SourceMark type={s.type ?? ''} />}
-                  <span className="nm">{s.name}</span>
-                  <span className="meta">{s.n > 0 ? <span className="ct">{s.n}</span> : null}</span>
-                </div>
-              );
-            })}
+            : (
+              <>
+                {model.sources.map((s) => {
+                  const f: StageFilter = { kind: 'src', key: s.key };
+                  // A source opens its details (and pins its rows); the
+                  // automation tile only pins.
+                  const open = () => { onPin(f); if (s.kind === 'source') onOpenSource(s.key); };
+                  return (
+                    <div
+                      key={s.key}
+                      role="button"
+                      tabIndex={0}
+                      className={`st-tile ${nodeCls(`src:${s.key}`, filterKey(f))}`}
+                      data-src={s.key}
+                      data-testid={`wb-stage-source-${s.key}`}
+                      title={s.name}
+                      {...bind(f)}
+                      onClick={(e) => { e.stopPropagation(); open(); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') open(); }}
+                    >
+                      {s.key === AUTOMATION_KEY ? automation : <SourceMark type={s.type ?? ''} />}
+                      <span className="nm">{s.name}</span>
+                      <span className="meta">{s.n > 0 ? <span className="ct">{s.n}</span> : null}</span>
+                    </div>
+                  );
+                })}
+                {model.sourceMore && (() => {
+                  const f: StageFilter = { kind: 'srcMore' };
+                  const open = () => { onPin(f); onOpenSourceList(); };
+                  return (
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      className={`st-tile more ${nodeCls(`src:${SOURCE_MORE_KEY}`, filterKey(f))}`}
+                      data-src={SOURCE_MORE_KEY}
+                      data-testid="wb-stage-sources-more"
+                      title={model.sourceMore.sources.map((s) => s.name).join(' · ')}
+                      {...bind(f)}
+                      onClick={(e) => { e.stopPropagation(); open(); }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') open(); }}
+                    >
+                      <ProjectMark text={`+${model.sourceMore.sources.length}`} />
+                      <span className="nm">{t('workbench.stage.otherSources')}</span>
+                      <span className="meta">{model.sourceMore.n > 0 ? <span className="ct">{model.sourceMore.n}</span> : null}</span>
+                    </div>
+                  );
+                })()}
+                {model.newSources && (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    className={`st-tile is-new${hot.on ? ' dim' : ''}`}
+                    data-testid="wb-stage-new-sources"
+                    title={model.newSources.sources.map((s) => s.name).join(' · ')}
+                    onClick={(e) => { e.stopPropagation(); onOpenNewSources(); }}
+                    onKeyDown={(e) => { if (e.key === 'Enter') onOpenNewSources(); }}
+                  >
+                    <span className="src-mk is-neutral"><span className="session-unread-dot" aria-hidden="true" /></span>
+                    <span className="nm">
+                      {t(model.newSources.sources.length === 1 ? 'workbench.stage.newSources.one' : 'workbench.stage.newSources.other', { n: model.newSources.sources.length })}
+                    </span>
+                    <span className="meta"><span className="go">{t('workbench.stage.review')}</span></span>
+                  </div>
+                )}
+              </>
+            )}
         </div>
       </div>
 

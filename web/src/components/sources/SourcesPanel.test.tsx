@@ -448,3 +448,114 @@ describe('a source', () => {
     expect(within(r).getByTestId('src-row-switch')).toHaveAttribute('aria-checked', 'false');
   });
 });
+
+describe('a check command: what runs stays read-only, how often it checks is editable (1217)', () => {
+  const cmd = () => detail({
+    id: 'c', type: 'command', family: 'external', name: 'HN', label: null, kinds: { item: {} },
+    command: { run: 'python3 check.py', cwd: null, interval_s: 900 },
+  });
+
+  it('shows the interval in minutes; a new value is saved as seconds on blur, nothing else in the command', async () => {
+    const d = cmd();
+    await renderPanel([d], {
+      'GET /api/v2/sources/c': () => d,
+      'PATCH /api/v2/sources/c': (init) => {
+        const b = JSON.parse(init!.body!);
+        return { ...d, command: { ...d.command!, ...b.command } };
+      },
+    });
+    await act(async () => { fireEvent.click(screen.getByTestId('src-row')); });
+    const card = await screen.findByTestId('src-command');
+    expect(card).toHaveTextContent('python3 check.py');
+    expect(card.querySelector('code input, code textarea')).toBeNull();
+    const field = within(card).getByTestId('src-interval') as HTMLInputElement;
+    expect(field.value).toBe('15');
+    expect(card).toHaveTextContent('Every');
+    expect(card).toHaveTextContent('min');
+    fireEvent.change(field, { target: { value: '30' } });
+    await act(async () => { fireEvent.blur(field); });
+    const patches = calls.filter((c) => c.key === 'PATCH /api/v2/sources/c');
+    expect(patches.map((c) => c.body)).toEqual([{ command: { interval_s: 1800 } }]);
+    await waitFor(() => expect((screen.getByTestId('src-interval') as HTMLInputElement).value).toBe('30'));
+  });
+
+  it('an empty, unchanged or non-number value saves nothing and shows the stored one again; out of range is held to a minute..a day', async () => {
+    const d = cmd();
+    await renderPanel([d], { 'GET /api/v2/sources/c': () => d, 'PATCH /api/v2/sources/c': () => d });
+    await act(async () => { fireEvent.click(screen.getByTestId('src-row')); });
+    const field = (await screen.findByTestId('src-interval')) as HTMLInputElement;
+    for (const v of ['', '15', 'abc']) {
+      fireEvent.change(field, { target: { value: v } });
+      await act(async () => { fireEvent.blur(field); });
+      expect(field.value).toBe('15');
+    }
+    expect(calls.some((c) => c.key === 'PATCH /api/v2/sources/c')).toBe(false);
+    fireEvent.change(field, { target: { value: '0' } });
+    await act(async () => { fireEvent.blur(field); });
+    expect(calls.filter((c) => c.key === 'PATCH /api/v2/sources/c').pop()!.body).toEqual({ command: { interval_s: 60 } });
+  });
+
+  it('an off source that is not new reads as off from its row: greyed, its switch off', async () => {
+    await renderPanel([summary({ id: 'off', on: false, is_new: false }), summary({ id: 'on' })]);
+    const [off, on] = screen.getAllByTestId('src-row');
+    expect(off.className).toContain('is-off');
+    expect(within(off).getByTestId('src-row-switch')).toHaveAttribute('aria-checked', 'false');
+    expect(within(off).queryByTestId('src-row-new')).toBeNull();
+    expect(on.className).not.toContain('is-off');
+    expect(within(on).getByTestId('src-row-switch')).toHaveAttribute('aria-checked', 'true');
+  });
+});
+
+describe('new sources waiting to be switched on (1217)', () => {
+  const fresh = (id: string, name: string) => summary({ id, type: 'command', family: 'external', name, on: false, is_new: true, label: null });
+
+  it('listed first; with two or more, one Turn on all sends the row switch\'s PATCH per source; rows stay in place once on', async () => {
+    const list = [summary({ id: 'a' }), fresh('n1', 'HN'), fresh('n2', 'Pricing')];
+    await renderPanel(list, {
+      'PATCH /api/v2/sources/n1': () => detail({ ...list[1], on: true, is_new: false }),
+      'PATCH /api/v2/sources/n2': () => detail({ ...list[2], on: true, is_new: false }),
+    });
+    expect(screen.getAllByTestId('src-row').map((r) => r.dataset.id)).toEqual(['n1', 'n2', 'a']);
+    await act(async () => { fireEvent.click(screen.getByTestId('src-turn-on-all')); });
+    expect(calls.filter((c) => c.key.startsWith('PATCH')).map((c) => [c.key, c.body])).toEqual([
+      ['PATCH /api/v2/sources/n1', { on: true }], ['PATCH /api/v2/sources/n2', { on: true }],
+    ]);
+    await waitFor(() => expect(screen.queryByTestId('src-turn-on-all')).toBeNull());
+    expect(screen.getAllByTestId('src-row').map((r) => r.dataset.id)).toEqual(['n1', 'n2', 'a']);
+    expect(within(screen.getAllByTestId('src-row')[0]).getByTestId('src-row-switch')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('a source that fails to turn on is named in the toast; the others still turn on', async () => {
+    const list = [fresh('n1', 'HN'), fresh('n2', 'Pricing')];
+    await renderPanel(list, {
+      'PATCH /api/v2/sources/n1': () => detail({ ...list[0], on: true, is_new: false }),
+      'PATCH /api/v2/sources/n2': () => { throw new ApiError(403, 'origin_refused'); },
+    });
+    await act(async () => { fireEvent.click(screen.getByTestId('src-turn-on-all')); });
+    expect(await screen.findByRole('status')).toHaveTextContent("Couldn't turn on: Pricing");
+  });
+
+  it('a single new source: no Turn on all (its own switch is there)', async () => {
+    await renderPanel([summary({ id: 'a' }), fresh('n1', 'HN')]);
+    expect(screen.queryByTestId('src-turn-on-all')).toBeNull();
+    expect(screen.getAllByTestId('src-row').map((r) => r.dataset.id)).toEqual(['n1', 'a']);
+  });
+});
+
+describe('focus from the Workbench stage (1217)', () => {
+  it('a source focus opens its detail; a list focus opens the list', async () => {
+    const d = detail({ id: 'a' });
+    setApi({
+      'GET /api/v2/sources/catalog': () => CATALOG,
+      'GET /api/v2/sources': () => ({ sources: [d], waiting: 0 }),
+      'GET /api/v2/sources/a': () => d,
+    });
+    await act(async () => { await refreshSources(); });
+    const props = { phone: false, projects: PROJECTS, onClose: vi.fn(), onOpenSession: vi.fn() };
+    const { rerender } = render(<SourcesPanel {...props} focus={{ sourceId: 'a', arrivalId: null, nonce: 1 }} />);
+    await screen.findByTestId('src-detail');
+    rerender(<SourcesPanel {...props} focus={{ list: true, nonce: 2 }} />);
+    await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'list'));
+    expect(screen.getByTestId('src-list')).toBeInTheDocument();
+  });
+});

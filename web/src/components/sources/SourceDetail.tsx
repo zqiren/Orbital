@@ -36,7 +36,9 @@ import {
 import { dropSource, loadDetail, loadOlder, patchLocal, putDetail } from './sourcesStore';
 import { failureText, labelText, placeName, placeholderText, relTime, sourceName } from './sourcesText';
 import type { AccountsResponse, CatalogType, ChoiceItem, HistoryItem, SourceDetail as Detail } from './types';
-import { pickOf, pickPayload, pickState, togglePick, type Kinds } from './formModel';
+import {
+  MAX_INTERVAL_MIN, MIN_INTERVAL_MIN, intervalToSave, minutesOf, pickOf, pickPayload, pickState, togglePick, type Kinds,
+} from './formModel';
 
 export interface SourceDetailProps {
   source: Detail;
@@ -202,8 +204,49 @@ function FromRow({ source }: { source: Detail }) {
   );
 }
 
-/** A check command an agent registered: exactly what runs, read-only. */
-function CommandCard({ source, toast }: { source: Detail; toast: (s: string) => void }) {
+function IntervalField({ source, onSave }: { source: Detail; onSave: (intervalS: number) => void }) {
+  const t = useT();
+  const current = source.command?.interval_s;
+  const [v, setV] = useState(String(minutesOf(current)));
+  useEffect(() => { setV(String(minutesOf(current))); }, [current]);
+  const commit = () => {
+    const s = intervalToSave(v, current);
+    if (s === null) { setV(String(minutesOf(current))); return; }
+    setV(String(s / 60));
+    onSave(s);
+  };
+  const id = `src-iv-${source.id}`;
+  return (
+    <div className="xr">
+      <label className="cap" htmlFor={id}>{t('sources.ext.every')}</label>
+      <span className="xv">
+        <span className="ivw">
+          <input
+            id={id}
+            className="ivi"
+            type="number"
+            inputMode="numeric"
+            min={MIN_INTERVAL_MIN}
+            max={MAX_INTERVAL_MIN}
+            step={1}
+            value={v}
+            onChange={(e) => setV(e.target.value)}
+            onBlur={commit}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
+            data-testid="src-interval"
+          />
+          <span className="ivu">{t('sources.ext.minutes')}</span>
+        </span>
+      </span>
+    </div>
+  );
+}
+
+/** A check command an agent registered: exactly what runs (read-only) and
+ *  how often it checks (editable). */
+function CommandCard({ source, toast, onInterval }: {
+  source: Detail; toast: (s: string) => void; onInterval: (intervalS: number) => void;
+}) {
   const t = useT();
   return (
     <div className="pk xo" data-testid="src-command">
@@ -212,6 +255,7 @@ function CommandCard({ source, toast }: { source: Detail; toast: (s: string) => 
         <span className="cap">{t('sources.ext.runs')}</span>
         <span className="xv"><code className="xc">{source.command?.run ?? ''}</code></span>
       </div>
+      {source.command && <IntervalField source={source} onSave={onInterval} />}
       {canRevealInFileManager() && (
         <div className="xf">
           <button type="button" className="tbtn" onClick={() => { revealSource(source.id).catch(() => toast(t('sources.error.action'))); }} data-testid="src-reveal">
@@ -476,7 +520,16 @@ export default function SourceDetail({
             <AccountField typeDef={typeDef} accounts={accounts} value={source.account} onPick={(login) => void patch({ account: login })} onCheck={onAccountsCheck} />
           )}
           {websiteCard}
-          {source.type === 'command' && <CommandCard source={source} toast={toast} />}
+          {source.type === 'command' && (
+            <CommandCard
+              source={source}
+              toast={toast}
+              onInterval={(interval_s) => {
+                if (source.command) putDetail({ ...source, command: { ...source.command, interval_s } });
+                void patch({ command: { interval_s } });
+              }}
+            />
+          )}
           {pickCard}
           {kindsCard}
           <Instruction source={source} toast={toast} />

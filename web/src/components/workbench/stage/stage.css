@@ -158,6 +158,18 @@
 .st-q .mk { color: var(--color-accent); display: flex; }
 .st-q:hover, .st-q.hot { background: color-mix(in srgb, var(--color-accent) 13%, transparent); }
 
+/* registered sources never switched on: one tile at the bottom, waiting for
+ * the user — no chip, a dashed accent edge, no thread */
+.st-tile.is-new {
+  background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;
+  outline: 1px dashed color-mix(in srgb, var(--color-accent) 55%, transparent); outline-offset: -1px;
+  transition: opacity .2s, outline-color .15s, background-color .15s;
+}
+.st-tile.is-new:hover, .st-tile.is-new:focus-visible { outline-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 6%, transparent); }
+.st-tile.is-new .src-mk { display: flex; align-items: center; justify-content: center; }
+.st-tile.is-new .session-unread-dot { width: 8px; height: 8px; }
+.st-tile.is-new .meta .go { color: var(--color-accent-text); font-weight: 500; }
+
 /* ghosts: the same tile, dashed, no count */
 .st-tile.is-ghost {
   background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none;

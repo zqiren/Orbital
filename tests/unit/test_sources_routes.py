@@ -374,3 +374,66 @@ def test_register_route_keeps_an_agents_instruction(client):
     src = r.json()["source"]
     assert src["instruction"] == "Write me a brief of what changed"
     assert src["on"] is False and src["is_new"] is True
+
+
+# ── editing how often a check command checks (1217) ────────────────────────
+
+def _register_command(client, interval_s=900):
+    r = client.post("/api/v2/sources/register", json={
+        "type": "command", "name": "HN", "command": {"run": "echo []", "interval_s": interval_s}})
+    assert r.status_code == 201, r.text
+    return r.json()["source"]["id"]
+
+
+def test_patch_changes_a_check_commands_interval_and_keeps_what_runs(client):
+    sid = _register_command(client)
+    r = client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": 1800}})
+    assert r.status_code == 200, r.text
+    assert r.json()["command"] == {"run": "echo []", "cwd": None, "interval_s": 1800}
+    # Kept: a fresh read returns it.
+    assert client.get(f"/api/v2/sources/{sid}").json()["command"]["interval_s"] == 1800
+    # Editing does not switch a newly registered source on.
+    assert r.json()["on"] is False and r.json()["is_new"] is True
+
+
+def test_patch_interval_has_the_register_bounds(client):
+    sid = _register_command(client)
+    r = client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": 10}})
+    assert r.status_code == 200 and r.json()["command"]["interval_s"] == 60
+    r = client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": 999999}})
+    assert r.status_code == 200 and r.json()["command"]["interval_s"] == 86400
+    for bad in ("soon", True, [5]):
+        r = client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": bad}})
+        assert r.status_code == 422 and r.json()["detail"]["field"] == "interval_s", bad
+
+
+def test_patch_cannot_change_the_command_line(client):
+    sid = _register_command(client)
+    for body in ({"run": "rm -rf /"}, {"interval_s": 600, "run": "x"}, {"cwd": "/tmp"}, {}, "600"):
+        r = client.patch(f"/api/v2/sources/{sid}", json={"command": body})
+        assert r.status_code == 422, body
+        assert r.json()["detail"]["field"] == "command"
+    assert client.get(f"/api/v2/sources/{sid}").json()["command"] == {
+        "run": "echo []", "cwd": None, "interval_s": 900}
+
+
+def test_a_shorter_interval_brings_the_next_check_in(client):
+    sid = _register_command(client, interval_s=86400)
+    core = routes._c()
+    rt = core.store.rt(sid)
+    far = core._now() + core_mod.timedelta(days=1)
+    rt["next_check_at"] = core_mod._iso(far)
+    client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": 300}})
+    nxt = core_mod._parse(rt["next_check_at"])
+    assert nxt is not None and (nxt - core._now()).total_seconds() <= 301
+    # A longer one leaves an earlier next check alone.
+    before = rt["next_check_at"]
+    client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": 7200}})
+    assert rt["next_check_at"] == before
+
+
+def test_command_in_a_patch_is_ignored_for_other_types(client):
+    sid = client.post("/api/v2/sources", json={"type": "telegram", "kinds": {"dm": {}},
+                                               "secrets": {"token": SECRET}}).json()["id"]
+    r = client.patch(f"/api/v2/sources/{sid}", json={"command": {"interval_s": 600}})
+    assert r.status_code == 200 and r.json()["command"] is None

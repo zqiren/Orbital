@@ -84,7 +84,7 @@ export default function WorkbenchPage({ setRoute, projects, phone = false }: Wor
 
   const model = useMemo(() => buildStage({
     rows: arrivals.rows,
-    sources: sources.list.map((s) => ({ id: s.id, type: s.type, name: sourceName(t, s) })),
+    sources: sources.list.map((s) => ({ id: s.id, type: s.type, name: sourceName(t, s), on: s.on, is_new: s.is_new })),
     projects,
     automationName: t('workbench.stage.automation'),
     marks,
@@ -167,6 +167,9 @@ export default function WorkbenchPage({ setRoute, projects, phone = false }: Wor
               onHover={setHover}
               onPin={togglePin}
               onConnect={(type) => openSources({ connectType: type, nonce: Date.now() })}
+              onOpenSource={(id) => openSources({ sourceId: id, arrivalId: null, nonce: Date.now() })}
+              onOpenSourceList={() => openSources({ list: true, nonce: Date.now() })}
+              onOpenNewSources={() => { setPinned(null); openSources({ list: true, nonce: Date.now() }); }}
             />
           )}
           <div className="wb6-bar">

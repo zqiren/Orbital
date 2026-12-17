@@ -188,6 +188,91 @@ describe('Workbench page — what arrived without the user', () => {
     await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'new'));
   });
 
+  it('a click on a source tile opens its details in the docked pane (and pins its rows); Enter does the same', async () => {
+    await renderPage();
+    await screen.findByTestId('workbench-arrival-gh1');
+    routes['GET /api/v2/sources/src_1'] = () => ({ ...SOURCE, kinds: {}, account: 'mira', config: {}, secrets: {}, command: null, instruction: '', history: [], history_more: false });
+    const tile = screen.getByTestId('wb-stage-source-src_1');
+    await act(async () => { fireEvent.click(tile); });
+    expect(screen.getByTestId('wb-sources-pane')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'detail'));
+    expect(await screen.findByTestId('src-detail')).toHaveAttribute('data-id', 'src_1');
+    expect(screen.getByTestId('workbench-arrivals').className).toContain('is-filter');
+    // Back in the pane goes to the list; Enter on the tile opens the detail again.
+    fireEvent.click(screen.getByTestId('src-back'));
+    await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'list'));
+    await act(async () => { fireEvent.keyDown(tile, { key: 'Enter' }); });
+    await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'detail'));
+  });
+
+  it('the automation tile keeps its click: it pins, no pane opens', async () => {
+    await renderPage();
+    await screen.findByTestId('workbench-arrival-gh1');
+    const tile = screen.getByTestId('wb-stage-source-automation');
+    fireEvent.click(tile);
+    expect(tile.className).toContain('pinned');
+    expect(screen.queryByTestId('wb-sources-pane')).toBeNull();
+  });
+
+  it('off sources fold into "+N": not drawn as tiles; the fold tile filters to their rows and opens the sources list', async () => {
+    const off = (n: number) => ({ ...SOURCE, id: `src_off${n}`, type: 'command', family: 'external', display_name: `Check ${n}`, on: false, is_new: false, last_check_at: null });
+    const OFF_ROW = arrival({ session_id: 'offrow', kind: 'source', source: { source_id: 'src_off1', type: 'command', name: 'Check 1', arrival_id: 'x' }, arrived_at: iso(90) });
+    await renderPage([...ROWS, OFF_ROW], [SOURCE, off(1), off(2), off(3)]);
+    await screen.findByTestId('workbench-arrival-gh1');
+    const col = screen.getByTestId('wb-stage-sources');
+    expect([...col.querySelectorAll('.st-tile')].map((el) => el.getAttribute('data-testid'))).toEqual([
+      'wb-stage-source-src_1', 'wb-stage-source-automation', 'wb-stage-sources-more',
+    ]);
+    const fold = screen.getByTestId('wb-stage-sources-more');
+    expect(fold).toHaveTextContent('+3');
+    expect(fold).toHaveTextContent('Other sources');
+    expect(fold).toHaveTextContent('1');
+    expect(fold).toHaveAttribute('title', 'Check 1 · Check 2 · Check 3');
+    fireEvent.mouseEnter(fold);
+    const list = screen.getByTestId('workbench-arrivals');
+    expect([...list.querySelectorAll('li.hit button')].map((b) => b.getAttribute('data-testid'))).toEqual(['workbench-arrival-offrow']);
+    fireEvent.mouseLeave(fold);
+    await act(async () => { fireEvent.click(fold); });
+    await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'list'));
+    expect(screen.getAllByTestId('src-row')).toHaveLength(4);
+    expect(fold.className).toContain('pinned');
+  });
+
+  it('sources registered and never switched on: one "new" tile at the bottom (no fold); a click opens the list with them first', async () => {
+    const fresh = (n: number) => ({ ...SOURCE, id: `src_new${n}`, type: 'command', family: 'external', display_name: `New ${n}`, on: false, is_new: true, last_check_at: null });
+    await renderPage(ROWS, [SOURCE, fresh(1), fresh(2)]);
+    await screen.findByTestId('workbench-arrival-gh1');
+    const col = screen.getByTestId('wb-stage-sources');
+    expect([...col.querySelectorAll('.st-tile')].map((el) => el.getAttribute('data-testid'))).toEqual([
+      'wb-stage-source-src_1', 'wb-stage-source-automation', 'wb-stage-new-sources',
+    ]);
+    // A pinned filter lets go when the new tile opens the list.
+    fireEvent.mouseEnter(screen.getByTestId('wb-stage-source-automation'));
+    fireEvent.click(screen.getByTestId('wb-stage-source-automation'));
+    fireEvent.mouseLeave(screen.getByTestId('wb-stage-source-automation'));
+    expect(screen.getByTestId('workbench-arrivals').className).toContain('is-filter');
+    const tile = screen.getByTestId('wb-stage-new-sources');
+    expect(tile).toHaveTextContent('2 new sources');
+    expect(tile).toHaveTextContent('Review');
+    expect(tile).not.toHaveAttribute('data-src');
+    expect(screen.queryByTestId('wb-stage-sources-more')).toBeNull();
+    await act(async () => { fireEvent.click(tile); });
+    await waitFor(() => expect(screen.getByTestId('src-panel')).toHaveAttribute('data-view', 'list'));
+    expect(screen.getAllByTestId('src-row').map((r) => r.getAttribute('data-id'))).toEqual(['src_new1', 'src_new2', 'src_1']);
+    expect(screen.getByTestId('src-turn-on-all')).toHaveTextContent('Turn on all');
+    expect(screen.getByTestId('workbench-arrivals').className).not.toContain('is-filter');
+  });
+
+  it('one new source reads in the singular; none, no tile', async () => {
+    const fresh = { ...SOURCE, id: 'src_new1', type: 'command', family: 'external', display_name: 'New 1', on: false, is_new: true, last_check_at: null };
+    await renderPage(ROWS, [SOURCE, fresh]);
+    expect(await screen.findByTestId('wb-stage-new-sources')).toHaveTextContent('1 new source');
+    cleanup();
+    await renderPage(ROWS, [SOURCE]);
+    await screen.findByTestId('workbench-arrival-gh1');
+    expect(screen.queryByTestId('wb-stage-new-sources')).toBeNull();
+  });
+
   it('phone: no stage; the title, 添加来源 and the list', async () => {
     await renderPage(ROWS, [SOURCE], true);
     await screen.findByTestId('workbench-arrival-gh1');

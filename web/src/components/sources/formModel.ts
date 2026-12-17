@@ -11,7 +11,7 @@
 
 import type { Locale } from '../../i18n/locales';
 import type { CreateBody } from './sourcesApi';
-import type { Catalog, CatalogField, CatalogPick, CatalogType, ChoiceItem, QrState } from './types';
+import type { Catalog, CatalogField, CatalogPick, CatalogType, ChoiceItem, QrState, SourceSummary } from './types';
 
 export type Kinds = Record<string, Record<string, unknown>>;
 
@@ -281,4 +281,33 @@ export function verifyMessageKey(type: string, reason: string | null, secretFiel
     case 'invalid': return 'sources.verify.invalid';
     default: return 'sources.verify.error';
   }
+}
+
+/** How often a check command checks, typed in minutes (a minute to a day,
+ *  the daemon's bounds); saved on blur or Enter. */
+export const MIN_INTERVAL_MIN = 1;
+export const MAX_INTERVAL_MIN = 1440;
+
+export function minutesOf(intervalS: number | null | undefined): number {
+  return Math.max(MIN_INTERVAL_MIN, Math.round((intervalS ?? 300) / 60));
+}
+
+/** The typed minutes as seconds to save, or null when nothing valid changed. */
+export function intervalToSave(typed: string, currentS: number | null | undefined): number | null {
+  const n = Math.round(Number(typed.trim()));
+  if (!typed.trim() || !Number.isFinite(n)) return null;
+  const mins = Math.min(MAX_INTERVAL_MIN, Math.max(MIN_INTERVAL_MIN, n));
+  return mins === minutesOf(currentS) ? null : mins * 60;
+}
+
+/** Registered from outside and never switched on: waiting for the user. */
+export const isWaitingNew = (s: Pick<SourceSummary, 'is_new' | 'on'>) => s.is_new && !s.on;
+
+/**
+ * The list's order: the sources that arrived new first (connected order
+ * within), then the rest. `group` is every id seen new while the panel is
+ * open, so switching one on does not make its row jump away.
+ */
+export function listOrder<T extends { id: string }>(list: readonly T[], group: ReadonlySet<string>): T[] {
+  return [...list.filter((s) => group.has(s.id)), ...list.filter((s) => !group.has(s.id))];
 }

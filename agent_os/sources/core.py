@@ -610,11 +610,19 @@ class SourcesCore:
             raise ApiError(422, {"code": "invalid", "field": "command", "message": "command.run is too long"})
         cwd = command.get("cwd")
         cwd = cwd.strip() if isinstance(cwd, str) and cwd.strip() else None
+        return {"run": run, "cwd": cwd, "interval_s": self._command_interval(command.get("interval_s"))}
+
+    @staticmethod
+    def _command_interval(value) -> int:
+        """How often a check command runs, in seconds: 5 minutes unless given,
+        held between a minute and a day (registering and editing alike)."""
+        if isinstance(value, bool):
+            raise ApiError(422, {"code": "invalid", "field": "interval_s", "message": "interval_s must be a number"})
         try:
-            iv = int(command.get("interval_s") or 300)
+            iv = int(value or 300)
         except (TypeError, ValueError):
             raise ApiError(422, {"code": "invalid", "field": "interval_s", "message": "interval_s must be a number"})
-        return {"run": run, "cwd": cwd, "interval_s": max(60, min(86400, iv))}
+        return max(60, min(86400, iv))
 
     # ================================================================
     # create / register / change
@@ -718,6 +726,18 @@ class SourcesCore:
         if "instruction" in body:
             new["instruction"] = framing.clean_body(body.get("instruction"), framing.INSTRUCTION_CAP)
             changed_config = True
+        changed_interval = False
+        if "command" in body and cfg["type"] == "command" and cfg.get("command"):
+            # Only how often it checks can change here; what runs stays as
+            # registered.
+            cmd = body.get("command")
+            if not isinstance(cmd, dict) or set(cmd) - {"interval_s"} or "interval_s" not in cmd:
+                raise ApiError(422, {"code": "invalid", "field": "command",
+                                     "message": "only command.interval_s can change"})
+            iv = self._command_interval(cmd.get("interval_s"))
+            if iv != int(self._interval(cfg)):
+                new["command"] = {**cfg["command"], "interval_s": iv}
+                changed_config = changed_interval = True
         if "kinds" in body and cfg["type"] not in ("website", "command"):
             kinds = self._validate_kinds(entry, body.get("kinds"))
             new["kinds"] = kinds
@@ -768,6 +788,13 @@ class SourcesCore:
         cfg.update(new)
         if reverify or "on" in body:
             rt["next_check_at"] = rt.get("next_check_at") or _iso(self._now())
+        if changed_interval and rt.get("next_check_at"):
+            # A shorter wait applies now: the next check comes no later than
+            # one new interval from now.
+            soonest = self._now() + timedelta(seconds=new["command"]["interval_s"])
+            nxt = _parse(rt["next_check_at"])
+            if nxt is None or nxt > soonest:
+                rt["next_check_at"] = _iso(soonest)
         await self._persist(cfg["id"], config=changed_config)
         self._push_source(cfg)
         self._wake_tick.set()
