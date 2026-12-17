@@ -2035,6 +2035,37 @@ export interface WorkbenchRecentRow {
   updated_at: string;
   /** An imported native session not yet opened in Orbital. */
   imported?: boolean;
+  /** 2026-12-17: the task source it came from (absent on an older daemon). */
+  source?: WorkbenchFeedSource | null;
+}
+
+/** 2026-12-17: how a session arrived without the user typing it. */
+export type ArrivalKind = 'source' | 'automation' | 'auto';
+
+/** `GET /workbench/arrivals` (2026-12-17): one session that arrived without
+ *  the user — a task source's task, an automation run, a send left on 自动 —
+ *  with the facts a feed row carries for its state mark. */
+export interface WorkbenchArrivalRow {
+  project_id: string;
+  session_id: string;
+  session_uuid?: string | null;
+  name: string | null;
+  /** Logo slug; null = Orbital. */
+  agent: string | null;
+  kind: ArrivalKind;
+  source: WorkbenchFeedSource | null;
+  trigger_type?: string | null;
+  /** When the session was made (ISO). */
+  arrived_at: string;
+  status: AgentRunStatus;
+  worker_running: boolean;
+  last_user_at: string | null;
+  last_reply_at: string | null;
+  last_activity_at?: string | null;
+  checked_reply_at: string | null;
+  marked_unread?: boolean;
+  needs_you?: SessionNeedsYou | null;
+  last_turn?: SessionLastTurn | null;
 }
 
 /** Task sources: where a Workbench row came from (`GET /workbench/feed`). */

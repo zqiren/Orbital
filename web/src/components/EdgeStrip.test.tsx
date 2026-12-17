@@ -538,17 +538,32 @@ describe('EdgeStrip — Workbench glyph (spec 154)', () => {
 // Docked, the list's own header carries the collapse chevron, so the rail
 // (still the toggle) shows none.
 describe('EdgeStrip — the column chevron', () => {
-  it('collapsed: a right chevron (expand) in the shared muted control', () => {
+  it('collapsed: a right chevron (expand) in the thin line the compose icon shares (2026-12-17)', () => {
     renderStrip();
     const chevron = screen.getByTestId('strip-chevron');
-    const svg = chevron.querySelector('svg.lucide-chevron-right');
+    const svg = chevron.querySelector('svg');
     expect(svg).not.toBeNull();
-    // 16px, the gear's size: at 14 it read fainter than the gear beside it.
     expect(svg).toHaveAttribute('width', '16');
-    expect(svg).toHaveAttribute('stroke-width', '2.5');
+    // 0.92 rendered px on the 24-grid at 16px.
+    expect(Number(svg!.getAttribute('stroke-width'))).toBeCloseTo(1.38, 2);
     // Design pass D: on the tint, the hover box is the chrome hover (white .6).
-    expect(chevron).toHaveClass('text-secondary', 'rounded-md', 'group-hover:bg-chrome-hover');
+    expect(chevron).toHaveClass('rounded-md', 'group-hover:bg-chrome-hover');
     expect(getStrip()).toHaveClass('group');
+  });
+
+  it('2026-12-17: the compose icon sits under the chevron, above the Workbench glyph, and steps aside with it', () => {
+    const onNewSession = vi.fn();
+    const { setPinned } = renderStrip({ onHome: vi.fn(), onNewSession });
+    const btn = screen.getByTestId('strip-new-session');
+    expect(btn).toHaveAttribute('aria-label', 'New session');
+    expect(btn).not.toHaveAttribute('title');
+    expect(btn.className).toContain('mt-[52px]');
+    const svg = btn.querySelector('svg')!;
+    expect(svg).toHaveAttribute('width', '15');
+    fireEvent.click(btn);
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    setPinned(true);
+    expect(screen.queryByTestId('strip-new-session')).toBeNull();
   });
 
   it('pinned: the rail carries no chevron, and still toggles', () => {

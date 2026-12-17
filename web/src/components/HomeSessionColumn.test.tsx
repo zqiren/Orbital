@@ -35,15 +35,21 @@ afterEach(() => {
 
 const scratch = { project_id: 'qt', name: 'Quick Tasks', workspace: '/w', is_scratch: true } as Project;
 
-function renderColumn(onOpenSession = vi.fn()) {
-  return render(<HomeSessionColumn scratch={scratch} onHome={vi.fn()} onOpenSession={onOpenSession} />);
+function renderColumn(onOpenSession = vi.fn(), onNewSession = vi.fn(), onHome = vi.fn()) {
+  return render(<HomeSessionColumn scratch={scratch} onHome={onHome} onNewSession={onNewSession} onOpenSession={onOpenSession} />);
 }
 
 describe('HomeSessionColumn', () => {
-  it('lists the scratch project sessions under 工作台, with no project name', () => {
-    renderColumn();
+  it('lists the scratch project sessions under 无项目 (2026-12-17), never drawn selected; the header opens the New session page', () => {
+    const onHome = vi.fn();
+    renderColumn(vi.fn(), vi.fn(), onHome);
     fireEvent.click(screen.getByTestId('session-rail-expand'));
-    expect(screen.getByTestId('home-column-name')).toHaveTextContent('Workbench');
+    const name = screen.getByTestId('home-column-name');
+    expect(name).toHaveTextContent('No project');
+    expect(name).not.toHaveAttribute('aria-current');
+    expect(name.className).not.toContain('bg-session-selected');
+    fireEvent.click(name);
+    expect(onHome).toHaveBeenCalled();
     expect(screen.queryByText('Quick Tasks')).toBeNull();
     expect(lastSidebar.projectId).toBe('qt');
     expect(lastSidebar.selectedSessionId).toBeUndefined();
@@ -86,42 +92,27 @@ describe('HomeSessionColumn', () => {
     expect(lastSidebar.overview).toBeUndefined();
   });
 
-  // #208 (reverses 2026-11-30): the same New session row a project's column
-  // has, doing what that row does in Quick Tasks: mint a blank session with
-  // no project and open it the way any of its sessions opens.
-  it('opened, New session mints a blank session with no project and opens it', async () => {
+  // 2026-12-17 (reverses #208's mint): the New session row returns to the
+  // New session page's empty composer; nothing is minted until a send.
+  it('opened, New session goes to the New session page and mints nothing', async () => {
     mintMock.newSession.mockClear();
+    const onNewSession = vi.fn();
     const onOpenSession = vi.fn();
-    renderColumn(onOpenSession);
+    renderColumn(onOpenSession, onNewSession);
     fireEvent.click(screen.getByTestId('session-rail-expand'));
-    expect(lastSidebar.onNewSession).toBeTypeOf('function');
     await act(async () => {
       (lastSidebar.onNewSession as () => void)();
     });
-    expect(mintMock.newSession).toHaveBeenCalledWith('qt');
-    expect(onOpenSession).toHaveBeenCalledWith('sess-new');
-    // Minted here: the chat skips the history fetch for it (spec 107).
-    expect(consumeFreshSession('qt', 'sess-new')).toBe(true);
-    expect(localStorage.getItem('orbital:lastSession:qt')).toBe('sess-new');
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    expect(mintMock.newSession).not.toHaveBeenCalled();
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(consumeFreshSession('qt', 'sess-new')).toBe(false);
   });
 
   it('keyless (no manager key), the row is there as in a keyless project', () => {
-    render(<HomeSessionColumn scratch={{ ...scratch, manager_ready: false }} onHome={vi.fn()} onOpenSession={vi.fn()} />);
+    render(<HomeSessionColumn scratch={{ ...scratch, manager_ready: false }} onHome={vi.fn()} onNewSession={vi.fn()} onOpenSession={vi.fn()} />);
     fireEvent.click(screen.getByTestId('session-rail-expand'));
     expect(lastSidebar.onNewSession).toBeTypeOf('function');
-  });
-
-  it('a failed mint opens nothing', async () => {
-    mintMock.newSession.mockRejectedValueOnce(new Error('offline'));
-    const onOpenSession = vi.fn();
-    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-    renderColumn(onOpenSession);
-    fireEvent.click(screen.getByTestId('session-rail-expand'));
-    await act(async () => {
-      (lastSidebar.onNewSession as () => void)();
-    });
-    expect(onOpenSession).not.toHaveBeenCalled();
-    err.mockRestore();
   });
 
   // 2026-11-30: the same hairline against the project list as a project's

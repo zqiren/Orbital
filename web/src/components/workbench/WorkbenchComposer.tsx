@@ -3,14 +3,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * The Workbench composer (spec 154 §5.6): a raised card at the top of the
- * page — the text, then one row with the project chip, the agent chip and
- * send. Both chips start on 自动 / Auto; routing happens on send, never while
- * typing. After a send the text clears and both chips reset to 自动, so a
- * per-task pick never sticks (and never moves the project's own pin).
+ * The New session page's composer (spec 154 §5.6; 2026-12-17 the page split
+ * from the Workbench): a raised card — the text, then one row with the
+ * project chip, the agent chip and send. Routing happens on send, never while
+ * typing. A per-task pick never sticks (and never moves the project's pin).
  *
- *  - Project chip: folder icon + name. Picker: 自动, then the projects in
- *    sidebar order (excluded projects are not on the Workbench at all).
+ *  - Project chip (2026-12-17): starts on the project the user was looking
+ *    at when they asked for a new session (`initialProjectId`), else EMPTY —
+ *    选择项目 / Choose project in muted ink — which means no project: the send
+ *    makes a session in the hidden scratch project (`scratchId`), as the 无项目
+ *    column's New session row did. Picker: 无项目 (ticked when empty), 自动,
+ *    a hairline, then the projects in sidebar order (excluded projects are not
+ *    offered). On 自动 the chip shows the routing (a spinner on a shimmering
+ *    自动, then the project's name) until the page opens the session.
+ *  - The text stays in the box, read-only, while the send is out; the page
+ *    opens the session when it went out, or the text comes back.
  *  - Agent chip: once picked, only the agent's logo and a chevron (name in
  *    the tooltip). Picker: 自动, then Orbital and the available workers, each
  *    with logo, name and model line, then one muted row that opens Global
@@ -31,10 +38,11 @@
  *
  * Keyless and nothing to route with (no API key, and neither Claude Code nor
  * Codex signed in — batch 1123: with one of them ready the agent routes, so
- * 自动 stays, `autoRoutes`; 2026-11-05 before that): the project chip never
- * shows 自动. It starts on the last project sent to from
- * this browser (else Quick Tasks), and the picker's 自动 row stays visible
- * but not selectable, with a note; a click on it opens the model settings.
+ * 自动 stays, `autoRoutes`; 2026-11-05 before that): the picker's 自动 row
+ * stays visible but not selectable, with a note; a click on it opens the
+ * model settings. The chip starts empty there too (2026-12-17; it used to
+ * start on the last project sent to): empty sends to the scratch project,
+ * which was the keyless default of a fresh install already.
  * The agent picker's Orbital row does the same (2026-11-09): Orbital itself
  * needs the key. Its 自动 row stays: keyless, 自动 means the project's pin.
  *
@@ -75,33 +83,38 @@ import { canRecord } from '../../voice/capability';
 import SkillChip from '../SkillChip';
 import SlashMenu, { useSlashPicker } from '../SlashMenu';
 import type { SkillCatalogEntry } from '../../lib/skill-catalog';
-import type { SendChoice, SendDeps } from './sendTask';
+import { startsWithCommand, type SendChoice, type SendDeps } from './sendTask';
 import ProjectPicker from './ProjectPicker';
 import WeeklyUsageRing from '../WeeklyUsageRing';
 import BetaBadge from '../BetaBadge';
 import { thinkingLabel } from '../ComposerModelPicker';
 
-const LAST_PROJECT_KEY = 'orbital.wbLastProject';
+/** The project chip's value: empty (no project), 自动, or a project. */
+export type ChipPick = { kind: 'none' } | { kind: 'auto' } | { kind: 'project'; id: string };
 
-/** The last project a Workbench task was sent to from this browser. */
-export function readLastProject(): string | null {
-  try {
-    return window.localStorage.getItem(LAST_PROJECT_KEY);
-  } catch {
-    return null;
-  }
+/** What the chip starts on: the given project when it is offered, else empty. */
+export function initialPick(projects: readonly Pick<Project, 'project_id'>[], initialProjectId?: string | null): ChipPick {
+  return initialProjectId && projects.some((p) => p.project_id === initialProjectId)
+    ? { kind: 'project', id: initialProjectId }
+    : { kind: 'none' };
 }
 
-export function rememberLastProject(projectId: string): void {
-  try {
-    window.localStorage.setItem(LAST_PROJECT_KEY, projectId);
-  } catch {
-    /* private mode: the default just falls back to Quick Tasks */
-  }
+/** Where a send with this pick goes: a project id, or null for 自动 (route it). */
+export function sendTarget(pick: ChipPick, scratchId: string | null | undefined): string | null {
+  if (pick.kind === 'project') return pick.id;
+  if (pick.kind === 'none') return scratchId ?? null;
+  return null;
 }
 
 export interface WorkbenchComposerProps {
+  /** The projects the picker offers, in sidebar order (no scratch project). */
   projects: Project[];
+  /** The hidden scratch project: where an empty chip sends (no project). */
+  scratch?: Project | null;
+  /** The chip's first value: the project the user was looking at. */
+  initialProjectId?: string | null;
+  /** A new value focuses the box (the compose icon pressed again). */
+  focusNonce?: number;
   /** No API key: Orbital itself is not offered (see the header). */
   keyless?: boolean;
   /** 自动 can pick a project: a key, or keyless with a signed-in Claude Code
@@ -116,7 +129,11 @@ export interface WorkbenchComposerProps {
   /** Resolves when the send settled; false = the text came back,
    *  'unrouted' = it came back because 自动 found no project. `uploadAll`
    *  uploads the choice's staged files once the project is known. */
-  onSend: (choice: SendChoice, uploadAll: NonNullable<SendDeps['uploadAll']>) => Promise<boolean | 'unrouted'>;
+  onSend: (
+    choice: SendChoice,
+    uploadAll: NonNullable<SendDeps['uploadAll']>,
+    hooks: { onRouted: (projectId: string) => void },
+  ) => Promise<boolean | 'unrouted'>;
 }
 
 type Pop = 'none' | 'project' | 'agent';
@@ -177,7 +194,8 @@ function AgentMark({ slug, size = 16 }: { slug: string; size?: number }) {
 }
 
 export default function WorkbenchComposer({
-  projects, keyless = false, autoRoutes = !keyless, agents, managerModel, onSend, prefill = null,
+  projects, scratch = null, initialProjectId = null, focusNonce = 0,
+  keyless = false, autoRoutes = !keyless, agents, managerModel, onSend, prefill = null,
 }: WorkbenchComposerProps) {
   const t = useT();
   // Thinking levels read in the UI language in the agent menu's model lines,
@@ -189,8 +207,11 @@ export default function WorkbenchComposer({
   );
   const feed = useWorkbenchFeed();
   const [text, setText] = useState('');
-  const [projectId, setProjectId] = useState<string | null>(null);
-  const [lastProject, setLastProject] = useState<string | null>(readLastProject);
+  const [pick, setPick] = useState<ChipPick>(() => initialPick(projects, initialProjectId));
+  // While a send is out: the text stays, read-only; on 自动 the chip shows
+  // the routing, then where it landed.
+  const [sending, setSending] = useState(false);
+  const [routing, setRouting] = useState<{ landed: string | null } | null>(null);
   const [agent, setAgent] = useState<string | null>(null);
   // The skill or built-in picked in the `/` menu (one per task).
   const [skill, setSkill] = useState<SkillCatalogEntry | null>(null);
@@ -320,6 +341,14 @@ export default function WorkbenchComposer({
     return () => menu.removeEventListener('wheel', onWheel);
   }, [pop]);
 
+  // The compose icon (or ⌘N) on this page: back to the box, caret at the end.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || focusNonce === 0) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [focusNonce]);
+
   // Grow with the text, up to the CSS cap.
   useEffect(() => {
     const el = inputRef.current;
@@ -328,27 +357,27 @@ export default function WorkbenchComposer({
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
 
-  // 自动 cannot route: the chip stands on a real project from the start.
+  // 自动 cannot route: its row is shown but not selectable.
   const autoOff = !autoRoutes;
-  const keylessDefault = autoOff
-    ? (projects.find((p) => p.project_id === lastProject)
-      ?? projects.find((p) => p.is_scratch)
-      ?? projects[0])?.project_id ?? null
-    : null;
-  const effectiveProjectId = projectId ?? keylessDefault;
-  const picked = effectiveProjectId ? projects.find((p) => p.project_id === effectiveProjectId) ?? null : null;
-  const projectLabel = picked ? projectDisplayName(picked, t) : t('workbench.composer.auto');
+  const picked = pick.kind === 'project' ? projects.find((p) => p.project_id === pick.id) ?? null : null;
+  const landed = routing?.landed ? projects.find((p) => p.project_id === routing.landed) ?? null : null;
+  const projectLabel = routing
+    ? (landed ? projectDisplayName(landed, t) : t('workbench.composer.auto'))
+    : picked ? projectDisplayName(picked, t)
+      : pick.kind === 'auto' ? t('workbench.composer.auto')
+        : t('newSession.chooseProject');
+  const projectAria = pick.kind === 'none' && !routing ? t('newSession.noProject') : projectLabel;
   // A worker unchecked for the picked project is not offered for it.
-  const offered = projectAgents(agents, picked);
+  const offered = projectAgents(agents, picked ?? (pick.kind === 'none' ? scratch : null));
   const agentLabel = agent
     ? (agent === MAIN_AGENT_HANDLE ? 'Orbital' : agents.find((a) => a.slug === agent)?.name ?? agent)
     : t('workbench.composer.auto');
 
   // The `/` list is the recipient's, in the project the message lands in: a
   // pick skips routing, so on 自动 that is Quick Tasks (routing's own
-  // fallback). The recipient is the picked agent, else that project's pin,
-  // else Orbital (null).
-  const slashProject = picked ?? projects.find((p) => p.is_scratch) ?? null;
+  // fallback), as it is with no project. The recipient is the picked agent,
+  // else that project's pin, else Orbital (null).
+  const slashProject = picked ?? scratch ?? null;
   const recipient = agent === MAIN_AGENT_HANDLE
     ? null
     : agent ?? slashProject?.effective_pinned_target ?? null;
@@ -395,19 +424,15 @@ export default function WorkbenchComposer({
     const files = sendable.filter((a) => !isPastedChip(a)).map((a) => ({ id: a.id, filename: a.filename }));
     const pasted = pastedTexts(sendable);
     if (!body && files.length === 0 && pasted.length === 0 && !skill) return;
+    if (sending) return;
     const picked = skill;
     const choice: SendChoice = {
-      text: body, projectId: effectiveProjectId, agent, files, pasted,
+      text: body, projectId: sendTarget(pick, scratch?.project_id), agent, files, pasted,
       skill: picked, fallbackProjectId: slashProject?.project_id ?? null,
     };
-    if (effectiveProjectId) {
-      rememberLastProject(effectiveProjectId);
-      setLastProject(effectiveProjectId);
-    }
-    setText('');
-    setSkill(null);
-    setProjectId(null);
-    setAgent(null);
+    // The text stays (read-only) until the session opens or it comes back.
+    setSending(true);
+    if (choice.projectId === null && !startsWithCommand(body) && !picked) setRouting({ landed: null });
     setPop('none');
     setAttError(null);
     setRouteError(false);
@@ -417,15 +442,24 @@ export default function WorkbenchComposer({
     if (ids.length > 0) setInFlight((cur) => new Set([...cur, ...ids]));
     let ok = false;
     try {
-      const result = await onSend(choice, uploadAll);
+      const result = await onSend(choice, uploadAll, {
+        onRouted: (projectId) => setRouting({ landed: projectId }),
+      });
       ok = result === true;
-      // The text came back: so does its chip, unless another was picked.
-      if (!ok && picked) setSkill((cur) => cur ?? picked);
+      if (ok) {
+        // Gone with the send; the pick never sticks.
+        setText('');
+        setSkill(null);
+        setPick({ kind: 'none' });
+        setAgent(null);
+      }
       if (result === 'unrouted') {
         setRouteError(true);
         setPop('project');
       }
     } finally {
+      setSending(false);
+      setRouting(null);
       // Gone only once the task went out; otherwise they stay for the retry.
       if (ok) for (const id of ids) removeAttachment(id);
       if (ids.length > 0) {
@@ -474,8 +508,9 @@ export default function WorkbenchComposer({
         )}
         <textarea
           ref={inputRef}
-          className="wb-input"
+          className={`wb-input${sending ? ' is-sending' : ''}`}
           rows={2}
+          readOnly={sending}
           value={text}
           onChange={(e) => changeText(e.target.value)}
           onKeyDown={onKey}
@@ -542,16 +577,22 @@ export default function WorkbenchComposer({
           </button>
           <button
             type="button"
-            className={`wb-chip${picked ? ' is-set' : ''}`}
+            className={`wb-chip${(routing ? landed : picked) ? ' is-set' : ''}${pick.kind === 'none' && !routing ? ' is-empty' : ''}${routing && !landed ? ' is-routing' : ''}`}
             aria-haspopup="listbox"
             aria-expanded={pop === 'project'}
-            aria-label={`${t('workbench.composer.project')}: ${projectLabel}`}
-            title={projectLabel}
+            aria-label={`${t('workbench.composer.project')}: ${projectAria}`}
+            title={projectAria}
             data-testid="wb-chip-project"
+            data-value={pick.kind === 'project' ? pick.id : pick.kind}
+            disabled={sending}
             onClick={() => setPop(pop === 'project' ? 'none' : 'project')}
           >
-            <span className="inline-flex shrink-0"><Folder size={13} strokeWidth={1.9} aria-hidden="true" /></span>
-            <span className="wb-nm">{projectLabel}</span>
+            <span className="inline-flex shrink-0">
+              {routing && !landed ? <span className="session-spin wb-chip-spin" aria-hidden="true" />
+                : pick.kind === 'auto' && !routing ? <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
+                  : <Folder size={13} strokeWidth={1.9} aria-hidden="true" />}
+            </span>
+            <span className={`wb-nm${routing && !landed ? ' wb-shim' : ''}`}>{projectLabel}</span>
             <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
           </button>
           <button
@@ -589,7 +630,7 @@ export default function WorkbenchComposer({
             label={t('workbench.composer.send')}
             title={t('workbench.composer.send')}
             testId="wb-composer-send"
-            disabled={!text.trim() && sendable.length === 0 && !skill}
+            disabled={sending || (!text.trim() && sendable.length === 0 && !skill)}
             onClick={() => void send()}
           />
         </div>
@@ -602,15 +643,19 @@ export default function WorkbenchComposer({
       {pop === 'project' && (
         <ProjectPicker
           projects={projects}
-          selectedId={effectiveProjectId}
+          selectedId={pick.kind === 'project' ? pick.id : null}
+          noProject={{
+            selected: pick.kind === 'none',
+            onPick: () => { setPick({ kind: 'none' }); setRouteError(false); setPop('none'); },
+          }}
           auto={autoOff ? 'keyless' : 'choose'}
-          autoSelected={!projectId}
+          autoSelected={pick.kind === 'auto'}
           onAuto={() => {
             setPop('none');
             if (autoOff) window.dispatchEvent(new CustomEvent('open-global-settings', { detail: { section: 'llm' } }));
-            else setProjectId(null);
+            else setPick({ kind: 'auto' });
           }}
-          onPick={(id) => { setProjectId(id); setRouteError(false); setPop('none'); }}
+          onPick={(id) => { setPick({ kind: 'project', id }); setRouteError(false); setPop('none'); }}
           style={{ left: 8 }}
           testId="wb-pop-project"
         />

@@ -157,6 +157,9 @@ export interface SendDeps {
   /** Upload the staged chips with these ids into the project (throws when
    *  one fails). Required when the choice carries attachments. */
   uploadAll?: (projectId: string, ids: readonly string[]) => Promise<UploadedAttachment[]>;
+  /** 2026-12-17: 自动 settled on a project (the route answered, or a pick on
+   *  the pending card); the New session page's chip shows where it lands. */
+  onRouted?: (projectId: string) => void;
 }
 
 /** A file staged in the composer: its chip id and name. */
@@ -359,6 +362,7 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
       draft.project_id = projectId;
       saveDraft(draft);
       updatePending(nonce, { project_id: projectId, routing: false, routed_by: routedBy ?? null });
+      deps.onRouted?.(projectId);
     }
     let attachments: UploadedAttachment[] | undefined;
     if (files.length > 0) {

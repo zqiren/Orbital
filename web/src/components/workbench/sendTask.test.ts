@@ -122,6 +122,25 @@ describe('sendWorkbenchTask — commands skip routing', () => {
   });
 });
 
+describe('sendWorkbenchTask — onRouted (2026-12-17)', () => {
+  it('reports where 自动 landed, before the mint; a picked project reports nothing', async () => {
+    const d = deps();
+    const seen: string[] = [];
+    const order: string[] = [];
+    d.newSession.mockImplementation(() => { order.push('mint'); return Promise.resolve({ session_id: 'S1', pinned_target: null }); });
+    const out = await sendWorkbenchTask(
+      { text: 'write the weekly report', projectId: null, agent: null },
+      { ...d, onRouted: (pid) => { seen.push(pid); order.push('routed'); } },
+    );
+    expect(out).toMatchObject({ ok: true, projectId: 'routed', sessionId: 'S1' });
+    expect(seen).toEqual(['routed']);
+    expect(order).toEqual(['routed', 'mint']);
+    const again: string[] = [];
+    await sendWorkbenchTask({ text: 'hi', projectId: 'p1', agent: null }, { ...deps(), onRouted: (pid) => again.push(pid) });
+    expect(again).toEqual([]);
+  });
+});
+
 describe('sendWorkbenchTask — a signed-out agent (batch 1123)', () => {
   it('the refusal names the agent, so the page can offer its sign-in; the text comes back', async () => {
     const d = deps();

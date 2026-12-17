@@ -65,6 +65,48 @@ function openAgentPicker(props: Partial<ComponentProps<typeof WorkbenchComposer>
 const optionLabels = (pop: HTMLElement) =>
   Array.from(pop.querySelectorAll('[role="option"]')).map((o) => o.querySelector('.wb-n1')?.textContent);
 
+describe('WorkbenchComposer — the project chip (2026-12-17)', () => {
+  it('initialPick: the given project when offered, else empty; sendTarget: empty → the scratch project, 自动 → route', async () => {
+    const { initialPick, sendTarget } = await import('./WorkbenchComposer');
+    expect(initialPick(PROJECTS, 'p1')).toEqual({ kind: 'project', id: 'p1' });
+    expect(initialPick(PROJECTS, 'gone')).toEqual({ kind: 'none' });
+    expect(initialPick(PROJECTS, null)).toEqual({ kind: 'none' });
+    expect(sendTarget({ kind: 'none' }, 'qt')).toBe('qt');
+    expect(sendTarget({ kind: 'auto' }, 'qt')).toBe(null);
+    expect(sendTarget({ kind: 'project', id: 'p1' }, 'qt')).toBe('p1');
+  });
+
+  it('empty reads 选择项目 / Choose project in muted ink; its accessible name says no project', () => {
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={vi.fn()} />);
+    const chip = screen.getByTestId('wb-chip-project');
+    expect(chip).toHaveTextContent('Choose project');
+    expect(chip.className).toContain('is-empty');
+    expect(chip.className).not.toContain('is-set');
+    expect(chip).toHaveAttribute('aria-label', 'Project: No project');
+  });
+
+  it('the pick never sticks: after a send that went out the chip is empty again', async () => {
+    const onSend = vi.fn((_c: SendChoice) => Promise.resolve(true as const));
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} initialProjectId="p1" />);
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Marketing');
+    fireEvent.change(screen.getByTestId('wb-composer-input'), { target: { value: 'go' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('wb-composer-send')); });
+    expect(onSend.mock.calls[0][0]).toMatchObject({ projectId: 'p1' });
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Choose project');
+    expect(screen.getByTestId('wb-composer-input')).toHaveValue('');
+  });
+
+  it('a send that did not go out keeps the text and the pick', async () => {
+    const onSend = vi.fn((_c: SendChoice) => Promise.resolve(false as const));
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} initialProjectId="p1" />);
+    fireEvent.change(screen.getByTestId('wb-composer-input'), { target: { value: 'go' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('wb-composer-send')); });
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Marketing');
+    expect(screen.getByTestId('wb-composer-input')).toHaveValue('go');
+    expect(screen.getByTestId('wb-composer-input')).not.toHaveAttribute('readonly');
+  });
+});
+
 describe('WorkbenchComposer — agent picker', () => {
   it('keyless: the Orbital row is greyed with the key note, and a click opens the model settings', () => {
     const { onSend, pop } = openAgentPicker({ keyless: true });
@@ -96,7 +138,7 @@ describe('WorkbenchComposer — agent picker', () => {
 
   it('a worker unchecked for the picked project is not offered', () => {
     const projects = [{ ...PROJECTS[0], disabled_sub_agents: ['pi'] } as Project];
-    const { pop } = openAgentPicker({ projects, keyless: true });
+    const { pop } = openAgentPicker({ projects, keyless: true, initialProjectId: 'p1' });
     expect(optionLabels(pop)).toContain('Claude Code');
     expect(optionLabels(pop)).not.toContain('Pi');
   });
@@ -161,7 +203,7 @@ describe('WorkbenchComposer — the / picker', () => {
   }
   function mount(props: Partial<ComponentProps<typeof WorkbenchComposer>> = {}) {
     const onSend = vi.fn((_choice: SendChoice) => Promise.resolve(true));
-    render(<WorkbenchComposer projects={[QT, MKT]} agents={[{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }]} onSend={onSend} {...props} />);
+    render(<WorkbenchComposer projects={[MKT]} scratch={QT} agents={[{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }]} onSend={onSend} {...props} />);
     return onSend;
   }
   async function pickAgent(name: string) {
@@ -183,7 +225,7 @@ describe('WorkbenchComposer — the / picker', () => {
     await pickAgent('Claude Code');
     await type('/rev');
     expect(names()).toEqual(['review']);
-    // 自动 project: the list is Quick Tasks' for the picked worker.
+    // No project (the chip empty): the list is Quick Tasks' for the picked worker.
     expect(catalogPaths.some((p) => p.includes('/projects/qt/skill-catalog?worker=claude-code'))).toBe(true);
     await press('Enter');
     expect(onSend).not.toHaveBeenCalled();
@@ -192,7 +234,7 @@ describe('WorkbenchComposer — the / picker', () => {
     await press('Enter');
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend.mock.calls[0][0]).toMatchObject({
-      text: '/review 12', projectId: null, agent: 'claude-code', fallbackProjectId: 'qt', skill: null,
+      text: '/review 12', projectId: 'qt', agent: 'claude-code', fallbackProjectId: 'qt', skill: null,
     });
   });
 
@@ -239,7 +281,7 @@ describe('WorkbenchComposer — the / picker', () => {
   });
 
   it('keyless: no /automate (no manager to run it)', async () => {
-    mount({ keyless: true, projects: [{ ...QT, manager_ready: false } as Project, { ...MKT, manager_ready: false } as Project] });
+    mount({ keyless: true, scratch: { ...QT, manager_ready: false } as Project, projects: [{ ...MKT, manager_ready: false } as Project] });
     await type('/');
     expect(names()).toEqual(['Task Planning']);
   });

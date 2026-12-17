@@ -23,7 +23,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Folder, Sparkles } from 'lucide-react';
+import { Check, Folder, MessageSquare, Sparkles } from 'lucide-react';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { projectDisplayName } from '../../utils/projectDisplayName';
@@ -45,6 +45,9 @@ export interface ProjectPickerProps {
   style?: CSSProperties;
   className?: string;
   testId?: string;
+  /** 2026-12-17 (New session page): a first 无项目 / No project row, ticked
+   *  when `selected`; absent = no such row (every other anchor). */
+  noProject?: { selected: boolean; onPick: () => void };
 }
 
 function ck(on: boolean) {
@@ -53,6 +56,7 @@ function ck(on: boolean) {
 
 export default function ProjectPicker({
   projects, selectedId, auto = 'none', autoSelected = false, onAuto, onPick, style, className, testId,
+  noProject,
 }: ProjectPickerProps) {
   const t = useT();
   return (
@@ -63,6 +67,20 @@ export default function ProjectPicker({
       style={style}
       data-testid={testId}
     >
+      {noProject && (
+        <button
+          type="button"
+          role="option"
+          aria-selected={noProject.selected}
+          className="wb-opt"
+          data-testid="wb-opt-none"
+          onClick={noProject.onPick}
+        >
+          <span className="wb-gl"><MessageSquare size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+          <span className="wb-tx"><span className="wb-n1">{t('newSession.noProject')}</span></span>
+          {ck(noProject.selected)}
+        </button>
+      )}
       {auto === 'keyless' && (
         // Routing needs a key: 自动 stays visible, not selectable; the
         // click goes where the key is added.
@@ -95,7 +113,7 @@ export default function ProjectPicker({
           {ck(auto === 'ticked' || autoSelected)}
         </button>
       )}
-      {auto !== 'none' && <div className="wb-sep" />}
+      {(auto !== 'none' || noProject) && <div className="wb-sep" />}
       {projects.map((p) => (
         <button
           key={p.project_id}

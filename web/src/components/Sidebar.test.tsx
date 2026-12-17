@@ -133,11 +133,14 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     expect(onSelectHome).toHaveBeenCalledOnce();
   });
 
-  it('marks the Workbench row selected on home only', () => {
-    const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'list' }} />);
+  it('marks the Workbench row selected on the Workbench page only (2026-12-17: not on the New session page)', () => {
+    const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'workbench' }} />);
     const row = screen.getByTestId('sidebar-workbench');
     expect(row).toHaveAttribute('aria-current', 'page');
     expect(row.className).toContain('bg-nav-selected');
+    rerender(<Sidebar {...defaultProps} route={{ name: 'list' }} />);
+    expect(screen.getByTestId('sidebar-workbench')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('sidebar-workbench').className).not.toContain('bg-nav-selected');
     rerender(<Sidebar {...defaultProps} route={{ name: 'settings' }} />);
     expect(screen.getByTestId('sidebar-workbench')).not.toHaveAttribute('aria-current');
     expect(screen.getByTestId('sidebar-workbench').className).not.toContain('bg-nav-selected');
@@ -148,13 +151,32 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     expect(screen.getByTestId('sidebar-workbench').querySelector('svg.lucide-layout-grid')).not.toBeNull();
   });
 
-  it('the row glyph shows the blue dot while something waits, except on home', () => {
+  it('the row glyph shows the blue dot while something waits, except on the Workbench', () => {
     const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'settings' }} waiting={false} />);
     expect(screen.queryByTestId('sidebar-workbench-dot')).toBeNull();
     rerender(<Sidebar {...defaultProps} route={{ name: 'settings' }} waiting />);
     expect(screen.getByTestId('sidebar-workbench-dot').className).toContain('bg-accent');
-    rerender(<Sidebar {...defaultProps} route={{ name: 'list' }} waiting />);
+    rerender(<Sidebar {...defaultProps} route={{ name: 'workbench' }} waiting />);
     expect(screen.queryByTestId('sidebar-workbench-dot')).toBeNull();
+  });
+
+  it('2026-12-17: the compose icon on the wordmark row opens the New session page and reads current there', () => {
+    const onNewSession = vi.fn();
+    const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'list' }} onNewSession={onNewSession} />);
+    const btn = screen.getByTestId('sidebar-new-session');
+    expect(btn).toHaveAttribute('aria-label', 'New session');
+    expect(btn).not.toHaveAttribute('title');
+    expect(btn).toHaveAttribute('aria-current', 'page');
+    expect(btn.className).toContain('is-on');
+    expect(btn.closest('nav')).toBeNull();
+    expect(btn.parentElement?.parentElement?.textContent).toContain('Orbital');
+    const svg = btn.querySelector('svg')!;
+    expect(svg).toHaveAttribute('width', '17');
+    expect(Number(svg.getAttribute('stroke-width'))).toBeCloseTo(1.3, 1);
+    fireEvent.click(btn);
+    expect(onNewSession).toHaveBeenCalledTimes(1);
+    rerender(<Sidebar {...defaultProps} route={{ name: 'workbench' }} onNewSession={onNewSession} />);
+    expect(screen.getByTestId('sidebar-new-session')).not.toHaveAttribute('aria-current');
   });
 
   it('pins the is_scratch project at the top of the Projects list, above the rest', () => {
@@ -502,14 +524,14 @@ describe('Sidebar — the collapse chevron', () => {
     // No hover tip (2026-11-18); the aria-label names it.
     expect(button).not.toHaveAttribute('title');
     expect(button).toHaveAttribute('aria-expanded', 'true');
-    const svg = button.querySelector('svg.lucide-chevron-left');
+    const svg = button.querySelector('svg');
     expect(svg).not.toBeNull();
-    // 16px, the gear's size, so it reads as clearly as the session column's.
+    // 2026-12-17: redrawn in the compose icon's thin line (0.92 rendered px).
     expect(svg).toHaveAttribute('width', '16');
-    expect(svg).toHaveAttribute('stroke-width', '2.5');
-    expect(button).toHaveClass('text-secondary');
+    expect(Number(svg!.getAttribute('stroke-width'))).toBeCloseTo(1.38, 2);
+    expect(button).toHaveClass('thin-ic');
     expect(button.closest('nav')).toBeNull();
-    expect(button.parentElement?.textContent).toContain('Orbital');
+    expect(button.parentElement?.parentElement?.textContent).toContain('Orbital');
     fireEvent.click(button);
     expect(onCollapse).toHaveBeenCalledTimes(1);
     expect(onSelectProject).not.toHaveBeenCalled();
@@ -535,12 +557,13 @@ describe('Sidebar — sessions with no project (hideScratch)', () => {
     expect(screen.getByText(mockProject.name)).toBeInTheDocument();
   });
 
-  it('工作台 is current while a session with no project is open', () => {
-    render(
+  it('2026-12-17: nothing in the list is current while a session with no project is open', () => {
+    const { container } = render(
       <Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch
         route={{ name: 'project', projectId: 'scratch-1', sessionId: 's1' }} />,
     );
-    expect(screen.getByTestId('sidebar-workbench')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('sidebar-workbench')).not.toHaveAttribute('aria-current');
+    expect(container.querySelector('.bg-nav-selected')).toBeNull();
   });
 
   it('the phone (no hideScratch) keeps the pinned row', () => {

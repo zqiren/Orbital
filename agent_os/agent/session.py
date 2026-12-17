@@ -941,7 +941,15 @@ class Session:
         "Orbital chose this project" mark on the session_start meta. A clear
         persists as an explicit null, like a cleared pin."""
         self.routed_by = routed_by if routed_by in ("model", "agent", "fallback") else None
-        self._apply_meta_fields(routed_by=self.routed_by)
+        if self.routed_by is None:
+            self._apply_meta_fields(routed_by=None)
+            return
+        # 2026-12-17: ``auto_routed`` is the permanent half of the mark. The
+        # ✦ (``routed_by``) is cleared when the user opens or moves the
+        # session; the Workbench's arrivals list still needs to know that
+        # 自动 placed it, so a stamp also writes this and a clear never
+        # touches it. Additive: an older daemon ignores the key.
+        self._apply_meta_fields(routed_by=self.routed_by, auto_routed=True)
 
     def set_worktree(self, worktree: dict | None) -> None:
         """Stamp the session's working folder (a git worktree) on the

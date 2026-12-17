@@ -1,0 +1,19 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * 2026-12-17 — the thin-line icon buttons on the project list's top row and
+ * on the collapsed strip (the compose icon, the collapse/expand chevrons):
+ * muted ink at rest, no tile, a soft fill on hover, darker ink while their
+ * page is open (the approved prototype's `.cmp` / `.coll`). */
+
+:root { --ink-icon: color-mix(in srgb, var(--color-secondary) 72%, var(--color-muted)); }
+:root[data-theme="dark"] { --ink-icon: color-mix(in srgb, var(--color-secondary) 82%, var(--color-muted)); }
+
+.thin-ic {
+  flex-shrink: 0;
+  color: var(--ink-icon);
+  transition: background-color .15s, color .15s;
+}
+.thin-ic:hover { background: var(--color-chrome-hover); color: var(--color-primary); }
+.thin-ic.is-on { color: var(--color-primary); }

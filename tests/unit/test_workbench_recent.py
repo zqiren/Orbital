@@ -128,6 +128,8 @@ async def test_recent_is_newest_first_across_projects(tmp_path, world):
         "project_id": "proj_a", "project_name": "Website", "session_id": "a_new",
         "session_uuid": "a_new", "title": "title a_new", "agent": "codex",
         "updated_at": "2026-11-22T08:00:00+00:00", "imported": False,
+        # 2026-12-17 (additive): the task source it came from, as on a feed row.
+        "source": None,
     }
     imported = recent[1]
     assert imported["agent"] == "claude-code" and imported["imported"] is True
