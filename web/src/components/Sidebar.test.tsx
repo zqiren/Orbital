@@ -126,6 +126,52 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     expect(screen.queryByText('Calendar')).toBeNull();
   });
 
+  // 2026-12-18: below 768px App passes no onSelectHome (and keeps the scratch
+  // row: hideScratch is false there); at desktop width it passes one.
+  it('phone: no Workbench row; New session, To-do, Artifacts, projects and Settings stay', () => {
+    const onSettings = vi.fn();
+    render(
+      <Sidebar
+        {...defaultProps}
+        projects={[scratchProject, mockProject]}
+        onSelectHome={undefined}
+        onNewSession={vi.fn()}
+        onSelectTodo={vi.fn()}
+        onSelectArtifacts={vi.fn()}
+        onSettings={onSettings}
+        waiting
+        route={{ name: 'list' }}
+      />,
+    );
+    expect(screen.queryByTestId('sidebar-workbench')).toBeNull();
+    expect(screen.queryByTestId('sidebar-workbench-dot')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Workbench/ })).toBeNull();
+    expect(screen.getByText('Workspace')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-new-session')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-todo')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-artifacts')).toBeInTheDocument();
+    expect(screen.getByText('Test Project')).toBeInTheDocument();
+    // The scratch project keeps its pinned row on the phone (named 无项目).
+    expect(screen.getByText('No project')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Settings'));
+    expect(onSettings).toHaveBeenCalledOnce();
+  });
+
+  it('desktop: the Workbench row is there beside To-do and Artifacts', () => {
+    render(
+      <Sidebar
+        {...defaultProps}
+        hideScratch
+        onSelectHome={vi.fn()}
+        onSelectTodo={vi.fn()}
+        onSelectArtifacts={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('sidebar-workbench')).toHaveTextContent('Workbench');
+    expect(screen.getByTestId('sidebar-todo')).toBeInTheDocument();
+    expect(screen.getByTestId('sidebar-artifacts')).toBeInTheDocument();
+  });
+
   it('clicking the Workbench row goes home', () => {
     const onSelectHome = vi.fn();
     render(<Sidebar {...defaultProps} onSelectHome={onSelectHome} />);
