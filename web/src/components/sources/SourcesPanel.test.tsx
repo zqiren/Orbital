@@ -470,8 +470,10 @@ describe('a check command: what runs stays read-only, how often it checks is edi
     expect(card.querySelector('code input, code textarea')).toBeNull();
     const field = within(card).getByTestId('src-interval') as HTMLInputElement;
     expect(field.value).toBe('15');
-    expect(card).toHaveTextContent('Every');
+    expect(card).toHaveTextContent('Checks');
+    expect(card).toHaveTextContent('every');
     expect(card).toHaveTextContent('min');
+    expect(card).not.toHaveTextContent('Every');
     fireEvent.change(field, { target: { value: '30' } });
     await act(async () => { fireEvent.blur(field); });
     const patches = calls.filter((c) => c.key === 'PATCH /api/v2/sources/c');

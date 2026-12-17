@@ -27,12 +27,12 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** The key of the automation tile (all automations are one tile). */
 export const AUTOMATION_KEY = 'automation';
 
-/** The key of the source fold tile ("+N": sources past the cap, and every
- *  source that is switched off). */
+/** The key of the folded sources (past the cap, and every source that is
+ *  switched off): not a tile, one item in the line under the column. */
 export const SOURCE_MORE_KEY = 'sources-more';
 
 /** How many source tiles the left column draws at most (the automation
- *  tile and the fold tile come on top). */
+ *  tile comes on top). */
 export const SOURCE_CAP = 5;
 
 export interface ArrivalItem {
@@ -42,9 +42,11 @@ export interface ArrivalItem {
   /** The left tile it came from: a source id, AUTOMATION_KEY, or null (a
    *  自动 send, or a source removed since). */
   srcKey: string | null;
-  /** The tile its thread starts at: srcKey, or SOURCE_MORE_KEY when that
-   *  source is folded. */
+  /** The tile its thread starts at: srcKey, or null when the source has no
+   *  tile (folded or new; its route starts at the router). */
   srcTile: string | null;
+  /** From a folded source (the srcMore filter keeps these). */
+  folded: boolean;
   time: number;
 }
 
@@ -75,14 +77,15 @@ export interface MoreTile {
   n: number;
 }
 
-/** The source fold tile: the folded sources and their arrivals together. */
+/** The folded sources, in the order they would have been drawn (on and
+ *  past the cap first, then the ones switched off), and their arrivals. */
 export interface SourceMoreTile {
   sources: SourceTile[];
   n: number;
 }
 
-/** Sources an agent registered that were never switched on: one tile at the
- *  bottom of the column, waiting for the user (no thread; they never ran). */
+/** Sources an agent registered that were never switched on: one link in the
+ *  line under the column, waiting for the user (no thread; they never ran). */
 export interface NewSourcesTile {
   sources: SourceTile[];
 }
@@ -99,18 +102,20 @@ export interface StageModel {
   /** The source tiles drawn (switched on, newest arrival first, at most
    *  SOURCE_CAP), then the automation tile. */
   sources: SourceTile[];
-  /** The sources folded into "+N" (past the cap, or switched off by the
-   *  user); null when none. */
+  /** The sources folded into "+N" under the column (past the cap, or
+   *  switched off by the user); null when none. */
   sourceMore: SourceMoreTile | null;
   /** Registered and never switched on; null when none. */
   newSources: NewSourcesTile | null;
-  /** Rows the left column draws: source tiles + automation + fold + new. */
+  /** Tiles the left column draws: source tiles + automation (the line under
+   *  the column is not a tile). */
   srcRows: number;
   projects: ProjectTile[];
   more: MoreTile | null;
   routes: Route[];
   today: number;
-  /** No source tile at all: the left third shows the catalog as ghosts. */
+  /** No source tile and nothing folded or new: the left third shows the
+   *  catalog as ghosts. */
   zero: boolean;
   /** Nothing arrived in the window: ghost projects, dashed threads, no list. */
   ghost: boolean;
@@ -181,7 +186,7 @@ export function arrivalDot(
   return null;
 }
 
-/** How many project tiles: as many as the rows the source column draws (so
+/** How many project tiles: as many as the tiles the source column draws (so
  *  the two stacks are the same height), never fewer than 3 nor more than 5. */
 export function projectCap(sourceRows: number): number {
   return Math.min(5, Math.max(3, sourceRows));
@@ -218,6 +223,7 @@ export function buildStage(input: {
         dot: arrivalDot(row, marks, now, input.flags ?? NO_FLAGS),
         srcKey,
         srcTile: srcKey,
+        folded: false,
         time: ts(row.arrived_at),
       };
     })
@@ -238,8 +244,12 @@ export function buildStage(input: {
   // Never switched on: their own tile, not the fold.
   const fresh = input.sources.filter(isNew).map(tile);
   const freshKeys = new Set(fresh.map((s) => s.key));
-  // The fold keeps the connected order (its names in the tile's title).
-  const folded = input.sources.filter((s) => !shownKeys.has(s.id) && !freshKeys.has(s.id)).map(tile);
+  // The fold: in the order the tiles would have been drawn (on and past the
+  // cap first, then the ones switched off).
+  const folded = [...live, ...ranked.filter((r) => r.s.on === false)]
+    .map((r) => r.s)
+    .filter((s) => !shownKeys.has(s.id) && !freshKeys.has(s.id))
+    .map(tile);
   const sources: SourceTile[] = shown;
   const autoRuns = count(AUTOMATION_KEY);
   if (autoRuns > 0) {
@@ -250,13 +260,13 @@ export function buildStage(input: {
     : null;
   const newSources: NewSourcesTile | null = fresh.length ? { sources: fresh } : null;
   const fold = new Set(folded.map((s) => s.key));
+  // A source with no tile (folded, or never ran) has no thread: its rows
+  // start at the router.
   for (const i of items) {
     if (!i.srcKey) continue;
-    if (fold.has(i.srcKey)) i.srcTile = SOURCE_MORE_KEY;
-    // A source that never ran has no thread: its rows start at the router.
-    else if (freshKeys.has(i.srcKey)) i.srcTile = null;
+    if (fold.has(i.srcKey)) { i.srcTile = null; i.folded = true; } else if (freshKeys.has(i.srcKey)) i.srcTile = null;
   }
-  const srcRows = sources.length + (sourceMore ? 1 : 0) + (newSources ? 1 : 0);
+  const srcRows = sources.length;
 
   const byProject = new Map<string, ProjectTile>();
   for (const i of items) {
@@ -301,13 +311,13 @@ export function buildStage(input: {
     more,
     routes: [...routes.values()],
     today: items.filter((i) => now - i.time < DAY_MS).length,
-    zero: srcRows === 0,
+    zero: srcRows === 0 && !sourceMore && !newSources,
     ghost: items.length === 0,
   };
 }
 
 /** A route's key: the tile its thread starts at (or the router, '·') and
- *  the project it went to. Folded sources share the fold tile's thread. */
+ *  the project it went to. */
 export function routeKey(i: Pick<ArrivalItem, 'srcTile' | 'row'>): string {
   return `${i.srcTile ?? '·'}|${i.row.project_id}`;
 }
@@ -336,7 +346,7 @@ export function itemsFor(f: StageFilter, model: Pick<StageModel, 'items' | 'proj
   const keep = model.items.filter((i) => {
     switch (f.kind) {
       case 'src': return i.srcKey === f.key;
-      case 'srcMore': return i.srcTile === SOURCE_MORE_KEY;
+      case 'srcMore': return i.folded;
       case 'proj': return i.row.project_id === f.projectId;
       case 'need': return i.row.project_id === f.projectId && i.dot === 'need';
       default: return !shown.has(i.row.project_id);

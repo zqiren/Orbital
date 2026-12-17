@@ -117,7 +117,7 @@ describe('buildStage', () => {
   });
 });
 
-describe('the source column: a cap and a fold', () => {
+describe('the source column: a cap, and a line under it for folded and new sources', () => {
   const src = (n: number, on = true) => ({ id: `s${n}`, type: 'command', name: `S${n}`, on });
   const fromSrc = (sid: string, n: number, minsAgo: number, project = 'pa') => row({
     session_id: `${sid}-${n}`, kind: 'source', project_id: project,
@@ -127,7 +127,7 @@ describe('the source column: a cap and a fold', () => {
 
   const fresh = (n: number) => ({ ...src(n, false), is_new: true });
 
-  it('off sources (switched off by the user) never get a tile; they fold with no rows of their own', () => {
+  it('off sources (switched off by the user) never get a tile; they fold, and the fold is not a tile', () => {
     const sources = [src(1), src(2), ...Array.from({ length: 10 }, (_, i) => src(i + 3, false))];
     const m = buildStage({
       rows: [row({ session_id: 'cron', kind: 'automation', trigger_type: 'schedule' })],
@@ -136,12 +136,12 @@ describe('the source column: a cap and a fold', () => {
     expect(m.sources.map((s) => s.key)).toEqual(['s1', 's2', AUTOMATION_KEY]);
     expect(m.sourceMore!.sources.map((s) => s.key)).toEqual(['s3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12']);
     expect(m.sourceMore!.n).toBe(0);
-    expect(m.srcRows).toBe(4);
+    expect(m.srcRows).toBe(3);
     expect(m.zero).toBe(false);
     expect(m.newSources).toBeNull();
   });
 
-  it('registered and never switched on: one "new" tile at the bottom, not the fold (the owner\'s 10 new + 2 on)', () => {
+  it('registered and never switched on: listed as new under the column, not folded and not a tile (the owner\'s 10 new + 2 on)', () => {
     const sources = [src(1), src(2), ...Array.from({ length: 10 }, (_, i) => fresh(i + 3))];
     const m = buildStage({
       rows: [row({ session_id: 'cron', kind: 'automation', trigger_type: 'schedule' })],
@@ -150,7 +150,7 @@ describe('the source column: a cap and a fold', () => {
     expect(m.sources.map((s) => s.key)).toEqual(['s1', 's2', AUTOMATION_KEY]);
     expect(m.sourceMore).toBeNull();
     expect(m.newSources!.sources.map((s) => s.key)).toEqual(['s3', 's4', 's5', 's6', 's7', 's8', 's9', 's10', 's11', 's12']);
-    expect(m.srcRows).toBe(4);
+    expect(m.srcRows).toBe(3);
   });
 
   it('new, folded and shown side by side; one new source; none new', () => {
@@ -159,12 +159,12 @@ describe('the source column: a cap and a fold', () => {
     expect(m.sources.length).toBe(SOURCE_CAP);
     expect(m.sourceMore!.sources.map((s) => s.key)).toEqual(['s6', 's7']);
     expect(m.newSources!.sources.map((s) => s.key)).toEqual(['s8']);
-    expect(m.srcRows).toBe(SOURCE_CAP + 2);
+    expect(m.srcRows).toBe(SOURCE_CAP);
     const none = buildStage({ rows: [], sources: [src(1)], projects: PROJECTS, automationName: 'A', now: NOW });
     expect(none.newSources).toBeNull();
-    // Only new sources: the column is just the new tile, not the empty catalog.
+    // Only new sources: no tile, but not the empty catalog either.
     const only = buildStage({ rows: [], sources: [fresh(1)], projects: PROJECTS, automationName: 'A', now: NOW });
-    expect(only.srcRows).toBe(1);
+    expect(only.srcRows).toBe(0);
     expect(only.zero).toBe(false);
   });
 
@@ -184,10 +184,20 @@ describe('the source column: a cap and a fold', () => {
     expect(m.sources.map((s) => [s.key, s.n])).toEqual([['s7', 2], ['s3', 1], ['s8', 1], ['s1', 0], ['s2', 0]]);
     expect(m.sources.length).toBe(SOURCE_CAP);
     expect(m.sourceMore!.sources.map((s) => s.key)).toEqual(['s4', 's5', 's6']);
-    expect(m.srcRows).toBe(6);
+    expect(m.srcRows).toBe(SOURCE_CAP);
   });
 
-  it('a folded source\'s rows start at the fold tile: its count, its one thread per project, its filter', () => {
+  it('the fold lists sources in the order they would have been drawn: on and past the cap first, then the ones switched off', () => {
+    const sources = [src(1, false), ...Array.from({ length: 6 }, (_, i) => src(i + 2)), src(8, false)];
+    const m = buildStage({
+      rows: [fromSrc('s8', 1, 5), fromSrc('s7', 1, 10), fromSrc('s2', 1, 20)],
+      sources, projects: PROJECTS, automationName: 'A', now: NOW,
+    });
+    expect(m.sources.map((s) => s.key)).toEqual(['s7', 's2', 's3', 's4', 's5']);
+    expect(m.sourceMore!.sources.map((s) => s.key)).toEqual(['s6', 's8', 's1']);
+  });
+
+  it('a folded source has no thread: its rows start at the router; the fold counts them and filters to them', () => {
     const sources = [...Array.from({ length: 5 }, (_, i) => src(i + 1)), src(6, false), src(7, false)];
     const m = buildStage({
       rows: [
@@ -197,12 +207,14 @@ describe('the source column: a cap and a fold', () => {
       sources, projects: PROJECTS, automationName: 'A', now: NOW,
     });
     expect(m.sourceMore!.n).toBe(3);
-    const fold = m.items.filter((i) => i.srcTile === SOURCE_MORE_KEY).map((i) => i.row.session_id).sort();
+    const fold = m.items.filter((i) => i.folded).map((i) => i.row.session_id).sort();
     expect(fold).toEqual(['s6-1', 's7-1', 's7-2']);
-    // s6 → pb and s7 → pb share one thread from the fold tile.
-    const r = m.routes.filter((x) => x.srcKey === SOURCE_MORE_KEY).map((x) => [x.key, x.n]).sort();
-    expect(r).toEqual([[`${SOURCE_MORE_KEY}|pb`, 2], [`${SOURCE_MORE_KEY}|pc`, 1]]);
-    expect(routeKey(m.items.find((i) => i.row.session_id === 's6-1')!)).toBe(`${SOURCE_MORE_KEY}|pb`);
+    expect(m.items.filter((i) => i.folded).every((i) => i.srcTile === null)).toBe(true);
+    // No thread starts at the fold: s6 → pb and s7 → pb share the router's half to pb.
+    expect(m.routes.some((x) => x.srcKey === SOURCE_MORE_KEY)).toBe(false);
+    const r = m.routes.filter((x) => x.srcKey === null).map((x) => [x.key, x.n]).sort();
+    expect(r).toEqual([['·|pb', 2], ['·|pc', 1]]);
+    expect(routeKey(m.items.find((i) => i.row.session_id === 's6-1')!)).toBe('·|pb');
     const ids = [...itemsFor({ kind: 'srcMore' }, m)].map((k) => k.split('\u0000')[1]).sort();
     expect(ids).toEqual(['s6-1', 's7-1', 's7-2']);
     expect(filterKey({ kind: 'srcMore' })).toBe(`src:${SOURCE_MORE_KEY}`);
@@ -210,26 +222,29 @@ describe('the source column: a cap and a fold', () => {
     expect([...itemsFor({ kind: 'src', key: 's1' }, m)].length).toBe(1);
   });
 
-  it('no fold while everything on fits; the project cap follows the rows drawn', () => {
+  it('no fold while everything on fits; the project cap counts tiles only, not the line under them', () => {
     const three = buildStage({ rows: [row({ session_id: '1' })], sources: [src(1), src(2), src(3)], projects: PROJECTS, automationName: 'A', now: NOW });
     expect(three.sourceMore).toBeNull();
     expect(three.srcRows).toBe(3);
-    // 1 on + 9 off: two rows drawn (one tile + the fold), so 3 project slots, not 5.
-    const projRows = ['pa', 'pb', 'pc', 'pd'].map((p, i) => row({ session_id: `p${i}`, project_id: p }));
+    // 4 on + 2 off + 2 new: four tiles (the fold and the new sources are not
+    // tiles), so 4 project slots, not 5.
+    const projRows = ['pa', 'pb', 'pc', 'pd', 'pe'].map((p, i) => row({ session_id: `p${i}`, project_id: p }));
     const m = buildStage({
-      rows: projRows, sources: [src(1), ...Array.from({ length: 9 }, (_, i) => src(i + 2, false))],
-      projects: PROJECTS, automationName: 'A', now: NOW,
+      rows: projRows, sources: [src(1), src(2), src(3), src(4), src(5, false), src(6, false), fresh(7), fresh(8)],
+      projects: [...PROJECTS, { project_id: 'pe', is_scratch: false }], automationName: 'A', now: NOW,
     });
-    expect(m.srcRows).toBe(2);
-    expect(m.projects.length + (m.more ? 1 : 0)).toBe(projectCap(2));
-    expect(projectCap(2)).toBe(3);
+    expect(m.srcRows).toBe(4);
+    expect(m.sourceMore).not.toBeNull();
+    expect(m.newSources).not.toBeNull();
+    expect(m.projects.length + (m.more ? 1 : 0)).toBe(projectCap(4));
+    expect(projectCap(4)).toBe(4);
   });
 
-  it('every source off and no automation: one fold tile, not the empty catalog', () => {
+  it('every source off and no automation: no tile, only the fold, not the empty catalog', () => {
     const m = buildStage({ rows: [], sources: [src(1, false), src(2, false)], projects: PROJECTS, automationName: 'A', now: NOW });
     expect(m.sources).toEqual([]);
     expect(m.sourceMore!.sources.length).toBe(2);
-    expect(m.srcRows).toBe(1);
+    expect(m.srcRows).toBe(0);
     expect(m.zero).toBe(false);
   });
 });

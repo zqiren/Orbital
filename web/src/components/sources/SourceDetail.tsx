@@ -218,8 +218,9 @@ function IntervalField({ source, onSave }: { source: Detail; onSave: (intervalS:
   const id = `src-iv-${source.id}`;
   return (
     <div className="xr">
-      <label className="cap" htmlFor={id}>{t('sources.ext.every')}</label>
+      <label className="cap" htmlFor={id}>{t('sources.ext.checks')}</label>
       <span className="xv">
+        <span className="ivu">{t('sources.ext.every')}</span>
         <span className="ivw">
           <input
             id={id}

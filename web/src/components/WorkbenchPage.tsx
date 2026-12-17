@@ -168,7 +168,7 @@ export default function WorkbenchPage({ setRoute, projects, phone = false }: Wor
               onPin={togglePin}
               onConnect={(type) => openSources({ connectType: type, nonce: Date.now() })}
               onOpenSource={(id) => openSources({ sourceId: id, arrivalId: null, nonce: Date.now() })}
-              onOpenSourceList={() => openSources({ list: true, nonce: Date.now() })}
+              onOpenSourceList={() => { setPinned(null); openSources({ list: true, nonce: Date.now() }); }}
               onOpenNewSources={() => { setPinned(null); openSources({ list: true, nonce: Date.now() }); }}
             />
           )}

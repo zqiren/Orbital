@@ -50,9 +50,9 @@ export interface StageProps {
   onConnect: (type: string) => void;
   /** A source tile clicked: that source's details. */
   onOpenSource: (sourceId: string) => void;
-  /** The source fold tile clicked: the sources list. */
+  /** The folded sources under the column clicked: the sources list. */
   onOpenSourceList: () => void;
-  /** The "new" tile clicked: the sources list, the new ones first. */
+  /** The "N new sources" link clicked: the sources list, the new ones first. */
   onOpenNewSources: () => void;
 }
 
@@ -159,6 +159,8 @@ export default function Stage({
   const ghost = model.ghost;
   const ghostSrc = zero ? ghostSources : [];
   const ghostPj = ghost ? ghostProjects.slice(0, Math.max(1, Math.min(4, zero ? ghostSrc.length : model.srcRows))) : [];
+  // The line under the column: the folded sources, then the new ones.
+  const hasFoot = !zero && !!(model.sourceMore || model.newSources);
 
   // The theme flips the ground's ink: repaint.
   useEffect(() => {
@@ -172,11 +174,18 @@ export default function Stage({
     if (!f) return;
     const root = f.getBoundingClientRect();
     const w = f.clientWidth;
-    const h = f.clientHeight;
     const router = f.querySelector('.st-router');
     const srcCell = f.querySelector('.st-cell.src');
     const pjCell = f.querySelector('.st-cell.pj');
     if (!router || !srcCell || !pjCell) return;
+    // The line under the tiles hangs below the stack, out of flow (so the
+    // tiles stay centred on the router); every cell keeps room for it at the
+    // bottom, its own height plus one tile gap (it may wrap in a narrow column).
+    const foot = f.querySelector<HTMLElement>('.st-stack:not(.is-bare) > .st-foot');
+    const gap = parseFloat(getComputedStyle(f).getPropertyValue('--tile-gap')) || 0;
+    const reserve = foot ? `${Math.ceil(foot.offsetHeight + gap)}px` : '0px';
+    if (f.style.getPropertyValue('--st-foot') !== reserve) f.style.setProperty('--st-foot', reserve);
+    const h = f.clientHeight;
     const rb = box(router, root);
     const c = { x: rb.cx, y: rb.cy };
     const r = rb.w / 2 + 2;
@@ -187,7 +196,7 @@ export default function Stage({
     const Rp = pb.l + (parseFloat(getComputedStyle(pjCell).paddingLeft) || 0) - THREAD_INSET;
     const next: Drawn = { w, h, c, r, lp: Lp, rp: Rp, base: [], routes: [], ghost: [] };
     if (ghost) {
-      for (const el of f.querySelectorAll('.st-cell.src .st-tile:not(.is-new)')) next.ghost.push(leftPath(Lp, box(el, root).cy, c, r - 4));
+      for (const el of f.querySelectorAll('.st-cell.src .st-tile')) next.ghost.push(leftPath(Lp, box(el, root).cy, c, r - 4));
       for (const el of f.querySelectorAll('.st-cell.pj .st-tile')) {
         const b = box(el, root);
         next.ghost.push(rightPath(b.l - THREAD_INSET, b.cy, c, r - 4));
@@ -198,7 +207,7 @@ export default function Stage({
         const key = el.dataset.src!;
         const y = box(el, root).cy;
         srcY.set(key, y);
-        const n = key === SOURCE_MORE_KEY ? model.sourceMore?.n ?? 0 : model.sources.find((s) => s.key === key)?.n ?? 0;
+        const n = model.sources.find((s) => s.key === key)?.n ?? 0;
         next.base.push({ key: `s:${key}`, d: leftPath(Lp, y, c, r), sw: strokeFor(n), empty: n === 0 });
       }
       const pj = new Map<string, { y: number; x: number }>();
@@ -221,7 +230,7 @@ export default function Stage({
     setDrawn(next);
     const sky = skyRef.current;
     if (sky) {
-      const quiet = [...f.querySelectorAll('.st-stack, .st-lbl, .st-today')].map((el) => box(el, root));
+      const quiet = [...f.querySelectorAll('.st-stack, .st-foot, .st-lbl, .st-today')].map((el) => box(el, root));
       paintSky(sky, w, h, c, quiet);
     }
   }, [model, ghost]);
@@ -233,15 +242,19 @@ export default function Stage({
     if (!f || typeof ResizeObserver === 'undefined') return;
     let w0 = f.clientWidth;
     let h0 = f.clientHeight;
+    const foot = f.querySelector<HTMLElement>('.st-foot');
+    let fh0 = foot?.offsetHeight ?? 0;
     const ro = new ResizeObserver(() => {
-      if (f.clientWidth !== w0 || f.clientHeight !== h0) {
-        w0 = f.clientWidth; h0 = f.clientHeight;
+      const fh = foot?.offsetHeight ?? 0;
+      if (f.clientWidth !== w0 || f.clientHeight !== h0 || fh !== fh0) {
+        w0 = f.clientWidth; h0 = f.clientHeight; fh0 = fh;
         measure();
       }
     });
     ro.observe(f);
+    if (foot) ro.observe(foot);
     return () => ro.disconnect();
-  }, [measure]);
+  }, [measure, hasFoot]);
 
   // The points drifting along the routes, towards the projects.
   const hotPathsRef = useRef<Set<string>>(new Set());
@@ -313,6 +326,7 @@ export default function Stage({
     const add = (i: ArrivalItem, withNeed: boolean) => {
       nodes.add('router');
       if (i.srcTile) nodes.add(`src:${i.srcTile}`);
+      if (i.folded) nodes.add(`src:${SOURCE_MORE_KEY}`);
       const tile = tileOf(i.row.project_id, model);
       if (tile) nodes.add(`proj:${tile}`);
       if (withNeed && i.dot === 'need' && tile) nodes.add(`need:${tile}`);
@@ -384,6 +398,45 @@ export default function Stage({
     );
   }
 
+  // The line under the column: not a tile, no thread. The folded sources (a
+  // few marks and "+N": hover filters the list to their rows, a click opens
+  // the sources list), then the sources waiting to be switched on.
+  const more = model.sourceMore;
+  const fresh = model.newSources;
+  const foot = (
+    <div className="st-foot" data-testid="wb-stage-foot">
+      {more && (
+        <button
+          type="button"
+          className={`st-foot-more ${nodeCls(`src:${SOURCE_MORE_KEY}`)}`}
+          data-testid="wb-stage-sources-more"
+          title={more.sources.map((s) => s.name).join(' · ')}
+          aria-label={t('workbench.stage.otherSources', { names: more.sources.map((s) => s.name).join(', ') })}
+          onMouseEnter={() => onHover({ kind: 'srcMore' })}
+          onMouseLeave={() => onHover(null)}
+          onClick={(e) => { e.stopPropagation(); onOpenSourceList(); }}
+        >
+          <span className="mks" aria-hidden="true">
+            {more.sources.slice(0, 3).map((s) => <SourceMark key={s.key} type={s.type ?? ''} size="sm" />)}
+          </span>
+          <span className="n">+{more.sources.length}</span>
+        </button>
+      )}
+      {fresh && (
+        <button
+          type="button"
+          className={`st-foot-new${hot.on ? ' dim' : ''}`}
+          data-testid="wb-stage-new-sources"
+          title={fresh.sources.map((s) => s.name).join(' · ')}
+          onClick={(e) => { e.stopPropagation(); onOpenNewSources(); }}
+        >
+          <span className="session-unread-dot" aria-hidden="true" />
+          {t(fresh.sources.length === 1 ? 'workbench.stage.newSources.one' : 'workbench.stage.newSources.other', { n: fresh.sources.length })}
+        </button>
+      )}
+    </div>
+  );
+
   const automation = (
     <span className="src-mk is-neutral"><Clock size={17} strokeWidth={1.5} aria-hidden="true" /></span>
   );
@@ -440,7 +493,7 @@ export default function Stage({
       <span className="st-lbl" data-for="3">{t('workbench.stage.projects')}</span>
 
       <div className="st-cell src" data-testid="wb-stage-sources">
-        <div className="st-stack">
+        <div className={`st-stack${!zero && model.sources.length === 0 ? ' is-bare' : ''}`}>
           {zero
             ? ghostSrc.map((g) => (
               <button
@@ -483,46 +536,9 @@ export default function Stage({
                     </div>
                   );
                 })}
-                {model.sourceMore && (() => {
-                  const f: StageFilter = { kind: 'srcMore' };
-                  const open = () => { onPin(f); onOpenSourceList(); };
-                  return (
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      className={`st-tile more ${nodeCls(`src:${SOURCE_MORE_KEY}`, filterKey(f))}`}
-                      data-src={SOURCE_MORE_KEY}
-                      data-testid="wb-stage-sources-more"
-                      title={model.sourceMore.sources.map((s) => s.name).join(' · ')}
-                      {...bind(f)}
-                      onClick={(e) => { e.stopPropagation(); open(); }}
-                      onKeyDown={(e) => { if (e.key === 'Enter') open(); }}
-                    >
-                      <ProjectMark text={`+${model.sourceMore.sources.length}`} />
-                      <span className="nm">{t('workbench.stage.otherSources')}</span>
-                      <span className="meta">{model.sourceMore.n > 0 ? <span className="ct">{model.sourceMore.n}</span> : null}</span>
-                    </div>
-                  );
-                })()}
-                {model.newSources && (
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    className={`st-tile is-new${hot.on ? ' dim' : ''}`}
-                    data-testid="wb-stage-new-sources"
-                    title={model.newSources.sources.map((s) => s.name).join(' · ')}
-                    onClick={(e) => { e.stopPropagation(); onOpenNewSources(); }}
-                    onKeyDown={(e) => { if (e.key === 'Enter') onOpenNewSources(); }}
-                  >
-                    <span className="src-mk is-neutral"><span className="session-unread-dot" aria-hidden="true" /></span>
-                    <span className="nm">
-                      {t(model.newSources.sources.length === 1 ? 'workbench.stage.newSources.one' : 'workbench.stage.newSources.other', { n: model.newSources.sources.length })}
-                    </span>
-                    <span className="meta"><span className="go">{t('workbench.stage.review')}</span></span>
-                  </div>
-                )}
               </>
             )}
+          {hasFoot && foot}
         </div>
       </div>
 
