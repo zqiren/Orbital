@@ -11,6 +11,13 @@ next turn on its resumed session, right after its completion row lands,
 once per turn, never for the reminder turn itself, and only on transports
 that report tool names and paths (claude-code SDK stream, codex app-server,
 ACP, Pi RPC — not pipe/PTY, whose output is parsed text).
+
+Spec 224: Claude Code and Codex now run that record on a throwaway fork of
+their session (``can_fork_record``; tests/unit/test_record_fork_224.py). The
+fakes here have no fork capability, so they stand for the agents that keep
+the in-session record (ACP, Pi) and for a Claude Code / Codex session that
+fell back to it after a failed fork. When a record is due (the gate) is the
+same on both paths.
 """
 
 from __future__ import annotations
@@ -35,11 +42,11 @@ SID = "sess-pin-0001"
 HANDLE = "codex"
 
 
-class CodexTransport:  # eligibility is by transport class name
+class CodexTransport:  # eligibility is by transport class name; no can_fork_record
     pass
 
 
-class SDKTransport:
+class SDKTransport:  # a Claude Code session on the in-session record (fell back)
     pass
 
 
@@ -70,7 +77,7 @@ def _write_transcript(path: str, *, tool_rows: list[dict], dispatch_id="d1",
             fh.write(json.dumps(r) + "\n")
 
 
-def _manager(tmp_path, *, transport_cls=CodexTransport, tool_rows=None):
+def _manager(tmp_path, *, transport_cls=ACPSDKTransport, tool_rows=None):
     ws = MagicMock()
     ws.broadcast = MagicMock()
     sub = MagicMock()

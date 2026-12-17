@@ -1198,6 +1198,22 @@ class SubAgentManager:
             raise RuntimeError(reply[:300])
         return reply or ""
 
+    @staticmethod
+    def _records_on_fork(manifest) -> bool:
+        """Spec 224: the agent's transport runs its end-of-turn record on a
+        fork of its session (``can_fork_record``): Claude Code over the SDK
+        and the Codex app-server. Mirrors ``_resolve_transport``'s choice."""
+        hint = getattr(manifest.runtime, "transport", "auto")
+        if hint == "codex-appserver":
+            return True
+        if hint == "sdk" or (hint == "auto" and manifest.runtime.mode == "pipe"):
+            try:
+                from agent_os.agent.transports.sdk_transport import HAS_SDK, _HookMatcher
+            except ImportError:
+                return False
+            return bool(HAS_SDK and _HookMatcher is not None)
+        return False
+
     def _resolve_transport(self, manifest, config_dict, permission_mode: str | None = None,
                            system_prompt: str | None = None,
                            resume_record: dict | None = None,
@@ -1757,6 +1773,47 @@ class SubAgentManager:
             return None
         return self._dispatch_tokens.get(token)
 
+    async def run_record_fork(self, project_id: str, session_id: str | None,
+                              handle: str, text: str, *, workspace: str,
+                              store=None, cut: str | None = None):
+        """Spec 224: run the end-of-turn record ``text`` on a throwaway fork
+        of this worker's session (cut at its last finished turn), never on
+        the session itself. The worker's process and status are untouched:
+        a message the user sends meanwhile runs at once. Returns a
+        ``record_fork.ForkOutcome``; never raises.
+
+        Orbital's MCP server is mounted with a token of the fork's own: the
+        same tools as the worker's (cache), every call refused."""
+        import dataclasses
+        from agent_os.daemon_v2 import record_fork
+        adapter = self._adapters.get(make_session_key(project_id, session_id), {}).get(handle)
+        transport = getattr(adapter, "_transport", None) if adapter is not None else None
+        if transport is None or getattr(transport, "can_fork_record", False) is not True:
+            return record_fork.ForkOutcome(False, "the worker is not running")
+        spec = getattr(transport, "start_spec", None)
+        cwd = spec[2] if spec else None
+        allow = record_fork.memory_write_guard(workspace, handle, cwd)
+        token: str | None = None
+        env = None
+        dispatch_mcp = None
+        ctx = self._dispatch_tokens.get(getattr(adapter, "_dispatch_token", None) or "")
+        if ctx is not None:
+            token = secrets.token_urlsafe(32)
+            self._dispatch_tokens[token] = dataclasses.replace(ctx, record_fork=True)
+            parent_mcp = getattr(transport, "dispatch_mcp", None)
+            if isinstance(parent_mcp, dict):
+                dispatch_mcp = {**parent_mcp, "token": token}
+            start_env = spec[3] if spec else None
+            if isinstance(start_env, dict) and DISPATCH_TOKEN_ENV in start_env:
+                env = {**start_env, DISPATCH_TOKEN_ENV: token}
+        try:
+            return await record_fork.run_fork(
+                transport, text, store=store, allow_write=allow, env=env,
+                dispatch_mcp=dispatch_mcp, cut=cut)
+        finally:
+            if token is not None:
+                self._dispatch_tokens.pop(token, None)
+
     def _revoke_dispatch_token(self, adapter) -> None:
         token = getattr(adapter, "_dispatch_token", None) if adapter is not None else None
         if isinstance(token, str):
@@ -2284,6 +2341,7 @@ class SubAgentManager:
                     background_jobs=(jobs_hint if transport_kind == "pi-rpc" else None),
                     working_dir=launch_dir if launch_dir != workspace else None,
                     base_branch=launch_base_branch,
+                    background_record=self._records_on_fork(manifest),
                 )
             except Exception:
                 logger.exception(

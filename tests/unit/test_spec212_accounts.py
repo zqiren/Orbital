@@ -821,7 +821,9 @@ def test_codex_transport_never_sends_thread_revert():
     assert "thread/revert" not in methods
     sent_thread = {m for m in methods if m.startswith("thread/")}
     # Every thread method it can send: none moves a rollout pointer (7.5).
-    assert sent_thread <= {"thread/start", "thread/resume", "thread/fork",
+    # thread/delete (spec 224) is sent only for a record fork's own thread,
+    # and only if Codex wrote it to disk despite ``ephemeral``.
+    assert sent_thread <= {"thread/start", "thread/resume", "thread/fork", "thread/delete",
                            "thread/name/set", "thread/unsubscribe",
                            "thread/started", "thread/tokenUsage/updated",
                            "thread/status/changed", "thread/name/updated",

@@ -274,6 +274,7 @@ _WORKER_EDIT_ONLY = (
 _WORKER_MEMORY_RECORD_TEXT = (
     "[Orbital memory] Your last turn is ending. Decide whether anything durable\n"
     "happened in it. Files this turn changed: {files}\n"
+    "{boundary}"
     "{index}"
     "{goals}"
     "If so, update orbital/PROJECT_STATE.md so the next session starts from what is\n"
@@ -288,6 +289,9 @@ _WORKER_MEMORY_RECORD_TEXT = (
 # Where the INDEX blocks go in the worker text; filled after the session-
 # worktree path rewrite, so a quoted INDEX line stays the file's exact text.
 _INDEX_SLOT = "\x00index\x00"
+# Spec 224 A2: the daemon's boundary line (which turns this record covers);
+# filled after the rewrite too, since it quotes the user's own words.
+_BOUNDARY_SLOT = "\x00boundary\x00"
 
 
 def render_index_notes(notes, index_path: str = "orbital/INDEX.md") -> str:
@@ -429,14 +433,17 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
 def build_worker_memory_record_text(changed_files: list[str], *,
                                     goals_missing: bool = False,
                                     memory_dir: str | None = None,
-                                    index_notes=None) -> str:
+                                    index_notes=None,
+                                    boundary: str | None = None) -> str:
     """The pinned direct-chat worker's variant of the record row (spec 112
     A6): sent as the worker's next turn on its resumed session.
     ``goals_missing`` (spec 167): the project has no goals yet, so the turn
     drafts them first. ``index_notes`` (spec 221): what the daemon's INDEX
-    checks found."""
+    checks found. ``boundary`` (spec 224 A2): the daemon's line naming where
+    the unrecorded turns begin; None leaves the text as it was."""
     text = _WORKER_MEMORY_RECORD_TEXT.format(
         files=", ".join(changed_files) if changed_files else "none",
+        boundary=_BOUNDARY_SLOT,
         index=_INDEX_SLOT,
         goals=_GOALS_DRAFT_TEXT if goals_missing else "")
     index_path = "orbital/INDEX.md"
@@ -446,6 +453,7 @@ def build_worker_memory_record_text(changed_files: list[str], *,
         base = memory_dir.rstrip("/\\").replace("\\", "/") + "/"
         text = re.sub(r"(?<![\w/])orbital/", base, text)
         index_path = base + "INDEX.md"
+    text = text.replace(_BOUNDARY_SLOT, boundary.rstrip("\n") + "\n" if boundary else "")
     return text.replace(_INDEX_SLOT, render_index_notes(index_notes, index_path))
 
 
