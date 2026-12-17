@@ -599,7 +599,9 @@ export default function App() {
       const loaded = await listProjects();
       if (!loaded.some((p) => p.project_id === projectId)) return;
       setNeedsWizard(false);
-      setRoute({ name: 'project', projectId, sessionId: undefined });
+      // 2026-12-17: a project made from sessions opens on one of them.
+      const sid = (e as CustomEvent<{ sessionId?: unknown } | null>).detail?.sessionId;
+      setRoute({ name: 'project', projectId, sessionId: typeof sid === 'string' && sid ? sid : undefined });
       setMobileView('content');
     }
     window.addEventListener(OPEN_PROJECT_EVENT, onOpenProject);
