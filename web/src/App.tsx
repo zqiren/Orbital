@@ -52,6 +52,7 @@ import PricingEditorPage from './components/PricingEditorPage';
 import ChatTab from './components/ChatTab';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalSettings, { requestedSettingsSection } from './components/GlobalSettings';
+import NewSessionPage from './components/NewSessionPage';
 import WorkbenchPage from './components/WorkbenchPage';
 import { clearRoutedMark, refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/useWorkbenchFeed';
 import {
@@ -59,7 +60,7 @@ import {
 } from './utils/backgroundImport';
 import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks, useUnreadFlags } from './hooks/useSeenReplies';
-import { useHomeShortcut } from './hooks/useHomeShortcut';
+import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
@@ -412,7 +413,13 @@ export default function App() {
     () => approvalsWithFeedWaits(pendingApprovals, feed.rows),
     [pendingApprovals, feed.rows],
   );
-  const anythingWaiting = feedGroups.waiting.length > 0;
+  // 2026-12-17: the 工作台 glyph's dot is for what arrived by itself (a task
+  // source's task, an automation run, a 自动 send still marked ✦) and waits on
+  // the user; the user's own sessions have their place on the New session page.
+  const anythingWaiting = feedGroups.waiting.some((i) => {
+    const r = i.row;
+    return !!r && (!!r.source || !!r.trigger_type || !!r.routed_by);
+  });
 
   // The project list's session tree: up to five sessions waiting on the user,
   // unread or running, under their own projects, chosen from the same groups
@@ -438,12 +445,21 @@ export default function App() {
   // agents again (a sign-in changed in a terminal); rate-limited there.
   useAgentRecheckOnFocus();
 
-  // Spec 154 §5.9: ⌘0 / Ctrl+0 goes home from anywhere (not while focus is
-  // in the live browser view, which forwards keys to the agent's page).
+  // Spec 154 §5.9: ⌘0 / Ctrl+0 goes to the Workbench from anywhere (not
+  // while focus is in the live browser view, which forwards keys to the
+  // agent's page). 2026-12-17: ⌘N / Ctrl+N is the compose icon.
   useHomeShortcut(() => {
-    setRoute({ name: 'list' });
+    setRoute({ name: 'workbench' });
     setMobileView('content');
   });
+  useNewSessionShortcut(() => handleNewSession());
+
+  // 2026-12-17: the compose icon / ⌘N opens the New session page, its chip on
+  // the project being looked at (none from anywhere else). Pressed again on
+  // that page it keeps the draft and focuses the box (`focusNonce`); the 无项目
+  // column's New session row starts it over, empty (`newPageKey`).
+  const [focusNonce, setFocusNonce] = useState(0);
+  const [newPageKey, setNewPageKey] = useState(0);
 
   // Spec 146: asks changed in a project. The sidebar badge, an open Workbench
   // and the composer's tray all listen for this window event already.
@@ -669,9 +685,32 @@ export default function App() {
     setMobileView('content');
   }
 
-  // Spec 154: the Workbench is home. The 工作台 row, the strip glyph, ⌘0 and
-  // the phone header's mark all land here.
+  // 2026-12-17: home is the New session page (the phone header's mark, a
+  // project's Back on the phone). The 工作台 row, the strip glyph and ⌘0 open
+  // the Workbench.
   function handleGoHome() {
+    setRoute({ name: 'list' });
+    setMobileView('content');
+  }
+
+  function handleOpenWorkbench() {
+    setRoute({ name: 'workbench' });
+    setMobileView('content');
+  }
+
+  function handleNewSession() {
+    setMobileView('content');
+    setFocusNonce((n) => n + 1);
+    setRoute((r) => {
+      if (r.name === 'list') return r;
+      const p = r.name === 'project' ? projects.find((x) => x.project_id === r.projectId) : undefined;
+      return p && !p.is_scratch ? { name: 'list', newIn: p.project_id } : { name: 'list' };
+    });
+  }
+
+  function handleFreshNewSession() {
+    setNewPageKey((n) => n + 1);
+    setFocusNonce((n) => n + 1);
     setRoute({ name: 'list' });
     setMobileView('content');
   }
@@ -816,7 +855,8 @@ export default function App() {
     route,
     connectionState: mapConnectionState(ws.connectionState),
     onSelectProject: handleSelectProject,
-    onSelectHome: handleGoHome,
+    onSelectHome: handleOpenWorkbench,
+    onNewSession: handleNewSession,
     waiting: anythingWaiting,
     unreadCounts: projectUnreadCounts,
     onNewProject: handleNewProject,
@@ -860,9 +900,9 @@ export default function App() {
           projects={projects}
           currentProjectId={route.projectId}
           waiting={anythingWaiting}
-          onHome={handleGoHome}
-          // A session with no project is 工作台's (2026-11-29).
-          homeActive={onHome || !!selectedProject?.is_scratch}
+          onHome={handleOpenWorkbench}
+          homeActive={false}
+          onNewSession={handleNewSession}
           agentStatuses={agentStatuses}
           pendingApprovals={dotApprovals}
           subAgentsRunning={subAgentsRunning}
@@ -883,14 +923,15 @@ export default function App() {
         </div>
       )}
 
-      {/* 2026-11-29: on the Workbench the session column lists the sessions
-          with no project (the hidden scratch project's), under 工作台.
-          2026-11-30: folded to its rail on every arrival here. */}
+      {/* 2026-11-29: the session column of the sessions with no project (the
+          hidden scratch project's), under 无项目 — on the New session page
+          since 2026-12-17. 2026-11-30: folded to its rail on every arrival. */}
       {!isMobile && route.name === 'list' && scratchProject && (
         <HomeSessionColumn
           scratch={scratchProject}
           projects={projects}
-          onHome={handleGoHome}
+          onHome={handleFreshNewSession}
+          onNewSession={handleFreshNewSession}
           onOpenSession={(sessionId) => {
             setRoute({ name: 'project', projectId: scratchProject.project_id, sessionId });
             setMobileView('content');
@@ -910,7 +951,7 @@ export default function App() {
             right button opens the project list. An open project draws its
             own single row instead (batch 1214). */}
         {appPhoneHeaderShown(isMobile, mobileView, route, !!selectedProject) && (
-          <AppPhoneHeader wash={onHome} onHome={handleGoHome} onProjects={handleMobileProjects} />
+          <AppPhoneHeader wash={onHome || route.name === 'workbench'} onHome={handleGoHome} onProjects={handleMobileProjects} />
         )}
 
         {platform.status && platform.status.platform !== 'null' && !platform.status.setup_complete && (
@@ -1023,13 +1064,16 @@ export default function App() {
           </ErrorBoundary>
         )}
 
-        {/* Spec 154: home is the Workbench — on the first run too (batch
-            1123; the first-run home is gone). 'create' keeps it mounted
-            behind the Create Project dialog's backdrop. */}
+        {/* 2026-12-17: home is the New session page — on the first run too.
+            'create' keeps it mounted behind the Create Project dialog's
+            backdrop. */}
         {onHome && (
-          <WorkbenchPage
+          <NewSessionPage
+            key={newPageKey}
             setRoute={setRoute}
             projects={projects}
+            newIn={route.name === 'list' ? route.newIn : undefined}
+            focusNonce={isMobile ? 0 : focusNonce}
             agents={agentsAvailable ?? []}
             phone={isMobile}
             managerModel={defaultModel}
@@ -1038,6 +1082,11 @@ export default function App() {
             sessionStatuses={sessionStatuses}
             sessionTicks={sessionTicks}
           />
+        )}
+
+        {/* 2026-12-17: the Workbench — what arrived without the user. */}
+        {route.name === 'workbench' && (
+          <WorkbenchPage setRoute={setRoute} projects={projects} phone={isMobile} />
         )}
 
         {/* 'blocked' route UI (BlockedBadge view) is a later task — minimal stub for now. */}

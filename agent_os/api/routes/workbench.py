@@ -694,6 +694,10 @@ def recent_candidates(project: dict, sessions: list[dict]) -> list[tuple[datetim
             "agent": row.get("pinned_target") or (imported or {}).get("agent") or None,
             "updated_at": row["last_activity_at"],
             "imported": row.get("origin") == "imported",
+            # 2026-12-17 (additive): the task source this session came from,
+            # as on a feed row, so the New session page can leave source
+            # arrivals out of 最近 (they belong on the Workbench).
+            "source": _source_mark(sid),
         }))
     return out
 
@@ -725,6 +729,170 @@ async def get_feed(recent: int = Query(RECENT_DEFAULT, ge=0, le=RECENT_MAX)):
     candidates.sort(key=lambda c: c[0], reverse=True)
     return {"rows": rows, "window_days": FEED_WINDOW_DAYS,
             "recent": [row for _at, row in candidates[:recent]]}
+
+
+# --------------------------------------------------------------------------
+# 2026-12-17 — the Workbench's arrivals: what came in without the user
+# --------------------------------------------------------------------------
+#
+# The Workbench page lists the sessions that arrived without the user typing
+# them: a task from a task source, an automation run, and a send the user
+# left on 自动 (Orbital chose the project). Each is told from what the daemon
+# already records, never guessed from a title:
+#
+#   source      the sources core's session index (``mark_for_session``);
+#   automation  ``trigger_type`` on the session (stamped by new logs, derived
+#               from the trigger header for old ones);
+#   auto        ``auto_routed`` on the session_start meta (written with the
+#               ✦ from 2026-12-17 on and never cleared), or a ✦ still there
+#               (``routed_by``). A ✦ cleared before 2026-12-17 left no trace,
+#               so those older 自动 sends cannot be listed.
+#
+# The time of an arrival is the session_start meta's ``timestamp`` (when the
+# session was made), else the session's first known time.
+
+ARRIVALS_WINDOW_DAYS = FEED_WINDOW_DAYS
+ARRIVALS_MAX = 200
+
+# (path, mtime_ns, size) → the session_start meta (or None): the first line
+# of a session log, read once per change of the file.
+_start_meta_cache: dict[str, tuple[int, int, dict | None]] = {}
+_START_META_CACHE_MAX = 4096
+
+
+def read_start_meta(path: str) -> dict | None:
+    """The session_start meta record of a session log (its first JSON line),
+    or None when the file is missing or starts with something else. Cached
+    by path + mtime + size. Blocking."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    hit = _start_meta_cache.get(path)
+    if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+        return hit[2]
+    meta: dict | None = None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            for raw in fh:
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    rec = json.loads(raw)
+                except json.JSONDecodeError:
+                    break
+                if (isinstance(rec, dict) and rec.get("role") == "meta"
+                        and rec.get("event") == "session_start"):
+                    meta = rec
+                break
+    except OSError:
+        return None
+    if len(_start_meta_cache) >= _START_META_CACHE_MAX:
+        _start_meta_cache.clear()
+    _start_meta_cache[path] = (st.st_mtime_ns, st.st_size, meta)
+    return meta
+
+
+def arrival_kind(row: dict, meta: dict | None, source: dict | None) -> str | None:
+    """``"source"`` | ``"automation"`` | ``"auto"`` | None (the user started
+    it). A source's task is routed by 自动 too, so the source wins."""
+    if source:
+        return "source"
+    if row.get("trigger_type"):
+        return "automation"
+    if row.get("routed_by") in ("model", "agent", "fallback"):
+        return "auto"
+    if isinstance(meta, dict) and (meta.get("auto_routed") is True
+                                   or meta.get("routed_by") in ("model", "agent", "fallback")):
+        return "auto"
+    return None
+
+
+def _session_path(workspace: str, row: dict) -> str | None:
+    uuid = row.get("session_uuid") or row.get("session_id")
+    if not workspace or not isinstance(uuid, str) or not uuid or any(
+            c in uuid for c in ("/", "\\", "..")):
+        return None
+    return ProjectPaths(workspace).session_file(uuid)
+
+
+def arrival_rows(project: dict, sessions: list[dict], now: datetime) -> list[tuple[datetime, dict]]:
+    """One project's arrivals inside the window, as ``(arrived_at, row)``.
+    ``sessions`` are the list rows the feed reads (with ``worker_running``,
+    ``checked_reply_at`` and spec 222's facts). Blocking: reads the first
+    line of each session active inside the window."""
+    project_id = project.get("project_id", "")
+    workspace = project.get("workspace", "") or ""
+    since = now - timedelta(days=ARRIVALS_WINDOW_DAYS)
+    out: list[tuple[datetime, dict]] = []
+    for row in sessions:
+        sid = row.get("session_id")
+        if not isinstance(sid, str) or not sid:
+            continue
+        if row.get("origin") in ("memory", "imported"):
+            continue
+        last = _parse_ts(row.get("last_activity_at"))
+        if last is not None and last < since:
+            continue  # nothing happened inside the window, so it did not start there
+        path = _session_path(workspace, row)
+        meta = read_start_meta(path) if path else None
+        source = _source_mark(sid)
+        kind = arrival_kind(row, meta, source)
+        if kind is None:
+            continue
+        at = (_parse_ts((meta or {}).get("timestamp"))
+              or _parse_ts(row.get("last_user_at")) or last)
+        if at is None or at < since:
+            continue
+        agent = row.get("pinned_target") or None
+        if agent is None and kind == "automation":
+            try:
+                agent = _run_worker(workspace, row)
+            except Exception:
+                logger.warning("arrivals: could not read %s", sid, exc_info=True)
+        out.append((at, {
+            "project_id": project_id,
+            "session_id": sid,
+            "session_uuid": row.get("session_uuid"),
+            "name": row.get("name"),
+            "agent": agent,
+            "kind": kind,
+            "source": source,
+            "trigger_type": row.get("trigger_type"),
+            "arrived_at": at.isoformat(),
+            "status": row.get("status"),
+            "worker_running": bool(row.get("worker_running")),
+            "last_user_at": row.get("last_user_at"),
+            "last_reply_at": row.get("last_reply_at"),
+            "last_activity_at": row.get("last_activity_at"),
+            "checked_reply_at": row.get("checked_reply_at"),
+            "marked_unread": bool(row.get("marked_unread")),
+            "needs_you": row.get("needs_you") or None,
+            "last_turn": row.get("last_turn"),
+        }))
+    return out
+
+
+@router.get("/arrivals")
+async def get_arrivals(limit: int = Query(ARRIVALS_MAX, ge=1, le=ARRIVALS_MAX)):
+    """What arrived without the user (2026-12-17): source tasks, automation
+    runs and 自动 sends from the last ``window_days``, newest first, across
+    the projects on the Workbench (Quick Tasks included, excluded projects
+    not). Each row carries ``kind`` and ``arrived_at`` plus the session facts
+    the feed rows carry, so the page draws the same state marks. Read-only."""
+    now = _now()
+    candidates: list[tuple[datetime, dict]] = []
+    for project in _feed_projects():
+        pid = project.get("project_id", "")
+        try:
+            sessions = await _project_sessions(pid)
+            candidates.extend(await asyncio.to_thread(arrival_rows, project, sessions, now))
+        except Exception:
+            logger.warning("workbench arrivals: skipping project %s", pid, exc_info=True)
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    return {"rows": [row for _at, row in candidates[:limit]],
+            "window_days": ARRIVALS_WINDOW_DAYS}
 
 
 class CheckedRequest(BaseModel):

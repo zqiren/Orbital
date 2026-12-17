@@ -47,13 +47,21 @@
  * the rail; the rail keeps its toggle, hover-intent and aggregate dot. The
  * strip also frames home (no current project), so `currentProjectId` is
  * optional.
+ *
+ * 2026-12-17: the compose icon (the New session page, as ⌘N) sits on the
+ * strip between the chevron and the Workbench glyph, in the same thin line
+ * as the list's own compose icon, and steps aside with the glyph whenever
+ * the list is on screen. The chevron is drawn in that line too.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { ChevronRight, LayoutGrid } from 'lucide-react';
+import { LayoutGrid } from 'lucide-react';
 import type { Project, AgentRunStatus } from '../types';
 import { useT } from '../i18n/useT';
 import { getProjectDotColor } from '../utils/projectStatus';
+import { ComposeIcon, ThinChevron } from './newsession/ComposeIcon';
+import { newSessionShortcutLabel } from '../hooks/useHomeShortcut';
+import './newsession/newsession.css';
 
 // Hover-intent timings (§4.2). Short enough that a deliberate hover feels
 // instant, long enough that a cursor passing over the 20px rail on its way
@@ -72,6 +80,10 @@ interface EdgeStripProps {
   onHome?: () => void;
   /** The Workbench is on screen (`aria-current="page"` on the glyph). */
   homeActive?: boolean;
+  /** 2026-12-17: the compose icon was clicked. Absent = no icon. */
+  onNewSession?: () => void;
+  /** The New session page is on screen. */
+  newSessionActive?: boolean;
   agentStatuses: Record<string, AgentRunStatus>;
   pendingApprovals: Record<string, number>;
   /** run-status `sub_agents_running` per project (spec 095). */
@@ -130,6 +142,8 @@ export default function EdgeStrip({
   waiting = false,
   onHome,
   homeActive = false,
+  onNewSession,
+  newSessionActive = false,
   agentStatuses,
   pendingApprovals,
   subAgentsRunning = {},
@@ -317,9 +331,9 @@ export default function EdgeStrip({
           {!pinned && (
             <span
               data-testid="strip-chevron"
-              className="flex h-7 w-5 shrink-0 items-center justify-center rounded-md text-secondary transition-colors group-hover:bg-chrome-hover group-hover:text-primary"
+              className="flex h-7 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-icon)] transition-colors group-hover:bg-chrome-hover group-hover:text-primary"
             >
-              <ChevronRight size={16} strokeWidth={2.5} aria-hidden="true" />
+              <ThinChevron dir="right" size={16} />
             </span>
           )}
           {dotColor && !pinned && (
@@ -345,6 +359,23 @@ export default function EdgeStrip({
           it is not part of the hover zones, so its going cannot close the
           list. The band itself passes clicks to the rail; only the glyph
           takes them. No hover tip (2026-11-18); the aria-label names it. */}
+      {/* The compose icon: under the chevron (16 + 28px) with an 8px gap,
+          above the Workbench glyph (87px), on the same band rules. */}
+      {onNewSession && !visible && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[22] w-5 pt-chrome">
+          <button
+            type="button"
+            data-testid="strip-new-session"
+            aria-label={t('newSession.title')}
+            aria-current={newSessionActive ? 'page' : undefined}
+            aria-keyshortcuts={newSessionShortcutLabel() === '⌘N' ? 'Meta+N' : 'Control+N'}
+            onClick={onNewSession}
+            className={`thin-ic pointer-events-auto mt-[52px] flex h-[26px] w-5 items-center justify-center rounded-md focus:outline-none focus-visible:ring-1 focus-visible:ring-accent${newSessionActive ? ' is-on' : ''}`}
+          >
+            <ComposeIcon size={15} />
+          </button>
+        </div>
+      )}
       {onHome && !visible && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-[22] w-5 pt-chrome">
           <button

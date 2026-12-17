@@ -70,3 +70,29 @@ describe('useHomeShortcut', () => {
     expect(onHome).not.toHaveBeenCalled();
   });
 });
+
+describe('useNewSessionShortcut (2026-12-17)', () => {
+  it('⌘N and Ctrl+N open the New session page and take the key; N alone, Shift or Alt do not', async () => {
+    const { useNewSessionShortcut } = await import('./useHomeShortcut');
+    const onNew = vi.fn();
+    renderHook(() => useNewSessionShortcut(onNew));
+    expect(press({ metaKey: true, key: 'n' }).defaultPrevented).toBe(true);
+    expect(press({ ctrlKey: true, key: 'N' }).defaultPrevented).toBe(true);
+    press({ key: 'n' });
+    press({ metaKey: true, shiftKey: true, key: 'n' });
+    press({ ctrlKey: true, altKey: true, key: 'n' });
+    press({ metaKey: true, key: '0' });
+    expect(onNew).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the live browser view', async () => {
+    const { useNewSessionShortcut } = await import('./useHomeShortcut');
+    const onNew = vi.fn();
+    renderHook(() => useNewSessionShortcut(onNew));
+    const live = document.createElement('div');
+    live.setAttribute('data-browser-live', 'true');
+    document.body.appendChild(live);
+    press({ metaKey: true, key: 'n' }, live);
+    expect(onNew).not.toHaveBeenCalled();
+  });
+});

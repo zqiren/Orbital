@@ -41,12 +41,16 @@ export type SourcesView =
   | { v: 'detail'; id: string; arrival?: string | null }
   | { v: 're'; id: string };
 
-export interface SourcesFocus {
-  sourceId: string;
-  arrivalId: string | null;
-  /** A new value re-opens the same source (a second click on a card's mark). */
-  nonce: number;
-}
+export type SourcesFocus =
+  | {
+    sourceId: string;
+    arrivalId: string | null;
+    /** A new value re-opens the same source (a second click on a card's mark). */
+    nonce: number;
+  }
+  /** 2026-12-17: the connect form of one type (a ghost tile on the
+   *  Workbench's stage), as the connect list's row for it opens it. */
+  | { connectType: string; nonce: number };
 
 export interface SourcesPanelProps {
   phone: boolean;
@@ -135,7 +139,9 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
   const [seenFocus, setSeenFocus] = useState<SourcesFocus | null>(null);
   if (focus && focus !== seenFocus) {
     setSeenFocus(focus);
-    setStack([{ v: 'detail', id: focus.sourceId, arrival: focus.arrivalId }]);
+    setStack('connectType' in focus
+      ? [{ v: 'add' }, { v: 'new', type: focus.connectType }]
+      : [{ v: 'detail', id: focus.sourceId, arrival: focus.arrivalId }]);
   }
   const view: SourcesView = useMemo(() => stack[stack.length - 1] ?? { v: 'list' }, [stack]);
 

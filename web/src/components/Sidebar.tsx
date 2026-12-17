@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronUp, CircleAlert, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
+import { ChevronUp, CircleAlert, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
 import {
   DndContext,
   MouseSensor,
@@ -30,6 +30,9 @@ import { getProjectDotColor } from '../utils/projectStatus';
 import { getStatusDisplay } from './sessionStatus';
 import { NeedMark } from './SessionStatusGlyph';
 import type { SessionTree, TreeSession } from './sidebarSessionTree';
+import { ComposeIcon, ThinChevron } from './newsession/ComposeIcon';
+import { newSessionShortcutLabel } from '../hooks/useHomeShortcut';
+import './newsession/newsession.css';
 
 type ConnectionState = 'connected' | 'reconnecting' | 'disconnected' | 'daemon_offline';
 
@@ -43,9 +46,12 @@ interface SidebarProps {
   route: Route;
   connectionState: ConnectionState;
   onSelectProject: (id: string) => void;
-  /** The 工作台 row under 工作区: the way home (the Workbench). */
+  /** The 工作台 row under 工作区: the Workbench (what arrived by itself). */
   onSelectHome: () => void;
-  /** Anything waits on the user (spec 154): the row glyph's blue dot. */
+  /** 2026-12-17: the compose icon on the wordmark row — the New session
+   *  page. Absent = no icon. */
+  onNewSession?: () => void;
+  /** Something that arrived waits on the user: the 工作台 glyph's blue dot. */
   waiting?: boolean;
   /** Spec 151 folded into 154: each project's number of 等你 cards. */
   /** Per project: sessions with a reply the user has not checked. */
@@ -221,6 +227,7 @@ export default function Sidebar({
   connectionState,
   onSelectProject,
   onSelectHome,
+  onNewSession,
   waiting: anythingWaiting = false,
   unreadCounts = {},
   onNewProject,
@@ -284,10 +291,11 @@ export default function Sidebar({
   // as a global surface rather than the project you can start working in
   // without setting anything up.
   const scratchProjects = hideScratch ? [] : projects.filter((p) => p.is_scratch);
-  // 工作台 is current on the Workbench, and (desktop) while a session with no
-  // project is open.
-  const homeCurrent = route.name === 'list' || (hideScratch && route.name === 'project'
-    && projects.some((p) => p.is_scratch && p.project_id === route.projectId));
+  // 工作台 is current on the Workbench page only (2026-12-17). On the New
+  // session page the compose icon reads as current instead, and inside a
+  // session with no project nothing in the list is.
+  const homeCurrent = route.name === 'workbench';
+  const newSessionCurrent = route.name === 'list';
   const regularProjects = projects.filter((p) => !p.is_scratch);
   const regularIds = regularProjects.map((p) => p.project_id);
 
@@ -483,21 +491,40 @@ export default function Sidebar({
         <span className="text-title font-semibold text-primary">
           {t('sidebar.wordmark')}
         </span>
-        {/* The column's collapse chevron: the same control as the session
-            column's (16px at a 2.5 stroke, as heavy as the gear), at the right of the column's top
-            row. In the header, never in a project row (rows are drag
-            targets). No hover tip (2026-11-18); the aria-label names it. */}
-        {onCollapse && (
-          <button
-            type="button"
-            data-testid="sidebar-collapse"
-            aria-label={t('sidebar.collapse')}
-            aria-expanded={true}
-            onClick={onCollapse}
-            className="ml-auto -mr-1 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px]"
-          >
-            <ChevronLeft size={16} strokeWidth={2.5} aria-hidden="true" />
-          </button>
+        {/* 2026-12-17: the compose icon (the New session page) and the
+            column's collapse chevron, one thin-line pair at the right of the
+            column's top row: muted ink at rest, a soft fill on hover, darker
+            ink while the New session page is open. In the header, never in a
+            project row (rows are drag targets). No hover tips; the
+            aria-labels name them. */}
+        {(onNewSession || onCollapse) && (
+          <span className="ml-auto -mr-1 flex shrink-0 items-center gap-0.5">
+            {onNewSession && (
+              <button
+                type="button"
+                data-testid="sidebar-new-session"
+                aria-label={t('newSession.title')}
+                aria-current={newSessionCurrent ? 'page' : undefined}
+                aria-keyshortcuts={newSessionShortcutLabel() === '⌘N' ? 'Meta+N' : 'Control+N'}
+                onClick={onNewSession}
+                className={`thin-ic inline-flex h-7 w-7 items-center justify-center rounded-[7px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px] max-md:min-w-[44px]${newSessionCurrent ? ' is-on' : ''}`}
+              >
+                <ComposeIcon size={17} />
+              </button>
+            )}
+            {onCollapse && (
+              <button
+                type="button"
+                data-testid="sidebar-collapse"
+                aria-label={t('sidebar.collapse')}
+                aria-expanded={true}
+                onClick={onCollapse}
+                className="thin-ic inline-flex h-7 w-7 items-center justify-center rounded-[7px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px]"
+              >
+                <ThinChevron dir="left" size={16} />
+              </button>
+            )}
+          </span>
         )}
       </div>
 
@@ -530,7 +557,7 @@ export default function Sidebar({
         >
           <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
             <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />
-            {anythingWaiting && route.name !== 'list' && (
+            {anythingWaiting && route.name !== 'workbench' && (
               <span
                 data-testid="sidebar-workbench-dot"
                 aria-hidden="true"

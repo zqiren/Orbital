@@ -353,6 +353,12 @@ export default function ProjectDetail({
 
   function handleNewSession() {
     restoreMaximized(project.project_id);
+    // 2026-12-17: on desktop a session with no project starts on the New
+    // session page (its chip empty = no project); nothing is minted here.
+    if (!phone && project.is_scratch) {
+      setRoute({ name: 'list' });
+      return;
+    }
     if (landingHome) {
       if (!onLanding || route.contextFile) navigate({ ...route, page: undefined, sessionId: undefined });
       requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
@@ -362,7 +368,10 @@ export default function ProjectDetail({
   }
 
   function handleSessionDeleted(deletedId: string, remaining: SessionListEntry[]) {
+    // 2026-12-17: deleting the open session with no project lands on the New
+    // session page (the app's start), not on another quick task.
     sessionNav.sessionDeleted(deletedId, remaining, route.sessionId);
+    if (!phone && project.is_scratch && deletedId === route.sessionId) setRoute({ name: 'list' });
   }
 
   // Automations "try this in chat" and "New automation" (spec 137 decision
@@ -661,7 +670,7 @@ export default function ProjectDetail({
           {project.is_scratch ? (
             // 2026-11-29: a session with no project — the column is 工作台's,
             // with no project name, gear or automations line.
-            <HomeColumnHeader onHome={() => setRoute({ name: 'list' })} active={false} />
+            <HomeColumnHeader onHome={() => setRoute({ name: 'list' })} />
           ) : (
           <>
           <div className="flex flex-col gap-1.5 px-4 pt-[18px] pb-1.5 shrink-0">

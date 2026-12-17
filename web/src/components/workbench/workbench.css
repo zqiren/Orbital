@@ -75,6 +75,13 @@
 .wb-chip:hover, .wb-chip[aria-expanded="true"] { background: var(--wb-tint); color: var(--color-primary); }
 .wb-chip.is-set { background: var(--wb-tint); color: var(--color-primary); }
 .wb-chip .wb-nm { overflow: hidden; text-overflow: ellipsis; }
+/* 2026-12-17 (New session page): an empty chip is "no project" in muted ink;
+ * on 自动 it spins on a shimmering 自动 until the project lands. */
+.wb-chip.is-empty { color: var(--color-muted); }
+.wb-chip.is-empty:hover, .wb-chip.is-empty[aria-expanded="true"] { color: var(--color-primary); }
+.wb-chip:disabled { cursor: default; }
+.wb-chip-spin { width: 11px; height: 11px; }
+.wb-input.is-sending { opacity: .5; }
 .wb-chip .wb-cv { color: var(--color-muted); display: inline-flex; flex: none; }
 /* Agent marks, here and on the card's meta line: one square box per place,
  * every agent the same size. Orbital's PNG is an app icon (a white tile, its
@@ -416,6 +423,7 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
 .wb-rtitle { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-body); line-height: var(--text-body--line-height); }
 .wb-rtime { flex: none; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
 .wb-phone .wb-rproj { flex-basis: 30%; }
+.wb-rproj.none { color: var(--color-muted); }
 
 /* Example prompts (nothing yet): quiet chips under the composer; a click fills it. */
 .wb-examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }

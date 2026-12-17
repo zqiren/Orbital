@@ -10,11 +10,19 @@
  */
 
 export type Route =
-  | { name: 'list' }
+  /**
+   * 2026-12-17: the New session page, the app's default landing (it was the
+   * Workbench until then). `newIn`: the project whose compose icon / ⌘N
+   * opened it — the composer's project chip starts there; absent = empty
+   * (no project).
+   */
+  | { name: 'list'; newIn?: string }
   | { name: 'create' }
   | { name: 'blocked' }
   | { name: 'settings' }
-  // Spec 154: no `workbench` route — the Workbench IS home (`list`).
+  /** 2026-12-17: the Workbench — what arrived without the user (task
+   *  sources, automations, sends left on 自动). The 工作台 row opens it. */
+  | { name: 'workbench' }
   | {
       name: 'project';
       projectId: string;
