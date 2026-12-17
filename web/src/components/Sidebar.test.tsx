@@ -571,3 +571,37 @@ describe('Sidebar — sessions with no project (hideScratch)', () => {
     expect(screen.getByTestId('pinned-projects')).toHaveTextContent('No project');
   });
 });
+
+describe('Sidebar — To-do and Artifacts rows (spec 225)', () => {
+  it('sit under 工作台 in the Workspace zone and open their pages', () => {
+    const onSelectTodo = vi.fn();
+    const onSelectArtifacts = vi.fn();
+    render(<Sidebar {...defaultProps} onSelectTodo={onSelectTodo} onSelectArtifacts={onSelectArtifacts} todoCount={3} />);
+    const wb = screen.getByTestId('sidebar-workbench');
+    const todo = screen.getByTestId('sidebar-todo');
+    const art = screen.getByTestId('sidebar-artifacts');
+    expect(wb.parentElement).toBe(todo.parentElement);
+    expect([...wb.parentElement!.children]).toEqual([wb, todo, art]);
+    expect(todo).toHaveTextContent('To-do');
+    expect(art).toHaveTextContent('Artifacts');
+    expect(within(todo).getByTestId('sidebar-todo-count')).toHaveTextContent('3');
+    fireEvent.click(todo);
+    fireEvent.click(art);
+    expect(onSelectTodo).toHaveBeenCalledTimes(1);
+    expect(onSelectArtifacts).toHaveBeenCalledTimes(1);
+  });
+
+  it('no count at zero; the current page reads as current', () => {
+    render(<Sidebar {...defaultProps} route={{ name: 'todo' }} onSelectTodo={vi.fn()} onSelectArtifacts={vi.fn()} todoCount={0} />);
+    expect(screen.queryByTestId('sidebar-todo-count')).toBeNull();
+    expect(screen.getByTestId('sidebar-todo')).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('sidebar-artifacts')).not.toHaveAttribute('aria-current');
+    expect(screen.getByTestId('sidebar-workbench')).not.toHaveAttribute('aria-current');
+  });
+
+  it('absent without their handlers (an owner that has no such pages)', () => {
+    render(<Sidebar {...defaultProps} />);
+    expect(screen.queryByTestId('sidebar-todo')).toBeNull();
+    expect(screen.queryByTestId('sidebar-artifacts')).toBeNull();
+  });
+});

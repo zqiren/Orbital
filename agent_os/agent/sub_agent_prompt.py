@@ -222,8 +222,9 @@ def render_sub_agent_prompt(
         lines.append(
             f"- Things waiting on the user that must outlive this "
             f"conversation (a date, something they will do themselves, a "
-            f"decision they put off for later — a TBD note in a file is not "
-            f"an ask) go in {asks_file} — append-only: add "
+            f"decision they put off for later, or a to-do the user asks you "
+            f"to record for them (not your own task list) — a TBD note in a "
+            f"file is not an ask) go in {asks_file} — append-only: add "
             f"`- open <text>`; when the user answers one, add "
             f"`- done <id> \"<the user's own words>\"`. Never edit or delete "
             f"its lines."

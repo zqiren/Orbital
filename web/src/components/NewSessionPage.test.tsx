@@ -145,16 +145,25 @@ beforeEach(() => {
 describe('New session page — list', () => {
   it('one list by recency, whatever the group, with one summary line and no headers', async () => {
     await renderPage();
-    expect(screen.getByTestId('workbench-summary')).toHaveTextContent('5 waiting on you · 1 running');
+    // Spec 225: the "waiting on you" half left with the waiting cards.
+    expect(screen.getByTestId('workbench-summary')).toHaveTextContent('1 running');
+    expect(screen.getByTestId('workbench-summary').textContent).not.toContain('waiting');
     const order = cards().map((c) => c.getAttribute('data-dot'));
     // Newest first, whatever the dot (2026-11-05): the run started a minute
-    // ago, the 5-minute-old ask, the 20-minute reply, the 2-hour stop, the
-    // overdue ask from Nov 1; the approval (no time) last. Spec 222: the
-    // stop the user must fix is amber 'fail'; asks and approvals 'need'.
-    expect(order).toEqual(['run', 'need', 'new', 'fail', 'need', 'need']);
+    // ago, the 20-minute reply, the 2-hour stop. Spec 222: the stop the user
+    // must fix is amber 'fail'.
+    expect(order).toEqual(['run', 'new', 'fail']);
     expect(cards()[0]).toHaveTextContent('Weekly report');
-    expect(cards()[1]).toHaveTextContent('Sync the notes too?');
-    expect(cards()[4]).toHaveTextContent('Renew the domain');
+  });
+
+  it('spec 225: what waits on the user (an ask, an approval, a question) is on the To-do page, not here', async () => {
+    const question = row({ session_id: 'q', session_uuid: 'q', name: 'Pick a venue', agent: 'codex',
+      needs_you: { kind: 'question', text: 'Rooftop or hall?', source: 'codex' } });
+    await renderPage([...FEED, question]);
+    for (const text of ['Sync the notes too?', 'Renew the domain', 'Deploy', 'Pick a venue']) {
+      expect(cards().some((c) => c.textContent?.includes(text))).toBe(false);
+    }
+    expect(cards().every((c) => c.getAttribute('data-dot') !== 'need')).toBe(true);
   });
 
   it('2026-12-17: no pending card while a send is out — the text stays, read-only, the chip spins on 自动', async () => {
@@ -205,17 +214,12 @@ describe('New session page — list', () => {
     expect(within(done).getByTestId('wb-card-meta')).toHaveTextContent('Marketing · Changed 3 places');
     expect(within(done).getByTitle('Codex')).toBeInTheDocument();
     expect(within(cardWith('Windows smoke')).getByTestId('wb-card-meta')).toHaveTextContent('Usage limit');
-    expect(within(cardWith('Deploy')).getByTestId('wb-card-meta')).toHaveTextContent('Needs approval');
-    // An ask: the question quoted as the title, the task in the muted line.
-    const asked = cardWith('Sync the notes too?');
-    expect(within(asked).getByTestId('wb-card-title')).toHaveTextContent('“Sync the notes too?”');
-    expect(within(asked).getByTestId('wb-card-meta')).toHaveTextContent('Sync OSS');
   });
 
   it('no card has an open-session icon: ✓ is the only icon, on waiting cards only', async () => {
     await renderPage();
     expect(screen.queryAllByTestId('wb-card-open')).toHaveLength(0);
-    for (const name of ['Weekly report', 'Deploy']) {
+    for (const name of ['Weekly report']) {
       const c = cardWith(name);
       expect(within(c).queryByTestId('wb-card-confirm')).toBeNull();
       expect(within(c).queryByTestId('wb-card-reply')).toBeNull();
@@ -280,92 +284,6 @@ describe('New session page — card actions', () => {
     }
   });
 
-  it('✓ on an ask closes it by:user through the exit route', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      await renderPage();
-      fireEvent.click(within(cardWith('Sync the notes too?')).getByTestId('wb-card-confirm'));
-      await act(async () => { vi.advanceTimersByTime(300); });
-      expect(apiMock).toHaveBeenCalledWith('/api/v2/workbench/proj-a/entries/a1b2c3/exit', {
-        method: 'POST', body: JSON.stringify({ kind: 'fulfilled' }),
-      });
-      await waitFor(() => expect(cards().some((c) => c.textContent?.includes('Sync the notes too?'))).toBe(false));
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a reply to an ask goes into that session in the chat\'s exact wording', async () => {
-    await renderPage();
-    const asked = cardWith('Sync the notes too?');
-    fireEvent.change(within(asked).getByTestId('wb-card-reply'), { target: { value: 'yes please' } });
-    fireEvent.keyDown(within(asked).getByTestId('wb-card-reply'), { key: 'Enter' });
-    await waitFor(() => expect(apiMock.mock.calls.some((c) => c[0] === '/api/v2/agents/proj-a/inject')).toBe(true));
-    const body = JSON.parse(apiMock.mock.calls.find((c) => c[0] === '/api/v2/agents/proj-a/inject')![1].body);
-    expect(body).toMatchObject({
-      content: '[Answer to ask a1b2c3, already closed: "Sync the notes too?"]\nyes please',
-      session_id: 'asked', ask_id: 'a1b2c3', ask_answer: 'yes please',
-    });
-    // 2026-11-04 (supersedes "keeps its place in 等你"): the card moves to
-    // 进行中 at once.
-    expect(cardWith('Sync OSS').getAttribute('data-dot')).toBe('run');
-  });
-
-  it('an ask with detail: the question is the title, the detail renders as markdown, the muted line names the session', async () => {
-    const detailed = row({
-      session_id: 'acct', session_uuid: 'acct', name: 'Q3 books',
-      ask: { id: 'beef01', text: 'Which account first?', due: null, created: '2026-11-04', overdue: false, options: [],
-        detail: 'The **Chase** statement covers `Jul–Sep`.\n\nSecond paragraph.' },
-      last_reply_at: iso(2),
-    });
-    await renderPage([detailed, ...FEED]);
-    const card = cardWith('Which account first?');
-    expect(within(card).getByTestId('wb-card-title')).toHaveTextContent('“Which account first?”');
-    const detail = within(card).getByTestId('wb-card-askdetail');
-    expect(detail.querySelector('strong')).toHaveTextContent('Chase');
-    expect(detail).toHaveTextContent('Second paragraph.');
-    const meta = within(card).getByTestId('wb-card-meta');
-    expect(meta).toHaveTextContent('Marketing · Q3 books');
-    expect(meta.textContent).not.toContain('Chase');
-  });
-
-  it('an ask with options offers them on its card; a tap answers with that option (item 160)', async () => {
-    const choice = row({
-      session_id: 'venue', session_uuid: 'venue', name: 'Offsite',
-      ask: { id: 'c0ffee', text: 'Which venue?', due: null, created: '2026-11-04', overdue: false, options: ['Rooftop', 'Hall'], detail: '' },
-      last_reply_at: iso(2),
-    });
-    await renderPage([choice, ...FEED]);
-    const card = cardWith('Which venue?');
-    expect(within(card).getAllByTestId('wb-card-option').map((b) => b.textContent)).toEqual(['Rooftop', 'Hall']);
-    expect(within(cardWith('Sync the notes too?')).queryAllByTestId('wb-card-option')).toHaveLength(0);
-    fireEvent.click(within(card).getByRole('button', { name: 'Hall' }));
-    await waitFor(() => expect(apiMock.mock.calls.some((c) => c[0] === '/api/v2/agents/proj-a/inject')).toBe(true));
-    const body = JSON.parse(apiMock.mock.calls.find((c) => c[0] === '/api/v2/agents/proj-a/inject')![1].body);
-    expect(body).toMatchObject({
-      content: '[Answer to ask c0ffee, already closed: "Which venue?"]\nHall',
-      session_id: 'venue', ask_id: 'c0ffee', ask_answer: 'Hall',
-    });
-  });
-
-  it('spec 160 round 4: a 对 the daemon recorded (no turn) does not leave the card held in 进行中', async () => {
-    const scan = row({
-      session_id: 'scan', session_uuid: 'scan', name: '项目梳理',
-      ask: { id: 'a1b2c3', text: '这样理解对吗？', due: null, created: '2026-11-07', overdue: false, options: ['对', '需要改'], detail: '' },
-      last_reply_at: iso(2),
-    });
-    await renderPage([scan, ...FEED], {
-      'POST /api/v2/agents/proj-a/inject': () => ({ status: 'recorded', session_id: 'scan' }),
-    });
-    fireEvent.click(within(cardWith('这样理解对吗？')).getByRole('button', { name: '对' }));
-    await waitFor(() => expect(apiMock.mock.calls.some((c) => c[0] === '/api/v2/agents/proj-a/inject')).toBe(true));
-    // The feed answers without the card (its ask closed, the user spoke last).
-    routes['GET /api/v2/workbench/feed'] = () => ({ rows: FEED, window_days: 14 });
-    await act(async () => { await refreshFeed(); });
-    // Not drawn from a held snapshot in 进行中 either.
-    expect(cards().some((c) => (c.textContent ?? '').includes('这样理解对吗'))).toBe(false);
-  });
-
   it('spec 180: a reply delivered into the project the session just moved to: one card, released when that run ends', async () => {
     await renderPage(FEED, {
       'POST /api/v2/agents/proj-a/inject': () => ({ status: 'started', project_id: 'proj-b' }),
@@ -422,19 +340,10 @@ describe('New session page — card actions', () => {
     routes['GET /api/v2/workbench/feed'] = () => ({ rows: [finished], window_days: 14 });
     await act(async () => { await refreshFeed(); });
     expect(cardWith('Hero copy').getAttribute('data-dot')).toBe('new');
-    expect(screen.getByTestId('workbench-summary')).toHaveTextContent('1 waiting on you');
+    // Spec 225: nothing running, so no summary line (no "waiting" half).
+    expect(screen.queryByTestId('workbench-summary')).toBeNull();
   });
 
-  it('a session-less ask opens through the old doorway (mint + ask quoted)', async () => {
-    const { setRoute } = await renderPage(FEED, {
-      'POST /api/v2/agents/proj-a/new-session': () => ({ session_id: 'minted-1' }),
-    });
-    fireEvent.click(within(cardWith('Renew the domain')).getByTestId('wb-card-title'));
-    await waitFor(() => expect(setRoute).toHaveBeenCalledWith({
-      name: 'project', projectId: 'proj-a', sessionId: 'minted-1',
-      askReply: { id: 'e5e5e5', text: 'Renew the domain' },
-    }));
-  });
 });
 
 describe('New session page — send', () => {
@@ -808,12 +717,6 @@ describe('New session page — reading pane (2026-11-04)', () => {
     fireEvent.click(cardWith('Hero copy'));
     fireEvent.click(screen.getByTestId('wb-pane-open'));
     expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'proj-a', sessionId: 'done' });
-  });
-
-  it('a session-less ask has no session to show, so it does not select', async () => {
-    await renderPage();
-    fireEvent.click(cardWith('Renew the domain'));
-    expect(pane()).toBeNull();
   });
 
   it('a send from the pane moves the card to 进行中 at once', async () => {

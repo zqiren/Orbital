@@ -291,6 +291,11 @@ class InjectRequest(BaseModel):
     # client builds the row's wording; the daemon closes the ask.
     ask_id: str | None = None
     ask_answer: str | None = None  # the user's own words, without the wire prefix
+    # Spec 225: this send hands a to-do (an ask id in this project) to a new
+    # session. After the send, the session gets the ask's card row, so the
+    # To-do page links the to-do to it. Unlike ``ask_id`` the ask stays open.
+    # An older daemon ignores the field (the to-do just stays session-less).
+    todo_id: str | None = None
     attachments: list[InjectAttachment] | None = None
     # Spec 132: one skill per message, sent as a ``<use_skill>`` block after
     # the attachments block. An old SPA never sends it; an old daemon ignores
@@ -1836,8 +1841,43 @@ def _skill_inline_body(project_id: str, project: dict, session_id: str | None,
         return None
 
 
+async def _link_todo(project_id: str, session_id: str, todo_id: str) -> None:
+    """Spec 225: write the to-do's ask card row into the session it was
+    handed to (after the user's row, so a targeted first send still pins
+    the session). An unknown or ticked ask writes nothing; a failure never
+    fails the send that already happened."""
+    from agent_os.agent import asks
+    from agent_os.agent.context import ask_card_row
+    try:
+        project = _project_store.get_project(project_id) or {}
+        orbital = ProjectPaths(project.get("workspace", "")).orbital_dir
+        folded = {a.id: a for a in await asyncio.to_thread(asks.read_asks, orbital)}
+        ask = folded.get((todo_id or "").lower())
+        if ask is None or not asks.is_todo(ask):
+            logger.info("inject: to-do %s is not on %s's list; no link", todo_id, project_id)
+            return
+        row = ask_card_row(ask)
+        row["timestamp"] = datetime.now(timezone.utc).isoformat()
+        row["_meta"]["todo_handoff"] = True
+        await _retry_session_lock(
+            lambda: _agent_manager.persist_mention_message(project_id, session_id, row))
+        if _ws_manager is not None:
+            _ws_manager.broadcast(project_id, {"type": "workbench.changed",
+                                               "project_id": project_id})
+    except Exception:
+        logger.warning("inject: could not link to-do %s to %s", todo_id, session_id,
+                       exc_info=True)
+
+
 @router.post("/agents/{project_id}/inject")
 async def inject_message(project_id: str, req: InjectRequest):
+    # Spec 225: a to-do handed to an agent. The send goes through exactly as
+    # any other; the link is written after it, into the session it reached.
+    if req.todo_id and req.session_id:
+        body = await inject_message(project_id, req.model_copy(update={"todo_id": None}))
+        where = body.get("project_id", project_id) if isinstance(body, dict) else project_id
+        await _link_todo(where, req.session_id, req.todo_id)
+        return body
     # Verify project exists before attempting inject
     project = _project_store.get_project(project_id)
     if project is None:

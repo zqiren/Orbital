@@ -919,6 +919,10 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     # Its last answer per project is kept under {data_dir}/context-pages/.
     context_page_routes.configure(project_store, agent_manager, data_dir=store_dir)
     app.include_router(context_page_routes.router)
+    # Spec 225: the Artifacts page (documents agents wrote, across projects).
+    from agent_os.api.routes import artifacts as artifacts_routes
+    artifacts_routes.configure(project_store, agent_manager)
+    app.include_router(artifacts_routes.router)
 
     # (7c5b, the spec 160 background read of imported projects, is gone:
     # batch 1114. Nothing resumes a read an older build left pending or

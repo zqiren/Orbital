@@ -276,11 +276,11 @@ class ExitRequest(BaseModel):
     reason: str = ""
 
 
-def _append(project: dict, kind: str, ask_id: str, note: str) -> None:
+def _append(project: dict, kind: str, ask_id: str, note: str, by: str = "user") -> None:
     try:
         asks.append_event(
             _orbital_dir(project.get("workspace", "")), kind, ask_id, note,
-            "user", today=_project_today(project),
+            by, today=_project_today(project),
         )
     except KeyError:
         raise HTTPException(status_code=404, detail=f"No ask with id {ask_id}")
@@ -297,9 +297,13 @@ def _announce_change(project: dict) -> None:
 
 def close_answered_ask(project: dict, ask_id: str, words: str) -> None:
     """The user answered this ask from the composer: it closes in their words.
-    An unknown or already closed ask never blocks the message itself."""
+    An unknown or already closed ask never blocks the message itself.
+
+    Spec 225: written ``by:answer``, not ``by:user`` — answering clears the
+    composer's tray and the session's "?", but the to-do stays on the To-do
+    list until the user ticks it."""
     try:
-        _append(project, "done", ask_id, " ".join(words.split())[:200])
+        _append(project, "done", ask_id, " ".join(words.split())[:200], by="answer")
     except HTTPException:
         logger.info("answered ask %s is not in this project", ask_id)
 
@@ -363,6 +367,59 @@ async def reopen_ask(project_id: str, ask_id: str):
     project = _require_project(project_id)
     _append(project, "reopen", ask_id, "")
     return {"status": "ok"}
+
+
+# --------------------------------------------------------------------------
+# Spec 225 — a to-do typed on the To-do page
+# --------------------------------------------------------------------------
+
+class TodoRequest(BaseModel):
+    text: str
+    # A project id; null (or absent) = no project (Quick Tasks).
+    project_id: str | None = None
+    # The add line's chip on 自动: Orbital picks the project the way the
+    # composer's 自动 does (``pick_project``); ``project_id`` is then ignored.
+    auto: bool = False
+
+
+@router.post("/todos")
+async def add_todo(req: TodoRequest):
+    """Open one ask for the user, in the chosen project's ``orbital/ASKS.md``
+    (Quick Tasks' for no project). Answers ``{project_id, id}``; the same
+    text already open answers that ask's id and writes nothing. 422 empty
+    text, 404 unknown project, 409 when 自动 could not route (the add line
+    then asks for a project, as the composer does)."""
+    text = " ".join((req.text or "").split())
+    if not text:
+        raise HTTPException(status_code=422, detail="A to-do needs text")
+    if req.auto:
+        picked = await pick_project(text)
+        pid = picked.get("project_id")
+        if pid is None:
+            raise HTTPException(status_code=409, detail=picked)
+        project = _require_project(pid)
+    elif req.project_id:
+        project = _require_project(req.project_id)
+    else:
+        project = _scratch_project()
+        if project is None:
+            raise HTTPException(status_code=404, detail="No Quick Tasks project")
+    workspace = project.get("workspace", "")
+    if not workspace:
+        raise HTTPException(status_code=404, detail="Project has no folder")
+    orbital = _orbital_dir(workspace)
+    today = _project_today(project)
+    opened = await asyncio.to_thread(asks.open_ask, orbital, text, today=today)
+    if opened is None:
+        key = " ".join(text.split()).casefold()
+        folded = await asyncio.to_thread(asks.read_asks, orbital)
+        same = next((a for a in folded if a.is_open
+                     and " ".join(a.text.split()).casefold() == key), None)
+        if same is None:  # pragma: no cover — open_ask refused for this reason only
+            raise HTTPException(status_code=409, detail="Could not add the to-do")
+        return {"project_id": project.get("project_id"), "id": same.id}
+    _announce_change(project)
+    return {"project_id": project.get("project_id"), "id": opened.id}
 
 
 # --------------------------------------------------------------------------
@@ -543,17 +600,79 @@ def _run_worker(workspace: str, row: dict) -> str | None:
     return parsed.worker if parsed is not None else None
 
 
+def _todo_entry(project_id: str, order: int, a, link: dict | None) -> dict:
+    """One to-do of the To-do page (spec 225 §5.2.1): an ask, with the
+    session it was opened in (or handed to), when there is one."""
+    closed = not a.is_open
+    return {
+        "project_id": project_id,
+        "id": a.id,
+        "text": a.text,
+        "detail": a.detail,
+        "due": a.due,
+        "opened": a.opened,
+        "options": list(a.options),
+        # Position in the file's first-appearance order: the tie-break for
+        # asks opened the same day (newest = highest).
+        "order": order,
+        "session_id": (link or {}).get("session_id"),
+        "session_uuid": (link or {}).get("session_uuid"),
+        "session_name": (link or {}).get("name"),
+        "agent": ((link or {}).get("pinned_target") or None),
+        # Closed by someone other than the user: answered, still to tick.
+        "answered": closed and a.closed_by != "user",
+        "closed_by": a.closed_by if closed else None,
+        "closed_at": a.updated if closed else None,
+    }
+
+
+def _ask_links(sessions: list[dict]) -> dict[str, dict]:
+    """ask id → the session row that opened it (or was handed it). Every ask
+    of a session, not only its last. The Memory session is never a link (it
+    is hidden); when two sessions name one ask, the latest active wins."""
+    links: dict[str, dict] = {}
+    for row in sessions:
+        if row.get("origin") == "memory":
+            continue
+        for ask_id in row.get("ask_ids") or []:
+            if not isinstance(ask_id, str):
+                continue
+            cur = links.get(ask_id)
+            if cur is None or (row.get("last_activity_at") or "") > (cur.get("last_activity_at") or ""):
+                links[ask_id] = row
+    return links
+
+
 def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
-    """The Workbench rows of one project (spec 154 §5.2). ``sessions`` are
-    list rows already carrying ``worker_running`` and ``checked_reply_at``.
-    Blocking (reads ASKS.md and finished sessions' tails): call off-loop."""
+    """The Workbench rows of one project (spec 154 §5.2). See ``feed_project``."""
+    return feed_project(project, sessions, now)[0]
+
+
+def feed_project(
+    project: dict, sessions: list[dict], now: datetime,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """``(rows, todos, ticked)`` of one project: the Workbench rows (spec 154
+    §5.2), and the To-do page's to-dos and recently ticked asks (spec 225
+    §5.1), all from one fold of ASKS.md. ``sessions`` are list rows already
+    carrying ``worker_running`` and ``checked_reply_at``. Blocking (reads
+    ASKS.md and finished sessions' tails): call off-loop."""
     project_id = project.get("project_id", "")
     workspace = project.get("workspace", "") or ""
     tz = _project_tz(project)
     open_asks = {}
+    todos: list[dict] = []
+    ticked: list[dict] = []
     if workspace:
         try:
-            open_asks = {a.id: a for a in asks.read_asks(_orbital_dir(workspace)) if a.is_open}
+            folded = asks.read_asks(_orbital_dir(workspace))
+            open_asks = {a.id: a for a in folded if a.is_open}
+            links = _ask_links(sessions)
+            order = {a.id: i for i, a in enumerate(folded)}
+            todos = [_todo_entry(project_id, order[a.id], a, links.get(a.id))
+                     for a in folded if asks.is_todo(a)]
+            today = workbench_cards.today_in_tz(tz, now).isoformat()
+            ticked = [_todo_entry(project_id, order[a.id], a, links.get(a.id))
+                      for a in asks.recently_ticked(folded, today)]
         except Exception:
             logger.warning("feed: ASKS.md unreadable in %s", project_id, exc_info=True)
     linked: set[str] = set()
@@ -629,7 +748,7 @@ def feed_rows(project: dict, sessions: list[dict], now: datetime) -> list[dict]:
                           "source": "manager"},
             "plan": None, "turn_started_at": None, "last_turn": None,
         })
-    return out
+    return out, todos, ticked
 
 
 def _source_mark(session_id) -> dict | None:
@@ -713,12 +832,18 @@ async def get_feed(recent: int = Query(RECENT_DEFAULT, ge=0, le=RECENT_MAX)):
     Built from the same session lists, so it costs no extra read."""
     now = _now()
     rows: list[dict] = []
+    todos: list[dict] = []
+    ticked: list[dict] = []
     candidates: list[tuple[datetime, dict]] = []
     for project in _feed_projects():
         pid = project.get("project_id", "")
         try:
             sessions = await _project_sessions(pid)
-            rows.extend(await asyncio.to_thread(feed_rows, project, sessions, now))
+            p_rows, p_todos, p_ticked = await asyncio.to_thread(
+                feed_project, project, sessions, now)
+            rows.extend(p_rows)
+            todos.extend(p_todos)
+            ticked.extend(p_ticked)
             if recent:
                 candidates.extend(recent_candidates(project, sessions))
         except Exception:
@@ -727,8 +852,12 @@ async def get_feed(recent: int = Query(RECENT_DEFAULT, ge=0, le=RECENT_MAX)):
     candidates = [c for c in candidates
                   if (c[1]["project_id"], c[1]["session_id"]) not in live]
     candidates.sort(key=lambda c: c[0], reverse=True)
+    ticked.sort(key=lambda t: (t.get("closed_at") or "", t.get("order", 0)), reverse=True)
+    # Spec 225 (additive): ``todos`` — every to-do on the To-do page (open
+    # asks and asks answered but not ticked), ``ticked`` — the Done fold.
     return {"rows": rows, "window_days": FEED_WINDOW_DAYS,
-            "recent": [row for _at, row in candidates[:recent]]}
+            "recent": [row for _at, row in candidates[:recent]],
+            "todos": todos, "ticked": ticked}
 
 
 # --------------------------------------------------------------------------

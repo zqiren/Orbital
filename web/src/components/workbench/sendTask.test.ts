@@ -229,3 +229,16 @@ describe('sendWorkbenchTask — pasted texts ride in the message', () => {
     expect(getFeedState().composerRestore).toBe('words');
   });
 });
+
+describe('sendWorkbenchTask — spec 225 hand-off', () => {
+  it('a to-do handed to an agent carries its id; no routing call with a project given', async () => {
+    const d = deps();
+    const out = await sendWorkbenchTask(
+      { text: 'Renew the domain', projectId: 'p1', agent: null, todoId: 'a1b2c3' }, d);
+    expect(out).toEqual({ ok: true, projectId: 'p1', sessionId: 'S1' });
+    expect(routeCalls()).toHaveLength(0);
+    expect(d.injectMessage.mock.calls[0]).toEqual(
+      ['p1', 'Renew the domain', 'claude-code', expect.any(String), undefined, 'S1', true,
+        undefined, undefined, undefined, undefined, 'a1b2c3']);
+  });
+});

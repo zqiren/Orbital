@@ -81,6 +81,9 @@ import { projectDisplayName } from '../utils/projectDisplayName';
 import { useAgent } from '../hooks/useAgent';
 import ProjectContextPage from './context/ProjectContextPage';
 import ContextFileView from './context/ContextFileView';
+import ArtifactReader from './artifacts/ArtifactReader';
+import SessionDocsPill from './artifacts/SessionDocsPill';
+import type { ArtifactSession } from './artifacts/artifactsModel';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
 import { provisionalSessionName } from '../lib/sessionLabel';
 
@@ -595,6 +598,11 @@ export default function ChatTab({
     );
   }, [projectId, setRoute]);
   const contextFile = landing ? route.contextFile : undefined;
+  // Spec 225: the session's documents, read over the main area from the
+  // pill beside its title; another session never shows this one's.
+  const [docsReader, setDocsReader] = useState<ArtifactSession | null>(null);
+  const docsFor = docsReader && docsReader.project_id === projectId && docsReader.session_id === routeSessionId
+    ? docsReader : null;
   useEffect(() => {
     if (!contextFile) return;
     const onKey = (e: KeyboardEvent) => {
@@ -714,6 +722,22 @@ export default function ChatTab({
     <FilesSessionContext.Provider value={filesSession}>
     <PathSessionContext.Provider value={routeSessionId}>
     <div className="relative flex h-full min-h-0" data-testid="chat-tab">
+      {/* Spec 225: the session's documents, over the whole main area. */}
+      {docsFor && docsFor.items.length > 0 && (
+        <ArtifactReader
+          key={`${docsFor.project_id}/${docsFor.session_id}`}
+          session={docsFor}
+          startPath={docsFor.items[0].path}
+          backLabel={sessions.find((s) => s.session_id === docsFor.session_id)?.name || t('sessionHeading.new')}
+          projects={projects ?? [project]}
+          agents={agents}
+          phone={mobile}
+          sessionStatuses={{ [projectId]: { [docsFor.session_id]: agentStatus } }}
+          sessionTicks={statusTick === undefined ? undefined : { [projectId]: { [docsFor.session_id]: statusTick } }}
+          onBack={() => setDocsReader(null)}
+          onOpenSession={() => setDocsReader(null)}
+        />
+      )}
       {/* A file opened from the context page, over the whole main area. */}
       {contextFile && (
         <ContextFileView
@@ -727,7 +751,7 @@ export default function ChatTab({
         data-testid="chat-tab-conversation"
         // Under an open file the page keeps its state but takes no focus,
         // clicks or Esc (its tree's card is a dialog).
-        inert={contextFile ? true : undefined}
+        inert={contextFile || docsFor ? true : undefined}
         className={`flex-1 min-w-0 min-h-0 flex flex-col bg-card ${
           docked ? 'md:min-w-[520px]' : ''
         } ${panelFillsRow ? 'hidden' : ''}`}
@@ -742,6 +766,9 @@ export default function ChatTab({
             <SessionHeading
               session={sessions.find((s) => s.session_id === routeSessionId)}
               pendingName={landingName && landingName.sessionId === routeSessionId ? landingName.name : undefined}
+              aside={routeSessionId ? (
+                <SessionDocsPill projectId={projectId} sessionId={routeSessionId} onOpen={setDocsReader} />
+              ) : undefined}
             />
           )
         )}

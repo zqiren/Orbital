@@ -111,6 +111,32 @@ def is_artifact(rel: str) -> bool:
     return not any(p.lower() in OWN_FOLDERS for p in parts)
 
 
+# Spec 225: the images the reader can show (``files_v2.IMAGE_EXTENSIONS``).
+READER_IMAGES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg")
+READER_EXTENSIONS = PAGES + DOCUMENTS + READER_IMAGES
+
+
+def is_reader_document(rel) -> bool:
+    """Whether a file belongs on the Artifacts page (spec 225 §5.3.1): a page
+    or a document as ``is_artifact`` takes it, or an image the preview can
+    show; never video, data or code. A path inside the folder only, never an
+    instruction file, and none of its folders hidden, one of the agents' own
+    (``OWN_FOLDERS``: ``.claude/worktrees`` included) or one of
+    ``SKIP_FOLDERS``; the file itself not hidden."""
+    rel = confined(rel)
+    if rel is None:
+        return False
+    parts = rel.split("/")
+    name = parts[-1]
+    low = name.lower()
+    if not low.endswith(READER_EXTENSIONS) or low in INSTRUCTION_FILES or name.startswith("."):
+        return False
+    for p in parts[:-1]:
+        if p.startswith(".") or p.lower() in OWN_FOLDERS or p in SKIP_FOLDERS:
+            return False
+    return True
+
+
 def is_drawn(rel) -> bool:
     """Whether a file an agent is recorded writing is listed (and counted).
 

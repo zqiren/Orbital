@@ -251,8 +251,12 @@ class TestAppendApi:
         line = asks.append_event(str(orbital), "done", a.id, '"rooftop"', "editor", today=TODAY)
         assert line == f'- done {a.id} {TODAY} by:editor "rooftop"'
         assert asks.read_asks(str(orbital))[0].state == "done"
-        # Closing an already-closed ask is a no-op, not an error.
-        assert asks.append_event(str(orbital), "dropped", a.id, "", "user", today=TODAY) is None
+        # Spec 225: another writer closing an already-closed ask is a no-op,
+        # not an error; the user's tick confirms it (it is on the To-do list).
+        assert asks.append_event(str(orbital), "done", a.id, '"x"', "agent", today=TODAY) is None
+        assert asks.append_event(str(orbital), "dropped", a.id, "", "user", today=TODAY) \
+            == f"- dropped {a.id} {TODAY} by:user"
+        assert asks.append_event(str(orbital), "done", a.id, "", "user", today=TODAY) is None
         asks.append_event(str(orbital), "reopen", a.id, "", "user", today=TODAY)
         assert asks.read_asks(str(orbital))[0].state == "open"
         assert _asks_text(orbital).startswith(asks.FORMAT_HEADER + "\n")
@@ -661,10 +665,18 @@ class TestRuntimeInjection:
 # Approved 2026-09-19 after live test (b): the agent-side "a decision you are
 # parking" never matched a user saying "I'll decide after …", and a TBD note
 # in the deliverable passed the "would something be lost?" test.
-TRIGGER = (
+OLD_TRIGGER = (
     "or a decision the user put off for later (\"I'll decide after …\") while you "
     "carry on. A TBD note in a file or in chat is not an ask — only ASKS.md "
     "reaches the user's Workbench."
+)
+# Spec 225: the To-do list (not the Workbench) shows ASKS.md, and a to-do the
+# user asks an agent to record is one more reason to open an ask.
+TRIGGER = (
+    "or a decision the user put off for later (\"I'll decide after …\") while you "
+    "carry on, or a to-do the user asks you to record for them (here, not in your "
+    "own task list). A TBD note in a file or in chat is not an ask — only ASKS.md "
+    "reaches the user's To-do list."
 )
 
 
@@ -706,8 +718,27 @@ class TestPromptRules:
         semi = self._semi()
         assert semi.index("PROJECT_STATE.md: what is true NOW") < semi.index("## Asks")
 
-    def test_scratch_projects_get_no_asks_rules(self):
-        assert "ASKS.md" not in self._semi(is_scratch=True)
+    def test_scratch_projects_get_only_the_record_a_todo_rule(self):
+        """Spec 225 §5.2.3: a no-project (Quick Tasks) manager is told where a
+        to-do the user asks it to record goes, and nothing else about asks."""
+        semi = " ".join(self._semi(is_scratch=True, workspace="/data/scratch").split())
+        assert ("When the user asks you to record a to-do for them, append "
+                "`- open <text>` to /data/scratch/orbital/ASKS.md (create it with "
+                "that line if missing; not your own task list). It shows on their "
+                "To-do list.") in semi
+        assert "Questions go in chat" not in semi
+        assert "dropped" not in semi
+
+    def test_the_rules_text_is_fixed(self):
+        """Cache: the section never reads the file, so two builds with
+        different ASKS.md content produce the same bytes."""
+        assert self._semi() == self._semi()
+
+
+def test_the_format_header_names_the_todo_list():
+    assert "only ASKS.md reaches the user's To-do list" in asks.FORMAT_HEADER
+    assert "or a to-do the user asks you to record" in asks.FORMAT_HEADER
+    assert "Workbench" not in asks.FORMAT_HEADER
 
 
 # ---------------------------------------------------------------------------
@@ -750,8 +781,11 @@ class TestTriggerWordsEverywhere:
             enabled_agents=[], tool_names=["read"], os_type="macos",
             datetime_now="2026-09-19T00:00:00"))
         agents_md = AGENT_MD_TEMPLATE.format(project_name="P", agent_name="A")
-        for text in (semi, asks.FORMAT_HEADER, agents_md):
+        for text in (semi, asks.FORMAT_HEADER):
             assert TRIGGER in flat(text)
+        # Spec 225 §5.2.3 item 5: the seeded AGENTS.md keeps its wording (a
+        # template change needs a kept-template copy, not a one-line edit).
+        assert OLD_TRIGGER in flat(agents_md)
 
 
 class TestWindowsLineEndings:

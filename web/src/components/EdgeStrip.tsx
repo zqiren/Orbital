@@ -55,7 +55,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { LayoutGrid } from 'lucide-react';
+import { Files, LayoutGrid, ListTodo } from 'lucide-react';
 import type { Project, AgentRunStatus } from '../types';
 import { useT } from '../i18n/useT';
 import { getProjectDotColor } from '../utils/projectStatus';
@@ -84,6 +84,17 @@ interface EdgeStripProps {
   onNewSession?: () => void;
   /** The New session page is on screen. */
   newSessionActive?: boolean;
+  /** Spec 225: the To-do glyph was clicked. Absent = no glyph. */
+  onTodo?: () => void;
+  /** The To-do page is on screen. */
+  todoActive?: boolean;
+  /** Spec 225: a session needs the user (the To-do glyph's blue dot).
+   *  Recorded to-dos alone never light it. */
+  todoNeedsYou?: boolean;
+  /** Spec 225: the Artifacts glyph was clicked. Absent = no glyph. */
+  onArtifacts?: () => void;
+  /** The Artifacts page is on screen. */
+  artifactsActive?: boolean;
   agentStatuses: Record<string, AgentRunStatus>;
   pendingApprovals: Record<string, number>;
   /** run-status `sub_agents_running` per project (spec 095). */
@@ -144,6 +155,11 @@ export default function EdgeStrip({
   homeActive = false,
   onNewSession,
   newSessionActive = false,
+  onTodo,
+  todoActive = false,
+  todoNeedsYou = false,
+  onArtifacts,
+  artifactsActive = false,
   agentStatuses,
   pendingApprovals,
   subAgentsRunning = {},
@@ -396,6 +412,49 @@ export default function EdgeStrip({
                 className="absolute right-px top-0.5 h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
               />
             )}
+          </button>
+        </div>
+      )}
+
+      {/* Spec 225: To-do and Artifacts, under the Workbench glyph at the
+          list rows' 34px pitch (a 32px row + 2px gap), so each glyph sits
+          level with its own row: 87 + 34 = 121, + 34 = 155. Same band rules
+          as the Workbench glyph. */}
+      {onTodo && !visible && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[22] w-5 pt-chrome">
+          <button
+            type="button"
+            data-testid="strip-todo"
+            aria-label={t('todo.title')}
+            aria-current={todoActive ? 'page' : undefined}
+            onClick={onTodo}
+            className={`pointer-events-auto relative mt-[121px] flex h-[22px] w-5 items-center justify-center rounded-[5px] focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+              todoActive ? 'text-accent' : 'text-secondary hover:text-primary'
+            }`}
+          >
+            <ListTodo size={14} strokeWidth={2} aria-hidden="true" />
+            {todoNeedsYou && !todoActive && (
+              <span
+                data-testid="strip-todo-dot"
+                className="absolute right-px top-0.5 h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
+              />
+            )}
+          </button>
+        </div>
+      )}
+      {onArtifacts && !visible && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[22] w-5 pt-chrome">
+          <button
+            type="button"
+            data-testid="strip-artifacts"
+            aria-label={t('artifacts.title')}
+            aria-current={artifactsActive ? 'page' : undefined}
+            onClick={onArtifacts}
+            className={`pointer-events-auto relative mt-[155px] flex h-[22px] w-5 items-center justify-center rounded-[5px] focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+              artifactsActive ? 'text-accent' : 'text-secondary hover:text-primary'
+            }`}
+          >
+            <Files size={14} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       )}

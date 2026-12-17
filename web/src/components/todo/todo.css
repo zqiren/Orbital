@@ -1,0 +1,163 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Spec 225 — the To-do page, design A (cards), from the approved prototype
+ * (prototypes/1217-todo-artifacts/style.css `.td-*`, DESIGN-NOTES-r4.md).
+ * Each to-do is the Workbench Float card (workbench.css `.wb-card`) with 4px
+ * less padding top and bottom, a 14px round tick in the dot column, and the
+ * project name as a light label above its group. The page wears `.wb-page`
+ * (the Workbench's tokens, wash and background). Values are the prototype's,
+ * not rounded. */
+
+.td-page { --td-lh: var(--text-body--line-height); }
+
+/* The macOS band: the scroller pads past it, as the Workbench's does. */
+.wb-page.sheet > .td-scroller { padding-top: var(--sheet-pad-top); }
+
+/* One column, min(860px, 84%); the first control 84px from the window top
+ * (sheet 8 + 76, the 12-17 Workbench's first block under its title). */
+.td-col { width: min(860px, 84%); margin: 0 auto; padding: 76px 0 72px; }
+.wb-phone .td-col { width: auto; padding: 8px 16px 32px; }
+
+/* ── The add line: + in the ring's column, a field, the chip only while typing ── */
+.td-add {
+  position: relative; display: flex; align-items: flex-start; gap: 10px; min-height: 44px;
+  margin: 0 0 14px; padding: calc((44px - var(--td-lh)) / 2) 24px calc((44px - var(--td-lh)) / 2) 22px;
+  border-radius: var(--r-small); cursor: text;
+  transition: background-color .12s;
+}
+.td-add:hover:not(.is-focus) { background: color-mix(in srgb, var(--wb-tint) 60%, transparent); }
+.td-add .td-mark { height: var(--td-lh); }
+.td-plus { width: 14px; height: 14px; display: grid; place-items: center; color: var(--color-muted); transition: color .15s; }
+.td-add.is-focus .td-plus, .td-add:hover .td-plus { color: var(--color-accent); }
+.td-addin {
+  flex: 1; min-width: 0; display: block; resize: none; border: 0; outline: 0; background: transparent; padding: 0;
+  font-size: var(--text-body); line-height: var(--td-lh); color: var(--color-primary);
+  height: var(--td-lh); max-height: 140px; overflow-y: auto;
+}
+.td-addin::placeholder { color: var(--color-muted); }
+.td-add:hover .td-addin::placeholder, .td-add.is-focus .td-addin::placeholder { color: var(--color-accent-text); opacity: .75; }
+/* The chip sits on the line's centre while the field is one line tall. */
+.td-addside { position: relative; flex: none; display: flex; align-items: center; justify-content: flex-end; margin: calc((var(--td-lh) - 26px) / 2) 0; }
+.td-addchip { max-width: 180px; opacity: 0; pointer-events: none; transition: opacity .15s, background-color .12s; }
+.td-add.is-typing .td-addchip, .td-addchip[aria-expanded="true"] { opacity: 1; pointer-events: auto; }
+.td-addside .wb-pop { left: auto; right: 0; top: calc(100% + 8px); }
+
+/* ── Groups ── */
+.td-group + .td-group { margin-top: 30px; }
+.td-glabel {
+  display: flex; align-items: center; min-width: 0; padding: 0 4px; margin: 0 0 10px;
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); font-weight: 500;
+  color: var(--color-secondary); white-space: nowrap;
+}
+.td-glabel .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.td-cards { display: flex; flex-direction: column; gap: 12px; }
+
+/* ── The card ── */
+.td-card {
+  position: relative; min-width: 0; outline: none;
+  display: flex; align-items: flex-start; gap: 10px; padding: 18px 24px 18px 22px;
+  background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow);
+  transition: transform .15s ease-out, box-shadow .15s ease-out, opacity .28s;
+}
+.td-card.has-session { cursor: pointer; }
+.td-card:hover, .td-card:focus-within, .td-card:focus-visible { transform: translateY(-3px); box-shadow: var(--float-shadow-hover); }
+.td-card:focus-visible { box-shadow: var(--float-shadow-hover), 0 0 0 2px color-mix(in srgb, var(--color-accent) 55%, transparent); }
+.td-card.is-fresh { animation: td-fresh .45s ease-out; }
+@keyframes td-fresh { from { opacity: 0; transform: translateY(-6px); } }
+.td-card.is-leaving { opacity: 0; transform: translateY(-4px) scale(.98); pointer-events: none; }
+.td-card.is-done { box-shadow: var(--float-shadow-nested); }
+.td-card.is-done:hover { transform: none; box-shadow: var(--float-shadow-nested); }
+
+/* The dot column: the 14px ring (24px hit area), or a session's "?" mark. */
+.td-mark { flex: none; width: 14px; height: var(--td-lh); display: flex; align-items: center; justify-content: center; }
+.td-mark.need { color: var(--color-accent); }
+.td-check { width: 24px; height: 24px; margin: -5px; flex: none; display: grid; place-items: center; border-radius: 50%; }
+.td-box {
+  width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box; display: grid; place-items: center;
+  border: 1.5px solid var(--color-muted); color: #fff; transition: background-color .12s, border-color .12s;
+}
+.td-box svg { opacity: 0; transform: scale(.6); transition: opacity .12s, transform .12s; }
+.td-check:hover .td-box, .td-check:focus-visible .td-box { border-color: var(--color-secondary); }
+.td-check:focus-visible { outline: none; box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.td-card.is-ticked .td-box { background: var(--color-accent); border-color: var(--color-accent); }
+.td-card.is-ticked .td-box svg, .td-check.is-on .td-box svg { opacity: 1; transform: none; }
+.td-check.is-on .td-box { background: var(--color-muted); border-color: var(--color-muted); }
+
+.td-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.td-title {
+  min-width: 0; font-size: var(--text-body); line-height: var(--td-lh); font-weight: 500; color: var(--color-primary);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere;
+}
+.td-title code { font-family: var(--font-mono); font-size: .88em; padding: .05em .3em; border-radius: 4px; background: var(--color-code-surface); }
+.td-card.has-session:hover .td-title {
+  text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--color-secondary) 60%, transparent);
+  text-underline-offset: 3px; text-decoration-thickness: 1px;
+}
+.td-card.is-ticked .td-title, .td-card.is-done .td-title { color: var(--color-secondary); }
+.td-card.is-done .td-title { font-weight: 400; }
+
+/* The meta line: 13px logo tile · session name · state mark. */
+.td-sess {
+  display: flex; align-items: center; min-width: 0; font-size: var(--text-caption);
+  line-height: var(--text-caption--line-height); color: var(--color-secondary); white-space: nowrap;
+}
+.td-card.is-done .td-sess { color: var(--color-muted); }
+.td-lg { flex: none; display: inline-flex; box-sizing: border-box; width: 13px; height: 13px; margin-right: 6px; border-radius: 3px; overflow: hidden; }
+.td-lg img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.td-lg:not(.is-orb) { padding: 2px; background: var(--color-logo-tile); }
+.td-sname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-state { flex: none; display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: 6px; }
+.td-state.need { color: var(--color-accent); }
+
+/* Age on the right; on a to-do with no session the hover arrow takes its place. */
+.td-side { position: relative; flex: none; min-width: 52px; display: flex; align-items: center; justify-content: flex-end; height: var(--td-lh); }
+.td-time {
+  font-size: var(--text-micro); letter-spacing: var(--text-micro--letter-spacing); line-height: var(--td-lh);
+  color: var(--color-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; transition: opacity .15s;
+}
+.td-start {
+  position: absolute; right: -8px; top: 50%; transform: translateY(-50%); opacity: 0; pointer-events: none;
+  width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--color-muted); transition: opacity .15s, color .15s, background-color .15s;
+}
+.td-start:hover { color: var(--color-accent); background: var(--wb-tint); }
+.td-start:disabled { opacity: .35 !important; cursor: default; background: none; }
+.td-card:hover .td-start, .td-card:focus-within .td-start { opacity: 1; pointer-events: auto; }
+.td-card:not(.has-session):not(.is-done):hover .td-time,
+.td-card:not(.has-session):not(.is-done):focus-within .td-time { opacity: 0; }
+/* The phone has no hover: the arrow stays, in place of the age. */
+.wb-phone .td-card:hover { transform: none; box-shadow: var(--float-shadow); }
+.wb-phone .td-start { opacity: 1; pointer-events: auto; }
+.wb-phone .td-card:not(.has-session):not(.is-done) .td-time { opacity: 0; }
+
+/* ── Done: the session list's "› Earlier" fold row ── */
+.td-donebar { display: flex; margin-top: 22px; padding-left: 10px; }
+.td-donebtn {
+  display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px 0 12px; border-radius: var(--r-small);
+  font-size: var(--text-body); color: var(--color-secondary); transition: background-color .12s, color .12s;
+}
+.td-donebtn .cv { width: 14px; display: flex; justify-content: center; color: var(--color-muted); transition: transform .15s; }
+.td-donebtn .n { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.td-donebtn:hover { color: var(--color-primary); background: color-mix(in srgb, var(--wb-tint) 60%, transparent); }
+.td-donebtn[aria-expanded="true"] .cv { transform: rotate(90deg); }
+.td-donelist { margin-top: 10px; }
+
+/* ── Toast: "Done · Undo", "Started · Open" ── */
+.td-toast {
+  position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 60; max-width: 90%;
+  display: flex; align-items: center; gap: 14px; padding: 8px 10px 8px 16px; border-radius: 10px;
+  background: var(--color-primary); color: var(--color-background); font-size: var(--text-body); white-space: nowrap;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .18); animation: td-toast-in .2s ease-out;
+}
+.td-toast button {
+  color: color-mix(in srgb, var(--color-accent) 60%, var(--color-background)); font-weight: 500;
+  padding: 2px 6px; border-radius: 6px;
+}
+.td-toast button:hover { background: color-mix(in srgb, var(--color-background) 12%, transparent); }
+@keyframes td-toast-in { from { opacity: 0; transform: translate(-50%, 6px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .td-card, .td-card.is-fresh, .td-toast { animation: none !important; transition: none !important; }
+}

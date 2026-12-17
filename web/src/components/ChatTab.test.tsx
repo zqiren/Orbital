@@ -1387,8 +1387,10 @@ describe('ChatTab — upload from the docked Files view (gap 2)', () => {
     await act(async () => {
       fireEvent.change(input, { target: { files: [file] } });
     });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toContain('/files/upload');
+    // Spec 225: the session's document pill reads /api/v2/artifacts too;
+    // the upload itself posts exactly once.
+    const uploads = fetchMock.mock.calls.filter((c) => String((c as unknown[])[0]).includes('/files/upload'));
+    expect(uploads).toHaveLength(1);
     expect(lastFilesViewProps.refreshKey).toBe(before + 1);
   });
 });
