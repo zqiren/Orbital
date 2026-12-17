@@ -50,6 +50,11 @@ except ImportError:
     HAS_SDK = False
 
 try:
+    from claude_agent_sdk import HookMatcher as _HookMatcher
+except ImportError:  # an SDK without hooks cannot confine a record fork
+    _HookMatcher = None
+
+try:
     # Spec 099: the CLI's per-turn subscription quota (claude-agent-sdk >=
     # 0.1.58 parses ``rate_limit_event``). Same ``()`` sentinel as below so an
     # older SDK degrades to "no quota" instead of failing the import.
@@ -239,9 +244,23 @@ class SDKTransport(AgentTransport):
                  effort: str | None = None, dispatch_mcp: dict | None = None,
                  fork_session: bool = False, resume_session_at: str | None = None,
                  ephemeral: bool = False, permission_mode: str | None = None,
-                 mode_spec: ModeSpec | None = None, orbital_dir: str | None = None):
+                 mode_spec: ModeSpec | None = None, orbital_dir: str | None = None,
+                 record_fork: dict | None = None):
         if not HAS_SDK:
             raise ImportError("claude-agent-sdk is not installed")
+        # Spec 224: this transport IS a record fork (``record_fork()`` builds
+        # it): ``{"session_id": the fork's id, chosen before use,
+        # "allow_write": path predicate, "ledger_session_id": the parent's
+        # id}``. A PreToolUse hook lets it read and write only the memory
+        # files; its usage is the parent session's.
+        self._record_fork: dict | None = record_fork
+        # The last main-thread transcript entry seen, and (at each turn end)
+        # the one that closed the turn: a record fork is cut there.
+        self._last_entry_uuid: str | None = None
+        self.record_cut: str | None = None
+        # (command, args, workspace, env) as start() got them: a record fork
+        # starts the same way.
+        self.start_spec: tuple | None = None
         # One-off question mode (keyless Workbench routing, 2026-11-23): the
         # CLI writes no session file (``--no-session-persistence``), offers
         # no tools and no MCP servers, and answers in one turn. Workers never
@@ -463,8 +482,113 @@ class SDKTransport(AgentTransport):
             pass
         return False, None
 
+    # ── Spec 224: the end-of-turn record runs on a throwaway fork ─────────
+
+    #: Claude Code's tools a record fork may run without restriction: they
+    #: only read. Its writes are the edit tools below, on memory files only.
+    _RECORD_READ_TOOLS = _READ_TOOLS
+    _RECORD_WRITE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit"})
+
+    @property
+    def can_fork_record(self) -> bool:
+        """This worker's record can run on a fork of its session: an SDK
+        that can pin the fork's id, cut it and hook its tools, and a worker
+        that is a real session (not a one-off question, not a fork)."""
+        if self._ephemeral or self._record_fork is not None or _HookMatcher is None:
+            return False
+        fields = getattr(ClaudeAgentOptions, "__dataclass_fields__", {})
+        return all(f in fields for f in ("session_id", "fork_session",
+                                          "resume_session_at", "hooks"))
+
+    def _claude_home(self, env: dict | None = None) -> str:
+        return ((env or {}).get("CLAUDE_CONFIG_DIR") or self._claude_config_dir
+                or os.environ.get("CLAUDE_CONFIG_DIR")
+                or os.path.join(os.path.expanduser("~"), ".claude"))
+
+    def record_fork(self, *, fork_id: str, allow_write: Callable[[str], bool],
+                    dispatch_mcp: dict | None = None,
+                    cut: str | None = None) -> "SDKTransport":
+        """A transport that forks this worker's session at ``record_cut``
+        (the end of its last finished turn) under the id ``fork_id``. Same
+        system prompt, model, effort, mode and MCP servers as this one (the
+        fork's first call reads this session's cache); ``dispatch_mcp``
+        replaces Orbital's own server entry (a token that refuses calls).
+        ``cut`` (default ``record_cut``) is the turn end taken when the
+        record was scheduled, so a turn finished since then stays out."""
+        cut = cut or self.record_cut
+        if not self._session_id or not cut:
+            raise RuntimeError("no finished turn to fork from")
+        fork = SDKTransport(
+            system_prompt=self._system_prompt,
+            resume_session_id=self._session_id, fork_session=True,
+            resume_session_at=cut,
+            model=self._model, effort=self._effort,
+            dispatch_mcp=dispatch_mcp if dispatch_mcp is not None else self.dispatch_mcp,
+            permission_mode=self.permission_mode or self._mode_pick,
+            mode_spec=self._mode_spec, orbital_dir=self._orbital_dir,
+            record_fork={"session_id": fork_id, "allow_write": allow_write,
+                         "ledger_session_id": self._session_id},
+        )
+        fork.quota_key = self.quota_key
+        fork.ledger_workspace = self.ledger_workspace
+        env = (self.start_spec or (None, None, None, None))[3]
+        fork._claude_config_dir = self._claude_home(env)
+        fork._workspace = self._workspace
+        return fork
+
+    def record_fork_entry(self) -> dict:
+        """What deleting this fork removes: its session file, which the CLI
+        writes under the id Orbital chose (``--session-id``)."""
+        fork_id = (self._record_fork or {}).get("session_id")
+        if not fork_id or not self._workspace:
+            return {"agent": "claude-code", "native_id": fork_id}
+        root = os.path.join(self._claude_home(), "projects",
+                            self.claude_project_slug(self._workspace))
+        return {"agent": "claude-code", "native_id": fork_id,
+                "path": os.path.join(root, f"{fork_id}.jsonl")}
+
+    async def run_record_turn(self, message: str) -> str:
+        """One turn on the fork; the cause its result closed with."""
+        await self.dispatch(message)
+        done = self._dispatch_done
+        if done is None:
+            return "error"
+        cause = await done
+        self.record_reply = "\n".join(self._dispatch_text)
+        return cause
+
+    #: The fork's reply text (for the log line), set by ``run_record_turn``.
+    record_reply: str = ""
+
+    async def _record_fork_hook(self, input_data, tool_use_id, context):
+        """PreToolUse on a record fork: reads run, the edit tools run on a
+        memory file, everything else is refused without asking (a hidden
+        turn has nowhere to show an approval)."""
+        name = (input_data or {}).get("tool_name") or ""
+        tool_input = (input_data or {}).get("tool_input") or {}
+        allow_write = (self._record_fork or {}).get("allow_write")
+        if name in self._RECORD_READ_TOOLS:
+            decision, why = "allow", "reading is allowed"
+        elif name in self._RECORD_WRITE_TOOLS:
+            path = tool_input.get("file_path") or tool_input.get("notebook_path")
+            if callable(allow_write) and allow_write(path):
+                decision, why = "allow", "a project memory file"
+            else:
+                decision, why = "deny", ("This turn records project memory: it may "
+                                         "write only the orbital/ memory files.")
+        else:
+            decision, why = "deny", ("This turn records project memory: it may only "
+                                     "read files and edit the orbital/ memory files.")
+        if decision == "deny":
+            logger.info("record fork refused %s (%s)", name,
+                        tool_input.get("file_path") or tool_input.get("command") or "")
+        return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                       "permissionDecision": decision,
+                                       "permissionDecisionReason": why}}
+
     async def start(self, command: str, args: list[str], workspace: str, env: dict | None = None) -> None:
         self._workspace = workspace
+        self.start_spec = (command, list(args or []), workspace, dict(env) if env else None)
         # Build env for SDK subprocess: override CLAUDECODE to prevent nested session detection
         # The SDK merges options.env on top of os.environ, so we must explicitly blank it
         sdk_env = dict(env) if env else {}
@@ -548,6 +672,17 @@ class SDKTransport(AgentTransport):
             mode = self._starting_mode(workspace)
             if mode is not None:
                 options_kwargs["permission_mode"] = mode
+        if self._record_fork is not None:
+            # Spec 224: the fork's id is ours (the ledger names it before the
+            # CLI writes anything), and every tool call passes the hook. The
+            # tools, system prompt and MCP servers stay the parent's, so the
+            # fork's first call reads the parent's cache.
+            fields = getattr(ClaudeAgentOptions, "__dataclass_fields__", {})
+            if "session_id" not in fields or "hooks" not in fields or _HookMatcher is None:
+                raise RuntimeError("claude-agent-sdk cannot pin a fork's id or hook its tools")
+            options_kwargs["session_id"] = self._record_fork["session_id"]
+            options_kwargs["hooks"] = {"PreToolUse": [
+                _HookMatcher(matcher=None, hooks=[self._record_fork_hook])]}
         if self._ephemeral:
             options_kwargs.update(
                 extra_args={"no-session-persistence": None},
@@ -596,7 +731,7 @@ class SDKTransport(AgentTransport):
         self._alive = True
         self._capture_process_handle()
         self._ensure_reader()
-        if not self._ephemeral:
+        if not self._ephemeral and self._record_fork is None:
             await self._publish_server_commands()
 
     def _starting_mode(self, workspace: str) -> str | None:
@@ -1114,6 +1249,9 @@ class SDKTransport(AgentTransport):
         thread's resume identity (session_id + model) so the daemon can
         persist it (TASK-resume-persistence), and ``origin`` so the consume
         loop can tell a dispatch boundary from a self-initiated turn's end."""
+        # Spec 224: the entry that closed this turn is where a record fork
+        # of it is cut, so a fork made later never holds the next turn.
+        self.record_cut = self._last_entry_uuid
         self._event_queue.put_nowait(TransportEvent(
             event_type="turn_complete",
             data={
@@ -1479,6 +1617,9 @@ class SDKTransport(AgentTransport):
             return events
 
         if isinstance(msg, AssistantMessage):
+            entry_uuid = getattr(msg, "uuid", None)
+            if isinstance(entry_uuid, str) and entry_uuid:
+                self._last_entry_uuid = entry_uuid
             # Thread-identity capture: the model actually serving this thread
             # (persisted with the resume record; must match on resume).
             # ``<synthetic>`` marks CLI-generated messages (interrupts, API
@@ -1493,6 +1634,15 @@ class SDKTransport(AgentTransport):
                 self._last_request_tokens = sum(int(msg_usage.get(k, 0) or 0) for k in (
                     "input_tokens", "cache_read_input_tokens",
                     "cache_creation_input_tokens", "output_tokens"))
+                if self._record_fork is not None and not self._record_fork.get("logged"):
+                    # Spec 224: the fork's first call, the one the parent's
+                    # cache should serve; the fork's file is deleted after.
+                    self._record_fork["logged"] = True
+                    logger.info("record fork %s first call: cache read %s, cache write %s, "
+                                "input %s", self._record_fork.get("session_id"),
+                                msg_usage.get("cache_read_input_tokens"),
+                                msg_usage.get("cache_creation_input_tokens"),
+                                msg_usage.get("input_tokens"))
             api_error = getattr(msg, "error", None)
             if api_error:
                 # Spec 197: a CLI-generated API error message (model
@@ -1866,7 +2016,9 @@ class SDKTransport(AgentTransport):
             append_event(
                 self.ledger_workspace or self._workspace,
                 LedgerEvent(
-                    session_id=self._session_id or "",
+                    # A record fork's usage is its parent session's (spec 224).
+                    session_id=((self._record_fork or {}).get("ledger_session_id")
+                                or self._session_id or ""),
                     source=SOURCE_SUBAGENT_CLAUDE_CODE,
                     provider="anthropic",
                     model=model,

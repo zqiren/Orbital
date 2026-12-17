@@ -197,8 +197,23 @@ class CodexTransport(AgentTransport):
                  ephemeral: bool = False,
                  extra_writable_roots: list[str] | None = None,
                  permission_mode: str | None = None,
-                 mode_spec: ModeSpec | None = None):
+                 mode_spec: ModeSpec | None = None,
+                 record_fork: dict | None = None):
         record = resume_record or {}
+        # Spec 224: this transport IS a record fork (``record_fork()`` builds
+        # it): ``{"thread_id", "last_turn_id", "model", "allow_write",
+        # "ledger_session_id"}``. It opens an ephemeral ``thread/fork`` of
+        # the parent's thread cut at its last finished turn, under a
+        # read-only sandbox where every write asks; Orbital answers those
+        # asks itself (memory files yes, anything else no).
+        self._record_fork: dict | None = record_fork
+        # fileChange item id -> its paths (the approval names only the item).
+        self._fork_change_paths: dict[str, list] = {}
+        # The last turn that finished, and how: a record fork is cut there.
+        self.record_cut: str | None = None
+        self.last_turn_cause: str | None = None
+        # (command, args, workspace, env) as start() got them.
+        self.start_spec: tuple | None = None
         # Session worktree: the worker runs in the worktree, and the project's
         # ``orbital/`` (its memory) sits outside that cwd, so Codex's
         # workspace-write sandbox gets it as one more writable root. None for
@@ -209,7 +224,7 @@ class CodexTransport(AgentTransport):
         # read-only sandbox, never asks for approval, no MCP servers, and none
         # of a worker's background reads. Workers never set it.
         self._ephemeral = bool(ephemeral)
-        self._background_reads = not self._ephemeral
+        self._background_reads = not self._ephemeral and record_fork is None
         # Spec 161: the daemon's dispatch MCP endpoint when this worker sits
         # at the top of its session (the token is in the spawn env under
         # ORBITAL_DISPATCH_TOKEN), else None.
@@ -384,6 +399,9 @@ class CodexTransport(AgentTransport):
         method = msg["method"]
         rpc_id = msg["id"]
         params = msg.get("params") or {}
+        if self._record_fork is not None:
+            await self._answer_for_record_fork(method, rpc_id, params)
+            return
         if method in _QUESTION_METHODS:
             # A question is not a permission: it always waits for its answer.
             await self._ask_user(method, rpc_id, params)
@@ -435,6 +453,29 @@ class CodexTransport(AgentTransport):
             raw_text=("Permission requested: "
                       f"{params.get('reason') or params.get('command') or tool_name}"),
         ))
+
+    async def _answer_for_record_fork(self, method: str, rpc_id, params: dict) -> None:
+        """A record fork's asks, answered by Orbital (spec 224): a file
+        change whose every path is a memory file is accepted; any other
+        change, any command that asks, any question is refused. Nothing
+        reaches the user: the turn is hidden."""
+        decision = "decline"
+        if method == "item/fileChange/requestApproval":
+            paths = self._fork_change_paths.get(params.get("itemId") or "") or []
+            allow = (self._record_fork or {}).get("allow_write")
+            if paths and callable(allow) and all(
+                    isinstance(p, str) and p and allow(p) for p in paths):
+                decision = "accept"
+        if method in _APPROVAL_METHODS:
+            if decision == "decline":
+                logger.info("record fork refused %s (%s)", method,
+                            params.get("command") or self._fork_change_paths.get(
+                                params.get("itemId") or ""))
+            await self._send_raw({"jsonrpc": "2.0", "id": rpc_id,
+                                  "result": {"decision": decision}})
+            return
+        await self._send_raw({"jsonrpc": "2.0", "id": rpc_id, "error": {
+            "code": -32601, "message": "orbital: a memory record turn asks nothing"}})
 
     async def _ask_user(self, method: str, rpc_id, params: dict) -> None:
         """The one form (``user_form``) for Codex's two ways of asking."""
@@ -652,6 +693,11 @@ class CodexTransport(AgentTransport):
             if self._codex_usage_mark.get(thread_id) == mark:
                 return  # the same request, reported again
             self._codex_usage_mark[thread_id] = mark
+            if self._record_fork is not None and not self._record_fork.get("logged"):
+                # Spec 224: the fork's first request (the parent's cache).
+                self._record_fork["logged"] = True
+                logger.info("record fork %s first request: cached %s of input %s",
+                            thread_id, last.get("cachedInputTokens"), last.get("inputTokens"))
             acc = self._codex_last_usage.setdefault((thread_id, turn_id), {})
             for k, v in last.items():
                 if isinstance(v, int) and not isinstance(v, bool) and v > 0:
@@ -716,7 +762,9 @@ class CodexTransport(AgentTransport):
             append_event(
                 self.ledger_workspace or self._workspace,
                 LedgerEvent(
-                    session_id=self._thread_id or "",
+                    # A record fork's usage is its parent thread's (spec 224).
+                    session_id=((self._record_fork or {}).get("ledger_session_id")
+                                or self._thread_id or ""),
                     source=SOURCE_SUBAGENT_CODEX,
                     provider="openai",
                     model=model,
@@ -814,6 +862,10 @@ class CodexTransport(AgentTransport):
         # still attributes correctly; fall back to the in-flight _turn_id.
         completed_turn_id = turn.get("id") or self._turn_id
         self._emit_token_usage(completed_turn_id)
+        # Spec 224: a record fork of this thread is cut after this turn.
+        if cause == "success" and completed_turn_id:
+            self.record_cut = completed_turn_id
+        self.last_turn_cause = cause
         self._turn_id = None
         self._turn_open = False
         await self._event_queue.put(TransportEvent(
@@ -914,6 +966,13 @@ class CodexTransport(AgentTransport):
             return
         if itype == "fileChange":
             changes = item.get("changes") or []
+            if self._record_fork is not None and item.get("id"):
+                # Only adds and updates count as a memory write.
+                self._fork_change_paths[item["id"]] = [
+                    c.get("path") if ((c.get("kind") or {}).get("type") in ("add", "update")
+                                      and not (c.get("kind") or {}).get("move_path"))
+                    else None
+                    for c in changes if isinstance(c, dict)]
             paths = ", ".join(c.get("path", "") for c in changes)
             verb = "Editing" if phase == "item/started" else "Edited"
             data = {
@@ -1120,6 +1179,20 @@ class CodexTransport(AgentTransport):
         override exists, omitted so the provider serves the thread's
         last-used model.
         """
+        if self._record_fork is not None:
+            # Spec 224: an ephemeral fork (no rollout file; probe 2026-12-17)
+            # needs ``excludeTurns``. Read-only sandbox + on-request: reads
+            # run, every write asks, and the fork's own answers decide.
+            fork = self._record_fork
+            params = {"threadId": fork["thread_id"], "lastTurnId": fork["last_turn_id"],
+                      "cwd": workspace, "ephemeral": True, "excludeTurns": True,
+                      "approvalPolicy": "on-request", "sandbox": "read-only"}
+            if fork.get("model"):
+                params["model"] = fork["model"]
+            if self._orbital_env:
+                params["config"] = {f"shell_environment_policy.set.{k}": v
+                                    for k, v in self._orbital_env.items()}
+            return "thread/fork", params
         params: dict = {"cwd": workspace}
         if self._ephemeral:
             params.update(approvalPolicy="never", sandbox="read-only")
@@ -1238,6 +1311,7 @@ class CodexTransport(AgentTransport):
     async def start(self, command: str, args: list[str], workspace: str,
                     env: dict | None = None) -> None:
         self._workspace = workspace
+        self.start_spec = (command, list(args or []), workspace, dict(env) if env else None)
         self._orbital_env = self._orbital_env_of(env)
         merged_env = os.environ.copy()
         if env:
@@ -1293,12 +1367,14 @@ class CodexTransport(AgentTransport):
             self._skills_task = asyncio.create_task(
                 self._publish_skills(), name=f"codex-skills-{id(self)}")
 
-        if self._ephemeral:
+        if self._record_fork is not None:
+            pass  # the fork's own sandbox and approval policy, nothing else
+        elif self._ephemeral:
             self._resolve_mode(config_sets_mode=False)
         else:
             await self._read_config_mode(workspace)
         await self._open_thread(workspace)
-        if self._dispatch_url:
+        if self._dispatch_url and self._record_fork is None:
             await self._check_dispatch_mount()
         if self._background_reads:
             self._schedule_mcp_status()
@@ -1413,7 +1489,7 @@ class CodexTransport(AgentTransport):
     async def _open_thread(self, workspace: str) -> None:
         """Open the handle's thread: resume, fork when the resume is refused
         because another app-server holds the thread, else start."""
-        if self._model is None and not self._resume_session_id:
+        if self._model is None and not self._resume_session_id and self._record_fork is None:
             # Resume stays omit-when-no-override: the thread inherits its OWN
             # last-used model, which is qualified — not the server default
             # the fresh-start pick guards against.
@@ -1440,6 +1516,8 @@ class CodexTransport(AgentTransport):
         if not self._thread_id:
             raise RuntimeError(
                 f"codex thread/start returned no thread id: {result}")
+        if self._record_fork is not None:
+            return  # hidden: no mode, no name, no thread record
         if not self._ephemeral:
             self._report_mode(codex_preset_of(
                 result.get("approvalPolicy", params.get("approvalPolicy")),
@@ -1557,6 +1635,54 @@ class CodexTransport(AgentTransport):
     # ------------------------------------------------------------------
     # dispatch / send
     # ------------------------------------------------------------------
+
+    # ── Spec 224: the end-of-turn record runs on a throwaway fork ─────────
+
+    @property
+    def can_fork_record(self) -> bool:
+        """A real worker thread (not a one-off question, not a fork) can have
+        its record run on an ephemeral fork of itself."""
+        return not self._ephemeral and self._record_fork is None
+
+    def record_fork(self, *, fork_id: str, allow_write, dispatch_mcp: dict | None = None,
+                    cut: str | None = None) -> "CodexTransport":
+        """A transport forking this worker's thread at ``record_cut``: same
+        argv (tools, MCP servers), model and effort as this one, so the fork's
+        first request reads this thread's cache. ``fork_id`` is Orbital's
+        ledger key; Codex names the fork itself. ``cut`` (default
+        ``record_cut``) is the turn taken when the record was scheduled."""
+        cut = cut or self.record_cut
+        if not self._thread_id or not cut:
+            raise RuntimeError("no finished turn to fork from")
+        fork = CodexTransport(
+            dispatch_url=self._dispatch_url, serves_dispatch=self._serves_dispatch,
+            long_tool_calls=self._long_tool_calls,
+            extra_writable_roots=list(self._extra_writable_roots),
+            mode_spec=self._mode_spec,
+            record_fork={"thread_id": self._thread_id, "last_turn_id": cut,
+                         "model": self._effective_model or self._model,
+                         "allow_write": allow_write, "ledger_session_id": self._thread_id})
+        fork._effort = self._effort
+        fork.quota_key = getattr(self, "quota_key", "codex")
+        fork.ledger_workspace = self.ledger_workspace
+        return fork
+
+    def record_fork_entry(self) -> dict:
+        """What deleting this fork removes: nothing for an ephemeral fork;
+        its rollout file if Codex wrote one anyway."""
+        return {"agent": "codex", "native_id": self._thread_id,
+                **({"path": self._rollout_path} if self._rollout_path else {})}
+
+    async def run_record_turn(self, message: str) -> str:
+        """One turn on the fork; the cause it completed with."""
+        await self.dispatch(message)
+        if self._turn_done is not None:
+            await self._turn_done.wait()
+        self.record_reply = "\n".join(self._final_texts)
+        return self.last_turn_cause or "error"
+
+    #: The fork's reply text (for the log line), set by ``run_record_turn``.
+    record_reply: str = ""
 
     async def dispatch(self, message: str) -> None:
         """Fire-and-forget turn start; events flow via read_stream().
@@ -1798,6 +1924,15 @@ class CodexTransport(AgentTransport):
             except Exception:
                 logger.debug("CodexTransport.stop: interrupt best-effort failed",
                              exc_info=True)
+        # 3a. Spec 224: a record fork Codex wrote to disk after all (not
+        #     ephemeral) is deleted while its app-server is still up.
+        if self._record_fork is not None and self._thread_id and self._rollout_path:
+            try:
+                await self._request("thread/delete", {"threadId": self._thread_id},
+                                    timeout=10.0)
+            except Exception:
+                logger.warning("CodexTransport: record fork %s not deleted by Codex",
+                               self._thread_id, exc_info=True)
         # 3. Unsubscribe (there is no shutdown RPC).
         if self._thread_id is not None:
             try:

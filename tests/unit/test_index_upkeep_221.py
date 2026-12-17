@@ -627,9 +627,13 @@ async def test_the_pinned_worker_is_asked_with_both_blocks_and_its_index_edit_ke
     await _until(lambda: sub.send.await_count == 1)
     text = sub.send.call_args.args[2]
     assert "- `old/report.md` — the launch report\n  (missing: old/report.md)\n" in text
-    assert "has no line for: src/, tests/.\n" in text
+    # Spec 224 B3: the free slots carry the catch-up (here the worker's
+    # transcript file at the top level), offered with the turn's places.
+    assert ("has no line for: src/, tests/.\n"
+            "orbital/INDEX.md also has no line for: codex.jsonl.\n") in text
     assert text.endswith("If nothing durable happened, reply exactly: nothing to record")
-    await _until(lambda: E.offered_places(os.path.join(str(tmp_path), "orbital")) == ["src/", "tests/"])
+    await _until(lambda: E.offered_places(os.path.join(str(tmp_path), "orbital"))
+                 == ["src/", "tests/", "codex.jsonl"])
 
     # The worker edits INDEX with its own tools and drops the archive line.
     _touch(tmp_path, "orbital/INDEX.md", "# INDEX\n- `docs/` — design notes\n- `src/` — the API\n")
@@ -704,8 +708,14 @@ class _Turn:
 
 
 def _catchup_ws(tmp_path, n=3):
+    # Spec 224 B3: an entry is offered only when it holds a tracked file, and
+    # the most recently changed comes first (area00 is the newest here).
+    import time as _time
     for i in range(n):
-        _touch(tmp_path, f"area{i:02d}/")
+        _touch(tmp_path, f"area{i:02d}/notes.md")
+        t = _time.time() - 100 * (i + 1)
+        os.utime(os.path.join(str(tmp_path), f"area{i:02d}", "notes.md"), (t, t))
+        os.utime(os.path.join(str(tmp_path), f"area{i:02d}"), (t, t))
     _touch(tmp_path, "docs/")
     wf = WorkspaceFileManager(str(tmp_path))
     wf.write("index", "# INDEX\n- `docs/` — design notes\n")

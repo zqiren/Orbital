@@ -120,6 +120,14 @@ class DispatchContext:
     # project) leaves ``ORBITAL_AGENT`` off the list. Fixed at spawn, like
     # ``agents``; a call re-checks it live.
     orbital_models: tuple[str, ...] | None = None
+    # Spec 224: the token of a record fork. It lists the same tools as its
+    # parent's (the fork's first call reads the parent's cache) and refuses
+    # every call: a memory record turn reads files and writes memory only.
+    record_fork: bool = False
+
+
+RECORD_FORK_TEXT = ("Error: this turn only records project memory; Orbital's "
+                    "tools are not available in it.")
 
 
 def is_orbital_agent(agent: str) -> bool:
@@ -340,6 +348,9 @@ class DispatchServer:
 
             async def call_tool(self, name, arguments):
                 ctx = server_self._context_of(self.get_context())
+                if ctx is not None and ctx.record_fork:
+                    return CallToolResult(isError=True, content=[TextContent(
+                        type="text", text=RECORD_FORK_TEXT)])
                 if name == TOOL_NAME and ctx is not None and not ctx.can_dispatch:
                     return CallToolResult(isError=True, content=[TextContent(
                         type="text", text=NO_DISPATCH_TEXT)])

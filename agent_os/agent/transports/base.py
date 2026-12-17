@@ -26,6 +26,13 @@ class AgentTransport(ABC):
     # the two are one folder.
     ledger_workspace: str | None = None
 
+    # Spec 224: the agent's end-of-turn record can run on a throwaway fork of
+    # its session, which Orbital deletes afterwards. A transport that says
+    # True also provides ``record_cut``, ``start_spec``, ``record_fork()``,
+    # ``record_fork_entry()`` and ``run_record_turn()`` (see SDKTransport,
+    # CodexTransport). Everyone else keeps the in-session record.
+    can_fork_record: bool = False
+
     @abstractmethod
     async def start(self, command: str, args: list[str], workspace: str, env: dict | None = None) -> None:
         """Spawn or prepare the agent process."""

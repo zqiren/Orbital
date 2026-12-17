@@ -41,6 +41,7 @@ import logging
 import os
 import re
 import shutil
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -262,6 +263,8 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
             data[OUTCOME_KEY] = stored[OUTCOME_KEY]
     if isinstance(stored.get(INDEX_OFFERED_KEY), list):
         data[INDEX_OFFERED_KEY] = stored[INDEX_OFFERED_KEY]
+    if INDEX_OFFERED_RESET_KEY in stored:
+        data[INDEX_OFFERED_RESET_KEY] = stored[INDEX_OFFERED_RESET_KEY]
     try:
         os.makedirs(orbital_dir, exist_ok=True)
         tmp = _marker_path(orbital_dir) + ".tmp"
@@ -279,16 +282,29 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
 # once more).
 INDEX_OFFERED_KEY = "index_offered"
 INDEX_OFFERED_MAX = 500
+# Spec 224 B3: a list written under spec 221's "offered once means never
+# again" is cleared once per project, so places it burnt are offered again.
+# The list counts only beside this key with this value; the first offer
+# under the new rule replaces the old list and writes the key. Reading
+# writes nothing. Older daemons ignore the key (it is not a pass record).
+INDEX_OFFERED_RESET_KEY = "index_offered_rule"
+INDEX_OFFERED_RESET_VALUE = 224
 
 
 def _records_a_pass(stored: dict) -> bool:
     """The marker says something about a pass (any key but the offered list)."""
-    return bool(set(stored) - {INDEX_OFFERED_KEY})
+    return bool(set(stored) - {INDEX_OFFERED_KEY, INDEX_OFFERED_RESET_KEY})
+
+
+def _offered_from(stored: dict) -> list[str]:
+    if stored.get(INDEX_OFFERED_RESET_KEY) != INDEX_OFFERED_RESET_VALUE:
+        return []                       # the old rule's list: cleared (224)
+    value = stored.get(INDEX_OFFERED_KEY)
+    return [p for p in value if isinstance(p, str)] if isinstance(value, list) else []
 
 
 def offered_places(orbital_dir: str) -> list[str]:
-    value = read_marker(orbital_dir).get(INDEX_OFFERED_KEY)
-    return [p for p in value if isinstance(p, str)] if isinstance(value, list) else []
+    return _offered_from(read_marker(orbital_dir))
 
 
 def mark_offered(orbital_dir: str, places) -> None:
@@ -305,10 +321,11 @@ def mark_offered(orbital_dir: str, places) -> None:
         except OSError:
             st = None
         data = read_marker(orbital_dir)
-        listed = offered_places(orbital_dir)
+        listed = _offered_from(data)
         known = set(listed)
         listed += [p for p in dict.fromkeys(places) if p not in known]
         data[INDEX_OFFERED_KEY] = listed[-INDEX_OFFERED_MAX:]
+        data[INDEX_OFFERED_RESET_KEY] = INDEX_OFFERED_RESET_VALUE
         os.makedirs(orbital_dir, exist_ok=True)
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -940,12 +957,31 @@ _INDEX_CHANGED_MAX = 200
 INDEX_NOTES_TIMEOUT_S = 5.0
 
 
+# Spec 224 B3: the catch-up ranks its entries by the newest mtime of their
+# tracked files; past these bounds an entry ranks by what was read so far
+# (at least its own mtime).
+INDEX_RANK_MAX_FILES = 2000
+INDEX_RANK_MAX_S = 0.3
+
+
 @dataclass
 class IndexNotes:
     """What the two checks found: ``dead`` is ``[(line verbatim, [missing
-    paths])]``, ``places`` the folders (``name/``) or files to offer."""
+    paths])]``, ``places`` the folders (``name/``) or files to offer — the
+    places this turn's files live in first, then (from ``fill_from`` on,
+    spec 224) never-offered top-level entries filling the free slots.
+    Every place is marked offered once the message naming it is sent."""
     dead: list = field(default_factory=list)
     places: list = field(default_factory=list)
+    fill_from: int | None = None
+
+    @property
+    def turn_places(self) -> list:
+        return list(self.places if self.fill_from is None else self.places[:self.fill_from])
+
+    @property
+    def catchup(self) -> list:
+        return [] if self.fill_from is None else list(self.places[self.fill_from:])
 
     def __bool__(self) -> bool:
         return bool(self.dead or self.places)
@@ -955,10 +991,13 @@ def _index_text(workspace: str) -> str | None:
     return read_text_lenient(os.path.join(workspace, "orbital", FILE_BY_KEY["index"]))
 
 
-def index_notes(workspace: str, changed_files, *, files_root: str | None = None) -> IndexNotes:
+def index_notes(workspace: str, changed_files, *, files_root: str | None = None,
+                created=()) -> IndexNotes:
     """Both checks for a record turn. ``changed_files`` are relative to
     ``files_root`` (the session's worktree, which mirrors the project) or the
-    workspace. Never raises: a failing check contributes nothing."""
+    workspace; ``created`` (spec 224) are the ones this turn created: their
+    places are named even when offered before. Free slots are filled with
+    the catch-up. Never raises: a failing check contributes nothing."""
     notes = IndexNotes()
     if not workspace:
         return notes
@@ -973,23 +1012,42 @@ def index_notes(workspace: str, changed_files, *, files_root: str | None = None)
         notes.dead = _mem.dead_index_lines(workspace, index)[:INDEX_DEAD_LINES_PER_TURN]
     except Exception:  # noqa: BLE001 — a check never stops the record turn
         logger.warning("index upkeep: the dead-line check failed", exc_info=True)
+    orbital_dir = os.path.join(workspace, "orbital")
+    offered: list[str] = []
     try:
         root = files_root or workspace
-        present = []
-        for path in list(changed_files or [])[:_INDEX_CHANGED_MAX]:
-            if isinstance(path, str) and path.strip() and os.path.exists(
-                    path if os.path.isabs(path) else os.path.join(root, path)):
-                present.append(path)
-        orbital_dir = os.path.join(workspace, "orbital")
-        notes.places = _mem.unlisted_places(
-            root, index, present, offered=offered_places(orbital_dir))[:INDEX_PLACES_PER_TURN]
+        offered = offered_places(orbital_dir)
+
+        def present(paths):
+            out = []
+            for path in list(paths or [])[:_INDEX_CHANGED_MAX]:
+                if isinstance(path, str) and path.strip() and os.path.exists(
+                        path if os.path.isabs(path) else os.path.join(root, path)):
+                    out.append(path)
+            return out
+
+        # Spec 224 B3: a place offered before is named again when files were
+        # created in it this turn (INDEX still has no line for it).
+        fresh = _mem.unlisted_places(root, index, present(created))
+        rest = _mem.unlisted_places(root, index, present(changed_files), offered=offered)
+        notes.places = list(dict.fromkeys(fresh + rest))[:INDEX_PLACES_PER_TURN]
     except Exception:  # noqa: BLE001
         logger.warning("index upkeep: the unlisted-place check failed", exc_info=True)
+    free = INDEX_PLACES_PER_TURN - len(notes.places)
+    if free > 0:
+        try:
+            fill = _ranked_top_level(workspace, index, [*offered, *notes.places])[:free]
+            if fill:
+                notes.fill_from = len(notes.places)
+                notes.places = notes.places + fill
+        except Exception:  # noqa: BLE001
+            logger.warning("index upkeep: the catch-up fill failed", exc_info=True)
     return notes
 
 
 async def index_notes_async(workspace: str, changed_files, *,
-                            files_root: str | None = None) -> IndexNotes | None:
+                            files_root: str | None = None,
+                            created=()) -> IndexNotes | None:
     """``index_notes`` off the event loop, bounded by ``INDEX_NOTES_TIMEOUT_S``;
     None on a timeout or any failure (the row then goes out as before).
     A project without INDEX.md has nothing to check: no thread at all."""
@@ -999,7 +1057,7 @@ async def index_notes_async(workspace: str, changed_files, *,
             return IndexNotes()
         return await asyncio.wait_for(
             asyncio.to_thread(index_notes, workspace, list(changed_files or []),
-                              files_root=files_root),
+                              files_root=files_root, created=list(created or [])),
             timeout=INDEX_NOTES_TIMEOUT_S)
     except asyncio.CancelledError:
         raise
@@ -1008,13 +1066,85 @@ async def index_notes_async(workspace: str, changed_files, *,
         return None
 
 
-def catchup_places(workspace: str) -> list[str]:
+def _active_history():
+    try:
+        from agent_os.history.service import active
+        return active()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _tracked_listing(workspace: str) -> list[str] | None:
+    """What the version history tracks in ``workspace`` (gitignore + its
+    deny list): the watcher's own listing when it has one, else one rg run
+    (``rules.list_tracked``); None when neither is available."""
+    svc = _active_history()
+    if svc is not None:
+        try:
+            listed = svc.tracked_files(workspace)
+        except Exception:  # noqa: BLE001
+            listed = None
+        if listed is not None:
+            return listed
+    from agent_os.history import rules
+    try:
+        return rules.list_tracked(workspace)
+    except rules.ListingUnavailable:
+        return None
+
+
+def _newest_mtime(workspace: str, name: str, files, deadline: float) -> float:
+    """The newest mtime of ``name`` (a top-level entry) and its tracked
+    files, read until ``deadline`` / ``INDEX_RANK_MAX_FILES``."""
+    best = 0.0
+    try:
+        best = os.stat(os.path.join(workspace, name)).st_mtime
+    except OSError:
+        pass
+    for rel in list(files or ())[:INDEX_RANK_MAX_FILES]:
+        if time.monotonic() > deadline:
+            break
+        try:
+            best = max(best, os.stat(os.path.join(workspace, rel)).st_mtime)
+        except OSError:
+            continue
+    return best
+
+
+def _ranked_top_level(workspace: str, index: str | None, offered, *,
+                      rank: bool = True) -> list[str]:
+    """Spec 224 B3: the catch-up's entries — top-level entries INDEX has no
+    line for, never offered, holding something the version history tracks
+    (git-ignored and denied folders drop out), most recently changed first.
+    Without a listing: the entries as ``unlisted_top_level`` orders them."""
+    entries = _mem.unlisted_top_level(workspace, index, offered=offered)
+    if not entries:
+        return []
+    listing = _tracked_listing(workspace)
+    if listing is None:
+        return entries
+    under: dict[str, list[str]] = {}
+    for rel in listing:
+        under.setdefault(rel.split("/", 1)[0], []).append(rel)
+    entries = [e for e in entries if e.rstrip("/") in under]
+    if not rank or len(entries) < 2:
+        return entries
+    deadline = time.monotonic() + INDEX_RANK_MAX_S
+    newest = {e: _newest_mtime(workspace, e.rstrip("/"), under.get(e.rstrip("/")), deadline)
+              for e in entries}
+    return sorted(entries, key=lambda e: -newest[e])
+
+
+def catchup_places(workspace: str, *, rank: bool = True) -> list[str]:
     """§4.4: top-level entries INDEX has no line for and that were never
-    offered, at most ``INDEX_CATCHUP_PER_PASS``. Never raises."""
+    offered, at most ``INDEX_CATCHUP_PER_PASS`` — git-ignored ones left out,
+    most recently changed first (spec 224). ``rank=False`` (the run-start
+    gate, which only asks whether there are any) skips the mtime reads.
+    Never raises."""
     try:
         index = _index_text(workspace)
         offered = offered_places(os.path.join(workspace, "orbital"))
-        return _mem.unlisted_top_level(workspace, index, offered=offered)[:INDEX_CATCHUP_PER_PASS]
+        return _ranked_top_level(workspace, index, offered, rank=rank)[:INDEX_CATCHUP_PER_PASS]
     except Exception:  # noqa: BLE001
         logger.warning("index upkeep: the catch-up listing failed", exc_info=True)
         return []

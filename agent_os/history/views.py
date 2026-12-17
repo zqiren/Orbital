@@ -298,6 +298,75 @@ def turn_files(store: HistoryStore, idx: SessionIndex, session_id: str, from_ts:
             "no_history": len(no_history)}
 
 
+# ── spec 224: what one session's turn changed, for the record message ──
+
+
+def _credits(rec: dict, session_id: str) -> bool:
+    return any(s.get("session_id") == session_id for s in sessions_of(rec))
+
+
+def session_changes(versions, seen, session_id: str, from_ts: float, to_ts: float | None,
+                    *, skip_events=(), exists=None) -> dict:
+    """The files ``session_id`` changed between ``from_ts`` and ``to_ts``,
+    as ``{"entries": [(path, kind)], "ambiguous": bool}`` in first-change
+    order. ``kind`` is ``created`` / ``modified`` / ``deleted`` from the net
+    effect of the span (created then deleted, or changed back, is left out);
+    a created file without history (a ``seen`` line) is ``created`` while it
+    still exists (``exists(path)``); a change to a file without history the
+    log only knows from a skip event has kind None. ``ambiguous`` is True
+    when an included change is credited to more than one session. Pure: no
+    I/O but ``exists``; baselines and uncredited versions never count."""
+    end = float("inf") if to_ts is None else to_ts
+    by_path: dict[str, dict] = {}
+    for rec in versions:
+        if rec.get("kind") == "baseline" or not _credits(rec, session_id):
+            continue
+        t = iso_to_epoch(rec.get("ts"))
+        if t is None or t < from_ts or t > end:
+            continue
+        path = rec.get("path")
+        if not path:
+            continue
+        ent = by_path.get(path)
+        if ent is None:
+            ent = by_path[path] = {"before": rec.get("prev_sha"), "after": None, "amb": False}
+        ent["after"] = rec.get("sha")
+        ent["amb"] = ent["amb"] or is_ambiguous(rec)
+    entries: list[tuple[str, str | None]] = []
+    ambiguous = False
+    for path, ent in by_path.items():
+        before, after = ent["before"], ent["after"]
+        if before == after:
+            continue                     # created and deleted, or changed back
+        kind = "created" if before is None else "deleted" if after is None else "modified"
+        entries.append((path, kind))
+        ambiguous = ambiguous or ent["amb"]
+    listed = set(by_path)
+    for rec in seen:
+        path = rec.get("path")
+        if not path or path in listed or not _credits(rec, session_id):
+            continue
+        t = iso_to_epoch(rec.get("ts"))
+        if t is None or t < from_ts or t > end:
+            continue
+        listed.add(path)
+        if exists is not None and not exists(path):
+            continue                     # created and removed again
+        entries.append((path, "created"))
+        ambiguous = ambiguous or is_ambiguous(rec)
+    for ev in skip_events or ():
+        path = ev.get("path")
+        if not path or path in listed or not _credits(ev, session_id):
+            continue
+        t = iso_to_epoch(ev.get("ts"))
+        if t is None or t < from_ts or t > end:
+            continue
+        listed.add(path)
+        entries.append((path, None))
+        ambiguous = ambiguous or is_ambiguous(ev)
+    return {"entries": entries, "ambiguous": ambiguous}
+
+
 # ── spec 196 D3: created files without history ─────────────────────────
 
 _CHANGED_LATER = {"v": None, "ts": None, "kind": "outside", "agents": [], "ambiguous": False,

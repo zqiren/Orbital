@@ -72,6 +72,7 @@ def render_sub_agent_prompt(
     background_jobs: str | None = None,
     working_dir: str | None = None,
     base_branch: str | None = None,
+    background_record: bool = False,
 ) -> str:
     """Render the sub-agent inheritance system prompt.
 
@@ -94,6 +95,11 @@ def render_sub_agent_prompt(
         base_branch: The branch that worktree was started from (None for a
             checkout the user made or a detached start). The current branch
             is never named: the worker may rename or switch it.
+        background_record: Spec 224 — this agent's end-of-turn record runs on
+            a fork of its session (Claude Code, Codex), so the pinned text
+            says Orbital records in the background. Fixed per agent, never
+            per session: a session that falls back to the in-session record
+            keeps the same prompt (that message explains itself).
 
     Returns:
         The full rendered system prompt string. Callers must not cache it.
@@ -142,10 +148,12 @@ def render_sub_agent_prompt(
     # request wins. A dispatched worker may not write the memory files, so it
     # reports the change for the manager's record turn; a pinned worker
     # records it itself when the "[Orbital memory]" message comes.
-    record = (
-        "record the change when your turn ends" if pinned
-        else "say in your final reply what changed, so it gets recorded"
-    )
+    if pinned and background_record:
+        record = "the change is recorded after your turn"
+    elif pinned:
+        record = "record the change when your turn ends"
+    else:
+        record = "say in your final reply what changed, so it gets recorded"
     lines.append(
         "They guide your work. When the user's request clearly changes something they "
         f"say, do what is asked and {record}. Ask for clarification only when it is "
@@ -203,13 +211,25 @@ def render_sub_agent_prompt(
         # write paths for the same facts, and a mid-run write suppressed the
         # record turn.
         lines.append("Project memory (pinned mode):")
-        lines.append(
-            f"- {paths.project_state}, {paths.decisions} and {paths.lessons} "
-            "are yours to keep current, but not while you work: when your "
-            "turn ends, Orbital sends an \"[Orbital memory]\" message asking "
-            "what to record, with the rules for an entry. Write them then, or "
-            "when the user asks you to record something."
-        )
+        if background_record:
+            # Spec 224: the record runs on a fork of this session; the
+            # session itself never sees the "[Orbital memory]" message.
+            lines.append(
+                f"- {paths.project_state}, {paths.decisions} and {paths.lessons} "
+                "are kept current, but not while you work: after each turn "
+                "Orbital records them in the background from this "
+                "conversation. Outside an \"[Orbital memory]\" message, write "
+                "them only when the user asks you to record something; read "
+                "them to answer whether something was recorded."
+            )
+        else:
+            lines.append(
+                f"- {paths.project_state}, {paths.decisions} and {paths.lessons} "
+                "are yours to keep current, but not while you work: when your "
+                "turn ends, Orbital sends an \"[Orbital memory]\" message asking "
+                "what to record, with the rules for an entry. Write them then, or "
+                "when the user asks you to record something."
+            )
         # Spec 221: the record turn keeps INDEX for pinned workers too, so
         # they may add or fix a line when the message asks — nothing more.
         lines.append(
