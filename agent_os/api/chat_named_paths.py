@@ -36,9 +36,7 @@ from __future__ import annotations
 import json
 import ntpath
 import os
-import posixpath
 import re
-import sys
 import threading
 from collections import OrderedDict
 from urllib.parse import unquote
@@ -62,7 +60,13 @@ _DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _host_mod():
-    return ntpath if sys.platform == "win32" else posixpath
+    # The host's own path module (ntpath on Windows, posixpath elsewhere),
+    # the same one behind the ``os.path.realpath`` / ``isdir`` /
+    # ``expanduser`` calls below. Not ``sys.platform``: tests patch that
+    # globally (``files_v2.sys.platform = "darwin"`` for the reveal route),
+    # which on a Windows runner turned every real ``C:\…`` path into "not
+    # absolute" here while ``os.path`` stayed ntpath.
+    return os.path
 
 
 def is_network_or_device(path: str, mod=None) -> bool:

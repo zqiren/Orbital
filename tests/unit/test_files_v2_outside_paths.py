@@ -89,6 +89,13 @@ def client(workspace, spawned):
     return TestClient(app)
 
 
+def _set_home(monkeypatch, home):
+    """``~`` is ``home`` for this test on either OS: ``expanduser`` reads
+    HOME on macOS/Linux but USERPROFILE on Windows (HOME is ignored there)."""
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
 def _check(client, paths, **extra):
     resp = client.post(f"{BASE}/check-paths", json={"paths": paths, **extra})
     assert resp.status_code == 200, resp.text
@@ -130,7 +137,7 @@ class TestCheck:
         assert r[app] == {"status": "outside_dir", "matches": [app]}
 
     def test_home_spelling_expanded_on_the_daemon(self, client, workspace, outside, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
+        _set_home(monkeypatch, tmp_path)
         _say(workspace, "Open `~/run/prototype.html`")
         r = _check(client, ["~/run/prototype.html"], chat_session_id="sess_a")
         assert r["~/run/prototype.html"] == {"status": "outside", "matches": [str(outside / "prototype.html")]}
@@ -170,7 +177,7 @@ class TestCheck:
         assert r["."]["status"] == "none"
 
     def test_home_path_into_the_project_is_in_project(self, client, workspace, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
+        _set_home(monkeypatch, tmp_path)
         r = _check(client, ["~/ws/docs/plan.md"])
         assert r["~/ws/docs/plan.md"] == {"status": "exact", "matches": ["docs/plan.md"]}
 
@@ -272,7 +279,7 @@ class TestContent:
         assert resp.status_code == 404
 
     def test_home_spelling(self, client, workspace, outside, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
+        _set_home(monkeypatch, tmp_path)
         _say(workspace, "`~/run/suite.log`")
         body = _get(client, "content", "~/run/suite.log").json()
         assert body["content"] == "all green\n"

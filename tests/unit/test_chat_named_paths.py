@@ -197,74 +197,95 @@ def project(tmp_path):
     return ws
 
 
+@pytest.fixture
+def p(tmp_path):
+    """An absolute path on THIS host outside the project (``/…/out/a/x`` on
+    macOS, ``C:\\…\\out\\a\\x`` on Windows). A literal ``/tmp/…`` is not a
+    location on Windows (drive-relative, refused by design: see
+    ``TestWindows.test_drive_relative_refused``), so these rows must be
+    spelled the way the host spells an absolute path."""
+    def make(*parts):
+        return str(tmp_path.joinpath("out", *parts))
+    return make
+
+
 class TestSessionRows:
     def _session(self, project, rows, stem="sess_a"):
         _write(project / "orbital" / "sessions" / f"{stem}.jsonl", rows)
 
-    def test_agent_rows_name_user_and_tool_rows_do_not(self, project):
+    def test_agent_rows_name_user_and_tool_rows_do_not(self, project, p):
+        user, tool, system, agent = (p("u", "user.txt"), p("t", "tool.txt"),
+                                     p("s", "system.txt"), p("a", "agent.txt"))
         self._session(project, [
-            {"role": "user", "content": "read `/tmp/u/user.txt`"},
-            {"role": "tool", "content": '{"path": "/tmp/t/tool.txt"}'},
-            {"role": "system", "content": "/tmp/s/system.txt"},
-            {"role": "assistant", "content": "Done: `/tmp/a/agent.txt`"},
+            {"role": "user", "content": f"read `{user}`"},
+            {"role": "tool", "content": json.dumps({"path": tool})},
+            {"role": "system", "content": system},
+            {"role": "assistant", "content": f"Done: `{agent}`"},
         ])
         named = cnp.NamedPathCache().named(str(project), "sess_a")
-        assert named.allows("/tmp/a/agent.txt") == "/tmp/a/agent.txt"
-        for p in ("/tmp/u/user.txt", "/tmp/t/tool.txt", "/tmp/s/system.txt"):
-            assert named.allows(p) is None, p
+        assert named.allows(agent) == agent
+        for other in (user, tool, system):
+            assert named.allows(other) is None, other
 
-    def test_agent_tool_call_arguments_name(self, project):
+    def test_agent_tool_call_arguments_name(self, project, p):
+        f = p("ask", "a.md")
         self._session(project, [{"role": "assistant", "content": "", "tool_calls": [
-            {"function": {"name": "ask", "arguments": json.dumps({"detail": "See `/tmp/ask/a.md`"})}}]}])
-        assert cnp.NamedPathCache().named(str(project), "sess_a").allows("/tmp/ask/a.md")
+            {"function": {"name": "ask", "arguments": json.dumps({"detail": f"See `{f}`"})}}]}])
+        assert cnp.NamedPathCache().named(str(project), "sess_a").allows(f) == f
 
-    def test_worker_rows_of_this_session_only(self, project):
+    def test_worker_rows_of_this_session_only(self, project, p):
+        mine, theirs, loose = p("w", "mine.txt"), p("w", "theirs.txt"), p("w", "loose.txt")
         transcript = project / "orbital" / "sub_agents" / "codex" / "t1.jsonl"
         _write(transcript, [
-            {"content": "wrote /tmp/w/mine.txt", "dispatch_id": "sess_a:1111", "chunk_type": "response"},
-            {"content": "wrote /tmp/w/theirs.txt", "dispatch_id": "sess_b:2222", "chunk_type": "response"},
-            {"content": "wrote /tmp/w/loose.txt", "chunk_type": "response"},
+            {"content": f"wrote {mine}", "dispatch_id": "sess_a:1111", "chunk_type": "response"},
+            {"content": f"wrote {theirs}", "dispatch_id": "sess_b:2222", "chunk_type": "response"},
+            {"content": f"wrote {loose}", "chunk_type": "response"},
         ])
         self._session(project, [{"role": "system", "content": "[Sub-agent] Message sent to codex",
                                  "_meta": {"dispatch_id": "sess_a:1111", "transcript_path": str(transcript),
                                            "handle": "codex"}}])
         named = cnp.NamedPathCache().named(str(project), "sess_a")
-        assert named.allows("/tmp/w/mine.txt")
-        assert named.allows("/tmp/w/theirs.txt") is None
-        assert named.allows("/tmp/w/loose.txt") is None
+        assert named.allows(mine) == mine
+        assert named.allows(theirs) is None
+        assert named.allows(loose) is None
 
-    def test_growth_is_picked_up(self, project):
+    def test_growth_is_picked_up(self, project, p):
+        one, two = p("g", "one.txt"), p("g", "two.txt")
         cache = cnp.NamedPathCache()
-        self._session(project, [{"role": "assistant", "content": "`/tmp/g/one.txt`"}])
-        assert cache.named(str(project), "sess_a").allows("/tmp/g/two.txt") is None
-        self._session(project, [{"role": "assistant", "content": "`/tmp/g/two.txt`"}])
+        self._session(project, [{"role": "assistant", "content": f"`{one}`"}])
+        assert cache.named(str(project), "sess_a").allows(two) is None
+        self._session(project, [{"role": "assistant", "content": f"`{two}`"}])
         named = cache.named(str(project), "sess_a")
-        assert named.allows("/tmp/g/two.txt") and named.allows("/tmp/g/one.txt")
+        assert named.allows(two) == two and named.allows(one) == one
 
-    def test_worker_growth_is_picked_up(self, project):
+    def test_worker_growth_is_picked_up(self, project, p):
+        late = p("w", "late.txt")
         cache = cnp.NamedPathCache()
         transcript = project / "orbital" / "sub_agents" / "codex" / "t1.jsonl"
         _write(transcript, [])
         self._session(project, [{"role": "system", "content": "m",
                                  "_meta": {"dispatch_id": "sess_a:1", "transcript_path": str(transcript)}}])
-        assert cache.named(str(project), "sess_a").allows("/tmp/w/late.txt") is None
-        _write(transcript, [{"content": "`/tmp/w/late.txt`", "dispatch_id": "sess_a:1"}])
-        assert cache.named(str(project), "sess_a").allows("/tmp/w/late.txt")
+        assert cache.named(str(project), "sess_a").allows(late) is None
+        _write(transcript, [{"content": f"`{late}`", "dispatch_id": "sess_a:1"}])
+        assert cache.named(str(project), "sess_a").allows(late) == late
 
-    def test_unchanged_session_reuses_the_answer(self, project):
+    def test_unchanged_session_reuses_the_answer(self, project, p):
         cache = cnp.NamedPathCache()
-        self._session(project, [{"role": "assistant", "content": "`/tmp/g/one.txt`"}])
+        self._session(project, [{"role": "assistant", "content": f"`{p('g', 'one.txt')}`"}])
         assert cache.named(str(project), "sess_a") is cache.named(str(project), "sess_a")
 
-    def test_rewritten_file_is_read_again(self, project):
+    def test_rewritten_file_is_read_again(self, project, p):
+        # The rewrite is SHORTER than what was read (same file, smaller
+        # size), which is what tells the reader to start over.
+        old, new = p("g", "old-and-long-name.txt"), p("g", "n.txt")
         cache = cnp.NamedPathCache()
         path = project / "orbital" / "sessions" / "sess_a.jsonl"
-        self._session(project, [{"role": "assistant", "content": "`/tmp/g/old-and-long-name.txt`"}])
-        assert cache.named(str(project), "sess_a").allows("/tmp/g/old-and-long-name.txt")
-        path.write_text(json.dumps({"role": "assistant", "content": "`/tmp/g/n.txt`"}) + "\n")
+        self._session(project, [{"role": "assistant", "content": f"`{old}`"}])
+        assert cache.named(str(project), "sess_a").allows(old) == old
+        path.write_text(json.dumps({"role": "assistant", "content": f"`{new}`"}) + "\n")
         named = cache.named(str(project), "sess_a")
-        assert named.allows("/tmp/g/n.txt")
-        assert named.allows("/tmp/g/old-and-long-name.txt") is None
+        assert named.allows(new) == new
+        assert named.allows(old) is None
 
     def test_unknown_or_malformed_session(self, project):
         cache = cnp.NamedPathCache()
@@ -273,8 +294,89 @@ class TestSessionRows:
         assert cache.named(str(project), None) is None
         assert cache.named(str(project), "") is None
 
-    def test_another_sessions_names_do_not_count(self, project):
-        self._session(project, [{"role": "assistant", "content": "`/tmp/x/a.txt`"}], stem="sess_a")
-        self._session(project, [{"role": "assistant", "content": "`/tmp/x/b.txt`"}], stem="sess_b")
+    def test_another_sessions_names_do_not_count(self, project, p):
+        a, b = p("x", "a.txt"), p("x", "b.txt")
+        self._session(project, [{"role": "assistant", "content": f"`{a}`"}], stem="sess_a")
+        self._session(project, [{"role": "assistant", "content": f"`{b}`"}], stem="sess_b")
         named = cnp.NamedPathCache().named(str(project), "sess_a")
-        assert named.allows("/tmp/x/b.txt") is None
+        assert named.allows(a) == a
+        assert named.allows(b) is None
+
+
+# ---------------------------------------------------------------------------
+# Windows, end to end through a session file (simulated on any host)
+# ---------------------------------------------------------------------------
+
+class TestSessionRowsWindowsShaped:
+    """A Windows session, read through the real cache with Windows path rules
+    (ntpath) on any host: JSON-escaped backslashes, forward slashes, another
+    case, a folder plus an exact relative name, a worker row. The disk calls
+    (``realpath``, ``isdir``) stay the host's, so only lexical hits are
+    asserted positively; what a live Windows realpath does is left to CI."""
+
+    @pytest.fixture(autouse=True)
+    def _windows_rules(self, monkeypatch):
+        monkeypatch.setattr(cnp, "_host_mod", lambda: ntpath)
+
+    def _session(self, project, rows):
+        _write(project / "orbital" / "sessions" / "sess_a.jsonl", rows)
+
+    def test_backslash_forward_slash_and_case(self, project):
+        self._session(project, [
+            {"role": "user", "content": r"look at `C:\Users\k\out\user.txt`"},
+            {"role": "assistant", "content": r"Wrote `C:\Users\k\out\log.txt` and D:/data/x.csv."},
+        ])
+        named = cnp.NamedPathCache().named(str(project), "sess_a")
+        assert named.allows(r"C:\Users\k\out\log.txt") == r"C:\Users\k\out\log.txt"
+        assert named.allows("C:/Users/k/out/log.txt") == r"C:\Users\k\out\log.txt"
+        assert named.allows(r"c:\users\K\OUT\log.txt") == r"c:\users\K\OUT\log.txt"
+        assert named.allows(r"D:\data\x.csv") == r"D:\data\x.csv"
+        assert named.allows(r"C:\Users\k\out\user.txt") is None
+        assert named.allows(r"C:\Users\k\out\log.txt.bak") is None
+        assert named.allows("/Users/k/out/log.txt") is None  # drive-relative on Windows
+
+    def test_worker_row_names_a_windows_path(self, project):
+        transcript = project / "orbital" / "sub_agents" / "codex" / "t1.jsonl"
+        _write(transcript, [
+            {"content": r"saved C:\Users\k\run\report.html", "dispatch_id": "sess_a:1"},
+            {"content": r"saved C:\Users\k\run\other.html", "dispatch_id": "sess_b:1"},
+        ])
+        self._session(project, [{"role": "system", "content": "m",
+                                 "_meta": {"dispatch_id": "sess_a:1", "transcript_path": str(transcript)}}])
+        named = cnp.NamedPathCache().named(str(project), "sess_a")
+        assert named.allows("c:/users/k/run/report.html") == r"c:\users\k\run\report.html"
+        assert named.allows(r"C:\Users\k\run\other.html") is None
+
+    def test_relative_join_beside_a_windows_folder(self, project, monkeypatch):
+        # Read through the cache, then asked with the Windows disk answers
+        # stubbed (identity realpath, ``C:\\out`` a folder): the join rule
+        # itself is under test, not a live Windows filesystem.
+        self._session(project, [{"role": "assistant",
+                                 "content": r"Shots are in `C:\out\`: `shots/1-row.png`."}])
+        held = cnp.NamedPathCache().named(str(project), "sess_a")
+        named = cnp.NamedPaths(set(held._abs.values()), set(held._rel), mod=ntpath,
+                               realpath=lambda q: q)
+        monkeypatch.setattr(cnp.os.path, "isdir", lambda q: ntpath.normcase(q) == r"c:\out")
+        assert named.allows(r"C:\out\shots\1-row.png") == r"C:\out\shots\1-row.png"
+        assert named.allows(r"C:\OUT\Shots\1-Row.png") == r"C:\OUT\Shots\1-Row.png"
+        assert named.allows(r"C:\out\secret.txt") is None
+        assert named.allows(r"C:\out\shots\..\secret.txt") is None
+
+
+# ---------------------------------------------------------------------------
+# The host's path rules come from os.path, not sys.platform
+# ---------------------------------------------------------------------------
+
+class TestHostRules:
+    """Route tests patch ``sys.platform`` globally (``files_v2.sys.platform =
+    "darwin"`` for the reveal route). On the Windows CI runner that flipped
+    this module to POSIX rules while every real path was ``C:\\…``, so nothing
+    a chat named matched. The rules follow ``os.path``, like the disk calls."""
+
+    def test_a_patched_sys_platform_does_not_change_the_rules(self, tmp_path, monkeypatch):
+        f = str(tmp_path / "out" / "x.txt")
+        other = "darwin" if os.name == "nt" else "win32"
+        monkeypatch.setattr("sys.platform", other)
+        assert cnp._host_mod() is os.path
+        assert cnp.expand(f) == f
+        assert cnp.NamedPaths({f}, set()).allows(f) == f
