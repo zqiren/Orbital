@@ -9,7 +9,8 @@
 
 import { isSignedIn, type SubAgentListEntry } from '../../hooks/useSubAgentList';
 import {
-  buildImportRequest, folderKey, groupFolder, groupKey, rowKeys, withLateRowsUnchecked, withTicksChange,
+  buildImportRequest, defaultFolderTick, defaultGroupTick, folderKey, groupFolder, groupKey, rowKeys,
+  withLateRowsUnchecked, withTicksChange,
   type ImportChoices, type ImportableResponse, type ImportRequest,
 } from '../../utils/onboarding';
 
@@ -50,12 +51,12 @@ export function importCount(data: ImportableResponse | null, choices: ImportChoi
   return r.folders.length + r.groups.length;
 }
 
-/** Everything the list would import by default (folders that are not minor,
- *  groups that have a folder). The line's "all". */
+/** Everything the list would import by default (the rows the daemon
+ *  pre-ticks, groups only with a folder). The line's "all". */
 export function defaultImportCount(data: ImportableResponse | null, choices: ImportChoices): number {
   if (!data) return 0;
-  const folders = data.candidates.filter((c) => !c.already_imported && !c.minor).length;
-  const groups = (data.groups ?? []).filter((g) => !!groupFolder(g, choices.chosen)).length;
+  const folders = data.candidates.filter(defaultFolderTick).length;
+  const groups = (data.groups ?? []).filter((g) => defaultGroupTick(g) && !!groupFolder(g, choices.chosen)).length;
   return folders + groups;
 }
 
@@ -69,18 +70,23 @@ export function importLineTick(data: ImportableResponse | null, choices: ImportC
 
 /**
  * The line's checkbox: anything ticked → nothing; nothing ticked → the
- * default ticks (folders that are not minor, and the groups). Pins the list
- * exactly as a click in the checklist does, so rows that arrive later stay
- * unchecked once the user has chosen.
+ * default ticks (what the daemon pre-ticks). Pins the list exactly as a
+ * click in the checklist does, so rows that arrive later stay unchecked
+ * once the user has chosen.
  */
 export function toggleImportLine(prev: ImportChoices, data: ImportableResponse | null): ImportChoices {
   if (!data) return prev;
   if (importCount(data, prev) > 0) return withTicksChange(prev, data, rowKeys(data), false);
+  const open = data.candidates.filter((c) => !c.already_imported);
+  const groups = data.groups ?? [];
   const on = [
-    ...data.candidates.filter((c) => !c.already_imported && !c.minor).map((c) => folderKey(c.path)),
-    ...(data.groups ?? []).map((g) => groupKey(g.id)),
+    ...open.filter(defaultFolderTick).map((c) => folderKey(c.path)),
+    ...groups.filter(defaultGroupTick).map((g) => groupKey(g.id)),
   ];
-  const off = data.candidates.filter((c) => !c.already_imported && c.minor).map((c) => folderKey(c.path));
+  const off = [
+    ...open.filter((c) => !defaultFolderTick(c)).map((c) => folderKey(c.path)),
+    ...groups.filter((g) => !defaultGroupTick(g)).map((g) => groupKey(g.id)),
+  ];
   return withTicksChange(withTicksChange(prev, data, off, false), data, on, true);
 }
 

@@ -36,7 +36,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from agent_os.onboarding import scan_importable_projects
-from agent_os.onboarding.import_scanner import candidates_from_analysis
+from agent_os.onboarding.import_scanner import apply_default_ticks, candidates_from_analysis
 
 logger = logging.getLogger(__name__)
 
@@ -265,8 +265,12 @@ async def importable_projects():
     except Exception:
         logger.exception("importable-projects: grouping failed")
         groups = []
+    rows = [c.to_dict() for c in candidates]
+    # 1216: the default ticks (worked on in the last 30 days), decided here
+    # once for Welcome, the Import dialog and the install command.
+    apply_default_ticks(rows, groups)
     return {"status": "ready" if ready and not walking else "scanning",
-            "candidates": [c.to_dict() for c in candidates],
+            "candidates": rows,
             "groups": groups}
 
 

@@ -59,6 +59,9 @@ export interface ImportCandidate {
   by_agent?: Record<string, number>;
   /** Spec 153: private notes per agent kept about this folder. */
   notes?: Record<string, number>;
+  /** 1216: the daemon's default tick (worked on in the last 30 days, else
+   *  the three most recently active real folders). Absent on an older daemon. */
+  preticked?: boolean;
 }
 
 export interface GroupReason {
@@ -76,6 +79,8 @@ export interface ImportGroup {
   reasons: GroupReason[];
   suggested_folder: string | null;
   members: Array<{ agent: string; native_id: string }>;
+  /** 1216: the daemon's default tick (active in the last 30 days). */
+  preticked?: boolean;
 }
 
 export interface ImportableResponse {
@@ -160,15 +165,31 @@ export type TickOverrides = Record<string, boolean>;
 export const folderKey = (path: string) => `f:${path}`;
 export const groupKey = (id: string) => `g:${id}`;
 
-/** Everything is offered checked except the minor folders; an imported
- *  folder is not offered at all. */
+/** The tick a folder shows before the user touches the list: the daemon's
+ *  `preticked` (1216: worked on lately). An older daemon without the field:
+ *  every folder but the minor ones. An imported folder is not offered. */
+export function defaultFolderTick(c: ImportCandidate): boolean {
+  if (c.already_imported) return false;
+  return c.preticked ?? !c.minor;
+}
+
+export function defaultGroupTick(g: ImportGroup): boolean {
+  return g.preticked ?? true;
+}
+
 export function isFolderChecked(c: ImportCandidate, ticks: TickOverrides): boolean {
   if (c.already_imported) return false;
-  return ticks[folderKey(c.path)] ?? !c.minor;
+  return ticks[folderKey(c.path)] ?? defaultFolderTick(c);
 }
 
 export function isGroupChecked(g: ImportGroup, ticks: TickOverrides): boolean {
-  return ticks[groupKey(g.id)] ?? true;
+  return ticks[groupKey(g.id)] ?? defaultGroupTick(g);
+}
+
+/** 1216: a real (not minor) folder the daemon left unticked because it was
+ *  not worked on lately. It waits in its own fold under the list. */
+export function isOlderFolder(c: ImportCandidate): boolean {
+  return !c.minor && !c.already_imported && c.preticked === false;
 }
 
 /** The folder a group will be imported into: the user's choice, else the
@@ -317,12 +338,13 @@ function inShownOrder<T>(prev: readonly T[], rows: readonly T[], key: (r: T) => 
   return [...kept, ...rows.filter((r) => !at.has(key(r)))];
 }
 
-/** Items that were offered checked and the user unchecked. */
+/** Items that were offered checked and the user unchecked (a row that
+ *  started unticked never counts). */
 export function uncheckedCount(data: ImportableResponse, ticks: TickOverrides): number {
   const folders = data.candidates.filter(
-    (c) => !c.already_imported && !c.minor && !isFolderChecked(c, ticks),
+    (c) => defaultFolderTick(c) && !isFolderChecked(c, ticks),
   ).length;
-  const groups = (data.groups ?? []).filter((g) => !isGroupChecked(g, ticks)).length;
+  const groups = (data.groups ?? []).filter((g) => defaultGroupTick(g) && !isGroupChecked(g, ticks)).length;
   return folders + groups;
 }
 

@@ -486,3 +486,100 @@ describe('ImportProjectsStep — the feed replaces the list after the user chose
     expect(submit().textContent).toBe('Import 0 projects');
   });
 });
+
+describe('ImportProjectsStep — older projects fold (1216)', () => {
+  const row = (name: string, over: Partial<ImportableResponse['candidates'][number]> = {}) => ({
+    source: 'claude-code', name, path: `/Users/x/${name}`, session_count: 8, last_activity: iso(DAY),
+    already_imported: false, kind: 'folder', minor: false, is_git: true, by_agent: { 'claude-code': 8 }, ...over,
+  });
+  const OLDER: ImportableResponse = {
+    status: 'ready',
+    candidates: [
+      row('recent', { preticked: true }),
+      row('old-a', { last_activity: iso(45 * DAY), preticked: false }),
+      row('old-b', { last_activity: iso(200 * DAY), preticked: false }),
+      row('tiny', { minor: true, is_git: false, session_count: 1, preticked: false }),
+    ],
+    groups: [],
+  };
+  const olderCheck = () => check('import-older-check');
+
+  it('recent rows are ticked in the list; older ones wait unticked in a fold', () => {
+    render(<ImportProjectsStep scan={scanOf({ importable: OLDER })} onImported={vi.fn()} />);
+    expect(check('import-check-/Users/x/recent').checked).toBe(true);
+    expect(screen.queryByTestId('import-check-/Users/x/old-a')).toBeNull();
+    const toggle = screen.getByTestId('import-older-toggle');
+    expect(toggle.textContent).toBe('2 older projects');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(olderCheck().checked).toBe(false);
+    expect(olderCheck().getAttribute('aria-label')).toBe('Select or clear all older projects');
+    fireEvent.click(toggle);
+    expect(check('import-check-/Users/x/old-a').checked).toBe(false);
+    expect(check('import-check-/Users/x/old-b').checked).toBe(false);
+    expect(submit().textContent).toBe('Import 1 project');
+  });
+
+  it("one click on the fold's checkbox brings every older project in and opens it, never the minor ones", () => {
+    render(<ImportProjectsStep scan={scanOf({ importable: OLDER })} onImported={vi.fn()} />);
+    fireEvent.click(olderCheck());
+    expect(screen.getByTestId('import-older-toggle').getAttribute('aria-expanded')).toBe('true');
+    expect(check('import-check-/Users/x/old-a').checked).toBe(true);
+    expect(check('import-check-/Users/x/old-b').checked).toBe(true);
+    expect(olderCheck().checked).toBe(true);
+    expect(submit().textContent).toBe('Import 3 projects');
+    fireEvent.click(screen.getByTestId('import-minor-toggle'));
+    expect(check('import-check-/Users/x/tiny').checked).toBe(false);
+    // Again: clears the older ones only.
+    fireEvent.click(olderCheck());
+    expect(check('import-check-/Users/x/old-a').checked).toBe(false);
+    expect(check('import-check-/Users/x/recent').checked).toBe(true);
+    expect(submit().textContent).toBe('Import 1 project');
+  });
+
+  it('one older row ticked shows the fold checkbox as some', () => {
+    render(<ImportProjectsStep scan={scanOf({ importable: OLDER })} onImported={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('import-older-toggle'));
+    fireEvent.click(check('import-check-/Users/x/old-a'));
+    expect(olderCheck().indeterminate).toBe(true);
+  });
+
+  it('an older row ticked and then folded is still cleared by the folders heading', () => {
+    render(<ImportProjectsStep scan={scanOf({ importable: OLDER })} onImported={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('import-older-toggle'));
+    fireEvent.click(check('import-check-/Users/x/old-a'));
+    fireEvent.click(screen.getByTestId('import-older-toggle')); // fold
+    fireEvent.click(screen.getByTestId('import-folders-toggle')); // something ticked: clear
+    expect(submit().disabled).toBe(true);
+    fireEvent.click(screen.getByTestId('import-folders-toggle')); // nothing ticked: rows on screen
+    expect(check('import-check-/Users/x/recent').checked).toBe(true);
+    fireEvent.click(screen.getByTestId('import-older-toggle'));
+    expect(check('import-check-/Users/x/old-a').checked).toBe(false);
+  });
+
+  it('Import sends only the ticked rows and an untouched list reports no unchecks', async () => {
+    render(<ImportProjectsStep scan={scanOf({ importable: OLDER })} onImported={vi.fn()} />);
+    await act(async () => { fireEvent.click(submit()); });
+    const post = apiMock.mock.calls.find(([p]) => p === '/api/v2/onboarding/import');
+    expect(JSON.parse(post?.[1]?.body)).toEqual({ folders: ['/Users/x/recent'], groups: [] });
+    expect(telemetry).toContainEqual({ event: 'projects_unchecked', fields: { n: 0 } });
+  });
+
+  it('search finds older rows and shows them', () => {
+    const many: ImportableResponse = {
+      status: 'ready',
+      candidates: [row('recent', { preticked: true }),
+        ...Array.from({ length: 12 }, (_, i) => row(`old-${i}`, { last_activity: iso((40 + i) * DAY), preticked: false }))],
+      groups: [],
+    };
+    render(<ImportProjectsStep scan={scanOf({ importable: many })} onImported={vi.fn()} embedded />);
+    expect(screen.queryByTestId('import-check-/Users/x/old-7')).toBeNull();
+    fireEvent.change(screen.getByTestId('import-search-input'), { target: { value: 'old-7' } });
+    expect(check('import-check-/Users/x/old-7').checked).toBe(false);
+    expect(screen.queryByTestId('import-older-toggle')).toBeNull();
+  });
+
+  it('a daemon without the field shows no fold: every real folder is in the list', () => {
+    render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
+    expect(screen.queryByTestId('import-older-toggle')).toBeNull();
+  });
+});

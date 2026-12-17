@@ -345,3 +345,70 @@ describe('keepShownOrder — the list fills in without moving (batch 1115)', () 
     expect(out.groups).toBeUndefined();
   });
 });
+
+describe('1216 — the default ticks come from the daemon (`preticked`)', () => {
+  // recent: worked on in the last 30 days; old: not; the daemon decides.
+  const RECENT = cand({ name: 'recent', path: '/Users/x/recent', preticked: true });
+  const OLD = cand({ name: 'old', path: '/Users/x/old', preticked: false });
+  const TINY = cand({ name: 'tiny', path: '/Users/x/tiny', minor: true, preticked: false });
+  const D: ImportableResponse = {
+    status: 'ready',
+    candidates: [RECENT, OLD, TINY],
+    groups: [group({ id: 'g_new', preticked: true }), group({ id: 'g_old', suggested_folder: '/Users/x/slides', preticked: false })],
+  };
+
+  it('a row ticks by default only when the daemon pre-ticked it', () => {
+    expect(isFolderChecked(RECENT, {})).toBe(true);
+    expect(isFolderChecked(OLD, {})).toBe(false);
+    expect(isFolderChecked(TINY, {})).toBe(false);
+    expect(isGroupChecked(D.groups![0], {})).toBe(true);
+    expect(isGroupChecked(D.groups![1], {})).toBe(false);
+    // An imported folder is never offered, whatever the daemon says.
+    expect(isFolderChecked(cand({ already_imported: true, preticked: true }), {})).toBe(false);
+    // The user's tick wins.
+    expect(isFolderChecked(OLD, { [folderKey(OLD.path)]: true })).toBe(true);
+  });
+
+  it('a daemon without the field keeps the old default (not minor; every group)', () => {
+    expect(isFolderChecked(cand(), {})).toBe(true);
+    expect(isFolderChecked(cand({ minor: true }), {})).toBe(false);
+    expect(isGroupChecked(group(), {})).toBe(true);
+  });
+
+  it('Start sends only the pre-ticked rows by default', () => {
+    expect(buildImportRequest(D, {}, {})).toEqual({
+      folders: ['/Users/x/recent'],
+      groups: [{ id: 'g_new', workspace: '/Users/x/decks' }],
+    });
+  });
+
+  it('projects_unchecked counts only rows unticked from the pre-ticked set', () => {
+    // Untouched: older rows start unticked, and that is not an uncheck.
+    expect(uncheckedCount(D, {})).toBe(0);
+    // Ticking an older row is not an uncheck either.
+    expect(uncheckedCount(D, { [folderKey(OLD.path)]: true, [groupKey('g_old')]: true })).toBe(0);
+    // Unticking the pre-ticked ones is.
+    expect(uncheckedCount(D, { [folderKey(RECENT.path)]: false, [groupKey('g_new')]: false })).toBe(2);
+  });
+
+  it('after the first click an older row stays unticked even if a rescan pre-ticks it', () => {
+    const c = withTickChange(NO_CHOICES, D, folderKey(RECENT.path), false);
+    const rescanned: ImportableResponse = {
+      ...D,
+      candidates: [RECENT, { ...OLD, preticked: true, last_activity: new Date().toISOString() }, TINY],
+      groups: [D.groups![0], { ...D.groups![1], preticked: true }],
+    };
+    const ticks = withLateRowsUnchecked(rescanned, c.ticks, c.offered);
+    expect(buildImportRequest(rescanned, ticks, {})).toEqual({
+      folders: [],
+      groups: [{ id: 'g_new', workspace: '/Users/x/decks' }],
+    });
+  });
+
+  it('and a pre-ticked row stays ticked if a rescan drops its default', () => {
+    const c = withTickChange(NO_CHOICES, D, folderKey(OLD.path), true);
+    const rescanned: ImportableResponse = { ...D, candidates: [{ ...RECENT, preticked: false }, OLD, TINY] };
+    const ticks = withLateRowsUnchecked(rescanned, c.ticks, c.offered);
+    expect(buildImportRequest(rescanned, ticks, {}).folders).toEqual(['/Users/x/recent', '/Users/x/old']);
+  });
+});
