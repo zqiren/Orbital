@@ -166,6 +166,30 @@ def worker_turn_changed_files(tool_rows: list[dict], workspace: str,
     return changed, wrote_memory
 
 
+def worker_record_since(rows, handle: str) -> float | None:
+    """Spec 224 B1: where a pinned worker's record window starts — the last
+    ``[Orbital memory]`` message the session sent it, else the session's
+    first message to it (the turns today's tool list covers too). None when
+    neither is found: the message then names the tool list alone.
+
+    Part A's fork path leaves no record row in the session; the coordinator
+    passes its own "last recorded" time as the window start instead."""
+    from agent_os.agent.record_files import iso_epoch
+    first = last_record = None
+    for row in rows or ():
+        if (not isinstance(row, dict) or row.get("role") != "user"
+                or row.get("target") != handle):
+            continue
+        t = iso_epoch(row.get("timestamp"))
+        if t is None:
+            continue
+        if first is None:
+            first = t
+        if row.get("_kind") == MEMORY_RECORD_KIND:
+            last_record = t
+    return last_record if last_record is not None else first
+
+
 def _terminal_handle(meta: dict, content) -> str | None:
     """The worker a lifecycle row is about: ``_meta.handle`` when stamped,
     else the second token of its ``[Sub-agent] <handle> …`` marker text."""
@@ -2051,6 +2075,8 @@ class AgentManager:
             loop.trigger_id = trigger_id
         # Spec 167: the record turn that creates the goals file gets the card.
         loop.on_goals_created = self._goals_confirm_hook(project_id, session_id)
+        # Spec 224 B1: the id the version history credits this session's writes to.
+        loop.history_session_id = session_id
         self._note_goals_state_at_run_start(project_id, loop)
 
         # 13. Store handle
@@ -3428,6 +3454,13 @@ class AgentManager:
             in_worktree = bool(workspace) and cwd != workspace
             changed, wrote_memory = worker_turn_changed_files(
                 tool_rows or [], workspace, cwd if in_worktree else None)
+            # Spec 224 B1: the version history's window for this turn —
+            # from the last record sent to this worker to now.
+            try:
+                rows = session.get_messages() if session is not None else []
+            except Exception:  # noqa: BLE001 — a mock session is "no window"
+                rows = []
+            record_window = (worker_record_since(rows, handle), time.time())
             # Spec 167: missing goals override "this turn already recorded".
             goals_missing = project_goals_missing(workspace)
             if wrote_memory and not goals_missing:
@@ -3441,7 +3474,8 @@ class AgentManager:
             task = asyncio.ensure_future(self._send_worker_memory_record(
                 project_id, session_id, handle, changed, goals_draft=goals_missing,
                 workspace=workspace, files_root=cwd,
-                memory_dir=os.path.join(workspace, "orbital") if in_worktree else None))
+                memory_dir=os.path.join(workspace, "orbital") if in_worktree else None,
+                window=record_window))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
         except Exception:  # noqa: BLE001 — a reminder must never break a completion
@@ -3452,19 +3486,26 @@ class AgentManager:
                                          handle: str, changed: list[str], *,
                                          goals_draft: bool = False, workspace: str = "",
                                          files_root: str | None = None,
-                                         memory_dir: str | None = None) -> None:
+                                         memory_dir: str | None = None,
+                                         window: tuple | None = None) -> None:
         """Build the worker's record row and send it. Spec 221: the daemon's
         INDEX checks run first (off the loop, bounded; the row goes out
         without them on any trouble); the places it names are remembered as
         offered once it is sent, and INDEX as it is now is kept so the
         turn's terminal can put back an archive line the worker dropped."""
-        from agent_os.agent import memory_editor
+        from agent_os.agent import memory_editor, record_files
+        # Spec 224 B1: ``window`` = (since, until) for the version history;
+        # the tool list ``changed`` alone without it.
+        since, until = window or (None, None)
+        files = await record_files.collect_async(workspace, session_id, since, until, changed)
         notes = None
         if workspace:
             notes = await memory_editor.index_notes_async(
-                workspace, changed, files_root=files_root or workspace)
+                workspace, files.paths, files_root=files_root or workspace,
+                created=files.created)
         text = build_worker_memory_record_text(
-            changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes)
+            changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes,
+            record_files=files)
         key = (project_id, session_id, handle)
         before = memory_editor.read_index(workspace) if workspace else None
         if before is not None:
