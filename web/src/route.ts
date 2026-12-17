@@ -23,6 +23,11 @@ export type Route =
   /** 2026-12-17: the Workbench — what arrived without the user (task
    *  sources, automations, sends left on 自动). The 工作台 row opens it. */
   | { name: 'workbench' }
+  /** Spec 225: the To-do page — asks, typed to-dos and sessions that need
+   *  the user, grouped by project. The 待办 row and strip glyph open it. */
+  | { name: 'todo' }
+  /** Spec 225: the Artifacts page — documents agents wrote, across projects. */
+  | { name: 'artifacts' }
   | {
       name: 'project';
       projectId: string;

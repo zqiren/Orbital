@@ -412,6 +412,9 @@ describe('page helpers (spec 137)', () => {
 
   it('routeKey serialises which screen is showing, and only that', () => {
     expect(routeKey({ name: 'list' })).toBe('list');
+    // Spec 225: the To-do and Artifacts pages are screens of their own.
+    expect(routeKey({ name: 'todo' })).toBe('todo');
+    expect(routeKey({ name: 'artifacts' })).toBe('artifacts');
     expect(routeKey({ name: 'project', projectId: 'p', sessionId: 's' })).toBe('project:p:chat:s');
     expect(routeKey({ name: 'project', projectId: 'p', page: 'tasks' })).toBe('project:p:tasks:');
     // A pane switch or a draft is not a different screen.

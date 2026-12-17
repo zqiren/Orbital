@@ -94,6 +94,38 @@ export interface FeedState {
   unmarked: ReadonlySet<string>;
   /** Spec 180: card moves in flight or just done, by session id. */
   moves: ReadonlyMap<string, MoveOverride>;
+  /** Spec 225: the To-do page's to-dos (open asks, and asks answered but
+   *  not ticked) and the recently ticked ones (its Done fold). Empty on an
+   *  older daemon. */
+  todos: TodoEntry[];
+  ticked: TodoEntry[];
+  /** Spec 225: to-dos ticked here (`todoKey`), hidden until the feed agrees. */
+  tickedTodos: ReadonlySet<string>;
+}
+
+/** Spec 225: one to-do from `GET /workbench/feed`'s `todos` / `ticked`. */
+export interface TodoEntry {
+  project_id: string;
+  /** The ask's id; with `project_id`, the to-do's stable id. */
+  id: string;
+  text: string;
+  detail: string;
+  due: string | null;
+  /** The date it was opened (YYYY-MM-DD; no time is recorded). */
+  opened: string | null;
+  options: string[];
+  /** File order (higher = later): the tie-break for one day. */
+  order: number;
+  /** The session it was opened in or handed to; null = none. */
+  session_id: string | null;
+  session_uuid: string | null;
+  session_name: string | null;
+  /** The session's pinned worker; null = Orbital. */
+  agent: string | null;
+  /** Closed by someone other than the user (still to tick). */
+  answered: boolean;
+  closed_by: string | null;
+  closed_at: string | null;
 }
 
 export interface LiveActivity {
@@ -145,6 +177,9 @@ const EMPTY: FeedState = {
   composerRestore: null,
   unmarked: new Set(),
   moves: new Map(),
+  todos: [],
+  ticked: [],
+  tickedTodos: new Set(),
 };
 
 let state: FeedState = EMPTY;
@@ -177,7 +212,12 @@ export function getFeedState(): FeedState {
 let inFlight = false;
 let queued = false;
 
-function applyRows(rows: WorkbenchFeedRow[], recent: WorkbenchRecentRow[] = state.recent): void {
+function applyRows(
+  rows: WorkbenchFeedRow[],
+  recent: WorkbenchRecentRow[] = state.recent,
+  todos: TodoEntry[] = state.todos,
+  ticked: TodoEntry[] = state.ticked,
+): void {
   const byKey = new Map(rows.map((r) => [sessionKeyOf(r.project_id, r.session_id), r]));
   // A pending send leaves once the feed carries its session.
   const pending = state.pending.filter(
@@ -222,7 +262,13 @@ function applyRows(rows: WorkbenchFeedRow[], recent: WorkbenchRecentRow[] = stat
   for (const [sid, m] of moves) {
     if (m.phase === 'moved' && !byKey.has(sessionKeyOf(m.from, sid))) moves.delete(sid);
   }
-  set({ rows, recent, loaded: true, error: false, pending, held, closedAsks, activity, unmarked, moves });
+  // Spec 225: a to-do ticked here stays hidden until the feed drops it.
+  const listed = new Set(todos.map((x) => todoKey(x.project_id, x.id)));
+  const tickedTodos = new Set([...state.tickedTodos].filter((k) => listed.has(k)));
+  set({
+    rows, recent, loaded: true, error: false, pending, held, closedAsks, activity, unmarked, moves,
+    todos, ticked, tickedTodos,
+  });
 }
 
 /** Refetch the feed: one request in flight, one trailing request after it. */
@@ -232,10 +278,14 @@ export function refreshFeed(): Promise<void> {
     return Promise.resolve();
   }
   inFlight = true;
-  return api<{ rows?: WorkbenchFeedRow[]; recent?: WorkbenchRecentRow[] }>('/api/v2/workbench/feed')
+  return api<{
+    rows?: WorkbenchFeedRow[]; recent?: WorkbenchRecentRow[]; todos?: TodoEntry[]; ticked?: TodoEntry[];
+  }>('/api/v2/workbench/feed')
     .then((data) => applyRows(
       Array.isArray(data?.rows) ? data.rows : [],
       Array.isArray(data?.recent) ? data.recent : [],
+      Array.isArray(data?.todos) ? data.todos : [],
+      Array.isArray(data?.ticked) ? data.ticked : [],
     ))
     .catch(() => set({ error: true, loaded: true }))
     .finally(() => {
@@ -393,6 +443,23 @@ export async function moveSession(
     void refreshFeed();
     throw e;
   }
+}
+
+/** Spec 225: a to-do's stable id across projects. */
+export function todoKey(projectId: string, askId: string): string {
+  return `${projectId}/${askId}`;
+}
+
+/** Spec 225: hide a to-do the user just ticked, until the feed agrees. */
+export function hideTickedTodo(projectId: string, askId: string): void {
+  set({ tickedTodos: new Set([...state.tickedTodos, todoKey(projectId, askId)]) });
+}
+
+/** Spec 225: Undo — show it again at once (the reopen is on its way). */
+export function unhideTickedTodo(projectId: string, askId: string): void {
+  const next = new Set(state.tickedTodos);
+  next.delete(todoKey(projectId, askId));
+  set({ tickedTodos: next });
 }
 
 export function hideClosedAsk(projectId: string, askId: string): void {

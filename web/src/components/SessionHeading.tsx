@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { classifySessionName, type SessionKind } from '../lib/sessionLabel';
@@ -23,6 +23,8 @@ interface SessionHeadingProps {
   /** The title for a `session` the list does not carry yet: the context
    *  page's first send, named as the daemon will name it. */
   pendingName?: string | null;
+  /** Spec 225: beside the title (the session's document pill). */
+  aside?: ReactNode;
 }
 
 /**
@@ -45,7 +47,7 @@ interface SessionHeadingProps {
  *
  * The phone keeps its project header and never mounts this.
  */
-export default function SessionHeading({ session, pendingName }: SessionHeadingProps) {
+export default function SessionHeading({ session, pendingName, aside }: SessionHeadingProps) {
   const t = useT();
   const name = session?.name;
   const origin = session?.origin;
@@ -85,12 +87,15 @@ export default function SessionHeading({ session, pendingName }: SessionHeadingP
           {eyebrow}
         </p>
       )}
-      <h1
-        className="text-title font-semibold text-primary truncate"
-        data-testid="session-heading-title"
-      >
-        {title}
-      </h1>
+      <div className="flex min-w-0 items-center gap-2">
+        <h1
+          className="min-w-0 text-title font-semibold text-primary truncate"
+          data-testid="session-heading-title"
+        >
+          {title}
+        </h1>
+        {aside}
+      </div>
     </div>
   );
 }

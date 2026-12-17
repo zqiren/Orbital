@@ -153,6 +153,9 @@ export interface SendDeps {
     skill?: { key: string; path: string }, answering?: undefined,
     /** Spec 180: the route chose the project; stamped when the send creates the session. */
     routedBy?: RoutedBy,
+    worktree?: undefined,
+    /** Spec 225: the to-do this send hands to the new session. */
+    todoId?: string,
   ) => Promise<unknown>;
   /** Upload the staged chips with these ids into the project (throws when
    *  one fails). Required when the choice carries attachments. */
@@ -209,6 +212,9 @@ export interface SendChoice {
   /** Where a pick from the `/` menu goes when the project is 自动: the
    *  project whose list the menu showed (Quick Tasks). */
   fallbackProjectId?: string | null;
+  /** Spec 225: this send hands a to-do (an ask id in `projectId`) to the new
+   *  session; the daemon links the two. An older daemon ignores it. */
+  todoId?: string;
 }
 
 /** The agent a keyless send could not go to, and why (the notice's input). */
@@ -383,11 +389,18 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
     // The chat composer's skill parts: a catalog skill is a payload the
     // daemon re-resolves, a built-in an inline block in the text.
     const parts = skillSendParts(skill, buildSkillBlock, buildInlineSkillBlock);
-    await deps.injectMessage(
-      projectId, parts.contentPrefix + appendPastedBlocks(text, pasted), target, nonce,
-      attachments && attachments.length > 0 ? attachments : undefined,
-      sessionId, !!target, parts.payload, undefined, routedBy,
-    );
+    const content = parts.contentPrefix + appendPastedBlocks(text, pasted);
+    const sent = attachments && attachments.length > 0 ? attachments : undefined;
+    if (choice.todoId) {
+      await deps.injectMessage(
+        projectId, content, target, nonce, sent, sessionId, !!target, parts.payload, undefined, routedBy,
+        undefined, choice.todoId,
+      );
+    } else {
+      await deps.injectMessage(
+        projectId, content, target, nonce, sent, sessionId, !!target, parts.payload, undefined, routedBy,
+      );
+    }
     clearDraft();
     void refreshFeed();
     return { ok: true, projectId, sessionId };

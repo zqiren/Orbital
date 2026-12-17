@@ -36,7 +36,7 @@ function feed(rows: WorkbenchFeedRow[], recent: WorkbenchRecentRow[] = [], pendi
   return {
     rows, recent, loaded: true, error: false, pending, activity: {},
     held: new Map(), closedAsks: new Set(), composerRestore: null,
-    unmarked: new Set(), moves: new Map(),
+    unmarked: new Set(), moves: new Map(), todos: [], ticked: [], tickedTodos: new Set(),
   };
 }
 

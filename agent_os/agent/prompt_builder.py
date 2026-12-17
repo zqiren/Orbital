@@ -635,16 +635,24 @@ class PromptBuilder:
         format header for agents Orbital does not prompt.
         """
         if context.is_scratch:
-            return None
+            # Spec 225 §5.2.3: no project, so no asks of the agent's own; only
+            # where a to-do the user asks it to record goes. Fixed per install.
+            return (
+                "## To-dos\n\n"
+                "When the user asks you to record a to-do for them, append `- open <text>` to\n"
+                f"{context.workspace}/orbital/ASKS.md (create it with that line if missing; not your\n"
+                "own task list). It shows on their To-do list."
+            )
         return (
             "## Asks\n\n"
-            f"{context.workspace}/orbital/ASKS.md lists what is waiting on the user; the Workbench\n"
-            "shows it to them. It is an append-only log.\n"
+            f"{context.workspace}/orbital/ASKS.md lists what is waiting on the user; their To-do\n"
+            "list shows it to them. It is an append-only log.\n"
             "- Questions go in chat, as always. Open an ask ONLY for something that must outlive\n"
             "  this conversation: something with a date, something the user said they will do\n"
             "  themselves, or a decision the user put off for later (\"I'll decide after …\") while\n"
-            "  you carry on. A TBD note in a file or in chat is not an ask — only ASKS.md reaches\n"
-            "  the user's Workbench. Test: if this session were closed now and never reopened,\n"
+            "  you carry on, or a to-do the user asks you to record for them (here, not in your\n"
+            "  own task list). A TBD note in a file or in chat is not an ask — only ASKS.md reaches\n"
+            "  the user's To-do list. Test: if this session were closed now and never reopened,\n"
             "  would something be lost or missed? If not, keep it in chat.\n"
             "- When one comes up, open it in that same turn, before you reply: append\n"
             "  `- open <text>` (or `- open due:YYYY-MM-DD <text>`), written so someone who was not\n"

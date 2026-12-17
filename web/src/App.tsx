@@ -54,6 +54,8 @@ import ErrorBoundary from './components/ErrorBoundary';
 import GlobalSettings, { requestedSettingsSection } from './components/GlobalSettings';
 import NewSessionPage from './components/NewSessionPage';
 import WorkbenchPage from './components/WorkbenchPage';
+import TodoPage from './components/TodoPage';
+import ArtifactsPage from './components/ArtifactsPage';
 import { clearRoutedMark, refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/useWorkbenchFeed';
 import {
   dismissBackgroundImport, importIndicator, retryBackgroundImport, useBackgroundImport,
@@ -64,6 +66,7 @@ import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut'
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
+import { todoNavSummary } from './components/todo/todoModel';
 import { buildSessionTree, type TreeSession } from './components/sidebarSessionTree';
 import { useT } from './i18n/useT';
 import { api, isRemotePhone } from './config';
@@ -421,6 +424,12 @@ export default function App() {
     return !!r && (!!r.source || !!r.trigger_type || !!r.routed_by);
   });
 
+  // Spec 225: the 待办 row's count (every to-do the page lists) and the To-do
+  // glyph's dot (a session needs the user; recorded to-dos alone never light it).
+  const todoSummary = useMemo(() => todoNavSummary(feed), [feed]);
+  const todoCount = todoSummary.count;
+  const todoNeedsYou = todoSummary.needsYou && route.name !== 'todo';
+
   // The project list's session tree: up to five sessions waiting on the user,
   // unread or running, under their own projects, chosen from the same groups
   // the Workbench draws (sidebarSessionTree). Desktop only: the phone list is
@@ -700,6 +709,17 @@ export default function App() {
     setMobileView('content');
   }
 
+  // Spec 225: the To-do and Artifacts pages, beside the Workbench.
+  function handleOpenTodo() {
+    setRoute({ name: 'todo' });
+    setMobileView('content');
+  }
+
+  function handleOpenArtifacts() {
+    setRoute({ name: 'artifacts' });
+    setMobileView('content');
+  }
+
   function handleNewSession() {
     setMobileView('content');
     setFocusNonce((n) => n + 1);
@@ -858,6 +878,9 @@ export default function App() {
     connectionState: mapConnectionState(ws.connectionState),
     onSelectProject: handleSelectProject,
     onSelectHome: handleOpenWorkbench,
+    onSelectTodo: handleOpenTodo,
+    todoCount,
+    onSelectArtifacts: handleOpenArtifacts,
     onNewSession: handleNewSession,
     waiting: anythingWaiting,
     unreadCounts: projectUnreadCounts,
@@ -905,6 +928,9 @@ export default function App() {
           onHome={handleOpenWorkbench}
           homeActive={false}
           onNewSession={handleNewSession}
+          onTodo={handleOpenTodo}
+          todoNeedsYou={todoNeedsYou}
+          onArtifacts={handleOpenArtifacts}
           agentStatuses={agentStatuses}
           pendingApprovals={dotApprovals}
           subAgentsRunning={subAgentsRunning}
@@ -953,7 +979,7 @@ export default function App() {
             right button opens the project list. An open project draws its
             own single row instead (batch 1214). */}
         {appPhoneHeaderShown(isMobile, mobileView, route, !!selectedProject) && (
-          <AppPhoneHeader wash={onHome || route.name === 'workbench'} onHome={handleGoHome} onProjects={handleMobileProjects} />
+          <AppPhoneHeader wash={onHome || route.name === 'workbench' || route.name === 'todo' || route.name === 'artifacts'} onHome={handleGoHome} onProjects={handleMobileProjects} />
         )}
 
         {platform.status && platform.status.platform !== 'null' && !platform.status.setup_complete && (
@@ -1089,6 +1115,21 @@ export default function App() {
         {/* 2026-12-17: the Workbench — what arrived without the user. */}
         {route.name === 'workbench' && (
           <WorkbenchPage setRoute={setRoute} projects={projects} phone={isMobile} />
+        )}
+
+        {/* Spec 225: the To-do page and the Artifacts page. */}
+        {route.name === 'todo' && (
+          <TodoPage setRoute={setRoute} projects={projects} phone={isMobile} />
+        )}
+        {route.name === 'artifacts' && (
+          <ArtifactsPage
+            setRoute={setRoute}
+            projects={projects}
+            agents={agentsAvailable ?? []}
+            phone={isMobile}
+            sessionStatuses={sessionStatuses}
+            sessionTicks={sessionTicks}
+          />
         )}
 
         {/* 'blocked' route UI (BlockedBadge view) is a later task — minimal stub for now. */}

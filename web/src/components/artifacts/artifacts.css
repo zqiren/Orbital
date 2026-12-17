@@ -1,0 +1,251 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Spec 225 phases 3–4 — the Artifacts page and its reader. Values copied from
+ * the approved prototype (prototypes/1217-todo-artifacts/style.css, round 4,
+ * DESIGN-NOTES-r4.md): the Workbench's float layer, a 13/12/11 type scale,
+ * no strokes. Theme tokens come from index.css and workbench.css (.wb-page). */
+
+.af-page, .ard {
+  --thumb: #F2F4F8;
+  --thumb-ink: rgb(14 17 22 / .78);
+  --af-tint: rgb(47 111 240 / .10);
+}
+:root[data-theme="dark"] .af-page, :root[data-theme="dark"] .ard {
+  --thumb: #1E2228;
+  --thumb-ink: rgb(238 240 243 / .78);
+  --af-tint: rgb(76 141 248 / .14);
+}
+
+/* The page: the Workbench's column; the first control 84px from the window
+ * top (sheet 8 + 76), where the Workbench's first block starts. */
+.af-page.sheet > .af-scroller { padding-top: var(--sheet-pad-top); }
+.af-col { width: min(860px, 84%); margin: 0 auto; padding: 76px 0 72px; }
+.wb-phone .af-col { width: auto; padding: 12px 16px 40px; }
+
+.af-top { display: flex; align-items: center; gap: 14px; }
+.af-search {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 10px 0 18px;
+  background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow); cursor: text;
+}
+.af-search .sic { display: inline-flex; color: var(--color-muted); }
+.af-search input {
+  flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; padding: 0;
+  font-size: var(--text-body); color: var(--color-primary);
+}
+.af-search input::placeholder { color: var(--color-muted); }
+
+/* The project filter: a bare chip of its own, outside the field. */
+.af-filter { position: relative; display: flex; align-items: center; min-width: 0; flex: none; }
+.af-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px 0 7px; border-radius: 999px;
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary);
+  white-space: nowrap; min-width: 0; max-width: 240px; transition: background-color .12s, color .12s;
+}
+.af-chip:hover, .af-chip[aria-expanded="true"], .af-chip.is-set { background: var(--af-tint); color: var(--color-primary); }
+.af-chip .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.af-chip .cv { color: var(--color-muted); display: inline-flex; flex: none; }
+.af-filter.is-set { border-radius: 999px; background: var(--af-tint); }
+.af-filter.is-set .af-chip { background: transparent; padding-right: 2px; color: var(--color-primary); }
+.af-clr { flex: none; width: 22px; height: 22px; margin-right: 2px; border-radius: 50%; display: grid; place-items: center; color: var(--color-muted); }
+.af-clr:hover { color: var(--color-primary); background: color-mix(in srgb, var(--color-primary) 8%, transparent); }
+.af-pop {
+  position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: 260px; max-height: 340px; overflow-y: auto;
+  background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow-pop); padding: 5px;
+  animation: af-pop-in .16s cubic-bezier(.2,.7,.2,1);
+}
+@keyframes af-pop-in { from { opacity: 0; transform: translateY(-4px) scale(.985); } }
+.af-opt { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border-radius: 8px; min-height: 34px; text-align: left; color: var(--color-primary); }
+.af-opt:hover, .af-opt:focus-visible { background: var(--af-tint); outline: none; }
+.af-opt .gl { width: 22px; height: 22px; display: inline-flex; align-items: center; justify-content: center; color: var(--color-secondary); flex: none; }
+.af-opt .n1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.af-opt .ck { color: var(--color-accent); width: 14px; display: inline-flex; flex: none; }
+.af-sep { height: 6px; }
+
+.af-results { margin-top: 30px; }
+.af-none { padding: 24px 12px; color: var(--color-muted); font-size: var(--text-caption); }
+.af-block + .af-block { margin-top: 34px; }
+.af-grid { display: grid; grid-template-columns: repeat(var(--cols, 4), minmax(0, 1fr)); gap: 18px 14px; }
+.af-type { flex: none; width: 14px; display: flex; justify-content: center; color: var(--color-secondary); }
+.af-sentinel { height: 1px; }
+
+/* The session label above a group: light, one line, opens the session. */
+.af-slabel {
+  display: flex; align-items: center; gap: 8px; max-width: 100%; height: 28px; padding: 0 8px; margin: 0 0 10px -8px;
+  border-radius: 8px; min-width: 0; transition: background .15s; color: var(--color-primary); text-align: left;
+}
+button.af-slabel:hover { background: var(--af-tint); }
+.af-slabel .nm { flex: 0 1 auto; min-width: 0; font-weight: 500; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.af-slabel .sm { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--color-secondary); white-space: nowrap; }
+.af-slabel .sm .pj { max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
+.af-slabel .sm .dot { color: var(--color-muted); }
+.af-slabel .go { flex: none; display: inline-flex; color: var(--color-muted); opacity: 0; transition: opacity .15s, transform .15s; }
+.af-slabel:hover .go { opacity: 1; transform: translateX(2px); }
+.af-cell { min-width: 0; display: flex; flex-direction: column; }
+.af-cell .af-card { flex: 1; }
+.af-slabel.is-cell { margin-right: -8px; max-width: calc(100% + 16px); gap: 7px; }
+.af-slabel.is-cell .nm { font-weight: 400; font-size: var(--text-caption); color: var(--color-secondary); }
+button.af-slabel.is-cell:hover .nm { color: var(--color-primary); }
+.af-slabel.is-static { cursor: default; }
+
+/* Cards. */
+.af-card {
+  position: relative; display: flex; flex-direction: column; overflow: hidden; cursor: pointer; min-width: 0; outline: none;
+  text-align: left; padding: 0; background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow);
+  transition: transform .15s ease-out, box-shadow .15s ease-out; color: var(--color-primary);
+}
+.af-card:hover, .af-card:focus-visible { transform: translateY(-2px); box-shadow: var(--float-shadow-hover); }
+.af-card:focus-visible { box-shadow: var(--float-shadow-hover), 0 0 0 2px color-mix(in srgb, var(--color-accent) 45%, transparent); }
+.af-thumb { position: relative; display: block; width: 100%; aspect-ratio: 4 / 3; background: var(--thumb); overflow: hidden; }
+.af-cbody { padding: 9px 11px 10px; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.af-cname { display: flex; align-items: center; gap: 6px; min-width: 0; height: 20px; }
+.af-cname .nm { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-caption); }
+
+/* "+N" tile: a card whose picture is the next thumbnails under the count. */
+.af-more .mosaic { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px; }
+.af-more .mz { position: relative; overflow: hidden; background: var(--thumb); }
+.af-more .mz .th-doc, .af-more .mz .th-page, .af-more .mz .th-sheet, .af-more .mz .th-frame { zoom: .5; }
+.af-more .cnt {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  font-size: 22px; line-height: 1; font-weight: 500; letter-spacing: -0.01em; color: #fff;
+  background: rgb(14 17 22 / .46); transition: background .15s;
+}
+.af-more:hover .cnt { background: rgb(14 17 22 / .34); }
+.af-more .af-cname .nm, .af-less .af-cname .nm { color: var(--color-secondary); }
+.af-less .af-thumb { display: grid; place-items: center; color: var(--color-secondary); background: color-mix(in srgb, var(--color-muted) 7%, transparent); }
+.af-less:hover .af-thumb { color: var(--color-primary); }
+
+/* Thumbnails. */
+.th-box { position: absolute; inset: 0; }
+.th-icon { position: absolute; inset: 0; display: grid; place-items: center; color: color-mix(in srgb, var(--color-muted) 80%, transparent); }
+.th-img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
+.th-doc { position: absolute; inset: 0; padding: 12px 13px; color: var(--thumb-ink); overflow: hidden; pointer-events: none; }
+.th-doc::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 30px; background: linear-gradient(180deg, rgb(242 244 248 / 0), var(--thumb)); }
+:root[data-theme="dark"] .th-doc::after { background: linear-gradient(180deg, rgb(30 34 40 / 0), var(--thumb)); }
+/* The chat's markdown at 55%: a 13px body reads as the prototype's 7.5px. */
+.th-md { width: 182%; transform: scale(.55); transform-origin: 0 0; font-size: 13px; line-height: 19px; }
+.th-md h1, .th-md h2, .th-md h3 { font-size: 17px !important; line-height: 23px !important; margin: 0 0 8px !important; color: var(--color-primary); }
+.th-md p, .th-md ul, .th-md ol { margin: 0 0 7px !important; }
+.th-md pre, .th-md table { max-width: 100%; overflow: hidden; }
+.th-page { position: absolute; left: 50%; top: 10px; bottom: -6px; width: 64%; transform: translateX(-50%); background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .08); overflow: hidden; }
+.th-page img { display: block; width: 100%; height: auto; }
+.th-sheet { position: absolute; inset: 10px 10px auto 10px; border-collapse: collapse; font-size: 7px; line-height: 12px; color: var(--thumb-ink); width: calc(100% - 20px); background: var(--color-card); table-layout: fixed; }
+.th-sheet td { border: .5px solid color-mix(in srgb, var(--color-muted) 30%, transparent); padding: 0 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.th-sheet tr:first-child td { font-weight: 600; color: var(--color-primary); }
+.th-frame { position: absolute; inset: 10px 10px -4px; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .08); border-radius: 5px 5px 0 0; overflow: hidden; pointer-events: none; }
+.th-frame iframe { position: absolute; left: 0; top: 0; width: 1280px; height: 1100px; border: 0; transform-origin: 0 0; background: #fff; }
+.th-frame .th-icon { color: var(--color-muted); }
+
+/* ───────────────────────── Reader ─────────────────────────
+ * The document takes the main area; the session that made it sits beside it. */
+.ard {
+  position: absolute; inset: 0; z-index: 25; display: flex; min-width: 0; min-height: 0; container-type: inline-size;
+  padding-top: var(--sheet-pad-top); background: var(--color-card); animation: ard-in .18s ease-out;
+}
+@keyframes ard-in { from { opacity: 0; } }
+.ard-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ard-doc { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.ard-doc > * { flex: 1; min-height: 0; }
+
+/* The preview's own header row, in the prototype's form: its icon Back and
+ * its title give way to the reader's; its own actions stay, before the
+ * position and the session chip. */
+.ard [data-testid="file-preview-panel-header"] {
+  height: 52px; padding: 0 12px 0 10px; gap: 8px; background: var(--color-card);
+}
+.ard [data-testid="file-preview-panel-header"] > button:first-child,
+.ard [data-testid="file-preview-panel-header"] > h3 { display: none; }
+.ard [data-testid="file-preview-panel-header"] > * { order: 2; white-space: nowrap; flex-shrink: 0; }
+.ard [data-testid="file-preview-panel-header"] > .ard-back { order: 0; }
+.ard [data-testid="file-preview-panel-header"] > .ard-title { order: 1; }
+.ard [data-testid="file-preview-panel-header"] > .ard-nav { order: 3; }
+.ard [data-testid="file-preview-panel-header"] > .ard-sess { order: 4; flex-shrink: 1; min-width: 0; }
+
+.ard-back {
+  display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 8px 0 4px; border-radius: 7px; flex: none; min-width: 0;
+  color: var(--color-secondary); font-size: var(--text-caption);
+}
+.ard-back span { max-width: 160px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ard-back:hover { background: var(--af-tint); color: var(--color-primary); }
+.ard [data-testid="file-preview-panel-header"] > .ard-title { flex: 1 1 auto; flex-shrink: 1; min-width: 48px; display: flex; align-items: center; gap: 8px; padding-left: 4px; }
+.ard-name { min-width: 0; font-size: var(--text-body); font-weight: 500; color: var(--color-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ard-nav { flex: none; display: flex; align-items: center; }
+.ard-ab {
+  width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--color-muted); flex: none;
+}
+.ard-ab:hover:not(:disabled) { color: var(--color-primary); background: var(--af-tint); }
+.ard-ab:disabled { opacity: .35; cursor: default; }
+.ard-pos { min-width: 52px; text-align: center; font-size: var(--text-caption); color: var(--color-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ard-sess {
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 0 1 auto; max-width: 34%; margin-left: 6px;
+  height: 30px; padding: 0 9px 0 7px; border-radius: 999px; font-size: var(--text-caption); color: var(--color-primary);
+  background: color-mix(in srgb, var(--af-tint) 70%, transparent); transition: background .15s;
+}
+.ard-sess:hover { background: var(--af-tint); }
+.ard-sess .nm { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ard-sess .ci, .ard-dockbar .ci { flex: none; display: inline-flex; color: var(--color-accent); }
+
+/* The document body: Markdown at a reading measure on the page itself (no
+ * inset card), the desk tone behind images and PDFs. */
+.ard-doc .doc-sheet { margin: 0; border-radius: 0; box-shadow: none; background: var(--color-card); }
+.ard-doc .doc-sheet > .p-4 { padding: 36px 48px 96px; }
+.ard-doc .doc-desk { background: var(--thumb); }
+/* An image as large as fits, on the desk (prototype .rd-img). */
+.ard-doc .doc-desk:has(> img) { padding: 24px 32px 32px; }
+.ard-doc .doc-desk > img { border-radius: 6px; box-shadow: var(--float-shadow-nested); }
+.ard-doc .markdown-content { max-width: 38em; margin: 0 auto; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
+:root[lang|="zh"] .ard-doc .markdown-content { line-height: 1.8; }
+.ard-doc .markdown-content h1 { font-size: 26px; line-height: 34px; margin: 8px 0 20px; letter-spacing: -0.02em; }
+.ard-doc .markdown-content h2 { font-size: 18px; line-height: 26px; margin: 36px 0 10px; letter-spacing: -0.01em; }
+.ard-doc .markdown-content h3 { font-size: 16px; line-height: 24px; margin: 28px 0 8px; }
+.ard-doc .markdown-content p { margin: 0 0 16px; }
+.ard-doc .markdown-content ul, .ard-doc .markdown-content ol { margin: 0 0 16px; padding-left: 22px; }
+.ard-doc .markdown-content li { margin: 0 0 6px; padding-left: 2px; }
+.ard-doc .markdown-content li::marker { color: var(--color-muted); }
+.ard-doc .markdown-content table { font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; margin: 4px 0 20px; }
+.ard-doc .markdown-content th, .ard-doc .markdown-content td { border: 0; border-bottom: 1px solid color-mix(in srgb, var(--color-border) 60%, transparent); padding: 9px 14px 9px 0; }
+.ard-doc .markdown-content th { background: none; font-size: 12px; color: var(--color-secondary); padding: 6px 14px 8px 0; border-bottom-color: var(--color-border); white-space: nowrap; }
+.ard-doc .markdown-content pre { margin: 0 0 18px; padding: 14px 16px; border: 0; border-radius: 8px; background: var(--color-code-surface); }
+.ard-doc .markdown-content pre code { font-size: 13px; line-height: 20px; }
+
+/* The conversation beside the document: the Workbench's reading pane at the
+ * prototype's 340px; its own header carries the session, 打开会话 and ×. */
+.ard-chat { flex: none; display: flex; min-height: 0; }
+.ard:not(.is-narrow) .ard-chat .wb-pane { width: 400px; max-width: none; animation: none; box-shadow: none; }
+.ard-chat .wb-ph .wb-dot { display: none; }
+.ard-chat .wb-ph { padding-left: 16px; }
+
+/* Under 980px: the conversation docks under the document. Closed, one slim
+ * bar with the session's name; open, its tail (34vh) and the reply box. */
+.ard.is-narrow .ard-chat { flex-direction: column; height: min(calc(34vh + 150px), 62%); }
+.ard.is-narrow .ard-chat .wb-pane { width: auto; max-width: none; height: 100%; animation: none; box-shadow: 0 -1px 0 color-mix(in srgb, var(--color-muted) 14%, transparent); }
+.ard-dockbar {
+  flex: none; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 14px 0 16px; min-width: 0; width: 100%;
+  font-size: var(--text-caption); color: var(--color-primary); text-align: left; background: var(--color-background);
+  transition: background-color .12s;
+}
+.ard-dockbar:hover { background: color-mix(in srgb, var(--af-tint) 70%, var(--color-background)); }
+.ard-dockbar .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ard-dockbar .cv { flex: none; margin-left: auto; display: inline-flex; color: var(--color-muted); }
+
+/* The session's document pill (beside the session's title). */
+.sess-docs-pill {
+  display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 7px; border-radius: 999px; flex: none;
+  font-size: var(--text-caption); color: var(--color-secondary); background: var(--color-code-surface);
+  font-variant-numeric: tabular-nums; transition: background-color .12s, color .12s;
+}
+.sess-docs-pill:hover { color: var(--color-primary); background: color-mix(in srgb, var(--color-accent) 12%, transparent); }
+
+/* A phone-narrow reader: Back keeps its chevron, the session chip shrinks
+ * first; the file's own action labels already hide under 24rem. */
+@container (max-width: 560px) {
+  .ard-back span { display: none; }
+  .ard-pos { min-width: 40px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ard, .af-pop { animation: none; }
+  .af-card { transition: none; }
+}

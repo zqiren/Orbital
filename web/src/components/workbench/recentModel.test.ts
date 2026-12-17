@@ -28,7 +28,7 @@ function row(over: Partial<WorkbenchFeedRow>): WorkbenchFeedRow {
 function feed(rows: WorkbenchFeedRow[], rec: WorkbenchRecentRow[]): FeedState {
   return {
     rows, recent: rec, loaded: true, error: false, pending: [], activity: {},
-    held: new Map(), closedAsks: new Set(), composerRestore: null, unmarked: new Set(), moves: new Map(),
+    held: new Map(), closedAsks: new Set(), composerRestore: null, unmarked: new Set(), moves: new Map(), todos: [], ticked: [], tickedTodos: new Set(),
   };
 }
 

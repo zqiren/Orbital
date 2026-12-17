@@ -160,6 +160,9 @@ export function useAgent() {
       // (`{new: true}` or an existing checkout's `{path}`). The daemon uses
       // it only when this send creates the session; an older one ignores it.
       worktree?: { new: true } | { path: string },
+      // Spec 225: this send hands a to-do (an ask id) to the session; the
+      // daemon links them after the send. An older daemon ignores it.
+      todoId?: string,
     ) => {
       return api<InjectResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/inject`,
@@ -176,6 +179,7 @@ export function useAgent() {
             ...(answering && { ask_id: answering.id, ask_answer: answering.words }),
             ...(routedBy && { routed_by: routedBy }),
             ...(worktree && { worktree }),
+            ...(todoId && { todo_id: todoId }),
           }),
         },
       );

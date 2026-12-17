@@ -14,6 +14,8 @@
  *    project); a send opens the session it made, where it landed (with no
  *    project: the hidden scratch project's session). Nothing is created
  *    until the send;
+ *  - spec 225: the cards waiting on the user (an ask, a permission, a
+ *    question) are on the To-do page; running, unread and failed cards stay;
  *  - the cards and 最近 hold the user's own sessions only (ownModel): a task
  *    source's task or an automation run is on the Workbench instead;
  *  - no 任务来源 button (the Workbench's 添加来源 opens the same panel), and no
@@ -166,8 +168,10 @@ export default function NewSessionPage({
     [feed, marks, unreadFlags],
   );
   // No pending card while a send is out: the composer shows it, then the
-  // page opens the session.
-  const items = useMemo(() => groups.items.filter((i) => !i.pending), [groups]);
+  // page opens the session. Spec 225: what waits on the user (an ask, a
+  // permission, a question: the "?" cards) is on the To-do page instead;
+  // running, unread and failed cards stay here.
+  const items = useMemo(() => groups.items.filter((i) => !i.pending && i.dot !== 'need'), [groups]);
   // Spec 180: a card is keyed by its session (ids are unique across
   // projects and survive a move), so a moved card stays mounted and swaps its
   // name in place. A session drawn twice (an interrupted move) falls back to
@@ -395,11 +399,9 @@ export default function NewSessionPage({
     settleReply(paneRow.project_id, paneRow.session_id, result);
   }, [paneRow]);
 
-  const summary = [
-    groups.waiting.length ? t('workbench.summary.waiting', { n: groups.waiting.length }) : '',
-    groups.running.filter((i) => !i.pending).length
-      ? t('workbench.summary.running', { n: groups.running.filter((i) => !i.pending).length }) : '',
-  ].filter(Boolean).join(' · ');
+  // Spec 225: the "N waiting on you" half went with the waiting cards.
+  const runningCount = groups.running.filter((i) => !i.pending).length;
+  const summary = runningCount ? t('workbench.summary.running', { n: runningCount }) : '';
 
   return (
     <div

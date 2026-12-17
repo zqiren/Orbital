@@ -575,3 +575,54 @@ describe('EdgeStrip — the column chevron', () => {
     expect(screen.getByTestId('strip-chevron')).toBeInTheDocument();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Spec 225 — To-do and Artifacts glyphs under the Workbench glyph
+// ---------------------------------------------------------------------------
+
+describe('EdgeStrip — To-do and Artifacts glyphs (spec 225)', () => {
+  it('absent unless the owner passes their handlers', () => {
+    renderStrip({ onHome: vi.fn() });
+    expect(screen.queryByTestId('strip-todo')).toBeNull();
+    expect(screen.queryByTestId('strip-artifacts')).toBeNull();
+  });
+
+  it('sit under the Workbench glyph at the list rows\' 34px pitch, and open their pages', () => {
+    const onTodo = vi.fn();
+    const onArtifacts = vi.fn();
+    const { onTogglePin } = renderStrip({ onHome: vi.fn(), onTodo, onArtifacts });
+    const todo = screen.getByTestId('strip-todo');
+    const art = screen.getByTestId('strip-artifacts');
+    expect(todo).toHaveAccessibleName('To-do');
+    expect(art).toHaveAccessibleName('Artifacts');
+    expect(screen.getByTestId('strip-workbench').className).toContain('mt-[87px]');
+    expect(todo.className).toContain('mt-[121px]');
+    expect(art.className).toContain('mt-[155px]');
+    expect(todo).not.toHaveAttribute('title');
+    fireEvent.click(todo);
+    fireEvent.click(art);
+    expect(onTodo).toHaveBeenCalledTimes(1);
+    expect(onArtifacts).toHaveBeenCalledTimes(1);
+    expect(onTogglePin).not.toHaveBeenCalled();
+  });
+
+  it('the To-do dot lights only while a session needs the user, and not on the To-do page', () => {
+    renderStrip({ onTodo: vi.fn() });
+    expect(screen.queryByTestId('strip-todo-dot')).toBeNull();
+    cleanup();
+    renderStrip({ onTodo: vi.fn(), todoNeedsYou: true });
+    expect(screen.getByTestId('strip-todo-dot').className).toContain('bg-accent');
+    cleanup();
+    renderStrip({ onTodo: vi.fn(), todoNeedsYou: true, todoActive: true });
+    expect(screen.queryByTestId('strip-todo-dot')).toBeNull();
+    expect(screen.getByTestId('strip-todo')).toHaveAttribute('aria-current', 'page');
+  });
+
+  it('docked, they step aside like the Workbench glyph', () => {
+    const { setPinned } = renderStrip({ onTodo: vi.fn(), onArtifacts: vi.fn(), pinned: false });
+    expect(screen.getByTestId('strip-todo')).toBeInTheDocument();
+    setPinned(true);
+    expect(screen.queryByTestId('strip-todo')).toBeNull();
+    expect(screen.queryByTestId('strip-artifacts')).toBeNull();
+  });
+});

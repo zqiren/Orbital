@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, CircleAlert, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
+import { ChevronUp, CircleAlert, Files, FolderInput, GripVertical, LayoutGrid, ListTodo, Loader2, X } from 'lucide-react';
 import {
   DndContext,
   MouseSensor,
@@ -48,6 +48,12 @@ interface SidebarProps {
   onSelectProject: (id: string) => void;
   /** The 工作台 row under 工作区: the Workbench (what arrived by itself). */
   onSelectHome: () => void;
+  /** Spec 225: the 待办 row (the To-do page). Absent = no row. */
+  onSelectTodo?: () => void;
+  /** Spec 225: how many to-dos the To-do page lists (the row's count). */
+  todoCount?: number;
+  /** Spec 225: the 产出物 row (the Artifacts page). Absent = no row. */
+  onSelectArtifacts?: () => void;
   /** 2026-12-17: the compose icon on the wordmark row — the New session
    *  page. Absent = no icon. */
   onNewSession?: () => void;
@@ -227,6 +233,9 @@ export default function Sidebar({
   connectionState,
   onSelectProject,
   onSelectHome,
+  onSelectTodo,
+  todoCount = 0,
+  onSelectArtifacts,
   onNewSession,
   waiting: anythingWaiting = false,
   unreadCounts = {},
@@ -295,6 +304,8 @@ export default function Sidebar({
   // session page the compose icon reads as current instead, and inside a
   // session with no project nothing in the list is.
   const homeCurrent = route.name === 'workbench';
+  const todoCurrent = route.name === 'todo';
+  const artifactsCurrent = route.name === 'artifacts';
   const newSessionCurrent = route.name === 'list';
   const regularProjects = projects.filter((p) => !p.is_scratch);
   const regularIds = regularProjects.map((p) => p.project_id);
@@ -569,6 +580,53 @@ export default function Sidebar({
             {t('workbench.title')}
           </span>
         </button>
+        {/* Spec 225: 待办 and 产出物, the same row as 工作台; the strip's
+            glyphs sit level with each (EdgeStrip). */}
+        {onSelectTodo && (
+          <button
+            type="button"
+            onClick={onSelectTodo}
+            data-testid="sidebar-todo"
+            aria-current={todoCurrent ? 'page' : undefined}
+            className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
+              todoCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
+            }`}
+          >
+            <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
+              <ListTodo size={14} strokeWidth={2} aria-hidden="true" />
+            </span>
+            <span className={`min-w-0 flex-1 text-caption text-primary block truncate${todoCurrent ? ' font-medium' : ''}`}>
+              {t('todo.title')}
+            </span>
+            {todoCount > 0 && (
+              <span
+                data-testid="sidebar-todo-count"
+                aria-label={todoCount === 1 ? t('todo.count.aria.one') : t('todo.count.aria.other', { n: todoCount })}
+                className="ml-auto shrink-0 rounded-full bg-chrome-badge px-1.5 py-[3px] text-micro font-medium leading-none tabular-nums text-secondary"
+              >
+                {todoCount}
+              </span>
+            )}
+          </button>
+        )}
+        {onSelectArtifacts && (
+          <button
+            type="button"
+            onClick={onSelectArtifacts}
+            data-testid="sidebar-artifacts"
+            aria-current={artifactsCurrent ? 'page' : undefined}
+            className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
+              artifactsCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
+            }`}
+          >
+            <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
+              <Files size={14} strokeWidth={2} aria-hidden="true" />
+            </span>
+            <span className={`text-caption text-primary block truncate${artifactsCurrent ? ' font-medium' : ''}`}>
+              {t('artifacts.title')}
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Projects section header */}

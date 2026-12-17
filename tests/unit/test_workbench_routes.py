@@ -264,14 +264,23 @@ async def test_exit_unknown_id_is_404(tmp_path):
     assert _asks_file(project) == SEEDED_ASKS
 
 
-async def test_exit_of_an_already_closed_ask_is_a_no_op(tmp_path):
+async def test_exit_of_an_agent_closed_ask_is_the_users_tick(tmp_path):
+    """Spec 225: the ✓ on an ask an agent already closed writes the user's
+    close (only that takes it off the To-do list); a second ✓ is a no-op."""
     project = _seed_project(tmp_path)
     client, *_ = _make_client(tmp_path, [project])
     async with client:
         r = await client.post("/api/v2/workbench/proj_a/entries/d4e5f6/exit",
+                              json={"kind": "fulfilled"})
+        assert r.status_code == 200
+        once = _asks_file(project)
+        assert once.startswith(SEEDED_ASKS)
+        assert once[len(SEEDED_ASKS):].startswith("- done d4e5f6 ")
+        assert "by:user" in once[len(SEEDED_ASKS):]
+        r = await client.post("/api/v2/workbench/proj_a/entries/d4e5f6/exit",
                               json={"kind": "irrelevant"})
         assert r.status_code == 200
-    assert _asks_file(project) == SEEDED_ASKS
+    assert _asks_file(project) == once
 
 
 async def test_exit_of_an_idless_line_lines_up_with_its_stamp(tmp_path):
