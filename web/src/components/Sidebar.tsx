@@ -46,8 +46,10 @@ interface SidebarProps {
   route: Route;
   connectionState: ConnectionState;
   onSelectProject: (id: string) => void;
-  /** The 工作台 row under 工作区: the Workbench (what arrived by itself). */
-  onSelectHome: () => void;
+  /** The 工作台 row under 工作区: the Workbench (what arrived by itself).
+   *  Absent = no row (the phone, 2026-12-18: arrivals show as sessions in
+   *  the phone's list, and the phone opens on the New session page). */
+  onSelectHome?: () => void;
   /** Spec 225: the 待办 row (the To-do page). Absent = no row. */
   onSelectTodo?: () => void;
   /** Spec 225: how many to-dos the To-do page lists (the row's count). */
@@ -557,29 +559,31 @@ export default function Sidebar({
         </span>
       </div>
       <div className="px-2 pb-1 space-y-0.5">
-        <button
-          type="button"
-          onClick={onSelectHome}
-          data-testid="sidebar-workbench"
-          aria-current={homeCurrent ? 'page' : undefined}
-          className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
-            homeCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
-          }`}
-        >
-          <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-            <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />
-            {anythingWaiting && route.name !== 'workbench' && (
-              <span
-                data-testid="sidebar-workbench-dot"
-                aria-hidden="true"
-                className="absolute -right-[3px] -top-[3px] h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
-              />
-            )}
-          </span>
-          <span className={`text-caption text-primary block truncate${homeCurrent ? ' font-medium' : ''}`}>
-            {t('workbench.title')}
-          </span>
-        </button>
+        {onSelectHome && (
+          <button
+            type="button"
+            onClick={onSelectHome}
+            data-testid="sidebar-workbench"
+            aria-current={homeCurrent ? 'page' : undefined}
+            className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
+              homeCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
+            }`}
+          >
+            <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
+              <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />
+              {anythingWaiting && route.name !== 'workbench' && (
+                <span
+                  data-testid="sidebar-workbench-dot"
+                  aria-hidden="true"
+                  className="absolute -right-[3px] -top-[3px] h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
+                />
+              )}
+            </span>
+            <span className={`text-caption text-primary block truncate${homeCurrent ? ' font-medium' : ''}`}>
+              {t('workbench.title')}
+            </span>
+          </button>
+        )}
         {/* Spec 225: 待办 and 产出物, the same row as 工作台; the strip's
             glyphs sit level with each (EdgeStrip). */}
         {onSelectTodo && (

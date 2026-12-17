@@ -877,7 +877,9 @@ export default function App() {
     route,
     connectionState: mapConnectionState(ws.connectionState),
     onSelectProject: handleSelectProject,
-    onSelectHome: handleOpenWorkbench,
+    // 2026-12-18: no 工作台 row on the phone. It opens on the New session
+    // page, and what arrived shows as sessions in its list.
+    onSelectHome: isMobile ? undefined : handleOpenWorkbench,
     onSelectTodo: handleOpenTodo,
     todoCount,
     onSelectArtifacts: handleOpenArtifacts,
