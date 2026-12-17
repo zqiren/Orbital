@@ -34,6 +34,8 @@ Hard guarantees (see backlog #34):
   ``~/Documents``, ``~/Downloads``, ``/`` and temp roots are never offered. A
   folder that is not a git repo, has no ``AGENTS.md`` / ``CLAUDE.md`` and
   holds fewer than 3 sessions is ``minor`` (offered unchecked).
+* **Default ticks (1216).** :func:`apply_default_ticks` marks what the list
+  ticks before the user touches it: what was worked on in the last 30 days.
 """
 
 from __future__ import annotations
@@ -605,6 +607,48 @@ def _rank(candidates: list[ImportCandidate]) -> list[ImportCandidate]:
         return (tier, -_activity_epoch(c.last_activity), -c.session_count, c.name.lower())
 
     return sorted(candidates, key=sort_key)
+
+
+# When nothing was worked on lately, this many of the most recently active
+# real folders are ticked, so Start never brings in nothing (1216).
+FALLBACK_TICKED = 3
+
+
+def apply_default_ticks(candidates: list[dict], groups: list[dict], *,
+                        now: datetime | None = None) -> None:
+    """Set ``preticked`` on every row of the importable-projects payload: the
+    tick a row shows before the user touches the list (1216).
+
+    A folder is ticked when it is a real project (not minor, not already
+    imported) worked on within ``history.LEFT_OFF_WINDOW`` of ``now``; a
+    group when it was active within that window. No ``last_activity`` counts
+    as not recent. When nothing would be imported that way (no recent folder
+    and no recent group with a folder), the ``FALLBACK_TICKED`` most recently
+    active real folders are ticked instead. Every older row stays on the list,
+    unticked. The Welcome page, the Import dialog and the install command's
+    ``--import all`` (``agent_setup.default_rows``) all read this field, so
+    there is one rule. Mutates the dicts in place."""
+    from agent_os.onboarding.history import LEFT_OFF_WINDOW
+
+    now = now or datetime.now(timezone.utc)
+    cutoff = (now - LEFT_OFF_WINDOW).timestamp()
+
+    def recent(iso) -> bool:
+        return bool(iso) and _activity_epoch(iso) >= cutoff
+
+    real = [c for c in candidates if not c.get("already_imported") and not c.get("minor")]
+    real_ids = {id(c) for c in real}
+    for c in candidates:
+        c["preticked"] = id(c) in real_ids and recent(c.get("last_activity"))
+    for g in groups:
+        g["preticked"] = recent(g.get("last_activity"))
+    if any(c["preticked"] for c in candidates) or any(
+            g["preticked"] and g.get("suggested_folder") for g in groups):
+        return
+    # Newest first; undated last; the list's own order breaks ties.
+    newest = sorted(enumerate(real), key=lambda ic: (-_activity_epoch(ic[1].get("last_activity")), ic[0]))
+    for _i, c in newest[:FALLBACK_TICKED]:
+        c["preticked"] = True
 
 
 def candidates_from_analysis(analysis, *, vaults: Iterable[ImportCandidate] = (),

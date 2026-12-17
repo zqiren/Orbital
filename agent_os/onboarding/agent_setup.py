@@ -14,11 +14,12 @@ once, then runs that line (``--import all`` / ``except:2,5`` / ``only:1,3`` /
 is the pure part: the default list, its stable numbering, the choice, and the
 words.
 
-The default list is exactly what the Welcome page pre-ticks
-(web/src/components/welcome/welcomeModel.ts ``defaultImportCount``): folders
-not already a project and not minor, and groups that have a folder. The
-rest is counted, never listed. The agent's own folder is never numbered: it
-is always brought in.
+The default list is exactly what the Welcome page pre-ticks: the rows of
+the importable-projects payload with ``preticked`` set
+(``import_scanner.apply_default_ticks``: real folders and groups worked on in
+the last 30 days, else the three most recently active folders), groups only
+when they have a folder. The rest is counted, never listed. The agent's own
+folder is never numbered: it is always brought in, however old.
 
 Numbers are stable: each folder keeps the number it was first printed with,
 in a small file in Orbital's data dir, and a later report appends what is
@@ -78,7 +79,8 @@ def default_rows(importable: dict, workspace: str) -> tuple[list[dict], int, dic
     Returns ``(rows, more, workspace_group)``: ``rows`` are
     ``{"kind": "folder"|"group", "path", "name", "group_id"}`` in the
     Welcome list's order (folders as ranked, then groups); ``more`` counts
-    what Welcome leaves unticked (minor folders, groups with no folder);
+    what Welcome leaves unticked (rows without ``preticked``: older or minor
+    folders, older groups, groups with no folder);
     ``workspace_group`` is a group whose folder is the agent's folder (its
     conversations come in with it)."""
     want = _key(workspace)
@@ -89,11 +91,13 @@ def default_rows(importable: dict, workspace: str) -> tuple[list[dict], int, dic
         path = c.get("path")
         if not isinstance(path, str) or not path or c.get("already_imported"):
             continue
-        if c.get("minor"):
+        k = _key(path)
+        if k == want:
+            continue  # always brought in, never numbered
+        if not c.get("preticked"):
             more += 1
             continue
-        k = _key(path)
-        if k == want or k in seen:
+        if k in seen:
             continue
         seen.add(k)
         rows.append({"kind": "folder", "path": path,
@@ -110,6 +114,9 @@ def default_rows(importable: dict, workspace: str) -> tuple[list[dict], int, dic
             workspace_group = workspace_group or {"kind": "group", "path": folder,
                                                   "name": os.path.basename(os.path.normpath(folder)),
                                                   "group_id": g.get("id")}
+            continue
+        if not g.get("preticked"):
+            more += 1
             continue
         if k in seen:
             continue
@@ -284,8 +291,9 @@ def _row_line(row: dict, home: str | None) -> str:
 def _more_line(more: int) -> str:
     if more <= 0:
         return ""
-    what = "1 more that Orbital found but leaves out by default (little history, or no folder)" \
-        if more == 1 else f"{more} more that Orbital found but leaves out by default (little history, or no folder)"
+    why = "not worked on in the last 30 days, little history, or no folder"
+    what = f"1 more that Orbital found but leaves out by default ({why})" \
+        if more == 1 else f"{more} more that Orbital found but leaves out by default ({why})"
     return (f"  Not listed: {what}. The user can bring "
             f"{'it' if more == 1 else 'them'} in later from \"Import projects...\" next to "
             "New Project in Orbital's sidebar.")

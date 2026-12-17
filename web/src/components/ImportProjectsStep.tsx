@@ -7,9 +7,11 @@
  * history (spec 138, wizard step 2 and the "Import projects from your agents"
  * dialog).
  *
- * Everything is offered checked and the user unchecks: folders they worked in
- * (git repos, folders with AGENTS.md / CLAUDE.md, or 3+ conversations), then
- * — collapsed and unchecked — folders with only one or two conversations, then
+ * The daemon decides what is offered checked (`preticked`, 1216): folders they
+ * worked in (git repos, folders with AGENTS.md / CLAUDE.md, or 3+
+ * conversations) during the last 30 days; then — collapsed and unchecked —
+ * the older ones, under a fold whose checkbox brings them all in; then —
+ * collapsed and unchecked — folders with only one or two conversations; then
  * groups of scattered conversations that belong together. A group needs a
  * folder before it can be imported; without one it stays on the list but is
  * neither sent nor counted. One POST /onboarding/import creates them all
@@ -36,6 +38,7 @@ import {
   groupKey,
   isFolderChecked,
   isGroupChecked,
+  isOlderFolder,
   landingProjectId,
   sectionToggle,
   uncheckedCount,
@@ -138,6 +141,7 @@ export default function ImportProjectsStep({
   const setChosen = (update: (prev: Record<string, string>) => Record<string, string>) =>
     setChoices((prev) => ({ ...prev, chosen: update(prev.chosen) }));
   const [showMinor, setShowMinor] = useState(false);
+  const [showOlder, setShowOlder] = useState(false);
   const [browsingGroup, setBrowsingGroup] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState(false);
@@ -151,9 +155,11 @@ export default function ImportProjectsStep({
   const searching = q.length > 0;
   const shownCandidates = candidates.filter((c) => hit(`${c.name} ${c.path}`));
   const groups = allGroups.filter((g) => hit(`${groupFolder(g, chosen) ?? ''} ${(g.reasons ?? []).map((r) => r.value).join(' ')}`));
-  const major = shownCandidates.filter((c) => !c.minor);
+  const major = shownCandidates.filter((c) => !c.minor && !isOlderFolder(c));
+  const older = shownCandidates.filter(isOlderFolder);
   const minor = shownCandidates.filter((c) => c.minor);
   const minorOpen = showMinor || searching;
+  const olderOpen = showOlder || searching;
   const ticks = data ? withLateRowsUnchecked(data, userTicks, offered) : userTicks;
   const request = data ? buildImportRequest(data, ticks, chosen) : { folders: [], groups: [] };
   const count = request.folders.length + request.groups.length;
@@ -167,14 +173,19 @@ export default function ImportProjectsStep({
   };
 
   // Spec 178 §5.1: one checkbox per section heading. The folders one governs
-  // the rows on screen and any collapsed minor folder that is ticked.
+  // the rows on screen and any collapsed older or minor folder that is ticked.
   const open = (rows: ImportCandidate[]) => rows.filter((c) => !c.already_imported);
   const folderTicked = new Map(candidates.map((c) => [folderKey(c.path), isFolderChecked(c, ticks)]));
+  const isFolderTicked = (key: string) => folderTicked.get(key) ?? false;
+  const keysOf = (rows: ImportCandidate[]) => open(rows).map((c) => folderKey(c.path));
   const folderSection = sectionToggle(
-    [...open(major), ...(minorOpen ? open(minor) : [])].map((c) => folderKey(c.path)),
-    minorOpen ? [] : open(minor).map((c) => folderKey(c.path)),
-    (key) => folderTicked.get(key) ?? false,
+    [...keysOf(major), ...(olderOpen ? keysOf(older) : []), ...(minorOpen ? keysOf(minor) : [])],
+    [...(olderOpen ? [] : keysOf(older)), ...(minorOpen ? [] : keysOf(minor))],
+    isFolderTicked,
   );
+  // 1216: the older fold's own checkbox governs all its rows, folded or not,
+  // and opens the fold when it ticks them, so what it brings in is in view.
+  const olderSection = sectionToggle(keysOf(older), [], isFolderTicked);
   const groupTicked = new Map(groups.map((g) => [groupKey(g.id), isGroupChecked(g, ticks)]));
   const groupSection = sectionToggle(
     groups.map((g) => groupKey(g.id)), [], (key) => groupTicked.get(key) ?? false);
@@ -368,7 +379,7 @@ export default function ImportProjectsStep({
         <p className="mb-4 text-body text-secondary" data-testid="import-empty">{t('importProjects.empty')}</p>
       )}
 
-      {(major.length > 0 || minor.length > 0) && (
+      {(major.length > 0 || older.length > 0 || minor.length > 0) && (
         <section className="mb-5" aria-labelledby="import-folders-heading">
           <div className="mb-2 flex items-center gap-3 px-3">
             {folderSection.keys.length > 0 && (
@@ -384,6 +395,34 @@ export default function ImportProjectsStep({
             </h2>
           </div>
           {major.length > 0 && <ul className="space-y-2" data-testid="import-list">{major.map(renderFolder)}</ul>}
+          {older.length > 0 && (
+            <>
+              {!searching && (
+                <div className="mt-2 flex items-center gap-3 px-3">
+                  <SectionCheckbox
+                    state={olderSection.state}
+                    label={t('importProjects.older.toggleAll')}
+                    onToggle={() => {
+                      toggleSection(olderSection);
+                      if (olderSection.checked) setShowOlder(true);
+                    }}
+                    testId="import-older-check"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowOlder((v) => !v)}
+                    aria-expanded={showOlder}
+                    data-testid="import-older-toggle"
+                    className="inline-flex items-center gap-1 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
+                  >
+                    {showOlder ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {t(older.length === 1 ? 'importProjects.older.toggle.one' : 'importProjects.older.toggle.other', { n: older.length })}
+                  </button>
+                </div>
+              )}
+              {olderOpen && <ul className="mt-2 space-y-2" data-testid="import-older-list">{older.map(renderFolder)}</ul>}
+            </>
+          )}
           {minor.length > 0 && (
             <>
               {!searching && <button
@@ -391,7 +430,7 @@ export default function ImportProjectsStep({
                 onClick={() => setShowMinor((v) => !v)}
                 aria-expanded={showMinor}
                 data-testid="import-minor-toggle"
-                className="mt-2 inline-flex items-center gap-1 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
+                className="mt-2 inline-flex items-center gap-1 pl-10 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
               >
                 {showMinor ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
                 {t(minor.length === 1 ? 'importProjects.minor.toggle.one' : 'importProjects.minor.toggle.other', { n: minor.length })}

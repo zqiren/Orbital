@@ -48,14 +48,28 @@ def _slashes(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _recent() -> str:
+    """Worked on yesterday: inside the 30-day default window (1216)."""
+    from datetime import datetime, timedelta, timezone
+    return (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+
+
 def _cand(path, name=None, *, minor=False, imported=False):
     return {"path": path, "name": name or os.path.basename(path), "minor": minor,
-            "already_imported": imported, "source": "claude-code", "session_count": 5}
+            "already_imported": imported, "source": "claude-code", "session_count": 5,
+            "last_activity": _recent()}
 
 
 def _group(gid, folder):
     return {"id": gid, "suggested_folder": folder, "session_count": 3, "by_agent": {"codex": 3},
-            "reasons": [], "members": [], "last_activity": None}
+            "reasons": [], "members": [], "last_activity": _recent()}
+
+
+def _ticked(data: dict) -> dict:
+    """The payload as the route sends it: with the default ticks applied."""
+    from agent_os.onboarding.import_scanner import apply_default_ticks
+    apply_default_ticks(data["candidates"], data["groups"])
+    return data
 
 
 def test_default_rows_are_what_welcome_pre_ticks_minus_the_agents_folder():
@@ -63,7 +77,7 @@ def test_default_rows_are_what_welcome_pre_ticks_minus_the_agents_folder():
         _cand("/u/code/a"), _cand("/u/code/here"), _cand("/u/code/small", minor=True),
         _cand("/u/code/old", imported=True), _cand("/u/code/b"),
     ], "groups": [_group("grp_1", "/u/decks"), _group("grp_2", None), _group("grp_3", "/u/code/a")]}
-    rows, more, ws_group = setup.default_rows(data, "/u/code/here")
+    rows, more, ws_group = setup.default_rows(_ticked(data), "/u/code/here")
     assert [(r["kind"], r["path"]) for r in rows] == [
         ("folder", "/u/code/a"), ("folder", "/u/code/b"), ("group", "/u/decks")]
     # Welcome leaves unticked: the minor folder and the group with no folder.
@@ -73,7 +87,7 @@ def test_default_rows_are_what_welcome_pre_ticks_minus_the_agents_folder():
 
 def test_a_group_whose_folder_is_the_agents_folder_comes_in_with_it():
     data = {"candidates": [], "groups": [_group("grp_9", "/u/code/here")]}
-    rows, more, ws_group = setup.default_rows(data, "/u/code/here")
+    rows, more, ws_group = setup.default_rows(_ticked(data), "/u/code/here")
     assert rows == [] and more == 0
     assert ws_group["group_id"] == "grp_9"
 
@@ -223,10 +237,10 @@ class _Found:
         from agent_os.onboarding.import_scanner import path_key
         from agent_os.api.routes import onboarding as routes
         taken = {path_key(w) for w in routes._existing_workspaces()}
-        return {"status": self.status,
-                "candidates": [{**c, "already_imported": path_key(c["path"]) in taken}
-                               for c in self.candidates],
-                "groups": list(self.groups)}
+        return _ticked({"status": self.status,
+                        "candidates": [{**c, "already_imported": path_key(c["path"]) in taken}
+                                       for c in self.candidates],
+                        "groups": [dict(g) for g in self.groups]})
 
 
 def _client(tmp_path, monkeypatch, *, keyed=False, statuses=None, real_scan=False):
@@ -368,6 +382,27 @@ def test_all_brings_in_the_list_and_the_folder_past_welcome(fresh, home):
     assert deps["shown"] == [site["project_id"]]
     assert "Brought 4 projects into Orbital." in body["text"]
     assert "Orbital is open on site (~/code/site). codex answers there." in _slashes(body["text"])
+
+
+def test_all_leaves_out_older_projects_but_always_brings_the_agents_folder(fresh, home):
+    """1216: ``--import all`` is what Welcome pre-ticks, so a folder not worked
+    on in the last 30 days is counted, not listed, and not brought in; the
+    agent's own folder comes in however old it is."""
+    from datetime import datetime, timedelta, timezone
+    tc, deps = fresh
+    old = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
+    for c in deps["found"].candidates:
+        if c["path"] in (str(deps["ws"]), str(deps["others"][1])):  # site, notes
+            c["last_activity"] = old
+    body = _report(tc, deps["ws"]).json()
+    text = body["text"]
+    assert "  1. api (~/code/api)" in _slashes(text)
+    assert "  2. decks (~/code/decks)" in _slashes(text)
+    assert "notes" not in text
+    # notes (older) and tiny (minor) are counted, never listed.
+    assert body["more"] == 2 and "not worked on in the last 30 days" in text
+    body = _answer(tc, "all").json()
+    assert sorted(Path(c["workspace"]).name for c in body["created"]) == ["api", "decks", "site"]
 
 
 @pytest.mark.parametrize("choice,expected", [

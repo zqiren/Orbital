@@ -90,6 +90,31 @@ describe('the import line', () => {
     expect(importCount(later, none)).toBe(0);
   });
 
+  it('1216: the default is what the daemon pre-ticked; older rows are not part of "all"', () => {
+    const D: ImportableResponse = {
+      status: 'ready',
+      candidates: [
+        { source: 'claude-code', name: 'new', path: '/new', session_count: 5, last_activity: null, preticked: true },
+        { source: 'claude-code', name: 'old', path: '/old', session_count: 9, last_activity: null, preticked: false },
+        { source: 'claude-code', name: 'm', path: '/m', session_count: 1, last_activity: null, minor: true, preticked: false },
+      ],
+      groups: [
+        { id: 'g_new', session_count: 2, last_activity: null, by_agent: {}, reasons: [], suggested_folder: '/gn', members: [], preticked: true },
+        { id: 'g_old', session_count: 2, last_activity: null, by_agent: {}, reasons: [], suggested_folder: '/go', members: [], preticked: false },
+      ],
+    };
+    expect(defaultImportCount(D, NO_CHOICES)).toBe(2);
+    expect(importRequestOf(D, NO_CHOICES)).toEqual({ folders: ['/new'], groups: [{ id: 'g_new', workspace: '/gn' }] });
+    expect(importLineTick(D, NO_CHOICES)).toBe('all');
+    // Ticking an older one as well still reads all.
+    expect(importLineTick(D, withTickChange(NO_CHOICES, D, folderKey('/old'), true))).toBe('all');
+    // Clear, then the line brings back exactly the default: not the older rows.
+    const none = toggleImportLine(NO_CHOICES, D);
+    expect(importCount(D, none)).toBe(0);
+    const back = toggleImportLine(none, D);
+    expect(importRequestOf(D, back)).toEqual(importRequestOf(D, NO_CHOICES));
+  });
+
   it('agents behind the found projects, most conversations first, no vault', () => {
     expect(importAgents(DATA)).toEqual(['codex', 'claude-code']);
     expect(importAgents(null)).toEqual([]);
