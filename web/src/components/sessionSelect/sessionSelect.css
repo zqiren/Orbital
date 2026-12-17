@@ -1,0 +1,100 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Ticking sessions and making a project from them (2026-12-17). Layout from
+ * the column's own tokens: the list's 6px inset (px-1.5) is the bar's inset,
+ * the raised New session surface is the bar's surface, the picker's
+ * hairline is the chrome line.
+ */
+
+.session-select-scope { --sel-inset: 6px; --sel-bar-h: 36px; }
+
+/* The round checkbox, in the row's 14px mark slot. */
+.session-cbox {
+  width: 14px; height: 14px; border-radius: 50%; box-sizing: border-box;
+  border: 1.5px solid var(--color-muted); color: #fff;
+  display: flex; align-items: center; justify-content: center;
+  transition: background-color .12s, border-color .12s;
+}
+.session-row:hover .session-cbox:not(.is-on) { border-color: var(--color-secondary); }
+.session-cbox.is-on { background: var(--color-accent); border-color: var(--color-accent); }
+.session-cbox svg { opacity: 0; transform: scale(.6); transition: opacity .12s, transform .12s; }
+.session-cbox.is-on svg { opacity: 1; transform: none; }
+
+/* The list keeps its last rows clear of the bar. */
+.session-list.has-selbar { padding-bottom: calc(var(--sel-bar-h) + 2 * var(--sel-inset)); }
+
+/* The bar: the raised New session surface, at the column's foot. */
+.session-selbar {
+  position: absolute; left: var(--sel-inset); right: var(--sel-inset); bottom: var(--sel-inset); z-index: 3;
+  height: var(--sel-bar-h); display: flex; align-items: center; gap: 2px; padding: 0 4px 0 10px;
+  border-radius: var(--r-card); background: var(--color-new-session); box-shadow: var(--float-shadow-nested);
+  animation: session-selbar-in .18s cubic-bezier(.2,.7,.2,1);
+}
+:root[data-theme="dark"] .session-selbar { box-shadow: var(--float-shadow-nested), 0 0 0 .5px rgb(255 255 255 / .06); }
+@keyframes session-selbar-in { from { opacity: 0; transform: translateY(6px); } }
+.session-selbar .sb-count { flex: 1; min-width: 0; color: var(--color-secondary); font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-selbar .sb-move { flex-shrink: 0; padding: 4px 8px; border-radius: var(--r-small); font-weight: 500;
+  color: var(--color-primary); white-space: nowrap; transition: background-color .15s; }
+.session-selbar .sb-move:hover, .session-selbar .sb-move.is-on { background: var(--color-card-hover); }
+.session-selbar .sb-x { flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-small); display: flex;
+  align-items: center; justify-content: center; color: var(--color-muted); transition: background-color .15s, color .15s; }
+.session-selbar .sb-x:hover { background: var(--color-card-hover); color: var(--color-primary); }
+
+/* A move that left sessions behind, said once above the bar. */
+.session-select-notice {
+  position: absolute; left: var(--sel-inset); right: var(--sel-inset); bottom: var(--sel-inset); z-index: 4;
+  padding: 8px 10px; border-radius: var(--r-card); background: var(--color-primary); color: var(--color-background);
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); text-align: center; pointer-events: none;
+}
+.session-select-notice.above-bar { bottom: calc(var(--sel-bar-h) + 2 * var(--sel-inset)); }
+
+/* The picker's hairline between 新建项目… and the projects. */
+.np-hair { height: 1px; margin: 4px 8px; background: var(--color-chrome-line); }
+
+/* The new-project sheet: anchored where the picker was. */
+.np-sheet {
+  position: fixed; z-index: 125; box-sizing: border-box; width: 296px; max-width: calc(100vw - 16px);
+  background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow-pop);
+  padding: 14px 14px 12px; color: var(--color-primary);
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height);
+  animation: wb-pop-in .16s cubic-bezier(.2,.7,.2,1);
+}
+.np-sheet.is-browsing { width: 480px; }
+@media (forced-colors: active) { .np-sheet { outline: 1px solid; } }
+.np-sheet h3 { margin: 0 0 12px; font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: 600; }
+.np-fld { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.np-fld > .np-lbl { color: var(--color-secondary); font-size: var(--text-micro); line-height: var(--text-micro--line-height); }
+.np-path { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 3px 0 10px; box-sizing: border-box;
+  border: 1px solid var(--color-border); border-radius: var(--r-small); background: var(--color-card); min-width: 0; }
+.np-path .np-pth { flex: 1; min-width: 0; display: flex; }
+.np-path .np-dir { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-secondary); }
+.np-path .np-base { flex-shrink: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-path button { flex-shrink: 0; height: 24px; padding: 0 8px; border-radius: 4px; color: var(--color-secondary);
+  background: var(--color-soft-button); transition: background-color .15s, color .15s; white-space: nowrap; }
+.np-path button:hover { color: var(--color-primary); background: var(--color-soft-button-hover); }
+.np-inp { height: 32px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--color-border); border-radius: var(--r-small);
+  background: var(--color-card); color: var(--color-primary); outline: 0; width: 100%; min-width: 0;
+  font-size: var(--text-caption); transition: border-color .15s, box-shadow .15s; }
+.np-inp:focus { border-color: color-mix(in srgb, var(--color-accent) 60%, transparent); box-shadow: var(--float-focus); }
+.np-err { color: var(--color-error-text, var(--color-error)); font-size: var(--text-micro); line-height: var(--text-micro--line-height); }
+.np-chk { display: flex; align-items: center; gap: 8px; margin: 2px 0 0; cursor: pointer; user-select: none; width: fit-content; max-width: 100%; }
+.np-chk input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.np-chk .np-bx { width: 14px; height: 14px; box-sizing: border-box; border-radius: 4px; border: 1.5px solid var(--color-muted);
+  display: flex; align-items: center; justify-content: center; color: #fff; flex-shrink: 0;
+  transition: background-color .12s, border-color .12s; }
+.np-chk input:checked + .np-bx { background: var(--color-accent); border-color: var(--color-accent); }
+.np-chk input:not(:checked) + .np-bx svg { opacity: 0; }
+.np-chk input:focus-visible + .np-bx { box-shadow: var(--float-focus); }
+.np-foot { display: flex; align-items: center; justify-content: flex-end; margin-top: 14px; }
+.np-primary { height: 30px; padding: 0 14px; border-radius: var(--r-small); background: var(--color-accent); color: #fff;
+  font-weight: 500; font-size: var(--text-caption); transition: background-color .15s, opacity .15s; white-space: nowrap; }
+.np-primary:hover { background: color-mix(in srgb, var(--color-accent) 86%, #000); }
+.np-primary:disabled { opacity: .45; cursor: default; background: var(--color-accent); }
+.np-browser { border: 1px solid var(--color-border); border-radius: var(--r-small); overflow: hidden; background: var(--color-card); }
+
+@media (prefers-reduced-motion: reduce) {
+  .session-selbar, .np-sheet { animation: none; }
+}

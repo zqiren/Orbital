@@ -23,11 +23,12 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Folder, MessageSquare, Sparkles } from 'lucide-react';
+import { Check, Folder, FolderPlus, MessageSquare, Sparkles } from 'lucide-react';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { projectDisplayName } from '../../utils/projectDisplayName';
 import './workbench.css';
+import '../sessionSelect/sessionSelect.css';
 
 export type AutoRow = 'none' | 'choose' | 'ticked' | 'keyless';
 
@@ -42,6 +43,11 @@ export interface ProjectPickerProps {
   /** 'choose': 自动 picked. 'keyless': the click (opens the model settings). */
   onAuto?: () => void;
   onPick: (projectId: string) => void;
+  /**
+   * 2026-12-17, the Move picker: a first row 新建项目… above the projects,
+   * apart by a hairline. Absent (the composer, the cards): no such row.
+   */
+  onNewProject?: () => void;
   style?: CSSProperties;
   className?: string;
   testId?: string;
@@ -55,7 +61,7 @@ function ck(on: boolean) {
 }
 
 export default function ProjectPicker({
-  projects, selectedId, auto = 'none', autoSelected = false, onAuto, onPick, style, className, testId,
+  projects, selectedId, auto = 'none', autoSelected = false, onAuto, onPick, onNewProject, style, className, testId,
   noProject,
 }: ProjectPickerProps) {
   const t = useT();
@@ -67,6 +73,23 @@ export default function ProjectPicker({
       style={style}
       data-testid={testId}
     >
+      {onNewProject && (
+        <>
+          <button
+            type="button"
+            role="option"
+            aria-selected={false}
+            className="wb-opt"
+            data-testid="wb-opt-new-project"
+            onClick={onNewProject}
+          >
+            <span className="wb-gl"><FolderPlus size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+            <span className="wb-tx"><span className="wb-n1">{t('sessionSelect.newProject')}</span></span>
+            {ck(false)}
+          </button>
+          <div className="np-hair" role="separator" />
+        </>
+      )}
       {noProject && (
         <button
           type="button"

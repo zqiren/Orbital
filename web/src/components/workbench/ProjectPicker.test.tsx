@@ -49,6 +49,28 @@ describe('ProjectPicker rows', () => {
   });
 });
 
+describe('ProjectPicker — 新建项目… first row (2026-12-17)', () => {
+  it('opt-in: a first row, then a hairline, then the projects; its pick calls onNewProject', () => {
+    const onNewProject = vi.fn();
+    const onPick = vi.fn();
+    render(<ProjectPicker projects={PROJECTS} selectedId="qt" onPick={onPick} onNewProject={onNewProject} testId="pp" />);
+    const pop = screen.getByTestId('pp');
+    expect([...pop.children].map((c) => c.getAttribute('data-testid') ?? c.className)).toEqual(
+      ['wb-opt-new-project', 'np-hair', 'wb-opt-project-qt', 'wb-opt-project-a']);
+    expect(screen.getByTestId('wb-opt-new-project')).toHaveTextContent('New project…');
+    expect(screen.getByTestId('wb-opt-new-project')).toHaveAttribute('aria-selected', 'false');
+    fireEvent.click(screen.getByTestId('wb-opt-new-project'));
+    expect(onNewProject).toHaveBeenCalledTimes(1);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it('absent by default (the composer and the cards keep their list)', () => {
+    render(<ProjectPicker projects={PROJECTS} selectedId="qt" onPick={vi.fn()} testId="pp" />);
+    expect(screen.queryByTestId('wb-opt-new-project')).toBeNull();
+    expect(screen.getByTestId('pp').querySelector('.np-hair')).toBeNull();
+  });
+});
+
 describe('AnchoredProjectPicker', () => {
   it('lives in a portal, stops its clicks from reaching the row under it, closes on a press outside', () => {
     const anchor = document.createElement('button');

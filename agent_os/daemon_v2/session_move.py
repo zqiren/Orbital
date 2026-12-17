@@ -345,3 +345,156 @@ def _move_note(from_info: dict, to_info: dict) -> str:
         f"Work in {b_ws} from now on. Files this conversation changed earlier "
         f"stay in {a_ws}, and paths in earlier messages are relative to that "
         f"folder. Do not copy or move them unless the user asks.")
+
+
+# ── Sessions → a new project: the files they created (2026-12-17) ─────────
+#
+# Making a project from sessions with no project may bring along the files
+# those sessions CREATED in the hidden scratch folder. "Created" is what the
+# scratch project's file history (spec 065) already records: a ``create``
+# version, or a ``seen`` line (spec 196 D3, a file without history), whose
+# attribution names one of the sessions. Nothing is scanned or guessed.
+# The copy is add-only: originals stay, nothing at the destination is ever
+# overwritten, and a path that resolves outside either folder is refused.
+
+
+def _history_lines(workspace: str):
+    """The scratch project's ``orbital/history/versions.jsonl``, read-only
+    (a torn last line is skipped, as the store's own load does)."""
+    from agent_os.history.store import history_dir
+    path = os.path.join(history_dir(workspace), "versions.jsonl")
+    try:
+        fh = open(path, "rb")
+    except OSError:
+        return
+    with fh:
+        for raw in fh:
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                continue
+            if isinstance(rec, dict):
+                yield rec
+
+
+def _clean_rel(rel) -> str | None:
+    """A history path that may name a copy target: relative, no ``..``, not
+    Orbital's own folder, not a path the history never tracks."""
+    from agent_os.history import rules
+    if not isinstance(rel, str) or not rel or "\x00" in rel:
+        return None
+    norm = rel.replace("\\", "/")
+    if norm.startswith("/") or re.match(r"^[A-Za-z]:", norm):
+        return None
+    parts = norm.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        return None
+    if parts[0] == "orbital" or rules.is_denied(norm):
+        return None
+    return norm
+
+
+def created_files(workspace: str, session_ids) -> list[str]:
+    """Workspace-relative POSIX paths the file history credits as created by
+    one of ``session_ids`` and that are still regular files inside
+    ``workspace`` (oldest first). Reads the history only; writes nothing."""
+    ids = {s for s in (session_ids or ()) if isinstance(s, str) and s}
+    if not ids or not workspace:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for rec in _history_lines(workspace):
+        if rec.get("kind") not in ("create", "seen") or not rec.get("sha"):
+            continue
+        sessions = (rec.get("attrib") or {}).get("sessions") or []
+        if not any(isinstance(s, dict) and s.get("session_id") in ids for s in sessions):
+            continue
+        rel = _clean_rel(rec.get("path"))
+        if rel is None or rel in seen:
+            continue
+        seen.add(rel)
+        if _under(os.path.join(workspace, *rel.split("/")), workspace) is None:
+            continue
+        if not os.path.isfile(os.path.join(workspace, *rel.split("/"))):
+            continue
+        out.append(rel)
+    return out
+
+
+def _land_inside(path: str, root: str) -> bool:
+    """``path`` (which may not exist yet) resolves inside ``root``: realpath
+    on both sides, trailing separator."""
+    try:
+        real = os.path.realpath(path)
+        base = os.path.realpath(root)
+    except (OSError, ValueError):
+        return False
+    return real != base and real.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def _copy_new_file(src: str, dst: str) -> bool:
+    """Copy ``src`` to a NEW ``dst``; False when ``dst`` already exists (it is
+    never overwritten, not even by a racing writer: the temp file is linked
+    into place, which fails on an existing name). Content and times kept."""
+    if os.path.lexists(dst):
+        return False
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    tmp = os.path.join(os.path.dirname(dst),
+                       f".orbital-copy-{os.getpid()}-{os.path.basename(dst)}")
+    try:
+        shutil.copyfile(src, tmp)
+        try:
+            shutil.copystat(src, tmp)
+        except OSError:
+            pass
+        try:
+            os.link(tmp, dst)
+        except FileExistsError:
+            return False
+        except OSError:
+            # No hard links on this disk (FAT, some network shares).
+            if os.path.lexists(dst):
+                return False
+            os.replace(tmp, dst)
+        return True
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def copy_created_files(src_workspace: str, dst_workspace: str, rels) -> dict:
+    """Copy ``rels`` (from :func:`created_files`) from ``src_workspace`` into
+    ``dst_workspace`` at the same relative paths. Add-only and safe to run
+    again. Returns ``{"copied", "kept_existing", "missing", "refused"}``
+    (lists of relative paths): a path already at the destination is kept as
+    it is; a file gone from the source is skipped; a path whose real
+    location is outside the source folder, or would land outside the
+    destination folder, is refused."""
+    out = {"copied": [], "kept_existing": [], "missing": [], "refused": []}
+    for raw in rels or ():
+        rel = _clean_rel(raw)
+        if rel is None:
+            out["refused"].append(str(raw))
+            continue
+        parts = rel.split("/")
+        src = os.path.join(src_workspace, *parts)
+        dst = os.path.join(dst_workspace, *parts)
+        if not os.path.lexists(src):
+            out["missing"].append(rel)
+            continue
+        if _under(src, src_workspace) is None or not _land_inside(dst, dst_workspace):
+            out["refused"].append(rel)
+            continue
+        if not os.path.isfile(src):
+            out["missing"].append(rel)
+            continue
+        try:
+            copied = _copy_new_file(os.path.realpath(src), dst)
+        except OSError:
+            logger.warning("copy created file %s failed", rel, exc_info=True)
+            out["refused"].append(rel)
+            continue
+        out["copied" if copied else "kept_existing"].append(rel)
+    return out

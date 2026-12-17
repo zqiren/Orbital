@@ -3162,6 +3162,100 @@ async def move_session(project_id: str, session_id: str, req: MoveSessionRequest
     return result
 
 
+# ---- Sessions → a new project (2026-12-17) ----
+#
+# The Move picker's 新建项目… row: the client creates the project (POST
+# /projects), moves each ticked session (the move above), and, for sessions
+# with no project, may copy the files they created. These three small routes
+# are the only new backend: the folder test, the count the sheet's checkbox
+# shows, and the add-only copy.
+
+
+@router.get("/project-for-folder")
+async def project_for_folder(path: str):
+    """The project a chosen folder already is, so a 新建项目… pick never makes
+    a second one: the project whose folder is ``path`` (realpath, case-folded
+    where the disk is), else the project whose repository ``path`` is a
+    linked worktree of, else null. ``{"project": {...} | null}``."""
+    from agent_os.daemon_v2 import worktrees
+    if not path or not os.path.isabs(path):
+        return {"project": None}
+    projects = _project_store.list_projects() if _project_store is not None else []
+
+    def _find():
+        want = worktrees._key(path)
+        for p in projects:
+            ws = p.get("workspace") if isinstance(p, dict) else None
+            if isinstance(ws, str) and ws and worktrees._key(ws) == want:
+                return p
+        return worktrees.project_for_worktree(projects, path)
+
+    found = await asyncio.to_thread(_find)
+    return {"project": _redact_project(found) if found else None}
+
+
+def _created_files_ids(session_ids: list[str] | None) -> set[str]:
+    return {s for s in (session_ids or []) if isinstance(s, str) and s and len(s) < 300}
+
+
+@router.get("/agents/{project_id}/created-files")
+async def created_files_of_sessions(project_id: str, session_id: list[str] = Query(default=[])):
+    """The files the given sessions created, as the scratch project's file
+    history records them (still present, Orbital's own folder excluded).
+    Only sessions with no project bring files: for any other project the
+    answer is empty. ``{"scratch": bool, "count": n, "files": [rel, ...]}``."""
+    from agent_os.daemon_v2.session_move import created_files
+    project = _project_store.get_project(project_id) if _project_store is not None else None
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not project.get("is_scratch"):
+        return {"scratch": False, "count": 0, "files": []}
+    files = await asyncio.to_thread(
+        created_files, project.get("workspace") or "", _created_files_ids(session_id))
+    return {"scratch": True, "count": len(files), "files": files}
+
+
+class CopyCreatedFilesRequest(BaseModel):
+    """The sessions (their ids and uuids) whose created files are copied, and
+    the project whose folder receives them."""
+    session_ids: list[str]
+    to_project_id: str
+
+
+@router.post("/agents/{project_id}/created-files/copy")
+async def copy_created_files_of_sessions(project_id: str, req: CopyCreatedFilesRequest):
+    """Copy the files the sessions created in the scratch folder into
+    ``to_project_id``'s folder, at the same relative paths. Add-only: the
+    originals stay; a path already at the destination is never overwritten
+    (``kept_existing``); a file gone since is skipped (``missing``); a path
+    resolving outside either folder is refused (``refused``). Safe to run
+    twice. 404 for an unknown project; 400 ``not_scratch`` when the source is
+    a real project, ``same_project``, ``destination_missing``."""
+    from agent_os.daemon_v2.session_move import copy_created_files, created_files
+    project = _project_store.get_project(project_id) if _project_store is not None else None
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not project.get("is_scratch"):
+        raise HTTPException(status_code=400, detail="not_scratch")
+    if req.to_project_id == project_id:
+        raise HTTPException(status_code=400, detail="same_project")
+    dest = _project_store.get_project(req.to_project_id)
+    dst_ws = (dest or {}).get("workspace") or ""
+    if dest is None or dest.get("is_scratch") or not dst_ws or not os.path.isdir(dst_ws):
+        raise HTTPException(status_code=400, detail="destination_missing")
+    src_ws = project.get("workspace") or ""
+
+    def _run():
+        rels = created_files(src_ws, _created_files_ids(req.session_ids))
+        return copy_created_files(src_ws, dst_ws, rels)
+
+    out = await asyncio.to_thread(_run)
+    logger.info("copy created files %s -> %s: %d copied, %d kept, %d missing, %d refused",
+                project_id, req.to_project_id, len(out["copied"]),
+                len(out["kept_existing"]), len(out["missing"]), len(out["refused"]))
+    return out
+
+
 @router.get("/agents/{project_id}/sessions/{session_id}/worktree")
 async def get_session_worktree_state(project_id: str, session_id: str):
     """The delete dialog's worktree line: ``{"worktree": {"branch",
