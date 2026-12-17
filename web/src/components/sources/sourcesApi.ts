@@ -42,6 +42,8 @@ export type SourcePatch = Partial<{
   account: string;
   instruction: string;
   config: Record<string, unknown>;
+  /** A check command: only how often it checks can change. */
+  command: { interval_s: number };
 }>;
 
 export const patchSource = (id: string, patch: SourcePatch) =>

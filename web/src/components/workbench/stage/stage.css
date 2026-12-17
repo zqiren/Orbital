@@ -81,6 +81,7 @@
   --st-edge: inset 0 0 0 1px rgb(14 17 22 / .065);
   --st-shadow: 0 1px 2px rgb(16 24 40 / .04), 0 22px 50px -28px rgb(16 24 40 / .22);
   --st-bg: linear-gradient(180deg, #FCFCFD 0%, #F8F9FB 100%);
+  --st-ground: #FAFBFC;                                   /* --st-bg as one colour (rings that cut overlaps) */
   --st-glow: radial-gradient(closest-side, rgb(47 111 240 / .08), rgb(47 111 240 / .02) 55%, transparent);
   position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: var(--st-head) auto;
   border-radius: var(--r-card); overflow: hidden; isolation: isolate;
@@ -95,6 +96,7 @@
   --st-edge: inset 0 0 0 1px rgb(255 255 255 / .065);
   --st-shadow: 0 26px 60px -30px rgb(0 0 0 / .85);
   --st-bg: linear-gradient(180deg, #111318 0%, #0E1014 100%);
+  --st-ground: #101216;
   --st-glow: radial-gradient(closest-side, rgb(120 162 255 / .12), rgb(120 162 255 / .03) 55%, transparent);
 }
 .wb-stage::after { content: ''; position: absolute; inset: 0; border-radius: inherit; box-shadow: var(--st-edge); pointer-events: none; z-index: 7; }
@@ -116,14 +118,17 @@
 }
 .st-lbl[data-for="1"] { grid-column: 1; } .st-lbl[data-for="2"] { grid-column: 2; } .st-lbl[data-for="3"] { grid-column: 3; }
 
-/* body: three cells, one axis */
+/* body: three cells, one axis. --st-foot (set by Stage from the line under
+ * the source tiles: its height + one tile gap, else 0) is room every cell
+ * keeps at the bottom, so all three still centre on one axis. */
 .st-cell {
   grid-row: 2; position: relative; z-index: 4; min-width: 0; display: flex; flex-direction: column;
   justify-content: center; align-items: stretch;
-  padding: var(--st-body-pad) var(--st-pad-x); min-height: calc(var(--st-body-min) + 2 * var(--st-body-pad));
+  padding: var(--st-body-pad) var(--st-pad-x) calc(var(--st-body-pad) + var(--st-foot, 0px));
+  min-height: calc(var(--st-body-min) + 2 * var(--st-body-pad));
 }
 .st-cell.src { grid-column: 1; } .st-cell.rt { grid-column: 2; align-items: center; } .st-cell.pj { grid-column: 3; }
-.st-stack { display: flex; flex-direction: column; gap: var(--tile-gap); }
+.st-stack { position: relative; display: flex; flex-direction: column; gap: var(--tile-gap); }
 
 /* ONE tile for both sides; the project tile is its mirror (mark on the outer
  * edge, counts on the inner edge, by the threads). */
@@ -157,6 +162,35 @@
 }
 .st-q .mk { color: var(--color-accent); display: flex; }
 .st-q:hover, .st-q.hot { background: color-mix(in srgb, var(--color-accent) 13%, transparent); }
+
+/* the line under the source tiles: the folded sources ("+N" after a few of
+ * their marks) and the sources waiting to be switched on (an accent link).
+ * Not a tile: no chip, no edge, no thread. It hangs one tile gap under the
+ * stack, out of flow, aligned with the tiles' marks; with no tile above it,
+ * it takes the stack's place. In a narrow column the two items wrap. */
+.st-foot {
+  position: absolute; top: calc(100% + var(--tile-gap)); left: 0; right: 0; margin-left: var(--tile-pad-mk);
+  display: flex; flex-wrap: wrap; align-items: center; column-gap: 20px; row-gap: 4px;
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); letter-spacing: var(--text-caption--letter-spacing);
+}
+.st-stack.is-bare .st-foot { position: static; }
+.st-foot > button {
+  display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0; border-radius: 4px;
+  white-space: nowrap; cursor: pointer; transition: opacity .2s, color .15s;
+}
+.st-foot > button:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+.st-foot-more { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.st-foot-more:hover, .st-foot-more.hot, .st-foot-more:focus-visible { color: var(--color-primary); }
+.st-foot-more .mks { display: inline-flex; }
+.wb-stage .st-foot .mks .src-mk { width: 16px; height: 16px; border-radius: 4px; box-shadow: 0 0 0 1.5px var(--st-ground); }
+.wb-stage .st-foot .mks .src-mk + .src-mk { margin-left: -4px; }
+.wb-stage .st-foot .mks .src-mk svg { width: 10px; height: 10px; }
+.wb-stage .st-foot .mks .src-mk.is-cal svg { width: 100%; height: 100%; }
+.wb-stage .st-foot .mks .src-mk.is-neutral svg { width: 9px; height: 9px; }
+.wb-stage .st-foot .mks .src-mk.is-neutral { background: color-mix(in srgb, var(--color-muted) 16%, var(--st-ground)); color: var(--color-secondary); }
+.st-foot-new { color: var(--color-accent-text); }
+.st-foot-new .session-unread-dot { width: 6px; height: 6px; }
+.st-foot-new:hover { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
 
 /* ghosts: the same tile, dashed, no count */
 .st-tile.is-ghost {
