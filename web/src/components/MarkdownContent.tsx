@@ -12,15 +12,16 @@ import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { FileText, PanelRightOpen } from 'lucide-react';
 import {
-  decodeHref, detectWorkspacePath, joinUnder, namedAbsolutePaths, type DetectedPath, type PathKind,
+  decodeHref, detectWorkspaceImage, detectWorkspacePath, joinUnder, namedAbsolutePaths, type DetectedPath, type PathKind,
 } from '../utils/pathDetection';
 import { pathCheckKey, pathCheckStore, type PathCheckAnswer } from '../utils/pathCheckStore';
 import { useFilesSession } from '../hooks/filesSession';
 import { revealOutsidePath, revealPath } from '../hooks/useFiles';
 import { canRevealInFileManager, isWindowsClient } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
+import { useWorkspaceImage } from '../hooks/useWorkspaceImage';
 import CopyButton from './CopyButton';
-import { PathProjectContext, PathSessionContext } from './filePreviewContext';
+import { ChatProjectContext, PathProjectContext, PathSessionContext } from './filePreviewContext';
 
 interface MarkdownContentProps {
   content: string;
@@ -139,6 +140,60 @@ function PathCard({ path, label, onClick, menu }: PathButtonProps) {
         <PanelRightOpen size={13} />
         {t('chat.path.open')}
       </span>
+    </button>
+  );
+}
+
+/** Caps an inline picture to the message width and a modest height. */
+const IMAGE_BOX = 'max-w-full max-h-[360px] object-contain rounded-[var(--r-card)]';
+
+/**
+ * A workspace image drawn in the message (chat mode only). The bytes come
+ * from the file-content route for the chat's project + worktree session (see
+ * `useWorkspaceImage`); a click opens the file in the side panel, like its
+ * card would. Anything that keeps the picture from showing — no project, a
+ * missing file, a failed fetch, not an image, too large, bytes the browser
+ * cannot decode — shows the file card instead, never a broken image.
+ */
+function WorkspaceImage({
+  path,
+  alt,
+  onOpen,
+}: {
+  path: string;
+  alt: string;
+  onOpen: (p: string) => void;
+}) {
+  const t = useT();
+  const projectId = useContext(ChatProjectContext);
+  const sessionId = useFilesSession();
+  const state = useWorkspaceImage(projectId, sessionId, path);
+  const [undecodable, setUndecodable] = useState(false);
+  if (state.status === 'error' || undecodable) {
+    return <PathCard path={path} label={alt || path.split('/').pop() || path} onClick={() => onOpen(path)} />;
+  }
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen(path)}
+      aria-label={t('chat.path.openAria', { path })}
+      title={alt || undefined}
+      className="my-2 block max-w-full cursor-pointer rounded-[var(--r-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+    >
+      {state.status === 'ready' ? (
+        <img
+          src={state.src}
+          alt={alt}
+          onError={() => setUndecodable(true)}
+          className={`block h-auto w-auto ${IMAGE_BOX}`}
+        />
+      ) : (
+        <span
+          aria-hidden="true"
+          data-testid="workspace-image-placeholder"
+          className="block h-40 w-64 max-w-full rounded-[var(--r-card)] bg-sidebar animate-pulse"
+        />
+      )}
     </button>
   );
 }
@@ -541,6 +596,29 @@ export default memo(function MarkdownContent({
         if (!checkable(detected)) return plain;
         // Inline code always renders as a chip (never a card mid-sentence).
         return <CheckedPath detected={detected} kind="chip" label={children} scope={scope} plain={plain} />;
+      },
+      img({ src, alt }) {
+        const raw = typeof src === 'string' ? src : '';
+        const altText = alt ?? '';
+        // Remote and inline-data pictures load as before, capped in size.
+        if (EXTERNAL_HREF_RE.test(raw) || /^data:image\//i.test(raw)) {
+          return <img src={raw} alt={altText} className={IMAGE_BOX} />;
+        }
+        // A workspace image: drawn from the project's files.
+        const image = raw ? detectWorkspaceImage(raw, ws) : null;
+        if (image) {
+          return <WorkspaceImage key={image} path={image} alt={altText} onOpen={onOpenPath} />;
+        }
+        // Anything else (`/tmp/x.png`, `file://…`, a workspace file that is
+        // not an image) is never fetched as a picture: inert text, never a
+        // same-origin request that returns the app HTML. A path the daemon
+        // confirms becomes a card like a link's, so a picture outside the
+        // project the chat names opens read-only in the side panel.
+        const plain = <span title={raw || undefined}>{altText || raw}</span>;
+        const detected = raw ? detectWorkspacePath(decodeHref(raw), ws) : null;
+        if (!checkable(detected)) return plain;
+        const label = altText || detected.relativePath.split('/').pop() || detected.relativePath;
+        return <CheckedPath detected={detected} kind="card" label={label} scope={scope} plain={plain} />;
       },
       pre({ children }) {
         return <CodeBlock>{children}</CodeBlock>;
