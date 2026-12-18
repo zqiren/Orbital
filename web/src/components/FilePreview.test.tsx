@@ -127,6 +127,69 @@ describe('FilePreview — html branch (spec 003)', () => {
     );
     expect(screen.getByText(/truncated/i)).toBeInTheDocument();
   });
+
+  // 2026-12-18: the page renders from its real place, so its relative
+  // pictures, styles and scripts load (they failed from srcdoc).
+  const PAGE_URL = '/api/v2/projects/p1/files/page/deliverables/index.html?v=abc-12';
+
+  it('renders from the page route when the daemon gives one', () => {
+    const { container } = render(
+      <FilePreview
+        fileContent={htmlContent({ page_url: PAGE_URL, revision: 'abc-12' })}
+        loading={false}
+        selectedPath="report.html"
+      />,
+    );
+    const iframe = container.querySelector('iframe')!;
+    expect(iframe.getAttribute('src')).toBe(`${window.location.origin}${PAGE_URL}`);
+    expect(iframe.hasAttribute('srcdoc')).toBe(false);
+    // The attribute holds as well as the route's sandbox header.
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.hasAttribute('csp')).toBe(false);
+  });
+
+  it('a changed file is a new page URL, so the frame reloads', () => {
+    const { container, rerender } = render(
+      <FilePreview fileContent={htmlContent({ page_url: PAGE_URL })} loading={false} selectedPath="report.html" />,
+    );
+    const next = '/api/v2/projects/p1/files/page/deliverables/index.html?v=abd-13';
+    rerender(
+      <FilePreview fileContent={htmlContent({ page_url: next })} loading={false} selectedPath="report.html" />,
+    );
+    expect(container.querySelector('iframe')!.getAttribute('src')).toBe(`${window.location.origin}${next}`);
+  });
+
+  it('without a page route (a phone, an older daemon) it renders the text as before', () => {
+    const { container } = render(
+      <FilePreview fileContent={htmlContent()} loading={false} selectedPath="report.html" />,
+    );
+    const iframe = container.querySelector('iframe')!;
+    expect(iframe.getAttribute('srcdoc')).toBe(HTML_BODY);
+    expect(iframe.hasAttribute('src')).toBe(false);
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.hasAttribute('csp')).toBe(false);
+  });
+
+  it('has no "untrusted" line above the page', () => {
+    for (const fc of [htmlContent(), htmlContent({ page_url: PAGE_URL })]) {
+      const { unmount } = render(<FilePreview fileContent={fc} loading={false} selectedPath="report.html" />);
+      expect(screen.queryByText(/untrusted|sandboxed/i)).toBeNull();
+      unmount();
+    }
+  });
+
+  it('a truncated page that renders whole shows the banner only in Source', () => {
+    render(
+      <FilePreview
+        fileContent={htmlContent({ truncated: true, page_url: PAGE_URL })}
+        loading={false}
+        selectedPath="report.html"
+      />,
+    );
+    expect(screen.queryByText(/truncated/i)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+    expect(screen.getByText(/truncated/i)).toBeInTheDocument();
+  });
 });
 
 const MD_BODY = '# Notes\n\nsome original body\n';

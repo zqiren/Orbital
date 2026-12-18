@@ -38,6 +38,22 @@ one. Browsers mark it ``Sec-Fetch-Site: cross-site``; that is refused unless
 it is a navigation (a link, or a sign-in redirect landing on the app, whose
 answer no page can read).
 
+One narrow allowance, for an HTML file previewed in the side panel
+(2026-12-18). The panel's frame loads the page from
+``/api/v2/projects/<id>/[sessions/<id>/]files/page/<path>``, which answers
+``Content-Security-Policy: sandbox allow-scripts``: the page has an opaque
+origin, so its own loads of its pictures, stylesheets and scripts arrive as
+``Sec-Fetch-Site: cross-site`` with no ``Origin`` (an ``<img>``), or with
+``Origin: null`` (a module script; a font in Chromium). Chromium sends no
+``Referer`` from such a page, so nothing tells them from a foreign page's
+tags but the route. On that route alone, GET/HEAD only, the guard lets
+through: a cross-site load without ``Origin``; and ``Origin: null`` when the
+browser-set ``Sec-Fetch-Dest`` is ``script``, ``style`` or ``font`` (the
+route then names ``null`` back). No script can read bytes either way: a
+no-cors answer is opaque, and those destinations reach no script.
+``fetch()`` from the page (dest ``empty``) stays refused, as does every
+other route. A foreign page would also need the project's random id.
+
 A refused HTTP request is answered 403 with no CORS header; a refused
 WebSocket is closed before it is accepted (the client sees the handshake
 fail). CORS answers with the same rule instead of ``*``: a loopback or
@@ -57,6 +73,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -195,13 +212,28 @@ def origin_allowed(origin: str, host_header: str | None, rules: Rules) -> bool:
     return own[0] == host and (own[1] or default) == (port or default)
 
 
-def check(headers, rules: Rules, host_verified: bool = False) -> tuple[bool, str]:
+#: The side panel's HTML page route (``files_v2.page_file``), project
+#: folder or worktree session.
+_PAGE_ROUTE = re.compile(r"^/api/v2/projects/[^/]+/(?:sessions/[^/]+/)?files/page/")
+#: What an opaque-origin page loads with ``Origin: null`` that no script can
+#: read the bytes of: a module script, a crossorigin stylesheet, a font.
+PAGE_CORS_DESTS = frozenset({"script", "style", "font"})
+
+
+def page_load_allowed(path: str, method: str | None) -> bool:
+    """Whether a request is a GET/HEAD of the side panel's page route."""
+    return method in ("GET", "HEAD") and bool(_PAGE_ROUTE.match(path or ""))
+
+
+def check(headers, rules: Rules, host_verified: bool = False,
+          path: str = "", method: str | None = None) -> tuple[bool, str]:
     """``(allowed, reason)`` for a request's raw ASGI headers (``[(name,
     value), …]`` in bytes, names lower-case). ``host_verified``: the Host was
-    already matched to this machine's anywhere name (spec 211)."""
+    already matched to this machine's anywhere name (spec 211). ``path`` and
+    ``method`` (HTTP only) admit the page route's own loads."""
     hosts: list[str] = []
     origins: list[str] = []
-    site = mode = ""
+    site = mode = dest = ""
     for name, value in headers:
         if name == b"host":
             hosts.append(value.decode("latin-1"))
@@ -211,15 +243,21 @@ def check(headers, rules: Rules, host_verified: bool = False) -> tuple[bool, str
             site = value.decode("latin-1").strip().lower()
         elif name == b"sec-fetch-mode":
             mode = value.decode("latin-1").strip().lower()
+        elif name == b"sec-fetch-dest":
+            dest = value.decode("latin-1").strip().lower()
     if len(hosts) > 1:
         return False, "more than one Host"
     host = hosts[0] if hosts else None
     if not host_verified and not host_allowed(host, rules):
         return False, "Host is not this machine"
+    page = page_load_allowed(path, method)
     for origin in origins:
-        if not origin_allowed(origin, host, rules):
-            return False, "Origin is not this machine"
-    if not origins and site == "cross-site" and mode != "navigate":
+        if origin_allowed(origin, host, rules):
+            continue
+        if page and len(origins) == 1 and origin.strip() == "null" and dest in PAGE_CORS_DESTS:
+            continue
+        return False, "Origin is not this machine"
+    if not origins and site == "cross-site" and mode != "navigate" and not page:
         return False, "cross-site load"
     return True, ""
 
@@ -251,7 +289,8 @@ class LocalCallersMiddleware:
         if scope["type"] not in ("http", "websocket"):
             return await self.app(scope, receive, send)
         headers = scope.get("headers") or []
-        ok, why = check(headers, self.rules, host_verified=bool(scope.get("orbital.remote")))
+        ok, why = check(headers, self.rules, host_verified=bool(scope.get("orbital.remote")),
+                        path=scope.get("path") or "", method=scope.get("method"))
         if ok:
             return await self.app(scope, receive, send)
         _note(scope, headers, why)

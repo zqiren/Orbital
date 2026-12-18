@@ -9,7 +9,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type IframeHTMLAttributes,
   type ReactNode,
 } from 'react';
 import {
@@ -35,7 +34,7 @@ import { useDocumentController } from './preview/documentController';
 import type { AnnotationBox } from '../utils/annotations';
 import { revealLabelKey } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
-import { api } from '../config';
+import { api, BASE_URL } from '../config';
 import { fileContentPath } from '../hooks/useFiles';
 import { useHistoryPanel } from './history/useHistoryPanel';
 import { useParentScrollHairline } from '../hooks/useScrollHairline';
@@ -146,15 +145,6 @@ export interface FilePreviewProps {
    */
   history?: { projectId: string; onChanged?: () => void };
 }
-
-// Defense-in-depth CSP for the HTML preview iframe (spec 003 §0.1). The
-// load-bearing control is the OPAQUE ORIGIN from omitting `allow-same-origin`;
-// this string is belt-and-suspenders only. Note the iframe `csp` attribute is
-// not broadly enforced (it was dropped from Blink), so treat it as a hint, not
-// a guarantee — it can only ever further restrict, never weaken the sandbox.
-const HTML_IFRAME_CSP =
-  "default-src 'none'; script-src 'unsafe-inline' https:; " +
-  "style-src 'unsafe-inline'; img-src data: https:; font-src data:";
 
 type QuoteFn = NonNullable<FilePreviewProps['onQuote']>;
 
@@ -873,6 +863,12 @@ export default function FilePreview({
   // "Rendered | Source" toggle and an "Open in new tab" escape hatch.
   if (fileType === 'html') {
     const showSource = htmlViewMode === 'source';
+    // 2026-12-18: the page renders from its real place (the daemon's page
+    // route), so its relative pictures, styles and scripts load. The route
+    // answers `sandbox allow-scripts` too: an opaque origin either way. No
+    // page_url (a phone, an older daemon, a file outside the project): the
+    // text, as before.
+    const pageSrc = fileContent.page_url ? `${BASE_URL}${fileContent.page_url}` : undefined;
     // Beside the reveal: the same gating (the parent passes it only where
     // the reveal can work), an icon with no words in the Files tab header.
     const openInBrowserLabel = t('fileExplorer.openInBrowser');
@@ -962,7 +958,7 @@ export default function FilePreview({
             </div>
           </div>
         )}
-        {fileContent.truncated && (
+        {fileContent.truncated && (showSource || !pageSrc) && (
           <div className="px-4 py-2 bg-sidebar border-b border-border">
             <p className="text-caption text-secondary">{t('fileExplorer.truncated')}</p>
           </div>
@@ -987,21 +983,13 @@ export default function FilePreview({
           )
         ) : (
           <div className="flex-1 flex flex-col min-h-0">
-            <p className="px-4 py-1.5 text-caption text-secondary bg-sidebar border-b border-border shrink-0">
-              {t('fileExplorer.sandboxedHint')}
-            </p>
             <iframe
               key={fileContent.path}
               title={fileName}
-              srcDoc={fileContent.content}
+              {...(pageSrc ? { src: pageSrc } : { srcDoc: fileContent.content })}
               sandbox="allow-scripts"
               referrerPolicy="no-referrer"
               className="flex-1 w-full border-0 bg-white"
-              // `csp` is a non-standard, inconsistently-enforced iframe
-              // attribute that can only further restrict (never weaken) — the
-              // opaque-origin sandbox is the real control. Not in React's TS
-              // types, so bridge it as an extra prop.
-              {...({ csp: HTML_IFRAME_CSP } as unknown as IframeHTMLAttributes<HTMLIFrameElement>)}
             />
           </div>
         ), false)}

@@ -10,6 +10,7 @@ Provides directory listing, file content preview, upload, download, and
 
 import asyncio
 import base64
+import codecs
 import heapq
 import ipaddress
 import logging
@@ -494,39 +495,47 @@ def _read_text_capped(target: str) -> str:
 async def get_file_content(
     project_id: str,
     path: str,
+    request: Request,
     document_preview: bool = False,
     if_revision: str | None = None,
     session_id: str | None = None,
 ):
     # Spec 103 (R4): the read + base64 run off the event loop.
     return await asyncio.to_thread(
-        _get_file_content_sync, project_id, path, document_preview, if_revision, session_id
+        _get_file_content_sync, project_id, path, document_preview, if_revision, session_id,
+        not _via_relay(request),
     )
 
 
 def _get_file_content_sync(
     project_id: str, path: str, document_preview: bool, if_revision: str | None,
-    session_id: str | None = None,
+    session_id: str | None = None, page_links: bool = False,
 ):
     _workspace, target = _resolve_path(project_id, path, session_id)
     # A worktree session's file links carry its session, so the bytes come
     # from the same folder. Absent for every other session: URLs unchanged.
-    in_session = f"&session_id={quote(session_id, safe='')}" if (
-        session_id and os.path.realpath(_workspace) != os.path.realpath(
-            _project_store.get_project(project_id)["workspace"])
-    ) else ""
+    worktree = bool(session_id) and os.path.realpath(_workspace) != os.path.realpath(
+        _project_store.get_project(project_id)["workspace"])
+    in_session = f"&session_id={quote(session_id, safe='')}" if worktree else ""
 
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
 
     encoded_path = quote(path, safe="/")
     base = f"/api/v2/projects/{project_id}/files"
+    # The page route takes the session in the path, so the page's relative
+    # URLs keep it (a query is dropped by relative resolution).
+    page_base = (f"/api/v2/projects/{project_id}/sessions/{quote(session_id, safe='')}/files/page"
+                 if worktree else f"{base}/page")
 
-    def url_for(kind: str, revision: str | None = None) -> str:
+    def url_for(kind: str, revision: str | None = None) -> str | None:
         if kind == "preview":
             return f"{base}/preview?path={encoded_path}&v={revision}{in_session}"
         if kind == "download":
             return f"{base}/download?path={encoded_path}{in_session}"
+        if kind == "page":
+            # Only for this computer: a phone renders the text (see page_file).
+            return f"{page_base}/{encoded_path}?v={revision}" if page_links else None
         return f"{base}/download?path={path}{in_session}"  # the binary card's, as it always was
 
     return _content_envelope(target, path, document_preview, if_revision, url_for)
@@ -608,7 +617,7 @@ def _content_envelope(target: str, path: str, document_preview: bool,
             content = _read_text_capped(target)
         except (UnicodeDecodeError, ValueError, OSError) as e:
             raise HTTPException(status_code=400, detail=f"Cannot read file: {e}")
-        return {
+        envelope = {
             "path": path,
             "content": content,
             "type": "html",
@@ -617,6 +626,14 @@ def _content_envelope(target: str, path: str, document_preview: bool,
             "revision": revision,
             "truncated": size > MAX_PREVIEW_BYTES,
         }
+        # Where the page renders from, so its pictures and other relative
+        # links load (2026-12-18). `v` changes with the file, which reloads
+        # the frame. Absent for a phone, a file outside the project, and an
+        # older daemon: the panel renders `content` as before.
+        page_url = url_for("page", revision)
+        if page_url:
+            envelope["page_url"] = page_url
+        return envelope
 
     # Try reading as text
     try:
@@ -901,6 +918,99 @@ def _document_response(target: str, request: Request):
     )
 
 
+# ---- An HTML page from its real place (2026-12-18) ----
+#
+# The side panel used to hand an HTML file to its frame as text (srcdoc), so
+# the page's relative URLs (`<img src="m/01.jpg">`, a sibling stylesheet,
+# script, video, font) resolved against the app's address and failed. The
+# frame now loads the file from this route, which has the file's path in the
+# URL PATH: a relative URL on the page lands on its sibling through the same
+# route and the same containment. A worktree session's pages live under
+# `/sessions/<id>/files/page/`, so the session survives relative resolution.
+#
+# Every answer, errors and 304s included, says `sandbox allow-scripts`: the
+# document has an opaque origin wherever it is opened (the panel's frame, a
+# tab someone pastes the URL into), so it can never act as the Orbital app;
+# the frame's own `sandbox` attribute says the same. The local-callers guard
+# lets this read-only route, and only it, answer the opaque page's own loads
+# (see `local_callers.page_load_allowed`).
+
+PAGE_HEADERS = {
+    "Content-Security-Policy": "sandbox allow-scripts",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-cache",
+}
+
+
+def _page_charset_ok(target: str, size: int) -> bool:
+    """Whether a text file may be sent as UTF-8: a header charset beats the
+    page's own `<meta charset>`, so a GBK page is sent without one."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        with open(target, "rb") as f:
+            decoder.decode(f.read(65536), final=size <= 65536)
+    except (UnicodeDecodeError, OSError):
+        return False
+    return True
+
+
+def _page_target(project_id: str, path: str, session_id: str | None):
+    """``(target, stat)`` of the file a page URL names, or HTTPException.
+    Blocking; run it off the loop."""
+    _workspace, target = _resolve_path(project_id, path, session_id)
+    if not os.path.isfile(target):
+        raise HTTPException(status_code=404, detail="File not found")
+    return target, os.stat(target)
+
+
+async def _page_response(project_id: str, path: str, session_id: str | None, request: Request):
+    from agent_os.api.local_callers import PAGE_CORS_DESTS
+
+    headers = dict(PAGE_HEADERS)
+    try:
+        if _via_relay(request):
+            # A phone's device cookie is SameSite=Strict, which the opaque
+            # page's own loads never carry; the envelope has no page_url
+            # there and the panel renders the text instead.
+            raise HTTPException(status_code=403, detail="Pages render from their text on a phone")
+        target, stat = await asyncio.to_thread(_page_target, project_id, path, session_id)
+        mime = mimetypes.guess_type(target)[0] or "application/octet-stream"
+        if mime.startswith("text/") and await asyncio.to_thread(_page_charset_ok, target, stat.st_size):
+            mime += "; charset=utf-8"
+    except HTTPException as e:
+        raise HTTPException(e.status_code, e.detail, headers={**(e.headers or {}), **headers})
+    except (OSError, ValueError) as e:
+        logger.warning("page: cannot serve %r: %s", path, e)
+        raise HTTPException(400, "Path cannot be opened", headers=headers)
+
+    # A module script, a font, a crossorigin stylesheet: the opaque page asks
+    # for those with `Origin: null` and CORS. Their bytes reach no script.
+    if (request.headers.get("origin") == "null"
+            and request.headers.get("sec-fetch-dest", "") in PAGE_CORS_DESTS):
+        headers["Access-Control-Allow-Origin"] = "null"
+    headers["Vary"] = "Origin"
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    headers["ETag"] = etag
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    headers["Content-Type"] = mime  # as is: no charset appended for a page that is not UTF-8
+    return FileResponse(target, headers=headers, stat_result=stat)
+
+
+@router.api_route("/projects/{project_id}/files/page/{path:path}", methods=["GET", "HEAD"])
+async def page_file(project_id: str, path: str, request: Request):
+    """A project file's raw bytes, for an HTML page and everything it links
+    relatively. See the block comment above."""
+    return await _page_response(project_id, path, None, request)
+
+
+@router.api_route("/projects/{project_id}/sessions/{session_id}/files/page/{path:path}",
+                  methods=["GET", "HEAD"])
+async def session_page_file(project_id: str, session_id: str, path: str, request: Request):
+    """``page_file`` in a worktree session's folder."""
+    return await _page_response(project_id, path, session_id, request)
+
+
 # ---- Reveal in Finder / Show in File Explorer (spec 093) ----
 
 _REVEAL_PLATFORMS = ("darwin", "win32")
@@ -1032,9 +1142,11 @@ def _outside_content_sync(project_id: str, path: str, session_id: str,
     query = f"path={quote(target, safe='/')}&session_id={quote(session_id, safe='')}"
     base = f"/api/v2/projects/{project_id}/files/outside"
 
-    def url_for(kind: str, revision: str | None = None) -> str:
+    def url_for(kind: str, revision: str | None = None) -> str | None:
         if kind == "preview":
             return f"{base}/preview?{query}&v={revision}"
+        if kind == "page":
+            return None  # an outside page renders from its text
         return f"{base}/download?{query}"
 
     envelope = _content_envelope(target, target, document_preview, if_revision, url_for)

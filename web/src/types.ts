@@ -1736,6 +1736,10 @@ export interface FileContent {
   format?: DocumentFormat;
   /** Spec 090 — raw-bytes route the document renderer fetches. */
   preview_url?: string;
+  /** 2026-12-18 — an HTML file's page route (path in the URL path, `?v=` the
+   *  revision): the panel's frame loads it so the page's relative links work.
+   *  Absent for a phone, a file outside the project, and older daemons. */
+  page_url?: string;
   /** Spec 090 — the daemon will not serve preview bytes (above the 50 MB ceiling). */
   preview_unavailable?: 'too_large';
   /** Spec 103 — the answer to a conditional re-read (`if_revision`) that

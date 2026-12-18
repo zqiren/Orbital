@@ -151,14 +151,18 @@ class TestAbsentParamIsTodaysEnvelope:
         }
 
     def test_html(self, client, workspace):
+        rev = _revision_of(workspace, "page.html")
         assert _get(client, "page.html").json() == {
             "path": "page.html",
             "content": "<p>hi</p>",
             "type": "html",
             "mime": "text/html",
             "size": 9,
-            "revision": _revision_of(workspace, "page.html"),
+            "revision": rev,
             "truncated": False,
+            # 2026-12-18, additive: where the panel's frame loads the page from
+            # (a client that does not know it renders `content` as before).
+            "page_url": f"/api/v2/projects/p1/files/page/page.html?v={rev}",
         }
 
     def test_image(self, client, workspace):
