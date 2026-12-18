@@ -1405,3 +1405,7 @@ body {
   animation: session-spin 1.15s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) { .project-dot-working { animation: none; } }
+/* The project folder's running badge (ProjectMark): a gentle pulse. */
+.project-badge-running { animation: project-badge-pulse 1.8s ease-in-out infinite alternate; }
+@keyframes project-badge-pulse { from { opacity: 1; } to { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) { .project-badge-running { animation: none; } }

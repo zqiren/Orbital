@@ -80,10 +80,11 @@ beforeEach(() => {
   onOpenSession = vi.fn<OpenFn>();
 });
 
-/** The project row's dot: the 8px span inside the row button. */
-function dotOf(name: string): HTMLElement {
+/** The project row's status badge state ('idle' when there is no badge). */
+function badgeOf(name: string): string {
   const button = screen.getByText(name).closest('button')!;
-  return button.querySelector('span.rounded-full') as HTMLElement;
+  const badge = button.querySelector('[data-testid^="project-badge-"]');
+  return badge ? badge.getAttribute('data-state')! : 'idle';
 }
 
 describe('Sidebar — session rows under their projects', () => {
@@ -147,10 +148,10 @@ describe('Sidebar — session rows under their projects', () => {
     expect(onOpenSession).not.toHaveBeenCalled();
   });
 
-  it('greys a project dot its children carry, and keeps the others', () => {
+  it('drops the badge of a project its children carry, and keeps the others', () => {
     renderSidebar({ sessionTree: TREE, onOpenSession });
-    expect(dotOf('Alpha').className).toContain('bg-idle');
-    expect(dotOf('Gamma').className).toContain('project-dot-working');
+    expect(badgeOf('Alpha')).toBe('idle');
+    expect(badgeOf('Gamma')).toBe('running');
   });
 
   it('the pill counts what the tree does not show, and hides at zero', () => {
@@ -164,7 +165,7 @@ describe('Sidebar — session rows under their projects', () => {
     renderSidebar();
     expect(screen.queryByTestId('project-sessions-p-a')).toBeNull();
     expect(screen.queryAllByTestId(/^sidebar-session-/)).toHaveLength(0);
-    expect(dotOf('Alpha').className).toContain('project-dot-working');
+    expect(badgeOf('Alpha')).toBe('running');
     expect(screen.getByTestId('project-unread-count-p-c').textContent).toBe('3');
     expect(screen.getByTestId('project-unread-count-p-b').textContent).toBe('1');
   });

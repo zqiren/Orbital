@@ -26,6 +26,7 @@ const pillShownMock = vi.hoisted(() => ({ value: false }));
 vi.mock('./UpdatePill', () => ({ useUpdatePillShown: () => pillShownMock.value }));
 
 import Sidebar from './Sidebar';
+import { LocaleProvider } from '../i18n/LocaleContext';
 
 const mockProject: Project = {
   project_id: 'proj-1',
@@ -65,8 +66,8 @@ describe('Sidebar — base render', () => {
 
   // Deliberate removal, not an oversight: the row was a non-clickable status
   // readout that greyed itself out at zero, so users read it as a state they
-  // had to act on with nowhere to act. Pending approvals still surface as an
-  // amber dot on the project row.
+  // had to act on with nowhere to act. Pending approvals still surface as a
+  // badge on the project row's folder.
   it('does NOT render the global "Blocked" row', () => {
     render(<Sidebar {...defaultProps} />);
     expect(screen.queryByText('Blocked')).toBeNull();
@@ -373,15 +374,93 @@ describe('Sidebar — unread count per project (2026-11-05; spec 151 folded into
   });
 });
 
+// 2026-12-18 (prototype C1): every project row leads with a thin folder;
+// its state is a 6px badge on the folder's top-right corner, none when idle.
+describe('Sidebar — project folder and status badge', () => {
+  const badge = () => screen.queryByTestId('project-badge-proj-1');
+
+  it('draws the folder on every row, idle included, hidden from screen readers', () => {
+    render(<Sidebar {...defaultProps} agentStatuses={{ 'proj-1': 'idle' }} />);
+    const folder = screen.getByTestId('project-folder-proj-1');
+    expect(folder.tagName.toLowerCase()).toBe('svg');
+    expect(folder).toHaveAttribute('aria-hidden', 'true');
+    // It sits in the row's 14px leading box, before the name.
+    const row = screen.getByText('Test Project').closest('button') as HTMLElement;
+    expect(row.firstElementChild).toContainElement(folder);
+    expect(row.firstElementChild).toHaveClass('w-3.5', 'text-muted');
+  });
+
+  it('has no badge and no cut-out while idle', () => {
+    render(<Sidebar {...defaultProps} agentStatuses={{ 'proj-1': 'idle' }} />);
+    expect(badge()).toBeNull();
+    expect(screen.getByTestId('project-folder-proj-1').getAttribute('style')).toBeNull();
+  });
+
+  it('running: a pulsing green badge named "Active", the folder cut out behind it', () => {
+    render(<Sidebar {...defaultProps} agentStatuses={{ 'proj-1': 'running' }} />);
+    expect(badge()).toHaveAttribute('data-state', 'running');
+    expect(badge()).toHaveClass('bg-success-text', 'project-badge-running');
+    expect(badge()).toHaveAttribute('aria-label', 'Active');
+    expect(badge()).toHaveAttribute('title', 'Active');
+    expect(screen.getByTestId('project-folder-proj-1').getAttribute('style')).toContain('radial-gradient');
+  });
+
+  it('approval: an accent badge named "Awaiting Approval"', () => {
+    render(<Sidebar {...defaultProps} pendingApprovals={{ 'proj-1': 1 }} />);
+    expect(badge()).toHaveAttribute('data-state', 'approval');
+    expect(badge()).toHaveClass('bg-accent');
+    expect(badge()).not.toHaveClass('project-badge-running');
+    expect(badge()).toHaveAttribute('aria-label', 'Awaiting Approval');
+  });
+
+  it('error: an amber badge named "Error"', () => {
+    render(<Sidebar {...defaultProps} agentStatuses={{ 'proj-1': 'error' }} />);
+    expect(badge()).toHaveAttribute('data-state', 'error');
+    expect(badge()).toHaveClass('bg-warning-text');
+    expect(badge()).toHaveAttribute('aria-label', 'Error');
+  });
+
+  it('the pinned Quick Tasks row gets the same mark', () => {
+    const scratch: Project = { ...mockProject, project_id: 'scratch', name: 'Quick Tasks', is_scratch: true };
+    render(
+      <Sidebar
+        {...defaultProps}
+        projects={[scratch, mockProject]}
+        agentStatuses={{ scratch: 'running' }}
+      />,
+    );
+    expect(screen.getByTestId('project-folder-scratch')).toBeInTheDocument();
+    expect(screen.getByTestId('project-badge-scratch')).toHaveAttribute('data-state', 'running');
+  });
+
+  it('labels the badge in Chinese under the zh locale', () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    try {
+      render(<LocaleProvider><Sidebar {...defaultProps} agentStatuses={{ 'proj-1': 'running' }} /></LocaleProvider>);
+      expect(badge()).toHaveAttribute('aria-label', '运行中');
+    } finally {
+      localStorage.removeItem('orbital.locale');
+    }
+  });
+});
+
+describe('Sidebar — workspace zone glyphs', () => {
+  it('draw at the project folder\'s weight (14px, stroke 1.5), the same as the edge strip', () => {
+    render(<Sidebar {...defaultProps} onSelectTodo={vi.fn()} onSelectArtifacts={vi.fn()} />);
+    for (const id of ['sidebar-workbench', 'sidebar-todo', 'sidebar-artifacts']) {
+      const svg = screen.getByTestId(id).querySelector('svg')!;
+      expect(svg.getAttribute('width')).toBe('14');
+      expect(svg.getAttribute('stroke-width')).toBe('1.5');
+    }
+  });
+});
+
 // Spec 095: a pinned dispatch runs no management turn, so the manager status
 // stays idle for the worker's whole run. The row reads the worker flag too.
-describe('Sidebar — project dot while a worker runs (spec 095)', () => {
-  function rowDot() {
-    const row = screen.getByText('Test Project').closest('button') as HTMLElement;
-    return row.querySelector('.rounded-full') as HTMLElement;
-  }
+describe('Sidebar — project badge while a worker runs (spec 095)', () => {
+  const badge = () => screen.queryByTestId('project-badge-proj-1');
 
-  it('is the green working spinner with the manager idle and a worker running', () => {
+  it('is the green working badge with the manager idle and a worker running', () => {
     render(
       <Sidebar
         {...defaultProps}
@@ -389,10 +468,10 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
         subAgentsRunning={{ 'proj-1': true }}
       />,
     );
-    expect(rowDot()).toHaveClass('project-dot-working');
+    expect(badge()).toHaveAttribute('data-state', 'running');
   });
 
-  it('is grey once the worker is done', () => {
+  it('is gone once the worker is done', () => {
     render(
       <Sidebar
         {...defaultProps}
@@ -400,7 +479,8 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
         subAgentsRunning={{ 'proj-1': false }}
       />,
     );
-    expect(rowDot()).toHaveClass('bg-idle');
+    expect(badge()).toBeNull();
+    expect(screen.getByTestId('project-folder-proj-1')).toBeInTheDocument();
   });
 
   it('keeps a manager error amber while a worker runs', () => {
@@ -411,7 +491,8 @@ describe('Sidebar — project dot while a worker runs (spec 095)', () => {
         subAgentsRunning={{ 'proj-1': true }}
       />,
     );
-    expect(rowDot()).toHaveClass('bg-warning-text');
+    expect(badge()).toHaveAttribute('data-state', 'error');
+    expect(badge()).toHaveClass('bg-warning-text');
   });
 });
 

@@ -405,7 +405,7 @@ export default function EdgeStrip({
               homeActive ? 'text-accent' : 'text-secondary hover:text-primary'
             }`}
           >
-            <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />
+            <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
             {waiting && !homeActive && (
               <span
                 data-testid="strip-workbench-dot"
@@ -432,7 +432,7 @@ export default function EdgeStrip({
               todoActive ? 'text-accent' : 'text-secondary hover:text-primary'
             }`}
           >
-            <ListTodo size={14} strokeWidth={2} aria-hidden="true" />
+            <ListTodo size={14} strokeWidth={1.5} aria-hidden="true" />
             {todoNeedsYou && !todoActive && (
               <span
                 data-testid="strip-todo-dot"
@@ -454,7 +454,7 @@ export default function EdgeStrip({
               artifactsActive ? 'text-accent' : 'text-secondary hover:text-primary'
             }`}
           >
-            <Files size={14} strokeWidth={2} aria-hidden="true" />
+            <Files size={14} strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}
