@@ -875,6 +875,7 @@ export const STRINGS = {
   "llm.wizard.notSet": { en: "not set", zh: "未设置" },
   "llm.wizard.usingDefaults": { en: "Using global defaults: {provider} / {model}", zh: "使用全局默认值：{provider} / {model}" },
   "newSession.chooseProject": { en: "Choose project", zh: "选择项目" },
+  "newSession.clearProject": { en: "Clear project", zh: "清除项目" },
   "newSession.noProject": { en: "No project", zh: "无项目" },
   "newSession.title": { en: "New session", zh: "新建会话" },
   "notes.card.full.one": { en: "{agent} has {n} memory of this project. Every agent here can use it now.", zh: "{agent} 对这个项目有 {n} 条记忆，现在这里的每个 Agent 都能用。" },

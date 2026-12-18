@@ -83,6 +83,30 @@
 .wb-chip-spin { width: 11px; height: 11px; }
 .wb-input.is-sending { opacity: .5; }
 .wb-chip .wb-cv { color: var(--color-muted); display: inline-flex; flex: none; }
+/* 2026-12-18: the project chip's clear cross. The pill wrapper holds the chip
+ * and, as a sibling (no button in a button), the cross laid over the
+ * chevron's exact box (the chip's 8px right padding, centred on 26px), so
+ * the chip never changes width. The wrapper's hover carries the chip's tint,
+ * so the pill stays one piece while the pointer is on the cross. Hidden =
+ * transparent and not hit-testable (still in the Tab order, shown on focus);
+ * hover swaps it in only where hover exists, so touch never gets a stuck one.
+ * The ::after widens the hit area without moving the box. */
+.wb-pchip { position: relative; display: inline-flex; min-width: 0; }
+.wb-pchip:hover > .wb-chip { background: var(--wb-tint); color: var(--color-primary); }
+.wb-chip-x {
+  position: absolute; right: 8px; top: 50%; width: 11px; height: 11px; margin-top: -5.5px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; border-radius: 3px;
+  color: var(--color-muted); opacity: 0; pointer-events: none; transition: color .15s;
+}
+.wb-chip-x::after { content: ''; position: absolute; inset: -7px -6px; }
+.wb-chip-x:hover { color: var(--color-primary); }
+.wb-chip-x:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: 1px; }
+.wb-pchip:has(:focus-visible) > .wb-chip-x { opacity: 1; pointer-events: auto; }
+.wb-pchip:has(:focus-visible) > .wb-chip:has(~ .wb-chip-x) .wb-cv { visibility: hidden; }
+@media (hover: hover) {
+  .wb-pchip:hover > .wb-chip-x { opacity: 1; pointer-events: auto; }
+  .wb-pchip:hover > .wb-chip:has(~ .wb-chip-x) .wb-cv { visibility: hidden; }
+}
 /* Agent marks, here and on the card's meta line: one square box per place,
  * every agent the same size. Orbital's PNG is an app icon (a white tile, its
  * glyph inset ~16%), so every other mark gets the same tile and inset, in both
