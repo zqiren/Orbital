@@ -54,7 +54,7 @@ interface SidebarProps {
   onSelectTodo?: () => void;
   /** Spec 225: how many to-dos the To-do page lists (the row's count). */
   todoCount?: number;
-  /** Spec 225: the 产出物 row (the Artifacts page). Absent = no row. */
+  /** Spec 225: the 产物 row (the Artifacts page). Absent = no row. */
   onSelectArtifacts?: () => void;
   /** 2026-12-17: the compose icon on the wordmark row — the New session
    *  page. Absent = no icon. */
@@ -584,7 +584,7 @@ export default function Sidebar({
             </span>
           </button>
         )}
-        {/* Spec 225: 待办 and 产出物, the same row as 工作台; the strip's
+        {/* Spec 225: 待办 and 产物, the same row as 工作台; the strip's
             glyphs sit level with each (EdgeStrip). */}
         {onSelectTodo && (
           <button
