@@ -936,6 +936,7 @@ async def create_project_from_request(req: CreateProjectRequest, *,
         pid = _project_store.create_project(project_data)
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
+    _projects_changed()
 
     if not deferred_seed:
         _seed_new_project(pid)
@@ -968,6 +969,21 @@ async def create_project_from_request(req: CreateProjectRequest, *,
         logger.warning("commands' files: could not start for new project %s", pid,
                        exc_info=True)
     return _redact_project(project)
+
+
+def _projects_changed() -> None:
+    """Tell every open window the project list changed (created, renamed,
+    reordered, deleted). Events are per project and a window subscribes to
+    the ids it already lists, so without this a project made on the phone
+    never shows on the Mac until a reload. ``broadcast_global`` is
+    main-loop-only; every caller is an async route on the loop. Best effort:
+    a failed send never fails the change."""
+    if _ws_manager is None:
+        return
+    try:
+        _ws_manager.broadcast_global({"type": "projects.changed"})
+    except Exception:
+        logger.warning("projects.changed broadcast failed", exc_info=True)
 
 
 def _seed_new_project(pid: str) -> None:
@@ -1063,6 +1079,7 @@ async def reorder_projects(req: ProjectReorderRequest):
             status_code=404, detail=f"Unknown project ids: {', '.join(unknown)}",
         )
     _project_store.reorder_projects(req.ordered_ids)
+    _projects_changed()
     return await list_projects()
 
 
@@ -1209,6 +1226,7 @@ async def update_project(project_id: str, body: ProjectUpdate):
             _project_store.update_project(project_id, updates)
         except ValueError as e:
             raise HTTPException(status_code=409, detail=str(e))
+        _projects_changed()
     # Push autonomy change to running agent (if any)
     if "autonomy" in updates and _agent_manager is not None:
         try:
@@ -1586,6 +1604,8 @@ async def bulk_delete_projects(body: BulkDeleteRequest):
         except Exception:
             failed += 1
 
+    if deleted:
+        _projects_changed()
     return {"deleted": deleted, "failed": failed}
 
 
@@ -1622,6 +1642,7 @@ async def delete_project(project_id: str):
         _project_store.delete_project(project_id)
     except ValueError as e:
         raise HTTPException(status_code=403, detail=str(e))
+    _projects_changed()
     return {"status": "deleted"}
 
 

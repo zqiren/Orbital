@@ -64,6 +64,7 @@ import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks, useUnreadFlags } from './hooks/useSeenReplies';
 import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
+import { useProjectListSync } from './hooks/useProjectListSync';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
 import { todoNavSummary } from './components/todo/todoModel';
@@ -548,6 +549,8 @@ export default function App() {
       void listProjects();
     }
   }, [ws.connectionState, listProjects]);
+  // ...and when another window or the phone changes it while connected.
+  useProjectListSync(listProjects);
 
   // Register/unregister WS listeners
   useEffect(() => {
