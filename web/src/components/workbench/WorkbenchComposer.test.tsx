@@ -96,6 +96,69 @@ describe('WorkbenchComposer — the project chip (2026-12-17)', () => {
     expect(screen.getByTestId('wb-composer-input')).toHaveValue('');
   });
 
+  it('the clear cross (2026-12-18): none when empty; there on a project and on 自动', () => {
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={vi.fn()} />);
+    expect(screen.queryByTestId('wb-chip-project-clear')).toBeNull();
+    fireEvent.click(screen.getByTestId('wb-chip-project'));
+    fireEvent.click(screen.getByTestId('wb-opt-project-p1'));
+    const cross = screen.getByTestId('wb-chip-project-clear');
+    expect(cross).toHaveAttribute('aria-label', 'Clear project');
+    // A sibling of the chip, not nested in it.
+    expect(screen.getByTestId('wb-chip-project').contains(cross)).toBe(false);
+    fireEvent.click(screen.getByTestId('wb-chip-project'));
+    fireEvent.click(screen.getByTestId('wb-opt-auto'));
+    expect(screen.getByTestId('wb-chip-project')).toHaveAttribute('data-value', 'auto');
+    expect(screen.getByTestId('wb-chip-project-clear')).toBeInTheDocument();
+  });
+
+  it('a click on the cross empties the chip and does not open the picker', () => {
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={vi.fn()} initialProjectId="p1" />);
+    const chip = screen.getByTestId('wb-chip-project');
+    expect(chip).toHaveTextContent('Marketing');
+    fireEvent.click(screen.getByTestId('wb-chip-project-clear'));
+    expect(chip).toHaveTextContent('Choose project');
+    expect(chip).toHaveAttribute('data-value', 'none');
+    expect(chip.className).toContain('is-empty');
+    expect(screen.queryByTestId('wb-pop-project')).toBeNull();
+    expect(screen.queryByTestId('wb-chip-project-clear')).toBeNull();
+  });
+
+  it('with the picker open, the cross empties the chip and closes it', () => {
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={vi.fn()} initialProjectId="p1" />);
+    fireEvent.click(screen.getByTestId('wb-chip-project'));
+    expect(screen.getByTestId('wb-pop-project')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('wb-chip-project-clear'));
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Choose project');
+    expect(screen.queryByTestId('wb-pop-project')).toBeNull();
+  });
+
+  it('no cross while a send is out', async () => {
+    let settle: (v: boolean) => void = () => {};
+    const onSend = vi.fn(() => new Promise<boolean>((r) => { settle = r; }));
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} initialProjectId="p1" />);
+    expect(screen.getByTestId('wb-chip-project-clear')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('wb-composer-input'), { target: { value: 'go' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('wb-composer-send')); });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('wb-chip-project-clear')).toBeNull();
+    await act(async () => { settle(false); });
+    // The send did not go out: the pick and its cross are back.
+    expect(screen.getByTestId('wb-chip-project-clear')).toBeInTheDocument();
+  });
+
+  it('no cross while 自动 is routing', async () => {
+    let settle: (v: boolean) => void = () => {};
+    const onSend = vi.fn(() => new Promise<boolean>((r) => { settle = r; }));
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} />);
+    fireEvent.click(screen.getByTestId('wb-chip-project'));
+    fireEvent.click(screen.getByTestId('wb-opt-auto'));
+    fireEvent.change(screen.getByTestId('wb-composer-input'), { target: { value: 'go' } });
+    await act(async () => { fireEvent.click(screen.getByTestId('wb-composer-send')); });
+    expect(screen.getByTestId('wb-chip-project').className).toContain('is-routing');
+    expect(screen.queryByTestId('wb-chip-project-clear')).toBeNull();
+    await act(async () => { settle(false); });
+  });
+
   it('a send that did not go out keeps the text and the pick', async () => {
     const onSend = vi.fn((_c: SendChoice) => Promise.resolve(false as const));
     render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} initialProjectId="p1" />);

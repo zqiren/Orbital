@@ -16,6 +16,12 @@
  *    a hairline, then the projects in sidebar order (excluded projects are not
  *    offered). On 自动 the chip shows the routing (a spinner on a shimmering
  *    自动, then the project's name) until the page opens the session.
+ *    With a value (a project or 自动) and no send out, hovering the chip (or
+ *    keyboard focus on it) turns its chevron into a cross, in the chevron's
+ *    own box: a click empties the chip, as the 无项目 row does, and does not
+ *    open the picker (2026-12-18). The cross is a sibling button laid over
+ *    the chevron (no button in a button); the pill wrapper carries the hover
+ *    tint. Touch shows no cross: the 无项目 row stays the way there.
  *  - The text stays in the box, read-only, while the send is out; the page
  *    opens the session when it went out, or the text comes back.
  *  - Agent chip: once picked, only the agent's logo and a chevron (name in
@@ -61,7 +67,7 @@
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent,
 } from 'react';
-import { Check, ChevronDown, Folder, Plus, Settings2, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, Folder, Plus, Settings2, Sparkles, X } from 'lucide-react';
 import type { Project } from '../../types';
 import { translate, useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -232,6 +238,7 @@ export default function WorkbenchComposer({
     enabled: dictationOn,
   });
   const agentChipRef = useRef<HTMLButtonElement>(null);
+  const projectChipRef = useRef<HTMLButtonElement>(null);
   const agentPopRef = useRef<HTMLDivElement>(null);
   const [agentPopFit, setAgentPopFit] = useState<{ above: boolean; maxHeight: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -367,6 +374,16 @@ export default function WorkbenchComposer({
       : pick.kind === 'auto' ? t('workbench.composer.auto')
         : t('newSession.chooseProject');
   const projectAria = pick.kind === 'none' && !routing ? t('newSession.noProject') : projectLabel;
+  // The chip's cross: only on a value, never while a send is out.
+  const clearable = pick.kind !== 'none' && !sending && !routing;
+  /** Empty the project chip, as the picker's 无项目 row does. */
+  function clearPick() {
+    setPick({ kind: 'none' });
+    setRouteError(false);
+    setPop('none');
+    // The cross goes with the value: keep keyboard focus on the chip.
+    projectChipRef.current?.focus({ preventScroll: true });
+  }
   // A worker unchecked for the picked project is not offered for it.
   const offered = projectAgents(agents, picked ?? (pick.kind === 'none' ? scratch : null));
   const agentLabel = agent
@@ -575,26 +592,41 @@ export default function WorkbenchComposer({
           >
             <Plus size={16} strokeWidth={2} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className={`wb-chip${(routing ? landed : picked) ? ' is-set' : ''}${pick.kind === 'none' && !routing ? ' is-empty' : ''}${routing && !landed ? ' is-routing' : ''}`}
-            aria-haspopup="listbox"
-            aria-expanded={pop === 'project'}
-            aria-label={`${t('workbench.composer.project')}: ${projectAria}`}
-            title={projectAria}
-            data-testid="wb-chip-project"
-            data-value={pick.kind === 'project' ? pick.id : pick.kind}
-            disabled={sending}
-            onClick={() => setPop(pop === 'project' ? 'none' : 'project')}
-          >
-            <span className="inline-flex shrink-0">
-              {routing && !landed ? <span className="session-spin wb-chip-spin" aria-hidden="true" />
-                : pick.kind === 'auto' && !routing ? <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
-                  : <Folder size={13} strokeWidth={1.9} aria-hidden="true" />}
-            </span>
-            <span className={`wb-nm${routing && !landed ? ' wb-shim' : ''}`}>{projectLabel}</span>
-            <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
-          </button>
+          <span className="wb-pchip">
+            <button
+              ref={projectChipRef}
+              type="button"
+              className={`wb-chip${(routing ? landed : picked) ? ' is-set' : ''}${pick.kind === 'none' && !routing ? ' is-empty' : ''}${routing && !landed ? ' is-routing' : ''}`}
+              aria-haspopup="listbox"
+              aria-expanded={pop === 'project'}
+              aria-label={`${t('workbench.composer.project')}: ${projectAria}`}
+              title={projectAria}
+              data-testid="wb-chip-project"
+              data-value={pick.kind === 'project' ? pick.id : pick.kind}
+              disabled={sending}
+              onClick={() => setPop(pop === 'project' ? 'none' : 'project')}
+            >
+              <span className="inline-flex shrink-0">
+                {routing && !landed ? <span className="session-spin wb-chip-spin" aria-hidden="true" />
+                  : pick.kind === 'auto' && !routing ? <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
+                    : <Folder size={13} strokeWidth={1.9} aria-hidden="true" />}
+              </span>
+              <span className={`wb-nm${routing && !landed ? ' wb-shim' : ''}`}>{projectLabel}</span>
+              <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
+            </button>
+            {clearable && (
+              <button
+                type="button"
+                className="wb-chip-x"
+                aria-label={t('newSession.clearProject')}
+                title={t('newSession.clearProject')}
+                data-testid="wb-chip-project-clear"
+                onClick={clearPick}
+              >
+                <X size={11} strokeWidth={2.2} aria-hidden="true" />
+              </button>
+            )}
+          </span>
           <button
             ref={agentChipRef}
             type="button"
