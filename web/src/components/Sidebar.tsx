@@ -27,6 +27,7 @@ import { useT } from '../i18n/useT';
 import { useUpdatePillShown } from './UpdatePill';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { getProjectDotColor } from '../utils/projectStatus';
+import ProjectMark, { projectMarkState } from './ProjectMark';
 import { getStatusDisplay } from './sessionStatus';
 import { NeedMark } from './SessionStatusGlyph';
 import type { SessionTree, TreeSession } from './sidebarSessionTree';
@@ -356,16 +357,16 @@ export default function Sidebar({
     });
   }
 
-  // Shared project-row renderer — identical status dot / summary / active-state
+  // Shared project-row renderer — identical folder mark / summary / active-state
   // behavior for the pinned Quick Tasks row and every project below it. Being
   // pinned changes where the row sits, never how it looks or behaves.
   function renderProjectRow(project: Project) {
     const isActive = project.project_id === selectedProjectId;
-    // With the session tree, the dot and the pill say only what the rows
+    // With the session tree, the badge and the pill say only what the rows
     // under the project do not (sidebarSessionTree).
-    const dotColor = sessionTree?.carried.has(project.project_id)
+    const markState = projectMarkState(sessionTree?.carried.has(project.project_id)
       ? 'bg-idle'
-      : getProjectDotColor(project.project_id, agentStatuses, pendingApprovals, subAgentsRunning);
+      : getProjectDotColor(project.project_id, agentStatuses, pendingApprovals, subAgentsRunning));
     const summary = statusSummaries[project.project_id];
     const unread = sessionTree
       ? sessionTree.pill[project.project_id] ?? 0
@@ -380,15 +381,11 @@ export default function Sidebar({
           isActive ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
         }`}
       >
-        {/* The dot rides in a 14px box — the width of the 工作台 row's
-            icon in the zone above — so every label in this column
-            starts on one vertical line instead of the project names sitting
-            6px right of the nav rows. It was also `mt-1.5` under
-            `items-center`, which pushed it ~3px BELOW centre on the one-line
-            rows that are most of the list. */}
-        <span className="flex w-3.5 shrink-0 items-center justify-center">
-          <span className={`w-2 h-2 rounded-full ${dotColor}`} />
-        </span>
+        {/* The folder rides in a 14px box — the width of the 工作台 row's
+            icon in the zone above — so every label in this column starts on
+            one vertical line. Its status badge sits on the box's top-right
+            corner (ProjectMark). */}
+        <ProjectMark projectId={project.project_id} state={markState} />
         <div className="min-w-0 flex-1">
           <span className={`text-caption text-primary block truncate${isActive ? ' font-medium' : ''}`}>
             {truncate(projectDisplayName(project, t), 20)}
@@ -400,9 +397,9 @@ export default function Sidebar({
           )}
         </div>
         {/* How many of this project's sessions hold an unchecked reply
-            (2026-11-05; spec 151's count of 等你 cards before that). The dot
-            on the left keeps its meaning (running/approval/error), so a
-            project can be green and 3 at once. */}
+            (2026-11-05; spec 151's count of 等你 cards before that). The
+            folder's badge on the left keeps its meaning (running/approval/
+            error), so a project can be green and 3 at once. */}
         {unread > 0 && (
           <span
             data-testid={`project-unread-count-${project.project_id}`}
@@ -420,7 +417,7 @@ export default function Sidebar({
   // The project's session rows (2026-12-10): one line each, indented so the
   // glyph starts where the project name starts and the title 20px further
   // right; a guide rail (index.css .sidebar-tree) runs from under the
-  // project's dot to the last row. Tucked 1px under the project, with the
+  // project's folder to the last row. Tucked 1px under the project, with the
   // list's normal gap after the group.
   function renderSessionGroup(project: Project) {
     const kids = sessionTree?.byProject[project.project_id];
@@ -546,8 +543,8 @@ export default function Sidebar({
           without an onClick, so it was not clickable, and at zero it greyed
           itself out — users took it for a state they were supposed to act on
           and had nowhere to go. Its pending-approval signal is not lost: a
-          project awaiting approval already shows an amber dot in the list
-          below (see getProjectDotColor). BlockedBadge itself is kept for the
+          project awaiting approval already shows a badge on its folder in the
+          list below (see getProjectDotColor). BlockedBadge itself is kept for the
           dedicated 'blocked' route it was always headed for. */}
       {/* Workspace zone, above Projects: the 工作台 row (the Workbench, home).
           Its icon is the edge strip's Workbench glyph, at the same height as
@@ -570,7 +567,7 @@ export default function Sidebar({
             }`}
           >
             <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-              <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />
+              <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
               {anythingWaiting && route.name !== 'workbench' && (
                 <span
                   data-testid="sidebar-workbench-dot"
@@ -597,7 +594,7 @@ export default function Sidebar({
             }`}
           >
             <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-              <ListTodo size={14} strokeWidth={2} aria-hidden="true" />
+              <ListTodo size={14} strokeWidth={1.5} aria-hidden="true" />
             </span>
             <span className={`min-w-0 flex-1 text-caption text-primary block truncate${todoCurrent ? ' font-medium' : ''}`}>
               {t('todo.title')}
@@ -624,7 +621,7 @@ export default function Sidebar({
             }`}
           >
             <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-              <Files size={14} strokeWidth={2} aria-hidden="true" />
+              <Files size={14} strokeWidth={1.5} aria-hidden="true" />
             </span>
             <span className={`text-caption text-primary block truncate${artifactsCurrent ? ' font-medium' : ''}`}>
               {t('artifacts.title')}
@@ -707,7 +704,7 @@ export default function Sidebar({
       )}
 
       {/* Project list — Quick Tasks pinned above the rest.
-          Deliberately the same row as any other project (same dot, same name
+          Deliberately the same row as any other project (same folder, same name
           treatment): position above a hairline is what marks it pinned, the
           way pinned items read everywhere else. Giving it its own icon made it
           look like a different kind of thing rather than the project you start

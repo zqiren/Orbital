@@ -606,6 +606,15 @@ describe('EdgeStrip — To-do and Artifacts glyphs (spec 225)', () => {
     expect(onTogglePin).not.toHaveBeenCalled();
   });
 
+  it('draw their glyphs at the list rows\' weight (14px, stroke 1.5), so collapsing moves nothing', () => {
+    renderStrip({ onHome: vi.fn(), onTodo: vi.fn(), onArtifacts: vi.fn() });
+    for (const id of ['strip-workbench', 'strip-todo', 'strip-artifacts']) {
+      const svg = screen.getByTestId(id).querySelector('svg')!;
+      expect(svg.getAttribute('width')).toBe('14');
+      expect(svg.getAttribute('stroke-width')).toBe('1.5');
+    }
+  });
+
   it('the To-do dot lights only while a session needs the user, and not on the To-do page', () => {
     renderStrip({ onTodo: vi.fn() });
     expect(screen.queryByTestId('strip-todo-dot')).toBeNull();
