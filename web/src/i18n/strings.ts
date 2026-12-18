@@ -644,7 +644,6 @@ export const STRINGS = {
   "fileExplorer.revealExplorer": { en: "Show in File Explorer", zh: "在文件资源管理器中显示" },
   "fileExplorer.revealFailed": { en: "Couldn't open the file manager", zh: "无法打开文件管理器" },
   "fileExplorer.revealFinder": { en: "Reveal in Finder", zh: "在访达中显示" },
-  "fileExplorer.sandboxedHint": { en: "Untrusted HTML — sandboxed", zh: "不受信任的 HTML — 已沙盒化" },
   "fileExplorer.save": { en: "Save", zh: "保存" },
   "fileExplorer.saveFailed": { en: "Couldn't save file", zh: "无法保存文件" },
   "fileExplorer.saving": { en: "Saving…", zh: "保存中…" },
