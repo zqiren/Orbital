@@ -2622,6 +2622,10 @@ class AgentManager:
             return []
         return out
 
+    # The keyless first choice when nothing is remembered; every other ready
+    # agent follows in registry order.
+    _KEYLESS_FIRST_CHOICE = ("claude-code", "codex")
+
     def effective_pinned_target(self, project_id: str, *,
                                 ready: bool | None = None,
                                 wait: bool = True) -> str | None:
@@ -2629,7 +2633,8 @@ class AgentManager:
 
         The project's ``default_pinned_target`` when that worker is available
         here; otherwise, only when the management agent cannot run
-        (``manager_ready`` false), the first available worker — a keyless
+        (``manager_ready`` false), the first available worker by
+        ``_KEYLESS_FIRST_CHOICE`` then registry order — a keyless
         project must never start a session on an agent that cannot answer;
         otherwise None (Orbital). Computed on read, never persisted.
         ``ready`` lets a caller that already resolved ``manager_ready`` skip
@@ -2646,12 +2651,17 @@ class AgentManager:
             if ready:
                 return None
         available = self.available_worker_slugs(project_id, project=project, wait=wait)
+        # Orbital's own pick, on purpose (owner, 2026-12-19): Claude Code,
+        # then Codex, then the rest in registry order (manifest file names,
+        # so "antigravity" used to win by the alphabet). A stable sort.
+        rank = self._KEYLESS_FIRST_CHOICE
+        ordered = sorted(available, key=lambda s: rank.index(s) if s in rank else len(rank))
         # Spec 197: Orbital's own pick passes over an agent limited until a
         # KNOWN future reset while another is ready (a stable partition; all
         # limited = today's order). The remembered default is not rewritten:
         # it yields here and comes back by itself after the reset.
         from agent_os.daemon_v2.quota_store import avoids, prefer_not_limited
-        preferred = prefer_not_limited(available)
+        preferred = prefer_not_limited(ordered)
         if default is not None and default in available and not (
                 avoids(default) and not avoids(preferred[0])):
             return default
