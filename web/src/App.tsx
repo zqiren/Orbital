@@ -33,6 +33,7 @@ import SetupGate from './components/SetupGate';
 import WelcomePage from './components/welcome/WelcomePage';
 import Sidebar from './components/Sidebar';
 import EdgeStrip from './components/EdgeStrip';
+import ProjectSearch from './components/ProjectSearch';
 import { effectivePinned, useWindowCovered } from './hooks/useWindowCover';
 import CreateProject from './components/CreateProject';
 import HomeSessionColumn from './components/HomeSessionColumn';
@@ -913,6 +914,14 @@ export default function App() {
   return (
     <div className="flex h-dvh overflow-hidden">
       <UpdatePill connectionState={sidebarProps.connectionState} />
+      {/* 2026-12-19: ⌘K / Ctrl+K, a search box over the app for projects. */}
+      <ProjectSearch
+        projects={projects}
+        agentStatuses={agentStatuses}
+        pendingApprovals={dotApprovals}
+        subAgentsRunning={subAgentsRunning}
+        onOpenProject={handleSelectProject}
+      />
       {/* Spec 211, on a phone: one-time offers, and the screen for a
           computer that cannot be reached. */}
       <PhoneOffer />
