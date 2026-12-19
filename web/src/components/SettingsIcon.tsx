@@ -38,7 +38,7 @@ export default function SettingsIcon({ onClick, title, selected = false, size = 
       onClick={onClick}
       aria-label={t('settingsIcon.aria')}
       aria-current={selected ? 'page' : undefined}
-      title={title ?? t('settingsIcon.aria')}
+      data-tip={title ?? t('settingsIcon.aria')}
       className={`flex items-center justify-center duration-150 ${box}`}
     >
       <Settings size={size === 'inline' ? 14 : 16} />

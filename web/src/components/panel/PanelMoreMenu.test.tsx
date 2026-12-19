@@ -38,7 +38,8 @@ describe('PanelMoreMenu — trigger', () => {
     const { trigger } = renderMenu();
     expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
-    expect(trigger).toHaveAttribute('title', 'More actions');
+    expect(trigger).toHaveAttribute('data-tip', 'More actions');
+    expect(trigger).not.toHaveAttribute('title');
     expect(screen.queryByRole('menu')).toBeNull();
   });
 

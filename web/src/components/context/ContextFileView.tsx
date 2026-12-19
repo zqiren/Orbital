@@ -74,7 +74,7 @@ export default function ContextFileView({ projectId, path, onBack, onOpenPath }:
             type="button"
             onClick={onBack}
             aria-label={t('context.back')}
-            title={t('context.back')}
+            data-tip={t('context.back')}
             className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
           >
             <ChevronLeft size={16} aria-hidden />

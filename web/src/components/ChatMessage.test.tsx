@@ -468,7 +468,8 @@ describe('ChatMessage — action row (spec 156 §5.1, 164)', () => {
     expect(ids).toEqual(['user-message-copy', 'message-edit', 'message-undo-since']);
     fireEvent.click(screen.getByTestId('message-undo-since'));
     expect(onUndoSince).toHaveBeenCalledWith(msg);
-    expect(screen.getByTestId('message-undo-since')).toHaveAttribute('title', 'Undo changes since this message');
+    expect(screen.getByTestId('message-undo-since')).toHaveAttribute('data-tip', 'Undo changes since this message');
+    expect(screen.getByTestId('message-undo-since')).not.toHaveAttribute('title');
     rerender(<ChatMessage message={msg} canUndoSince={false} onUndoSince={onUndoSince} />);
     expect(screen.queryByTestId('message-undo-since')).toBeNull();
     rerender(<ChatMessage message={agentMsg('a')} canUndoSince onUndoSince={onUndoSince} />);

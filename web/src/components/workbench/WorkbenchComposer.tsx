@@ -585,7 +585,8 @@ export default function WorkbenchComposer({
             type="button"
             className="wb-plus"
             aria-label={t('chat.attachFiles')}
-            title={t('chat.attachFiles')}
+            data-tip={t('chat.attachFiles')}
+            data-tip-side="top"
             data-testid="wb-attach"
             // Desktop app: the native dialog attaches by local path.
             onClick={() => { setAttError(null); void openPicker(() => fileInputRef.current?.click()); }}
@@ -600,7 +601,9 @@ export default function WorkbenchComposer({
               aria-haspopup="listbox"
               aria-expanded={pop === 'project'}
               aria-label={`${t('workbench.composer.project')}: ${projectAria}`}
-              title={projectAria}
+              // Its name truncates, and hides on a narrow composer.
+              data-tip={pop === 'project' ? undefined : projectLabel}
+              data-tip-side="top"
               data-testid="wb-chip-project"
               data-value={pick.kind === 'project' ? pick.id : pick.kind}
               disabled={sending}
@@ -619,7 +622,8 @@ export default function WorkbenchComposer({
                 type="button"
                 className="wb-chip-x"
                 aria-label={t('newSession.clearProject')}
-                title={t('newSession.clearProject')}
+                data-tip={t('newSession.clearProject')}
+                data-tip-side="top"
                 data-testid="wb-chip-project-clear"
                 onClick={clearPick}
               >
@@ -634,7 +638,10 @@ export default function WorkbenchComposer({
             aria-haspopup="listbox"
             aria-expanded={pop === 'agent'}
             aria-label={`${t('workbench.composer.agent')}: ${agentLabel}`}
-            title={agentLabel}
+            // A picked agent is its logo alone, and 自动 hides on a narrow
+            // composer: name it on hover.
+            data-tip={pop === 'agent' ? undefined : agentLabel}
+            data-tip-side="top"
             data-testid="wb-chip-agent"
             onClick={() => setPop(pop === 'agent' ? 'none' : 'agent')}
           >

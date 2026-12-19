@@ -1269,6 +1269,7 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(handle).toBe(screen.getByTestId('session-column-handle'));
     expect(handle.tagName).toBe('BUTTON');
     expect(handle).toHaveAttribute('aria-expanded', 'true');
+    expect(handle).toHaveAttribute('data-tip', 'Collapse sessions');
     expect(handle).not.toHaveAttribute('title');
     // A direct child of the column, not of the scrolling list: never clipped,
     // never scrolls.

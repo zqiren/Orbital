@@ -763,7 +763,8 @@ describe('SessionSidebar — filter and automation groups', () => {
     expect(screen.queryByRole('tablist', { name: 'Filter sessions' })).toBeNull();
     const toggle = screen.getByTestId('session-filter-toggle');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(toggle).toHaveAttribute('title', 'Filter');
+    expect(toggle).toHaveAttribute('data-tip', 'Filter');
+    expect(toggle).not.toHaveAttribute('title');
 
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -1450,7 +1451,7 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
       render(<LocaleProvider><SessionSidebar projectId="p1" /></LocaleProvider>);
       expect(screen.getByTestId('session-earlier').textContent).toBe('更早 (2)');
-      expect(screen.getByTestId('session-search-toggle')).toHaveAttribute('title', '搜索会话');
+      expect(screen.getByTestId('session-search-toggle')).toHaveAttribute('data-tip', '搜索会话');
     } finally {
       window.localStorage.removeItem('orbital.locale');
     }
@@ -1465,7 +1466,7 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
       render(<LocaleProvider><SessionSidebar projectId="p1" onNewSession={vi.fn()} /></LocaleProvider>);
       expect(screen.getByTestId('session-sidebar-header').textContent).toBe('会话·对话·3');
-      expect(screen.getByTestId('session-filter-toggle')).toHaveAttribute('title', '筛选');
+      expect(screen.getByTestId('session-filter-toggle')).toHaveAttribute('data-tip', '筛选');
       expect(screen.getByTestId('session-new-button').textContent).toBe('新建会话');
     } finally {
       window.localStorage.removeItem('orbital.locale');
@@ -1625,7 +1626,9 @@ describe('SessionRail — the collapsed session column', () => {
     render(<SessionRail projectId="p1" onExpand={onExpand} />);
     const expand = screen.getByRole('button', { name: 'Expand sessions' });
     expect(expand).toHaveAttribute('aria-expanded', 'false');
-    // No hover tip on the rail (2026-11-18); the aria-label names it.
+    // Hover label with its key (2026-12-19), never a native title.
+    expect(expand).toHaveAttribute('data-tip', 'Expand sessions');
+    expect(expand).toHaveAttribute('data-tip-keys', 'mod+shift+b');
     expect(expand).not.toHaveAttribute('title');
     const chevron = screen.getByTestId('session-rail-chevron');
     const svg = chevron.querySelector('svg.lucide-chevron-right');

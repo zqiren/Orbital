@@ -18,19 +18,22 @@ import { ArrowUp } from 'lucide-react';
 
 interface SendButtonProps {
   kind?: 'send' | 'stop';
-  /** Accessible name (also the hover tooltip), already translated. */
+  /** Accessible name, already translated. */
   label: string;
   disabled?: boolean;
   /** A stop that is already stopping: dimmed, not pressable. */
   pending?: boolean;
+  /** The hover label (above the button), already translated. */
   title?: string;
+  /** The label's key, e.g. `escape` (HoverLabels' `data-tip-keys`). */
+  tipKeys?: string;
   testId?: string;
   onClick?: MouseEventHandler<HTMLButtonElement>;
   onTouchEnd?: TouchEventHandler<HTMLButtonElement>;
 }
 
 export default function SendButton({
-  kind = 'send', label, disabled = false, pending = false, title, testId, onClick, onTouchEnd,
+  kind = 'send', label, disabled = false, pending = false, title, tipKeys, testId, onClick, onTouchEnd,
 }: SendButtonProps) {
   return (
     <button
@@ -39,7 +42,9 @@ export default function SendButton({
       aria-label={label}
       aria-disabled={disabled || undefined}
       disabled={disabled}
-      title={title || undefined}
+      data-tip={title || undefined}
+      data-tip-keys={tipKeys}
+      data-tip-side="top"
       data-testid={testId}
       onClick={onClick}
       onTouchEnd={onTouchEnd}

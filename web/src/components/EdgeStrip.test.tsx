@@ -398,6 +398,17 @@ describe('EdgeStrip — accessibility', () => {
     expect(strip).not.toHaveAttribute('title');
   });
 
+  it('2026-12-19: the rail has a hover label (to the right, ⌘B) only while nothing is beside it', () => {
+    const { setPinned } = renderStrip();
+    const strip = getStrip();
+    expect(strip).toHaveAttribute('data-tip', 'Projects');
+    expect(strip).toHaveAttribute('data-tip-keys', 'mod+b');
+    expect(strip).toHaveAttribute('data-tip-side', 'right');
+    // Docked, the list sits beside the rail: a label there would cover it.
+    setPinned(true);
+    expect(getStrip()).not.toHaveAttribute('data-tip');
+  });
+
   it('the aggregate dot is named by aria-label, not a hover title', () => {
     renderStrip({ agentStatuses: {}, pendingApprovals: { 'proj-2': 1 } });
     const dot = screen.getByTestId('strip-dot');
@@ -406,7 +417,7 @@ describe('EdgeStrip — accessibility', () => {
     expect(dot).toHaveAttribute('aria-label', '1 project needs you');
   });
 
-  it('nothing on the rail has a title or a tooltip', () => {
+  it('nothing on the rail has a native title (hover labels are data-tip)', () => {
     renderStrip({ onHome: vi.fn(), waiting: true, pendingApprovals: { 'proj-2': 1 } });
     const wrapper = getWrapper();
     const flyout = getFlyout();
@@ -523,11 +534,13 @@ describe('EdgeStrip — Workbench glyph (spec 154)', () => {
     expect(screen.queryByTestId('strip-workbench')).toBeNull();
   });
 
-  it('has no hover tooltip; the aria-label names it and the shortcut stays declared', () => {
+  it('has a hover label to the right, no native title, and the shortcut stays declared (2026-12-19)', () => {
     renderStrip({ onHome: vi.fn() });
     expect(screen.queryByRole('tooltip')).toBeNull();
     const glyph = screen.getByTestId('strip-workbench');
     expect(glyph).not.toHaveAttribute('title');
+    expect(glyph).toHaveAttribute('data-tip', 'Workbench');
+    expect(glyph).toHaveAttribute('data-tip-side', 'right');
     expect(glyph).toHaveAttribute('aria-label', 'Workbench');
     expect(glyph.getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+0$/);
   });
@@ -557,6 +570,7 @@ describe('EdgeStrip — the column chevron', () => {
     const btn = screen.getByTestId('strip-new-session');
     expect(btn).toHaveAttribute('aria-label', 'New session');
     expect(btn).not.toHaveAttribute('title');
+    expect(btn).toHaveAttribute('data-tip', 'New session');
     expect(btn.className).toContain('mt-[52px]');
     const svg = btn.querySelector('svg')!;
     expect(svg).toHaveAttribute('width', '15');
@@ -599,6 +613,8 @@ describe('EdgeStrip — To-do and Artifacts glyphs (spec 225)', () => {
     expect(todo.className).toContain('mt-[121px]');
     expect(art.className).toContain('mt-[155px]');
     expect(todo).not.toHaveAttribute('title');
+    expect(todo).toHaveAttribute('data-tip', 'To-do');
+    expect(art).toHaveAttribute('data-tip', 'Artifacts');
     fireEvent.click(todo);
     fireEvent.click(art);
     expect(onTodo).toHaveBeenCalledTimes(1);

@@ -117,7 +117,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
       type="button"
       data-testid="message-retry"
       aria-label={t('chat.message.retry')}
-      title={t('chat.message.retry')}
+      data-tip={t('chat.message.retry')}
       disabled={waiting}
       onClick={(e) => {
         e.stopPropagation();
@@ -551,7 +551,7 @@ export default function ChatMessage({
                 type="button"
                 data-testid="message-edit"
                 aria-label={t('chat.message.edit')}
-                title={t('chat.message.edit')}
+                data-tip={t('chat.message.edit')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onEdit(message);
@@ -566,7 +566,7 @@ export default function ChatMessage({
                 type="button"
                 data-testid="message-undo-since"
                 aria-label={t('chat.message.undoSince')}
-                title={t('chat.message.undoSince')}
+                data-tip={t('chat.message.undoSince')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onUndoSince(message);

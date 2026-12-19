@@ -1012,11 +1012,12 @@ function PinTargetSelect({
         onKeyDown={onTriggerKeyDown}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={pinnedName
+        data-tip={open ? undefined : pinnedName
           ? (pinnedAccount
             ? `${pinnedName} · ${accountTitle(value!, pinnedAccount)}`
             : t('pinAgent.tooltipPinned', { name: pinnedName }))
           : managerText}
+        data-tip-side={standalone ? undefined : 'top'}
         className={
           standalone
             ? `flex items-center gap-1 px-1.5 py-1 rounded-md border border-border

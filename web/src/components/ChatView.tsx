@@ -5266,6 +5266,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             type="button"
             onClick={() => removeAnnotation(a.n)}
             aria-label={`${t('panel.annotation.remove')} [${a.n}]`}
+            data-tip={t('panel.annotation.remove')}
             className="shrink-0 text-secondary hover:text-primary text-caption leading-none px-1"
           >
             ×
@@ -6065,6 +6066,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           type="button"
           onClick={() => scrollToBottom({ force: true })}
           aria-label={t('chat.jumpToLatest')}
+          data-tip={t('chat.jumpToLatest')}
+          data-tip-side="top"
           data-testid="jump-to-latest"
           className="absolute left-1/2 bottom-24 max-md:bottom-[calc(var(--composer-h,160px)_+_12px)] -translate-x-1/2 z-30 flex items-center justify-center w-9 h-9 rounded-full bg-accent text-white shadow-lg hover:opacity-90 transition-opacity"
         >
@@ -6227,7 +6230,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 // Desktop app: the native dialog attaches by local path.
                 onClick={() => void openPicker(() => fileInputRef.current?.click())}
                 aria-label={t('chat.attachFiles')}
-                title={t('chat.attachFiles')}
+                data-tip={t('chat.attachFiles')}
+                data-tip-side="top"
                 className={`${COMPOSER_ICON_BTN} max-md:hidden`}
               >
                 <Plus size={18} />
@@ -6330,7 +6334,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                     <SendButton
                       kind="stop"
                       label={isCancelling ? t('chat.cancelling') : t('chat.stop')}
-                      title={isCancelling ? t('chat.cancelling') : t('chat.stopEsc')}
+                      title={isCancelling ? t('chat.cancelling') : t('chat.stop')}
+                      tipKeys={isCancelling ? undefined : 'escape'}
                       disabled={isCancelling}
                       pending={isCancelling}
                       testId="composer-stop"

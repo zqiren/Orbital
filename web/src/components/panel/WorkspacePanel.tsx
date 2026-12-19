@@ -103,7 +103,7 @@ export function WorkspacePanelBar({
           onClick={onUpload}
           disabled={uploading}
           aria-label={uploading ? t('panel.uploading') : t('panel.upload')}
-          title={uploading ? t('panel.uploading') : t('panel.upload')}
+          data-tip={uploading ? t('panel.uploading') : t('panel.upload')}
           data-testid="panel-upload"
           className={ICON_BUTTON}
         >
@@ -120,7 +120,7 @@ export function WorkspacePanelBar({
             type="button"
             onClick={onToggleMaximize}
             aria-label={t('panel.restore')}
-            title={t('panel.restore')}
+            data-tip={t('panel.restore')}
             data-testid="panel-restore"
             className={ICON_BUTTON}
           >
@@ -131,7 +131,7 @@ export function WorkspacePanelBar({
             type="button"
             onClick={onToggleMaximize}
             aria-label={t('panel.maximize')}
-            title={t('panel.maximize')}
+            data-tip={t('panel.maximize')}
             data-testid="panel-maximize"
             data-tour="panel-maximize"
             className={ICON_BUTTON}
