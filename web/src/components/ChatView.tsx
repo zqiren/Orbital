@@ -1070,6 +1070,34 @@ function hasMachineBlocks(content: string): boolean {
 const COMPOSER_MAX_HEIGHT_PX = 160;
 
 /**
+ * The conversation's reading width (2026-12-19, "the text spans the full
+ * width of the screen"). On a pane wider than this, the messages and the
+ * composer sit in one centred column this wide; a narrower pane (the
+ * Workbench pane, beside the docked panel, the phone) keeps its usual
+ * edges. The one value to change to try another width.
+ */
+const CHAT_READING_WIDTH_PX = 820;
+
+/** Dev server only: `?readw=<px>` tries another width by eye. A build
+ *  replaces `import.meta.env.DEV` with false, so none of this ships. */
+const chatReadingWidth: number = (() => {
+  if (!import.meta.env.DEV || typeof window === 'undefined') return CHAT_READING_WIDTH_PX;
+  const asked = Number(new URLSearchParams(window.location.search).get('readw'));
+  return Number.isFinite(asked) && asked >= 320 ? asked : CHAT_READING_WIDTH_PX;
+})();
+
+/**
+ * Side padding that caps the content at `--chat-read-w` and centres it,
+ * never less than the pane's own edge (1.75rem for the messages, 1rem for
+ * the composer, so a narrow pane is unchanged). The percentage is the chat
+ * root's width, the same for both. The messages' right side also gives back
+ * the scroller's own scrollbar (`--chat-sb`, 0 for an overlay scrollbar) so
+ * both right edges meet. The scrollbar itself stays at the pane's edge.
+ */
+const READ_COL_MSGS = 'pl-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2))] pr-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_var(--chat-sb,0px)))]';
+const READ_COL_COMPOSER = 'px-[max(1rem,calc((100%_-_var(--chat-read-w))/2))]';
+
+/**
  * Fit the composer to its text (spec 105 P2).
  *
  * Collapsing `height` to `auto` before reading `scrollHeight` is the usual
@@ -2377,6 +2405,28 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     return () => ro.disconnect();
   }, [composerMounted]);
 
+  // The reading column: the width of the scroller's own scrollbar, so the
+  // messages' right edge meets the composer's (READ_COL_MSGS). 0 for an
+  // overlay scrollbar (macOS, the phone); a classic one (Windows) shows or
+  // hides as content grows, which resizes the scroller's content box.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    const rootEl = chatRootRef.current;
+    if (!composerMounted || !el || !rootEl) return;
+    let last = -1;
+    const apply = () => {
+      const sb = el.offsetWidth - el.clientWidth;
+      if (sb === last) return;
+      last = sb;
+      rootEl.style.setProperty('--chat-sb', `${sb}px`);
+    };
+    apply();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [composerMounted]);
+
   // Spec 171 A7: the manager's visible reply, joined per frame and committed
   // once (one render, one markdown parse) instead of once per delta. Keyed by
   // session; a commit for a session no longer viewed is dropped. Unmount
@@ -3341,6 +3391,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, []);
 
   const showLanding = landing !== undefined && !loading && items.length === 0 && !stream;
+  // The composer (and the notices above it) join the conversation's reading
+  // column; under the project context page, which runs the pane's full
+  // width, they keep the pane's edges.
+  const composerPad = showLanding ? 'px-4' : READ_COL_COMPOSER;
 
   // The project context page's "+ new session" (2026-11-29): the page's own
   // composer starts the session, so the column's button just puts the caret
@@ -5311,6 +5365,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       ref={chatRootRef}
       data-testid="chat-root"
       className="flex flex-col h-full relative"
+      style={{ '--chat-read-w': `${chatReadingWidth}px` } as React.CSSProperties}
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -5360,7 +5415,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         ref={scrollRef}
         onScroll={handleChatScroll}
         data-chat-state={!loading && (items.length > 0 || stream) ? 'open' : undefined}
-        className={`flex-1 overflow-y-auto px-7 py-5 max-md:pb-[calc(var(--composer-h,160px)_+_16px)] flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
+        className={`flex-1 overflow-y-auto ${READ_COL_MSGS} py-5 max-md:pb-[calc(var(--composer-h,160px)_+_16px)] flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
       >
         {loading && (
           <div className="space-y-3">
@@ -6018,7 +6073,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       )}
 
       {agentError && (
-        <div className="shrink-0 px-4">
+        <div className={`shrink-0 ${composerPad}`}>
           <AgentErrorNotice
             code={agentError.code}
             message={agentError.message}
@@ -6048,18 +6103,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       )}
 
       {injectError && (
-        <div className="shrink-0 px-4 py-1">
+        <div className={`shrink-0 ${composerPad} py-1`}>
           <p className="text-caption text-error">{injectError}</p>
         </div>
       )}
 
       {cancelTimeoutNotice && (
-        <div className="shrink-0 px-4 py-1">
+        <div className={`shrink-0 ${composerPad} py-1`}>
           <p className="text-caption text-secondary" role="status">{cancelTimeoutNotice}</p>
         </div>
       )}
 
-      <div ref={composerRef} data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">
+      <div ref={composerRef} data-tour="composer" className={`shrink-0 ${composerPad} pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]`}>
         {queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
           // still be staged here. Show them above the notice — pausing the

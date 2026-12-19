@@ -8489,6 +8489,25 @@ describe('1214 A: the transcript pads by the phone composer\'s measured height',
     expect(chatRoot().style.getPropertyValue('--composer-h')).toBe('214px');
   });
 
+  it('the conversation and the composer share one reading column, the messages giving back their scrollbar', async () => {
+    chatInitialResponse = { data: [{ role: 'user', content: 'hello-col', source: 'user', timestamp: '2026-12-14T10:00:00Z' }], total: 1 };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    // One width, set once on the root; both sides cap against it and never
+    // go below the pane's old edges (px-7 for messages, px-4 for the composer).
+    expect(chatRoot().style.getPropertyValue('--chat-read-w')).toBe('820px');
+    const el = scroller();
+    expect(el.className).toContain('pl-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2))]');
+    expect(el.className).toContain('pr-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_var(--chat-sb,0px)))]');
+    expect(el.className).not.toMatch(/(^|\s)px-7(\s|$)/);
+    expect(composer().className).toContain('px-[max(1rem,calc((100%_-_var(--chat-read-w))/2))]');
+    // A classic scrollbar (Windows) narrows the scroller; its width is published.
+    Object.defineProperty(el, 'offsetWidth', { configurable: true, get: () => 1000 });
+    Object.defineProperty(el, 'clientWidth', { configurable: true, get: () => 985 });
+    act(() => RO.all.filter((o) => o.targets.has(el)).forEach((o) => o.fire()));
+    expect(chatRoot().style.getPropertyValue('--chat-sb')).toBe('15px');
+  });
+
   it('a view at the bottom stays at the bottom when the composer grows; a reader scrolled up is left alone', async () => {
     chatInitialResponse = { data: [{ role: 'user', content: 'hello-b', source: 'user', timestamp: '2026-12-14T10:00:00Z' }], total: 1 };
     await renderChat({ sessionId: 's1' });
