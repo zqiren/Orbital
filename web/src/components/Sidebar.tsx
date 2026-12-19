@@ -33,6 +33,7 @@ import { NeedMark } from './SessionStatusGlyph';
 import type { SessionTree, TreeSession } from './sidebarSessionTree';
 import { ComposeIcon, ThinChevron } from './newsession/ComposeIcon';
 import { newSessionShortcutLabel } from '../hooks/useHomeShortcut';
+import { appShortcutAria } from '../hooks/usePanelShortcuts';
 import './newsession/newsession.css';
 
 type ConnectionState = 'connected' | 'reconnecting' | 'disconnected' | 'daemon_offline';
@@ -528,6 +529,7 @@ export default function Sidebar({
                 data-testid="sidebar-collapse"
                 aria-label={t('sidebar.collapse')}
                 aria-expanded={true}
+                aria-keyshortcuts={appShortcutAria('projects')}
                 onClick={onCollapse}
                 className="thin-ic inline-flex h-7 w-7 items-center justify-center rounded-[7px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px]"
               >

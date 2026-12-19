@@ -33,6 +33,7 @@ import SetupGate from './components/SetupGate';
 import WelcomePage from './components/welcome/WelcomePage';
 import Sidebar from './components/Sidebar';
 import EdgeStrip from './components/EdgeStrip';
+import ProjectSearch from './components/ProjectSearch';
 import { effectivePinned, useWindowCovered } from './hooks/useWindowCover';
 import CreateProject from './components/CreateProject';
 import HomeSessionColumn from './components/HomeSessionColumn';
@@ -63,6 +64,7 @@ import {
 import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks, useUnreadFlags } from './hooks/useSeenReplies';
 import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut';
+import { useAppShortcut } from './hooks/usePanelShortcuts';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
@@ -462,6 +464,9 @@ export default function App() {
     setMobileView('content');
   });
   useNewSessionShortcut(() => handleNewSession());
+  // 2026-12-19: ⌘B / Ctrl+B flips the project list's pin, as the edge strip
+  // and the docked list's chevron do; only where those are (a project, desktop).
+  useAppShortcut('projects', !isMobile && route.name === 'project' ? toggleProjectListPinned : undefined);
 
   // 2026-12-17: the compose icon / ⌘N opens the New session page, its chip on
   // the project being looked at (none from anywhere else). Pressed again on
@@ -909,6 +914,14 @@ export default function App() {
   return (
     <div className="flex h-dvh overflow-hidden">
       <UpdatePill connectionState={sidebarProps.connectionState} />
+      {/* 2026-12-19: ⌘K / Ctrl+K, a search box over the app for projects. */}
+      <ProjectSearch
+        projects={projects}
+        agentStatuses={agentStatuses}
+        pendingApprovals={dotApprovals}
+        subAgentsRunning={subAgentsRunning}
+        onOpenProject={handleSelectProject}
+      />
       {/* Spec 211, on a phone: one-time offers, and the screen for a
           computer that cannot be reached. */}
       <PhoneOffer />

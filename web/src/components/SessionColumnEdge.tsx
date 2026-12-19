@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ChevronLeft } from 'lucide-react';
+import { appShortcutAria } from '../hooks/usePanelShortcuts';
 
 /**
  * The hairline on the session column's left edge (2026-11-30): the one line
@@ -42,6 +43,7 @@ export function SessionColumnHandle({ label, onCollapse }: { label: string; onCo
       data-testid="session-column-handle"
       aria-label={label}
       aria-expanded={true}
+      aria-keyshortcuts={appShortcutAria('sessions')}
       onClick={onCollapse}
       className="absolute top-[calc(50%+var(--chrome-top)/2)] right-0 z-10 flex h-7 w-5 -translate-y-1/2 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >

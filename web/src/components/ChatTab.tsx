@@ -51,6 +51,7 @@ import { useSessionMessages } from '../utils/sessionMessagesStore';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { useAnnotations } from '../hooks/useAnnotations';
 import { usePanelDockable, usePanelMobile, usePanelState } from '../hooks/usePanelState';
+import { appShortcutAria, useAppShortcut } from '../hooks/usePanelShortcuts';
 import SessionHeading from './SessionHeading';
 import { useWorkspaceUpload } from '../hooks/useWorkspaceUpload';
 import { isRemotePhone } from '../config';
@@ -196,6 +197,7 @@ export default function ChatTab({
     file: panelFile,
     maximized: panelMaximized,
     overlayOpen,
+    openOverlay,
     expand: expandPanel,
     collapse: collapsePanel,
     maximize: maximizePanel,
@@ -490,6 +492,17 @@ export default function ChatTab({
     if (panelMaximized) restorePanel();
     else maximizePanel();
   }, [panelMaximized, restorePanel, maximizePanel]);
+
+  // 2026-12-19: ⌘. / Ctrl+. does what the control in the panel's place does:
+  // closes a worker or undo sheet there, else opens or folds the panel (the
+  // overlay below the dock threshold). The phone has no keyboard.
+  useAppShortcut('panel', mobile ? undefined : () => {
+    if (undoTurn) closeUndo();
+    else if (workerTarget) closeWorker();
+    else if (docked) (panelExpanded ? collapsePanel : expandPanel)();
+    else (overlayOpen ? closeOverlay : openOverlay)();
+  });
+  const panelKey = appShortcutAria('panel');
 
   // Esc restores a maximized docked panel. The overlay handles its own Esc
   // (restore first, then close); Annotate owns Esc while it is on.
@@ -825,6 +838,7 @@ export default function ChatTab({
           takes the whole right area (the project column stays). */}
       {docked && workerTarget && !undoTurn ? (
         <FilePreviewDrawer
+          closeShortcut={panelKey}
           docked
           open
           selectedPath={null}
@@ -838,6 +852,7 @@ export default function ChatTab({
         </FilePreviewDrawer>
       ) : docked && undoTurn ? (
         <FilePreviewDrawer
+          closeShortcut={panelKey}
           docked
           open
           selectedPath={null}
@@ -852,6 +867,7 @@ export default function ChatTab({
       ) : docked &&
         (panelExpanded ? (
           <FilePreviewDrawer
+            closeShortcut={panelKey}
             docked
             open
             maximized={maximized}
@@ -873,6 +889,7 @@ export default function ChatTab({
           closes it. */}
       {!docked && (
         <FilePreviewDrawer
+          closeShortcut={panelKey}
           open={overlayOpen}
           maximized={maximized}
           selectedPath={null}
@@ -887,6 +904,7 @@ export default function ChatTab({
       )}
       {!docked && (
         <FilePreviewDrawer
+          closeShortcut={panelKey}
           open={workerTarget !== null}
           selectedPath={null}
           fileContent={null}
@@ -901,6 +919,7 @@ export default function ChatTab({
       )}
       {!docked && (
         <FilePreviewDrawer
+          closeShortcut={panelKey}
           open={undoTurn !== null}
           selectedPath={null}
           fileContent={null}

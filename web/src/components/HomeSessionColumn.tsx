@@ -27,6 +27,7 @@ import { useT } from '../i18n/useT';
 import { usePanelDockable } from '../hooks/usePanelState';
 import { SessionRail, SessionSidebar } from './SessionSidebar';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
+import { useAppShortcut } from '../hooks/usePanelShortcuts';
 import type { Project } from '../types';
 
 /** The column header in that state: 无项目 / No project; it opens the New
@@ -61,6 +62,8 @@ export default function HomeSessionColumn({ scratch, onOpenSession, onHome, onNe
   const t = useT();
   const dockable = usePanelDockable();
   const [collapsed, setCollapsed] = useState(true);
+  // 2026-12-19: ⌘⇧B / Ctrl+Shift+B, as the rail and the handle.
+  useAppShortcut('sessions', () => setCollapsed((c) => !c));
   if (collapsed) {
     return (
       <aside

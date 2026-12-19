@@ -1076,6 +1076,7 @@ export const STRINGS = {
   // shouldn't carry one child's name. zh was already 任务; this closes the
   // divergence rather than creating one.
   "projectDetail.tab.queue": { en: "Tasks", zh: "任务" },
+  "projectSearch.placeholder": { zh: "搜索项目", en: "Search projects" },
   "platform.error.folders": { en: "Failed to get folders", zh: "获取文件夹列表失败" },
   "platform.error.grant": { en: "Failed to grant access", zh: "授予访问权限失败" },
   "platform.error.revoke": { en: "Failed to revoke access", zh: "撤销访问权限失败" },

@@ -111,6 +111,8 @@ interface FilePreviewDrawerProps {
   /** Overlay only: the ✕'s label when the drawer is not a file preview
    *  (the turn undo sheet's 关闭). Default: 关闭预览. */
   closeLabel?: string;
+  /** The close control's `aria-keyshortcuts` (the right panel's ⌘.). */
+  closeShortcut?: string;
 }
 
 /**
@@ -141,6 +143,7 @@ export default function FilePreviewDrawer({
   closeIcon = 'collapse',
   raised = false,
   closeLabel,
+  closeShortcut,
 }: FilePreviewDrawerProps) {
   const t = useT();
   // Maximized covers the window except the edge strip: a pinned project list
@@ -365,6 +368,7 @@ export default function FilePreviewDrawer({
         type="button"
         onClick={onClose}
         aria-label={closeIcon === 'close' ? t('history.close') : t('panel.collapse')}
+        aria-keyshortcuts={closeShortcut}
         title={closeIcon === 'close' ? t('history.close') : undefined}
         className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
@@ -465,6 +469,7 @@ export default function FilePreviewDrawer({
             type="button"
             onClick={onClose}
             aria-label={closeLabel ?? t('filePreview.close')}
+            aria-keyshortcuts={closeShortcut}
             className={`flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
               header ? '' : '-mr-1'
             }`}
