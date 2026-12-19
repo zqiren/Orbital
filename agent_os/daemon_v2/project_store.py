@@ -348,8 +348,9 @@ class ProjectStore:
 
         Ids that no longer exist are skipped. Projects NOT named in
         ``ordered_ids`` are left untouched: they keep whatever key they had,
-        or stay keyless — and a keyless project sorts to the bottom in
-        creation order (see ``_project_sort_key`` in the list route). Callers
+        or stay keyless — and a keyless (legacy) project sorts to the bottom
+        in creation order (see ``_project_sort_key`` in the list route; new
+        projects are born with a key on top, ``top_sort_position``). Callers
         are expected to send the complete list they are ordering; sending a
         subset can collide positions with untouched projects, which the list
         route's stable sort then breaks by creation order.

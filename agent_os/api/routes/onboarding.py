@@ -310,14 +310,19 @@ def _folder_members(analysis, folder: str) -> list[dict]:
     return []
 
 
-async def _create_imported(folder: str, members: list[dict]) -> dict:
+async def _create_imported(folder: str, members: list[dict],
+                           sort_key: int | None = None) -> dict:
+    """``sort_key``: the block slot a batch import reserved; ``None`` puts the
+    project on top like any new project."""
     from agent_os.api.routes import agents_v2
     req = agents_v2.CreateProjectRequest(
         name=os.path.basename(os.path.normpath(folder)) or folder,
         workspace=folder, auto_unique_name=True)
     from agent_os.onboarding.deferred_seed import IMPORTED_FIELD
 
-    extra = {IMPORTED_FIELD: True}
+    extra: dict = {IMPORTED_FIELD: True}
+    if sort_key is not None:
+        extra["sort_key"] = sort_key
     if members:
         extra["imported_sessions"] = members
     return await agents_v2.create_project_from_request(
@@ -352,6 +357,13 @@ async def import_projects(body: ImportBody):
     taken = {path_key(w) for w in _existing_workspaces()}
     created: list[dict] = []
     skipped: list[dict] = []
+    # 2026-12-19: the import lands as one block on top of the list, in the
+    # request's own order. Every slot is reserved below the current top up
+    # front, so the block is in order while the import is still running (the
+    # sidebar polls the list meanwhile); skipped folders leave harmless gaps.
+    from agent_os.api.routes import agents_v2
+    top = agents_v2.top_sort_position()
+    slots = iter(range(top - len(body.folders) - len(body.groups), top))
 
     async def create(path: str, origin: str, members: list[dict]) -> None:
         if not path or not os.path.isabs(path):
@@ -364,7 +376,7 @@ async def import_projects(body: ImportBody):
             skipped.append({"path": path, "reason": "already_imported"})
             return
         try:
-            project = await _create_imported(path, members)
+            project = await _create_imported(path, members, next(slots))
         except HTTPException as e:
             logger.warning("onboarding import: %s refused (%s)", path, e.detail)
             skipped.append({"path": path, "reason": "invalid"})
