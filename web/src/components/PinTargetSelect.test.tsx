@@ -233,6 +233,84 @@ describe('PinTargetSelect', () => {
       expect(screen.getByRole('listbox').parentElement!.style.transform).toBe('');
     });
   });
+
+  // Hal's report (2026-12-19): in the Workbench's docked chat pane (500px,
+  // overflow hidden) the menu was fitted to the window, not the pane, and the
+  // pane cut its left side off: logos and names gone. (`overflowX`, not the
+  // `overflow` shorthand: jsdom does not expand it into the computed style.)
+  describe('inside a host that clips its overflow (the docked Workbench pane)', () => {
+    const width = window.innerWidth;
+    beforeEach(() => { window.innerWidth = 2560; });
+    afterEach(() => {
+      window.innerWidth = width;
+      vi.restoreAllMocks();
+    });
+
+    const renderInPane = () => {
+      render(
+        <div data-testid="pane" style={{ overflowX: 'hidden' }}>
+          <div data-testid="unclipped">
+            <PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />
+          </div>
+        </div>,
+      );
+      const pane = screen.getByTestId('pane');
+      // The pane spans 2060–2560; the menu (+ card) opens at the composer's
+      // left (2076) and is 608 wide, so it runs 124px past the pane's right.
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === pane) return { left: 2060, right: 2560 } as DOMRect;
+        if (this.querySelector(':scope > [role="listbox"]')) return { left: 2076, right: 2684 } as DOMRect;
+        return { left: 0, right: 0 } as DOMRect;
+      });
+      fireEvent.click(trigger());
+      return screen.getByRole('listbox').parentElement!;
+    };
+
+    it('fits the menu to the pane, never past its left edge', () => {
+      // 2684 - (2560 - 8) = 132 would fit the right edge, but the left edge
+      // allows only 2076 - (2060 + 8) = 8: the left side of every row stays.
+      expect(renderInPane().style.transform).toBe('translateX(-8px)');
+    });
+
+    it('slides back inside a pane that ends before the window does', () => {
+      render(
+        <div data-testid="pane" style={{ overflowX: 'hidden' }}>
+          <PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />
+        </div>,
+      );
+      const pane = screen.getByTestId('pane');
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === pane) return { left: 1000, right: 1500 } as DOMRect;
+        if (this.querySelector(':scope > [role="listbox"]')) return { left: 1116, right: 1540 } as DOMRect;
+        return { left: 0, right: 0 } as DOMRect;
+      });
+      fireEvent.click(trigger());
+      // 1540 - (1500 - 8) = 48; the left edge allows 1116 - 1008 = 108.
+      expect(screen.getByRole('listbox').parentElement!.style.transform).toBe('translateX(-48px)');
+      // Room for the 300px menu: it keeps its own width.
+      expect(screen.getByRole('listbox').style.maxWidth).toBe('');
+    });
+
+    it('a pane narrower than the menu: the menu takes the room there is', () => {
+      render(
+        <div data-testid="pane" style={{ overflowX: 'hidden' }}>
+          <PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />
+        </div>,
+      );
+      const pane = screen.getByTestId('pane');
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        if (this === pane) return { left: 556, right: 792 } as DOMRect;
+        if (this.querySelector(':scope > [role="listbox"]')) return { left: 572, right: 792 } as DOMRect;
+        return { left: 0, right: 0 } as DOMRect;
+      });
+      fireEvent.click(trigger());
+      const list = screen.getByRole('listbox');
+      // 236px pane, 8px clear each side.
+      expect(list.style.maxWidth).toBe('220px');
+      expect(list.style.minWidth).toBe('220px');
+      expect(list.parentElement!.style.transform).toBe('translateX(-8px)');
+    });
+  });
 });
 
 
