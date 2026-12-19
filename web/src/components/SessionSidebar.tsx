@@ -128,6 +128,7 @@ import NewProjectSheet, { type NewProjectValues } from './sessionSelect/NewProje
 import { AnchoredProjectPicker, type Placement } from './workbench/ProjectPicker';
 import { fetchCreatedFileCount, httpDeps, moveEach, sessionsToProject } from './sessionSelect/toProject';
 import { OPEN_PROJECT_EVENT } from '../utils/launchProject';
+import { appShortcutAria } from '../hooks/usePanelShortcuts';
 import './sessionSelect/sessionSelect.css';
 
 const FILTER_KEY = 'orbital:sessionSidebar.filter';
@@ -1206,6 +1207,7 @@ export function SessionRail({
         data-testid="session-rail-expand"
         aria-label={t('sessionSidebar.expand')}
         aria-expanded={false}
+        aria-keyshortcuts={appShortcutAria('sessions')}
         onClick={onExpand}
         className="group absolute inset-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
       >

@@ -10,6 +10,7 @@
  */
 import { ChevronLeft } from 'lucide-react';
 import { useT } from '../../i18n/useT';
+import { appShortcutAria } from '../../hooks/usePanelShortcuts';
 
 export interface PanelHandleProps {
   working: boolean;
@@ -30,6 +31,7 @@ export default function PanelHandle({ working, onExpand }: PanelHandleProps) {
       type="button"
       onClick={onExpand}
       aria-label={t('panel.expand')}
+      aria-keyshortcuts={appShortcutAria('panel')}
       title={t('panel.handle')}
       data-testid="panel-handle"
       data-tour="panel-handle"

@@ -63,6 +63,7 @@ import {
 import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks, useUnreadFlags } from './hooks/useSeenReplies';
 import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut';
+import { useAppShortcut } from './hooks/usePanelShortcuts';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
@@ -462,6 +463,9 @@ export default function App() {
     setMobileView('content');
   });
   useNewSessionShortcut(() => handleNewSession());
+  // 2026-12-19: ⌘B / Ctrl+B flips the project list's pin, as the edge strip
+  // and the docked list's chevron do; only where those are (a project, desktop).
+  useAppShortcut('projects', !isMobile && route.name === 'project' ? toggleProjectListPinned : undefined);
 
   // 2026-12-17: the compose icon / ⌘N opens the New session page, its chip on
   // the project being looked at (none from anywhere else). Pressed again on

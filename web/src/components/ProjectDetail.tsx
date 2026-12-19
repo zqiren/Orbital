@@ -41,6 +41,7 @@ import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
 import { HomeColumnHeader } from './HomeSessionColumn';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
+import { appShortcutAria, useAppShortcut } from '../hooks/usePanelShortcuts';
 import PhoneSessionSheet from './PhoneSessionSheet';
 
 interface ProjectDetailProps {
@@ -207,6 +208,8 @@ export default function ProjectDetail({
     setProjectFolded(next);
     writeSessionColumnCollapsed(next);
   }
+  // 2026-12-19: ⌘⇧B / Ctrl+Shift+B folds and unfolds the column, as its chevrons do.
+  useAppShortcut('sessions', phone ? undefined : () => setCollapsed(!columnCollapsed));
 
   const handleOpenPath = useCallback(
     async (path: string) => {
@@ -423,6 +426,7 @@ export default function ProjectDetail({
       type="button"
       onClick={panel.openOverlay}
       aria-label={t('projectDetail.openPanel')}
+      aria-keyshortcuts={appShortcutAria('panel')}
       title={t('projectDetail.openPanel')}
       data-testid="panel-open-button"
       data-tour="panel-button"

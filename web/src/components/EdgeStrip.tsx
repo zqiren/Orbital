@@ -61,6 +61,7 @@ import { useT } from '../i18n/useT';
 import { getProjectDotColor } from '../utils/projectStatus';
 import { ComposeIcon, ThinChevron } from './newsession/ComposeIcon';
 import { newSessionShortcutLabel } from '../hooks/useHomeShortcut';
+import { appShortcutAria } from '../hooks/usePanelShortcuts';
 import './newsession/newsession.css';
 
 // Hover-intent timings (§4.2). Short enough that a deliberate hover feels
@@ -321,6 +322,7 @@ export default function EdgeStrip({
         aria-label={t('strip.projects')}
         aria-expanded={visible}
         aria-pressed={pinned}
+        aria-keyshortcuts={appShortcutAria('projects')}
         // No `title`: the rail carries no hover tip (2026-11-18). The
         // chevron says what it does; the aria-label names it.
         onClick={handleToggle}
