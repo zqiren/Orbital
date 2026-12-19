@@ -61,6 +61,9 @@ SOURCE_OBSIDIAN = "obsidian"
 # Batch 1114 (spec 174, widened): a git repo found on disk, never opened by
 # an agent Orbital reads the history of.
 SOURCE_GIT = "git"
+# 1219: a folder the user picked with Add folder in the import list (or one
+# of its sub-folders).
+SOURCE_FOLDER = "folder"
 
 # Ranking tier: agent projects sort above Obsidian vaults.
 _AGENT_SOURCES = frozenset({SOURCE_CLAUDE_CODE, SOURCE_CODEX})
@@ -116,6 +119,10 @@ class ImportCandidate:
             "is_git": self.is_git,
             "by_agent": dict(self.by_agent),
             "notes": dict(self.notes),
+            # 1219: which folder this is (realpath, normcase), so a folder
+            # added with Add folder and a detected row for the same folder
+            # are one row in the list.
+            "key": _path_key(self.path),
         }
 
 
@@ -1012,6 +1019,107 @@ def scan_git_repos(home: str | None = None, *, env: HistoryEnv | None = None,
                     bound_s=deadline_s, exclude=exclude).start()
     walk.wait(walk.bound_s + 1.0)
     return walk.rows()
+
+
+# --------------------------------------------------------------------------
+# A folder the user picked (1219, "Add folder" in the import list)
+# --------------------------------------------------------------------------
+
+
+@dataclass
+class FolderScan:
+    """What one picked folder adds to the import list: its sub-folders, or
+    the folder itself as one row (``single``)."""
+
+    path: str
+    single: bool
+    rows: list[ImportCandidate]
+
+
+def _folder_row(path: str) -> ImportCandidate:
+    """The import list's row for a folder the user picked or one inside it.
+    Git is not required; a repo's activity is its ``.git`` times, a plain
+    folder has none (its own mtime says nothing about the files in it)."""
+    from agent_os.onboarding.history_paths import has_project_instructions
+
+    is_git = os.path.lexists(os.path.join(path, ".git"))
+    return ImportCandidate(
+        source=SOURCE_FOLDER, name=os.path.basename(path.rstrip("/\\")) or path, path=path,
+        last_activity=_repo_activity(path) if is_git else None, sources=[SOURCE_FOLDER],
+        is_git=is_git, has_agent_md=has_project_instructions(path), minor=False)
+
+
+def scan_folder(path: str, *, env: HistoryEnv | None = None,
+                existing_workspaces: Iterable[str] = (),
+                conversation_folders: Iterable[str] = (),
+                exclude: Iterable[str] = ()) -> FolderScan:
+    """The rows a picked folder adds to the import list. Read-only.
+
+    The folder comes in as ONE row when it is itself a project (a ``.git``,
+    the user's AGENTS.md / CLAUDE.md, or a folder in
+    ``conversation_folders``) or has no sub-folders to offer; otherwise each
+    immediate sub-folder is a row, by name. The pick is honoured as given:
+    only the folders the scanner never offers are left out of it (dot and
+    ``$`` names, :data:`_WALK_SKIP_NAMES`, container folders, a temp root
+    inside a pick that is not itself temp). A container (the home folder,
+    Desktop, ...) is never one row. Symlinks are not followed (the walk's
+    rule), so a loop cannot hang or duplicate. Rows that are already a
+    project's workspace are marked ``already_imported`` and Orbital's own
+    folders (``exclude``) are never offered, both on :func:`path_key`.
+
+    Raises ``FileNotFoundError`` for a folder that is not there and
+    ``PermissionError`` for one that cannot be read."""
+    from agent_os.onboarding.history_paths import has_project_instructions
+
+    env = env or HistoryEnv.for_home(history_home())
+    folder = os.path.normpath(strip_extended_prefix(path))
+    if not os.path.isdir(folder):
+        raise FileNotFoundError(folder)
+    with os.scandir(folder) as it:
+        entries = list(it)
+    skip_keys = [_path_key(p).rstrip(os.sep) for p in exclude if p]
+
+    def excluded(p: str) -> bool:
+        key = _path_key(p)
+        return any(key == k or key.startswith(k + os.sep) for k in skip_keys)
+
+    container = env.is_container(folder)
+    pick_is_temp = env.is_temp(folder)
+    convo = {_path_key(p) for p in conversation_folders if p}
+    itself = not container and (
+        any(e.name == ".git" for e in entries)
+        or has_project_instructions(folder)
+        or _path_key(folder) in convo)
+
+    children: list[str] = []
+    if not itself:
+        for e in entries:
+            name = e.name
+            if name.startswith(".") or name.startswith("$") or name.casefold() in _WALK_SKIP_NAMES:
+                continue
+            try:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
+                if _WINDOWS and getattr(e, "is_junction", lambda: False)():
+                    continue
+            except OSError:
+                continue
+            child = os.path.join(folder, name)
+            if env.is_container(child) or (env.is_temp(child) and not pick_is_temp):
+                continue
+            if excluded(child):
+                continue
+            children.append(child)
+
+    if itself or (not children and not container):
+        single, rows = True, ([] if excluded(folder) else [_folder_row(folder)])
+    else:
+        single = False
+        rows = [_folder_row(c) for c in sorted(children, key=lambda p: os.path.basename(p).casefold())]
+    imported = {_path_key(w) for w in existing_workspaces if w}
+    for row in rows:
+        row.already_imported = _path_key(row.path) in imported
+    return FolderScan(path=folder, single=single, rows=rows)
 
 
 # --------------------------------------------------------------------------

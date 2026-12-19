@@ -209,6 +209,74 @@ describe('FolderBrowserPanel', () => {
     expect((screen.getByPlaceholderText('Folder name') as HTMLInputElement).value).toBe('');
   });
 
+  describe('a late answer for an older listing request', () => {
+    // The first (home) listing is held open until the test releases it, so
+    // the user's typed path is answered first and the home answer lands late.
+    function holdFirstListing() {
+      let release!: (outcome: { ok: true } | { ok: false; error: unknown }) => void;
+      let first = true;
+      apiFn.mockImplementation(async (path: string) => {
+        if (typeof path === 'string' && path.startsWith('/api/v2/platform/browse')) {
+          if (first) {
+            first = false;
+            const outcome = await new Promise<{ ok: true } | { ok: false; error: unknown }>((r) => { release = r; });
+            if (!outcome.ok) throw outcome.error;
+            return { path: '/home/user', parent: '/home', display_name: 'user', entries: [
+              { name: 'home-child', path: '/home/user/home-child', has_children: true },
+            ] };
+          }
+          return { path: '/home/user/projects', parent: '/home/user', display_name: 'projects', entries: [
+            { name: 'app', path: '/home/user/projects/app', has_children: true },
+          ] };
+        }
+        if (path === '/api/v2/platform/folders') return { status: 'ok', folders: [] };
+        throw new Error(`unexpected path: ${path}`);
+      });
+      return (outcome: { ok: true } | { ok: false; error: unknown }) => release(outcome);
+    }
+
+    async function typePath(value: string) {
+      const manualInput = screen.getByPlaceholderText('Type a path and press Enter...');
+      fireEvent.change(manualInput, { target: { value } });
+      fireEvent.keyDown(manualInput, { key: 'Enter' });
+      await settle();
+    }
+
+    it('does not send the picker back to home when the first listing arrives after a typed path', async () => {
+      const onSelect = vi.fn();
+      const releaseFirst = holdFirstListing();
+      render(<FolderBrowserPanel onSelect={onSelect} />);
+      await settle();
+
+      await typePath('/home/user/projects');
+      expect(screen.getByText('app')).toBeTruthy();
+
+      await act(async () => { releaseFirst({ ok: true }); });
+      await settle();
+
+      const manualInput = screen.getByPlaceholderText('Type a path and press Enter...') as HTMLInputElement;
+      expect(manualInput.value).toBe('/home/user/projects');
+      expect(screen.getByText('app')).toBeTruthy();
+      expect(screen.queryByText('home-child')).toBeNull();
+
+      fireEvent.click(screen.getByText('Use this folder'));
+      expect(onSelect).toHaveBeenCalledWith('/home/user/projects');
+    });
+
+    it('ignores an error from the older listing too', async () => {
+      const releaseFirst = holdFirstListing();
+      render(<FolderBrowserPanel onSelect={() => {}} />);
+      await settle();
+
+      await typePath('/home/user/projects');
+      await act(async () => { releaseFirst({ ok: false, error: new MockApiError(403, 'Home is not readable') }); });
+      await settle();
+
+      expect(screen.queryByText('Home is not readable')).toBeNull();
+      expect(screen.getByText('app')).toBeTruthy();
+    });
+  });
+
   it('shows a mkdir error inline instead of a toast, and does not select', async () => {
     const onSelect = vi.fn();
     apiFn.mockImplementation(async (path: string, init?: { method?: string }) => {

@@ -274,6 +274,37 @@ async def importable_projects():
             "groups": groups}
 
 
+@router.get("/folder-candidates")
+async def folder_candidates(path: str):
+    """1219, Add folder in the import list: the rows a picked folder adds
+    (:func:`import_scanner.scan_folder`): its sub-folders, or the folder
+    itself as one row. Read-only; nothing is stored. The rows come in
+    ticked (``preticked``) unless already a project, and are imported by
+    ``POST /import`` like every other row. 404 for a folder that is not
+    there, 403 for one that cannot be read."""
+    from agent_os.onboarding.import_scanner import path_key, scan_folder
+
+    if not path or not os.path.isabs(path):
+        raise HTTPException(status_code=400, detail="not an absolute path")
+    analysis = get_scanner().analysis()
+    convo = list(analysis.projects) if analysis is not None else []
+    # Orbital's own folders, as the repo walk leaves out its data dir.
+    exclude = [d for d in (_data_dir, os.path.join(os.path.expanduser("~"), "orbital")) if d]
+    try:
+        found = await asyncio.to_thread(
+            scan_folder, path, existing_workspaces=_existing_workspaces(),
+            conversation_folders=convo, exclude=exclude)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="this folder cannot be read")
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(status_code=404, detail="no such folder")
+    rows = [c.to_dict() for c in found.rows]
+    for row in rows:
+        row["preticked"] = not row["already_imported"]
+    return {"path": found.path, "key": path_key(found.path), "single": found.single,
+            "candidates": rows}
+
+
 # --------------------------------------------------------------------------
 # Batch import
 # --------------------------------------------------------------------------
