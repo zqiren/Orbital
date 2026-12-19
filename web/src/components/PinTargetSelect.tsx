@@ -559,6 +559,21 @@ function isPhone(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 767px)').matches;
 }
 
+/** The horizontal span where `el` can be seen: the window, narrowed by every
+ *  ancestor that clips its overflow (the Workbench's docked chat pane is
+ *  `overflow: hidden`). */
+function visibleSpan(el: HTMLElement): { left: number; right: number } {
+  let left = 0;
+  let right = window.innerWidth;
+  for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+    if (getComputedStyle(a).overflowX === 'visible') continue;
+    const r = a.getBoundingClientRect();
+    left = Math.max(left, r.left);
+    right = Math.min(right, r.right);
+  }
+  return { left, right };
+}
+
 function PinTargetSelect({
   agents,
   value,
@@ -580,8 +595,9 @@ function PinTargetSelect({
   const [focusAccount, setFocusAccount] = useState<{ slug: string; id: string } | null>(null);
   const accountPopRef = useRef<HTMLDivElement>(null);
   // The composer can sit far enough right that the menu and the card beside it
-  // run off a narrow window. Slide them back on screen, as far as the left edge
-  // allows. Every render: which card shows changes the width.
+  // run off a narrow window, or out of a narrow host that clips them (the
+  // Workbench's docked chat pane). Slide them back inside, as far as the left
+  // edge allows. Every render: which card shows changes the width.
   const menuWrapRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // The account list sits beside the menu, top-aligned with its row and
@@ -596,8 +612,16 @@ function PinTargetSelect({
     const wrap = menuWrapRef.current;
     if (!wrap) return;
     wrap.style.transform = '';
+    const bounds = visibleSpan(wrap);
+    // A host narrower than the menu's 300px (the pane on a small window):
+    // the menu takes the room there is, and long names truncate, so every
+    // row keeps its logo, name and status.
+    if (list) {
+      const room = Math.max(0, bounds.right - bounds.left - 16);
+      list.style.minWidth = list.style.maxWidth = room < 300 ? `${room}px` : '';
+    }
     const { left, right } = wrap.getBoundingClientRect();
-    const shift = Math.min(right - (window.innerWidth - 8), left - 8);
+    const shift = Math.min(right - (bounds.right - 8), left - (bounds.left + 8));
     if (shift > 0) wrap.style.transform = `translateX(-${shift}px)`;
   });
   // Whose hover card shows while the menu is open (defaults to the pinned
@@ -923,7 +947,7 @@ function PinTargetSelect({
               decorative
             />
           </span>
-          <span className="pointer-events-none relative font-medium whitespace-nowrap">{a.name}</span>
+          <span className="pointer-events-none relative min-w-0 truncate font-medium">{a.name}</span>
           {a.beta && <span className="pointer-events-none relative"><BetaBadge /></span>}
           <span className="pointer-events-none relative ml-auto flex min-w-0 shrink items-center gap-2 text-caption text-secondary whitespace-nowrap tabular-nums">
             <span className="flex shrink-0 items-center">{usageSpans(a.slug, lines)}</span>
@@ -1064,7 +1088,7 @@ function PinTargetSelect({
               className={MENU_ROW}
             >
               <span aria-hidden className="contents"><MessageAvatar variant="agent" /></span>
-              <span className="font-medium whitespace-nowrap">{t('pinAgent.orbital')}</span>
+              <span className="min-w-0 truncate font-medium">{t('pinAgent.orbital')}</span>
               {orbitalTrailing}
             </button>
             <div className="h-px bg-border/60" aria-hidden />
@@ -1094,7 +1118,7 @@ function PinTargetSelect({
                     t={t}
                     decorative
                   />
-                  <span className="font-medium whitespace-nowrap">{a.name}</span>
+                  <span className="min-w-0 truncate font-medium">{a.name}</span>
                   {a.beta && <BetaBadge />}
                   <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap tabular-nums">
                     {usageSpans(a.slug, lines)}
@@ -1120,7 +1144,9 @@ function PinTargetSelect({
               </button>
             )}
           </div>
-          {menuCard && <div className="max-md:hidden">{menuCard}</div>}
+          {/* No room beside the menu (a phone, or a composer too narrow for
+              menu + card, as in the Workbench's docked pane): no card. */}
+          {menuCard && <div className="max-md:hidden @max-[640px]/composer:hidden">{menuCard}</div>}
           {accountsFor && !phone && (
             <div
               ref={accountPopRef}
