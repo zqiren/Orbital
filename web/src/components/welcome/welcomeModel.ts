@@ -10,7 +10,7 @@
 import { isSignedIn, type SubAgentListEntry } from '../../hooks/useSubAgentList';
 import {
   buildImportRequest, defaultFolderTick, defaultGroupTick, folderKey, groupFolder, groupKey, rowKeys,
-  withLateRowsUnchecked, withTicksChange,
+  withAdded, withLateRowsUnchecked, withTicksChange,
   type ImportChoices, type ImportableResponse, type ImportRequest,
 } from '../../utils/onboarding';
 
@@ -39,8 +39,10 @@ export function readyAgentCount(entries: readonly SubAgentListEntry[] | null): n
   return (entries ?? []).filter(isReady).length;
 }
 
-/** What Start would import: the list as the checklist shows it. */
-export function importRequestOf(data: ImportableResponse | null, choices: ImportChoices): ImportRequest {
+/** What Start would import: the list as the checklist shows it, folders
+ *  added with Add folder included (1219). */
+export function importRequestOf(raw: ImportableResponse | null, choices: ImportChoices): ImportRequest {
+  const data = withAdded(raw, choices.added);
   if (!data) return { folders: [], groups: [] };
   const ticks = withLateRowsUnchecked(data, choices.ticks, choices.offered);
   return buildImportRequest(data, ticks, choices.chosen);
@@ -53,7 +55,8 @@ export function importCount(data: ImportableResponse | null, choices: ImportChoi
 
 /** Everything the list would import by default (the rows the daemon
  *  pre-ticks, groups only with a folder). The line's "all". */
-export function defaultImportCount(data: ImportableResponse | null, choices: ImportChoices): number {
+export function defaultImportCount(raw: ImportableResponse | null, choices: ImportChoices): number {
+  const data = withAdded(raw, choices.added);
   if (!data) return 0;
   const folders = data.candidates.filter(defaultFolderTick).length;
   const groups = (data.groups ?? []).filter((g) => defaultGroupTick(g) && !!groupFolder(g, choices.chosen)).length;
@@ -74,7 +77,8 @@ export function importLineTick(data: ImportableResponse | null, choices: ImportC
  * click in the checklist does, so rows that arrive later stay unchecked
  * once the user has chosen.
  */
-export function toggleImportLine(prev: ImportChoices, data: ImportableResponse | null): ImportChoices {
+export function toggleImportLine(prev: ImportChoices, raw: ImportableResponse | null): ImportChoices {
+  const data = withAdded(raw, prev.added);
   if (!data) return prev;
   if (importCount(data, prev) > 0) return withTicksChange(prev, data, rowKeys(data), false);
   const open = data.candidates.filter((c) => !c.already_imported);
