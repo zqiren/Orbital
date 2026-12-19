@@ -13,7 +13,7 @@ vi.mock('../config', () => ({
 }));
 
 import { useProjects, applyManualOrder } from './useProjects';
-import type { Project } from '../types';
+import type { Project, ProjectCreateRequest } from '../types';
 
 function makeProject(id: string, extra: Partial<Project> = {}): Project {
   return {
@@ -54,10 +54,17 @@ describe('applyManualOrder', () => {
     expect(ids(input)).toEqual(['a', 'b', 'c']);
   });
 
-  it('keeps unlisted projects at the bottom in their original order', () => {
+  it('puts unlisted projects on top in their original order', () => {
+    // A drag lists the whole block, so an unlisted project was created after
+    // the list was read: it is newer, and new projects sit on top (2026-12-19),
+    // as the server lists them.
     const d = makeProject('d');
-    // Only b and a are placed; c and d were never dragged.
-    expect(ids(applyManualOrder([a, b, c, d], ['b', 'a']))).toEqual(['b', 'a', 'c', 'd']);
+    expect(ids(applyManualOrder([c, d, a, b], ['b', 'a']))).toEqual(['c', 'd', 'b', 'a']);
+  });
+
+  it('keeps unlisted projects below the scratch project', () => {
+    const scratch = makeProject('scratch', { is_scratch: true });
+    expect(ids(applyManualOrder([scratch, c, a, b], ['b', 'a']))).toEqual(['scratch', 'c', 'b', 'a']);
   });
 
   it('keeps the scratch project pinned above everything', () => {
@@ -69,6 +76,55 @@ describe('applyManualOrder', () => {
 
   it('ignores ids that are not in the list', () => {
     expect(ids(applyManualOrder([a, b], ['b', 'ghost', 'a']))).toEqual(['b', 'a']);
+  });
+});
+
+// ─── createProject: a new project shows on top ──────────────────────────────
+
+describe('useProjects.createProject', () => {
+  beforeEach(() => {
+    apiFn.mockReset();
+  });
+
+  async function mountWith(projects: Project[]) {
+    apiFn.mockResolvedValueOnce(projects);
+    const hook = renderHook(() => useProjects());
+    await act(async () => {
+      await hook.result.current.listProjects();
+    });
+    return hook;
+  }
+
+  const req = { name: 'new', workspace: '/tmp/new' } as ProjectCreateRequest;
+
+  it('puts the new project directly below Quick Tasks', async () => {
+    const scratch = makeProject('scratch', { is_scratch: true });
+    const { result } = await mountWith([scratch, makeProject('a'), makeProject('b')]);
+    apiFn.mockResolvedValueOnce(makeProject('new'));
+    await act(async () => {
+      await result.current.createProject(req);
+    });
+    expect(ids(result.current.projects)).toEqual(['scratch', 'new', 'a', 'b']);
+  });
+
+  it('puts the new project first when there is no Quick Tasks row', async () => {
+    const { result } = await mountWith([makeProject('a')]);
+    apiFn.mockResolvedValueOnce(makeProject('new'));
+    await act(async () => {
+      await result.current.createProject(req);
+    });
+    expect(ids(result.current.projects)).toEqual(['new', 'a']);
+  });
+
+  it('leaves an existing project in place when the folder resolves to it', async () => {
+    // A git worktree of an existing project's repo answers with that project.
+    const { result } = await mountWith([makeProject('a'), makeProject('b')]);
+    apiFn.mockResolvedValueOnce(makeProject('b', { name: 'B again' }));
+    await act(async () => {
+      await result.current.createProject(req);
+    });
+    expect(ids(result.current.projects)).toEqual(['a', 'b']);
+    expect(result.current.projects[1].name).toBe('B again');
   });
 });
 
@@ -181,12 +237,12 @@ describe('useProjects.reorderProjects', () => {
     });
 
     await waitFor(() => {
-      // Pre-drag order restored, and 'c' stays at the bottom as an unplaced
-      // project rather than vanishing with the stale snapshot.
-      expect(ids(result.current.projects)).toEqual(['a', 'b', 'c']);
+      // Pre-drag order restored, and 'c' (new since the drag) sits on top
+      // rather than vanishing with the stale snapshot.
+      expect(ids(result.current.projects)).toEqual(['c', 'a', 'b']);
     });
     // The rename survived the rollback.
-    expect(result.current.projects[0].name).toBe('Renamed');
+    expect(result.current.projects.find((p) => p.project_id === 'a')?.name).toBe('Renamed');
   });
 
   it('does not resurrect a project deleted while the POST was in flight', async () => {

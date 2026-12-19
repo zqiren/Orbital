@@ -395,11 +395,24 @@ describe('ChatMessage — action row (spec 156 §5.1, 164)', () => {
     // The label line keeps "you · HH:MM" and nothing else.
     const label = container.querySelector('.font-mono') as HTMLElement;
     expect(label.querySelector('button')).toBeNull();
-    // Out of flow in the gap, so hover moves nothing; always on below md.
+    // Out of flow in the gap, so showing it moves nothing.
     expect(row.className).toContain('absolute');
     expect(row.className).toContain('top-full');
-    expect(row.className).toContain('group-hover:opacity-100');
-    expect(row.className).toContain('max-md:opacity-100');
+  });
+
+  it('the row is visible at rest on desktop, not only on hover (2026-12-19)', () => {
+    render(
+      <>
+        <ChatMessage message={userMsg('q')} />
+        <ChatMessage message={agentMsg('a')} />
+      </>,
+    );
+    const rows = screen.getAllByTestId('message-actions');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
+      expect(row.className).not.toContain('group-hover:');
+    }
   });
 
   it('copy on every message with a body: user, agent, sub-agent', () => {

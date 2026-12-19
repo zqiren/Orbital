@@ -67,8 +67,8 @@ class TestDefaultOrder:
     def test_keyless_projects_keep_creation_order(self, client, store, tmp_path):
         for name in ("A", "B", "C"):
             _new_project(store, tmp_path, name)
-        # A fresh install has no sort_key anywhere and must look exactly as it
-        # did before this feature existed: creation (dict-insertion) order.
+        # Records with no sort_key anywhere (an older version's list) keep
+        # creation (dict-insertion) order.
         assert _listed_names(client) == ["A", "B", "C"]
 
     def test_scratch_is_pinned_first_without_any_sort_key(self, client, store, tmp_path):
@@ -216,14 +216,28 @@ class TestKeylessFallback:
         # B and D are keyless — bottom, still in creation order (stable sort).
         assert _listed_names(client) == ["C", "A", "B", "D"]
 
-    def test_a_newly_created_project_lands_at_the_bottom(self, client, store, tmp_path):
+    def test_a_keyless_record_lands_below_the_placed_ones(self, client, store, tmp_path):
         ids = {n: _new_project(store, tmp_path, n) for n in ("A", "B")}
         client.post(
             "/api/v2/projects/reorder", json={"ordered_ids": [ids["B"], ids["A"]]},
         )
-        _new_project(store, tmp_path, "New")
-        # Matches today's append-on-create behaviour in the frontend.
-        assert _listed_names(client) == ["B", "A", "New"]
+        # A record written without a key (an older version's create; the
+        # store-level create here) still parks at the bottom. Since 2026-12-19
+        # POST /projects gives a new project a key on top instead — see
+        # test_new_project_on_top_1219.py.
+        _new_project(store, tmp_path, "Keyless")
+        assert _listed_names(client) == ["B", "A", "Keyless"]
+
+    def test_a_project_created_through_the_route_lands_on_top(self, client, store, tmp_path):
+        ids = {n: _new_project(store, tmp_path, n) for n in ("A", "B")}
+        client.post(
+            "/api/v2/projects/reorder", json={"ordered_ids": [ids["B"], ids["A"]]},
+        )
+        ws = tmp_path / "ws" / "New"
+        ws.mkdir(parents=True)
+        r = client.post("/api/v2/projects", json={"name": "New", "workspace": str(ws)})
+        assert r.status_code == 201
+        assert _listed_names(client) == ["New", "B", "A"]
 
     @pytest.mark.parametrize("junk", [True, False, "2", None, [], {}])
     def test_a_non_numeric_sort_key_is_treated_as_unplaced(

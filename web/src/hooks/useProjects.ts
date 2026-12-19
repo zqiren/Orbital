@@ -13,9 +13,10 @@ import type { Project, ProjectCreateRequest, ProjectUpdateRequest } from '../typ
  *
  * Same two components, same precedence: scratch first (an id listed in
  * `orderedIds` can never overtake the pinned Quick Tasks row), then manual
- * position, then original index — which keeps any project missing from
- * `orderedIds` at the bottom in creation order rather than jumping it to the
- * front. Pure: returns a new array, mutates nothing.
+ * position, then original index. A drag lists the whole block, so a project
+ * missing from `orderedIds` was created after the list was read; it goes on
+ * top, in its current order, as the server lists a new project (2026-12-19).
+ * Pure: returns a new array, mutates nothing.
  */
 export function applyManualOrder(
   projects: Project[],
@@ -27,8 +28,8 @@ export function applyManualOrder(
     .sort((a, b) => {
       const scratch = Number(!a.project.is_scratch) - Number(!b.project.is_scratch);
       if (scratch !== 0) return scratch;
-      const rankA = rank.get(a.project.project_id) ?? Infinity;
-      const rankB = rank.get(b.project.project_id) ?? Infinity;
+      const rankA = rank.get(a.project.project_id) ?? -Infinity;
+      const rankB = rank.get(b.project.project_id) ?? -Infinity;
       if (rankA !== rankB) return rankA - rankB;
       return a.index - b.index;
     })
@@ -74,10 +75,15 @@ export function useProjects() {
       body: JSON.stringify(data),
     });
     // A folder that is a git worktree of an existing project's repository
-    // answers with that project (2026-12-03): never listed twice.
-    setProjects((prev) => (prev.some((p) => p.project_id === project.project_id)
-      ? prev.map((p) => (p.project_id === project.project_id ? project : p))
-      : [...prev, project]));
+    // answers with that project (2026-12-03): never listed twice. A new one
+    // goes directly below Quick Tasks, where the server lists it (2026-12-19).
+    setProjects((prev) => {
+      if (prev.some((p) => p.project_id === project.project_id)) {
+        return prev.map((p) => (p.project_id === project.project_id ? project : p));
+      }
+      const scratch = prev.filter((p) => p.is_scratch);
+      return [...scratch, project, ...prev.filter((p) => !p.is_scratch)];
+    });
     return project;
   }, []);
 
