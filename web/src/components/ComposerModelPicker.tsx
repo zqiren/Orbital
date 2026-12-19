@@ -522,7 +522,9 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label={`${t('pinAgent.model.aria', { agent: agentName })}: ${text}`}
-        title={text}
+        // The model's name truncates, and hides on a narrow composer.
+        data-tip={open ? undefined : text}
+        data-tip-side="top"
         className={`${COMPOSER_DD_SHRINK} ${open ? 'is-open' : ''}`}
       >
         {provider && (

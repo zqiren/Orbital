@@ -163,6 +163,10 @@ export default function AttachmentChip({
           type="button"
           onClick={onRetry}
           aria-label={t('attachmentChip.retryAria')}
+          // title="": the chip's own title (its path) must not show over
+          // the hover label.
+          title=""
+          data-tip={t('attachmentChip.retryAria')}
           className="shrink-0 p-1 hover:text-foreground text-red-500 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
         >
           <RotateCw className="w-4 h-4" />
@@ -174,6 +178,8 @@ export default function AttachmentChip({
           type="button"
           onClick={onRemove}
           aria-label={t('attachmentChip.removeAria')}
+          title=""
+          data-tip={t('attachmentChip.removeAria')}
           className="shrink-0 p-1 text-muted-foreground hover:text-foreground rounded max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
         >
           <X className="w-4 h-4" />

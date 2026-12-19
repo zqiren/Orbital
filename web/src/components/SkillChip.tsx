@@ -46,6 +46,9 @@ export default function SkillChip({ name, title, onRemove, inline = false, 'data
           type="button"
           onClick={onRemove}
           aria-label={t('chat.skill.removeAria', { name })}
+          // title="": the chip's title must not show over the hover label.
+          title=""
+          data-tip={t('chat.skill.remove')}
           data-testid={testId ? `${testId}-remove` : undefined}
           className={
             inline

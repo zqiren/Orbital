@@ -663,7 +663,8 @@ describe('FilePreview — panel header (spec 088)', () => {
     expect(screen.getAllByTestId('file-preview-panel-header')).toHaveLength(1);
     const row = screen.getByTestId('file-preview-panel-header');
     const back = within(row).getByRole('button', { name: 'Back to files' });
-    expect(back).toHaveAttribute('title', 'Back to files');
+    expect(back).toHaveAttribute('data-tip', 'Back to files');
+    expect(back).not.toHaveAttribute('title');
     expect(back.textContent).toBe(''); // icon-only
     expect(within(row).getByRole('heading', { name: 'notes.md' })).toBeInTheDocument();
     expect(within(row).getByRole('button', { name: 'Edit' })).toBeInTheDocument();
@@ -685,7 +686,7 @@ describe('FilePreview — panel header (spec 088)', () => {
     );
     const row = screen.getByTestId('file-preview-panel-header');
     const back = within(row).getByRole('button', { name: 'Back' });
-    expect(back).toHaveAttribute('title', 'Back');
+    expect(back).toHaveAttribute('data-tip', 'Back');
     expect(within(row).queryByRole('button', { name: 'Back to files' })).toBeNull();
   });
 
@@ -1049,7 +1050,7 @@ describe('FilePreview — open an HTML file in the browser', () => {
       />,
     );
     const button = screen.getByRole('button', { name: 'Open in browser' });
-    expect(button).toHaveAttribute('title', 'Open in browser');
+    expect(button).toHaveAttribute('data-tip', 'Open in browser');
     expect(button.textContent).toBe('');
     // Right after the reveal action.
     const reveal = screen.getByRole('button', { name: 'Reveal in Finder' });

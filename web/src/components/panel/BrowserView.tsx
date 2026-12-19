@@ -577,7 +577,7 @@ export default function BrowserView({
       <button
         type="button"
         aria-label={t('panel.browser.back')}
-        title={t('panel.browser.back')}
+        data-tip={t('panel.browser.back')}
         disabled={!live || !canGoBack}
         onClick={() => go('back')}
         className="rounded p-1 text-secondary hover:bg-nav-hover hover:text-primary disabled:opacity-40 disabled:hover:bg-transparent"
@@ -587,7 +587,7 @@ export default function BrowserView({
       <button
         type="button"
         aria-label={t('panel.browser.forward')}
-        title={t('panel.browser.forward')}
+        data-tip={t('panel.browser.forward')}
         disabled={!live || !canGoForward}
         onClick={() => go('forward')}
         className="rounded p-1 text-secondary hover:bg-nav-hover hover:text-primary disabled:opacity-40 disabled:hover:bg-transparent"
@@ -597,7 +597,7 @@ export default function BrowserView({
       <button
         type="button"
         aria-label={loading ? t('panel.browser.stop') : t('panel.browser.reload')}
-        title={loading ? t('panel.browser.stop') : t('panel.browser.reload')}
+        data-tip={loading ? t('panel.browser.stop') : t('panel.browser.reload')}
         aria-busy={loading || undefined}
         disabled={!live}
         onClick={() => go(loading ? 'stop' : 'reload')}

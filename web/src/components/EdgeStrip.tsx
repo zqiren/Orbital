@@ -321,8 +321,13 @@ export default function EdgeStrip({
         aria-label={t('strip.projects')}
         aria-expanded={visible}
         aria-pressed={pinned}
-        // No `title`: the rail carries no hover tip (2026-11-18). The
-        // chevron says what it does; the aria-label names it.
+        // Hover label (2026-12-19, reverses the 2026-11-18 no-tip call) only
+        // while nothing is beside it: hovering floats the list out at 120 ms,
+        // before any label could show, and a label then would sit on the
+        // list's header. So keyboard focus is what shows it.
+        data-tip={visible ? undefined : t('strip.projects')}
+        data-tip-keys="mod+b"
+        data-tip-side="right"
         onClick={handleToggle}
         onKeyDown={handleStripKeyDown}
         onMouseEnter={() => handleZoneEnter('strip')}
@@ -374,7 +379,8 @@ export default function EdgeStrip({
           absolutely placed, so its going moves nothing else on the rail, and
           it is not part of the hover zones, so its going cannot close the
           list. The band itself passes clicks to the rail; only the glyph
-          takes them. No hover tip (2026-11-18); the aria-label names it. */}
+          takes them. Hover label to the right, with its key (2026-12-19,
+          reverses the 2026-11-18 no-tip call). */}
       {/* The compose icon: under the chevron (16 + 28px) with an 8px gap,
           above the Workbench glyph (87px), on the same band rules. */}
       {onNewSession && !visible && (
@@ -383,6 +389,8 @@ export default function EdgeStrip({
             type="button"
             data-testid="strip-new-session"
             aria-label={t('newSession.title')}
+            data-tip={t('newSession.title')}
+            data-tip-side="right"
             aria-current={newSessionActive ? 'page' : undefined}
             aria-keyshortcuts={newSessionShortcutLabel() === '⌘N' ? 'Meta+N' : 'Control+N'}
             onClick={onNewSession}
@@ -398,6 +406,8 @@ export default function EdgeStrip({
             type="button"
             data-testid="strip-workbench"
             aria-label={t('workbench.title')}
+            data-tip={t('workbench.title')}
+            data-tip-side="right"
             aria-current={homeActive ? 'page' : undefined}
             aria-keyshortcuts={homeShortcutLabel() === '⌘0' ? 'Meta+0' : 'Control+0'}
             onClick={onHome}
@@ -426,6 +436,8 @@ export default function EdgeStrip({
             type="button"
             data-testid="strip-todo"
             aria-label={t('todo.title')}
+            data-tip={t('todo.title')}
+            data-tip-side="right"
             aria-current={todoActive ? 'page' : undefined}
             onClick={onTodo}
             className={`pointer-events-auto relative mt-[121px] flex h-[22px] w-5 items-center justify-center rounded-[5px] focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
@@ -448,6 +460,8 @@ export default function EdgeStrip({
             type="button"
             data-testid="strip-artifacts"
             aria-label={t('artifacts.title')}
+            data-tip={t('artifacts.title')}
+            data-tip-side="right"
             aria-current={artifactsActive ? 'page' : undefined}
             onClick={onArtifacts}
             className={`pointer-events-auto relative mt-[155px] flex h-[22px] w-5 items-center justify-center rounded-[5px] focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${

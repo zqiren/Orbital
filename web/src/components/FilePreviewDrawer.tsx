@@ -365,7 +365,8 @@ export default function FilePreviewDrawer({
         type="button"
         onClick={onClose}
         aria-label={closeIcon === 'close' ? t('history.close') : t('panel.collapse')}
-        title={closeIcon === 'close' ? t('history.close') : undefined}
+        data-tip={closeIcon === 'close' ? t('history.close') : t('panel.collapse')}
+        data-tip-keys={closeIcon === 'close' ? undefined : 'mod+.'}
         className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
         {closeIcon === 'close' ? <X size={14} /> : <ChevronRight size={16} />}
@@ -465,6 +466,7 @@ export default function FilePreviewDrawer({
             type="button"
             onClick={onClose}
             aria-label={closeLabel ?? t('filePreview.close')}
+            data-tip={closeLabel ?? t('filePreview.close')}
             className={`flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
               header ? '' : '-mr-1'
             }`}

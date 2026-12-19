@@ -146,7 +146,7 @@ export default function HistoryColumn({
         type="button"
         onClick={onClose}
         aria-label={t('history.close')}
-        title={t('history.close')}
+        data-tip={t('history.close')}
         data-testid="history-close"
         className={ICON_BTN}
       >

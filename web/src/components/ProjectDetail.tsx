@@ -423,7 +423,7 @@ export default function ProjectDetail({
       type="button"
       onClick={panel.openOverlay}
       aria-label={t('projectDetail.openPanel')}
-      title={t('projectDetail.openPanel')}
+      data-tip={t('projectDetail.openPanel')}
       data-testid="panel-open-button"
       data-tour="panel-button"
       className="inline-flex shrink-0 items-center justify-center w-7 h-7 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:w-10 max-md:h-10"

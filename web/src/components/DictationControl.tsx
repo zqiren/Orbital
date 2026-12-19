@@ -89,7 +89,10 @@ export default function DictationControl({ dictation, snapshot }: Props) {
         onClick={toggle}
         disabled={busy || phase === 'starting'}
         aria-label={label}
-        title={label}
+        // Hover label: the name, then the key in the labels' own format.
+        data-tip={recording || busy ? label : t('voice.title')}
+        data-tip-keys={recording || busy || !shortcut ? undefined : 'mod+shift+space'}
+        data-tip-side="top"
         aria-pressed={recording}
         aria-expanded={showOffer || undefined}
         data-testid="composer-mic"

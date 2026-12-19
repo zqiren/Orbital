@@ -505,8 +505,8 @@ export default function Sidebar({
             column's collapse chevron, one thin-line pair at the right of the
             column's top row: muted ink at rest, a soft fill on hover, darker
             ink while the New session page is open. In the header, never in a
-            project row (rows are drag targets). No hover tips; the
-            aria-labels name them. */}
+            project row (rows are drag targets). Each shows a hover label
+            with its key (2026-12-19, reverses the no-tip call). */}
         {(onNewSession || onCollapse) && (
           <span className="ml-auto -mr-1 flex shrink-0 items-center gap-0.5">
             {onNewSession && (
@@ -514,6 +514,7 @@ export default function Sidebar({
                 type="button"
                 data-testid="sidebar-new-session"
                 aria-label={t('newSession.title')}
+                data-tip={t('newSession.title')}
                 aria-current={newSessionCurrent ? 'page' : undefined}
                 aria-keyshortcuts={newSessionShortcutLabel() === '⌘N' ? 'Meta+N' : 'Control+N'}
                 onClick={onNewSession}
@@ -527,6 +528,8 @@ export default function Sidebar({
                 type="button"
                 data-testid="sidebar-collapse"
                 aria-label={t('sidebar.collapse')}
+                data-tip={t('sidebar.collapse')}
+                data-tip-keys="mod+b"
                 aria-expanded={true}
                 onClick={onCollapse}
                 className="thin-ic inline-flex h-7 w-7 items-center justify-center rounded-[7px] focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px]"
@@ -672,7 +675,7 @@ export default function Sidebar({
               type="button"
               onClick={onDismissImportFailure}
               aria-label={t('sidebar.import.dismiss')}
-              title={t('sidebar.import.dismiss')}
+              data-tip={t('sidebar.import.dismiss')}
               data-testid="sidebar-import-dismiss"
               className="shrink-0 -mr-0.5 p-0.5 text-secondary hover:text-primary transition-colors duration-150 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
             >
@@ -695,7 +698,7 @@ export default function Sidebar({
             type="button"
             onClick={dismissSafeModeNotice}
             aria-label={t('safeMode.notice.dismiss')}
-            title={t('safeMode.notice.dismiss')}
+            data-tip={t('safeMode.notice.dismiss')}
             className="shrink-0 -mr-0.5 -mt-0.5 p-0.5 text-secondary hover:text-primary transition-colors duration-150 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
           >
             <X size={12} aria-hidden="true" />
@@ -800,6 +803,7 @@ export default function Sidebar({
                 <button
                   type="button"
                   aria-label={t('sidebar.newProjectMore')}
+                  data-tip={importMenuOpen ? undefined : t('sidebar.newProjectMore')}
                   aria-haspopup="menu"
                   aria-expanded={importMenuOpen}
                   data-testid="new-project-more"

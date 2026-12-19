@@ -30,7 +30,9 @@ export default function PanelHandle({ working, onExpand }: PanelHandleProps) {
       type="button"
       onClick={onExpand}
       aria-label={t('panel.expand')}
-      title={t('panel.handle')}
+      data-tip={t('panel.expand')}
+      data-tip-keys="mod+."
+      data-tip-side="left"
       data-testid="panel-handle"
       data-tour="panel-handle"
       className="panel-handle group hidden md:flex w-5 shrink-0 h-full flex-col items-center justify-center gap-1.5 bg-dock focus:outline-none"

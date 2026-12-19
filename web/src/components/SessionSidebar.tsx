@@ -934,6 +934,7 @@ export function SessionSidebar({
               type="button"
               data-testid="session-search-clear"
               aria-label={t('sessionSidebar.searchClear')}
+              data-tip={t('sessionSidebar.searchClear')}
               style={{ visibility: query ? 'visible' : 'hidden' }}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => {
@@ -960,7 +961,7 @@ export function SessionSidebar({
                 type="button"
                 data-testid="session-search-toggle"
                 aria-label={t('sessionSidebar.search')}
-                title={t('sessionSidebar.search')}
+                data-tip={t('sessionSidebar.search')}
                 onClick={() => setSearchOpen(true)}
                 className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md text-muted transition-colors hover:bg-chrome-hover hover:text-primary"
               >
@@ -971,7 +972,7 @@ export function SessionSidebar({
                 data-testid="session-filter-toggle"
                 aria-expanded={filterOpen}
                 aria-label={t('sessionSidebar.filterToggle')}
-                title={t('sessionSidebar.filterToggle')}
+                data-tip={t('sessionSidebar.filterToggle')}
                 onClick={toggleFilterOpen}
                 className={`inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-md transition-colors hover:bg-chrome-hover hover:text-primary ${
                   filterOpen ? 'bg-chrome-hover text-primary' : filter !== 'all' ? 'text-accent' : 'text-muted'
@@ -1171,8 +1172,9 @@ export interface SessionRailProps {
  * is (round 3), and a single dot says that some other session waits on the
  * user, by the same `isWaiting` predicate the automation groups count with —
  * no count, no second definition. The session being viewed lights it only
- * when the user marked it unread (#207), as its row. The rail carries no hover tips
- * (2026-11-18): it is named by aria-label only.
+ * when the user marked it unread (#207), as its row. Hovering the rail shows
+ * its label with the key, to the right of its chevron (2026-12-19, reverses
+ * the 2026-11-18 no-tip call).
  *
  * 2026-11-30: the rail carries only its chevron (and the dot, a signal, not
  * a control). The New session, gear, 概览 and narrow-window panel buttons
@@ -1205,6 +1207,9 @@ export function SessionRail({
         type="button"
         data-testid="session-rail-expand"
         aria-label={t('sessionSidebar.expand')}
+        data-tip={t('sessionSidebar.expand')}
+        data-tip-keys="mod+shift+b"
+        data-tip-side="right"
         aria-expanded={false}
         onClick={onExpand}
         className="group absolute inset-0 focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent"
