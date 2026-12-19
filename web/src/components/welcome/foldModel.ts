@@ -6,7 +6,7 @@
  * The Welcome page's folding and its Start gate (batch 1123), kept pure so
  * the rules can be tested without a DOM.
  *
- * Three bands: Agents, Projects (only when the history scan found something),
+ * Three bands: Agents, Projects (Add folder alone when the scan found nothing),
  * the Orbital Agent. Everything starts open. Folded, a band is one line that
  * says its value; the Projects band's line is the import line itself, so it
  * has no folded form of its own — "查看全部 / Review" turns it into the
