@@ -4722,6 +4722,11 @@
           "output_per_1m": 0.5,
           "cached_input_per_1m": 0.03
         },
+        "glm-5.3-fast": {
+          "input_per_1m": 2.8,
+          "output_per_1m": 8.8,
+          "cached_input_per_1m": 0.52
+        },
         "hy3-free": {
           "input_per_1m": 0.0,
           "output_per_1m": 0.0,
@@ -4746,6 +4751,16 @@
           "input_per_1m": 3.0,
           "output_per_1m": 15.0,
           "cached_input_per_1m": 0.3
+        },
+        "kimi-k3.1-pro": {
+          "input_per_1m": 2.0,
+          "output_per_1m": 10.0,
+          "cached_input_per_1m": 0.2
+        },
+        "kimi-k3.1-pro-fast": {
+          "input_per_1m": 4.0,
+          "output_per_1m": 20.0,
+          "cached_input_per_1m": 0.4
         },
         "laguna-s-2.1-free": {
           "input_per_1m": 0.0,
@@ -5278,6 +5293,24 @@
           },
           "display_name": "GLM 5.3 Flash"
         },
+        "glm-5.3-fast": {
+          "tier": "flagship",
+          "context_window": 1000000,
+          "max_output": 131072,
+          "capabilities": {
+            "vision": false,
+            "tool_use": true,
+            "streaming": true
+          },
+          "reasoning": {
+            "supported": true,
+            "field": "reasoning_content",
+            "echo_back": "optional",
+            "enable": "model_only",
+            "notes": "Faster-serving tier of GLM 5.3 (same canonical model zhipuai/glm-5.3) at 2x price; spec copied from the glm-5.3 row. Reasoning always on: thinking.type accepts only enabled (reasoning_effort low/high/max). Streaming delta carries reasoning_content. Values from opencode.ai/zen/v1/models 2026-12-20."
+          },
+          "display_name": "GLM 5.3 Fast"
+        },
         "hy3-free": {
           "display_name": "Hy3 Free",
           "context_window": 190000,
@@ -5366,6 +5399,44 @@
             "notes": "Reasoning always on — no toggle (reasoning_effort supports only 'max'; do NOT send the K2.x thinking param). temperature fixed at 1.0 — omit it. Vision input rejects public image URLs (base64 or ms://<file-id> only). https://platform.kimi.ai/docs/guide/kimi-k3-quickstart"
           },
           "display_name": "Kimi K3"
+        },
+        "kimi-k3.1-pro": {
+          "tier": "flagship",
+          "context_window": 1048576,
+          "max_output": 131072,
+          "capabilities": {
+            "streaming": true,
+            "tool_use": true,
+            "vision": true
+          },
+          "reasoning": {
+            "supported": true,
+            "enable": "model_only",
+            "field": "reasoning_content",
+            "echo_back": "optional",
+            "notes": "Reasoning always on (efforts low/high/max, no 'none'; OpenCode lists reasoning_content). Same request surface as Kimi K3; spec mirrors the opencode-go kimi-k3.1-pro row. Window and vision from opencode.ai/zen/v1/models 2026-12-20.",
+            "needs_verification": true
+          },
+          "display_name": "Kimi K3.1 Pro"
+        },
+        "kimi-k3.1-pro-fast": {
+          "tier": "flagship",
+          "context_window": 1048576,
+          "max_output": 131072,
+          "capabilities": {
+            "streaming": true,
+            "tool_use": true,
+            "vision": true
+          },
+          "reasoning": {
+            "supported": true,
+            "enable": "model_only",
+            "field": "reasoning_content",
+            "echo_back": "optional",
+            "notes": "Faster-serving tier of Kimi K3.1 Pro (same canonical model moonshotai/kimi-k3.1-pro) at 2x price; spec copied from the kimi-k3.1-pro row. Reasoning always on (efforts low/high/max, no 'none'; OpenCode lists reasoning_content). Values from opencode.ai/zen/v1/models 2026-12-20.",
+            "needs_verification": true
+          },
+          "display_name": "Kimi K3.1 Pro Fast"
         },
         "laguna-s-2.1-free": {
           "display_name": "Laguna S 2.1 Free",
@@ -5773,6 +5844,11 @@
           "output_per_1m": 4.4,
           "cached_input_per_1m": 0.26
         },
+        "glm-5.3-fast": {
+          "input_per_1m": 2.8,
+          "output_per_1m": 8.8,
+          "cached_input_per_1m": 0.52
+        },
         "hy3": {
           "input_per_1m": 0.14,
           "output_per_1m": 0.58,
@@ -5797,6 +5873,11 @@
           "input_per_1m": 2.0,
           "output_per_1m": 10.0,
           "cached_input_per_1m": 0.2
+        },
+        "kimi-k3.1-pro-fast": {
+          "input_per_1m": 4.0,
+          "output_per_1m": 20.0,
+          "cached_input_per_1m": 0.4
         },
         "mimo-v2.5": {
           "input_per_1m": 0.14,
@@ -6009,6 +6090,24 @@
           },
           "display_name": "GLM-5.3"
         },
+        "glm-5.3-fast": {
+          "tier": "flagship",
+          "context_window": 1000000,
+          "max_output": 131072,
+          "capabilities": {
+            "vision": false,
+            "tool_use": true,
+            "streaming": true
+          },
+          "reasoning": {
+            "supported": true,
+            "field": "reasoning_content",
+            "echo_back": "optional",
+            "enable": "model_only",
+            "notes": "Faster-serving tier of GLM-5.3 (same canonical model zhipuai/glm-5.3) at 2x price; spec copied from the glm-5.3 row. Reasoning always on: thinking.type accepts only enabled (reasoning_effort low/high/max). Streaming delta carries reasoning_content. Values from opencode.ai/zen/go/v1/models 2026-12-20."
+          },
+          "display_name": "GLM-5.3 Fast"
+        },
         "hy3": {
           "display_name": "Hy3",
           "context_window": 192000,
@@ -6098,6 +6197,25 @@
             "needs_verification": true
           },
           "display_name": "Kimi K3.1 Pro"
+        },
+        "kimi-k3.1-pro-fast": {
+          "tier": "flagship",
+          "context_window": 1048576,
+          "max_output": 131072,
+          "capabilities": {
+            "streaming": true,
+            "tool_use": true,
+            "vision": true
+          },
+          "reasoning": {
+            "supported": true,
+            "enable": "model_only",
+            "field": "reasoning_content",
+            "echo_back": "optional",
+            "notes": "Faster-serving tier of Kimi K3.1 Pro (same canonical model moonshotai/kimi-k3.1-pro) at 2x price; spec copied from the kimi-k3.1-pro row. Reasoning always on (efforts low/high/max, no 'none'; OpenCode lists reasoning_content). Values from opencode.ai/zen/go/v1/models 2026-12-20.",
+            "needs_verification": true
+          },
+          "display_name": "Kimi K3.1 Pro Fast"
         },
         "mimo-v2.5": {
           "display_name": "MiMo-V2.5",
