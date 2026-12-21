@@ -213,6 +213,8 @@ def clear_cache() -> None:
 _ORBITAL_OPENERS = (
     "Other agents in this project:",
     "Skills you can use (from Orbital):",
+    # sub_agent_prompt.user_files_lines, sent to workers without a system prompt.
+    "The user's own preferences, the same in every project.",
     "Long-running commands: never wait on a command",
     # The recap block a dispatch starts with (daemon_v2/recap.py), current and
     # older form. A store that keeps only a short title has cut the user's own

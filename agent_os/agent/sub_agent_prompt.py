@@ -60,6 +60,25 @@ def _has_content(path: str) -> bool:
         return False
 
 
+def user_files_lines(global_preferences_path: str, user_memory_path: str) -> list[str]:
+    """The block naming the user's own files, as lines; ``[]`` when neither
+    has content. One wording for both routes: the worker system prompt and,
+    for transports that drop it, the worker's message
+    (``SubAgentManager._worker_user_files_note``). Never raises."""
+    # 2026-12-21: a rule the user sets in Global Settings reached only the
+    # management agent. Workers get the paths, like the project files;
+    # standing rules, so "read them", not "the ones the task needs".
+    user_files = [(p, label) for p, label in (
+        (global_preferences_path, "global preferences"),
+        (user_memory_path, "what the user has said about themselves"),
+    ) if _has_content(p)]
+    if not user_files:
+        return []
+    return ["The user's own preferences, the same in every project. "
+            "Read them; they apply to you:"] + [
+        f"- {path}   — {label}" for path, label in user_files]
+
+
 def _pinned_dropped_asks(workspace: str) -> list[str]:
     """Texts of the user's recently dropped asks, for the pinned contract.
 
@@ -182,18 +201,9 @@ def render_sub_agent_prompt(
         "consequential and unresolved."
     )
     lines.append("")
-    # 2026-12-21: a rule the user sets in Global Settings reached only the
-    # management agent. Workers get the paths, like the project files above;
-    # standing rules, so "read them", not "the ones the task needs".
-    user_files = [(p, label) for p, label in (
-        (global_preferences_path, "global preferences"),
-        (user_memory_path, "what the user has said about themselves"),
-    ) if _has_content(p)]
+    user_files = user_files_lines(global_preferences_path, user_memory_path)
     if user_files:
-        lines.append("The user's own preferences, the same in every project. "
-                     "Read them; they apply to you:")
-        for path, label in user_files:
-            lines.append(f"- {path}   — {label}")
+        lines.extend(user_files)
         lines.append("")
     lines.append("You have your own long-term memory at:")
     lines.append(f"  {own_memory}")
