@@ -90,7 +90,10 @@ def test_the_system_prompt_and_the_message_use_the_same_lines(env):
     prompt = render_sub_agent_prompt(env.ws, None, "codex", ["codex"],
                                      global_preferences_path=env.prefs,
                                      user_memory_path=env.memory)
-    assert _block(env) in prompt
+    # On Windows the prompt is one line (lines joined by a space), so the
+    # block is checked line by line.
+    for line in lines:
+        assert line in prompt
     assert user_files_lines("", "") == []
 
 

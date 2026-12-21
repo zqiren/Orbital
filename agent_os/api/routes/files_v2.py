@@ -747,6 +747,12 @@ def _write_upload_no_clobber(
             if _same_file_bytes(dest, data):
                 return name, dest
             continue
+        except PermissionError:
+            # Windows raises this, not FileExistsError, when the name is
+            # taken by a folder; take the next name as POSIX does.
+            if os.path.isdir(dest):
+                continue
+            raise
         try:
             with f:
                 f.write(data)
