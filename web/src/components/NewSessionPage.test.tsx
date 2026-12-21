@@ -12,6 +12,7 @@
  * mocked; the feed store is the real module store.
  */
 
+import { CHAT_READING_WIDTH_PX } from '../utils/readingWidth';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -194,6 +195,15 @@ describe('New session page — list', () => {
     expect(kids.indexOf('workbench-cards')).toBe(kids.indexOf('workbench-bar') + 1);
     expect(within(screen.getByTestId('workbench-bar')).getByTestId('workbench-summary')).toBeInTheDocument();
     expect(screen.queryByTestId('workbench-mark')).toBeNull();
+  });
+
+  it('2026-12-21: the column is the conversation\'s reading width, so the input is as wide as a session\'s', async () => {
+    await renderPage();
+    const col = screen.getByTestId('workbench-greeting').parentElement!;
+    expect(col.className).toBe('wb-col');
+    // The width a session's composer is capped at (ChatView sets the same
+    // variable on its root); workbench.css sizes .wb-col from it.
+    expect(col.style.getPropertyValue('--chat-read-w')).toBe(`${CHAT_READING_WIDTH_PX}px`);
   });
 
   it('the empty page shows the same greeting above the composer', async () => {
