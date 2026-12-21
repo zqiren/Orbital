@@ -314,6 +314,11 @@ class SubAgentManager:
         # (``AgentManager.session_worktree``): the worker brief's "started
         # from" branch. None = the brief names no branch.
         self._worktree_resolver = None
+        # ``() -> (global preferences path, user memory path)``
+        # (``AgentManager.user_file_paths``), set at app startup: the worker
+        # prompt names the same user files the manager reads. None (tests, an
+        # unwired manager) = the prompt names neither.
+        self._user_files_resolver = None
         # Prompt execution is serialized independently for every owning
         # management session and sub-agent handle.  The existing
         # ProcessManager dispatch-id deque labels transcript boundaries; it
@@ -1399,6 +1404,19 @@ class SubAgentManager:
         base = meta.get("base_branch") if isinstance(meta, dict) else None
         return base if isinstance(base, str) and base else None
 
+    def _user_file_paths(self) -> tuple[str, str]:
+        """The user's own files for the worker brief, ("", "") when unknown.
+        Blocking (reads the settings file); a failure names neither file."""
+        resolver = getattr(self, "_user_files_resolver", None)
+        if resolver is None:
+            return "", ""
+        try:
+            prefs, memory = resolver()
+        except Exception:
+            logger.warning("user file lookup failed", exc_info=True)
+            return "", ""
+        return prefs or "", memory or ""
+
     def _resume_home(self, handle: str, account: str | None) -> str | None:
         """The vendor folder the resume pre-check looks through (spec 212):
         the account's folder, or the normal home (a locate card's
@@ -2332,6 +2350,8 @@ class SubAgentManager:
                         workspace, project_id, handle,
                     )
 
+                prefs_path, user_memory_path = await asyncio.to_thread(
+                    self._user_file_paths)
                 system_prompt = render_sub_agent_prompt(
                     workspace=workspace,
                     namespace=None,
@@ -2342,6 +2362,8 @@ class SubAgentManager:
                     working_dir=launch_dir if launch_dir != workspace else None,
                     base_branch=launch_base_branch,
                     background_record=self._records_on_fork(manifest),
+                    global_preferences_path=prefs_path,
+                    user_memory_path=user_memory_path,
                 )
             except Exception:
                 logger.exception(
