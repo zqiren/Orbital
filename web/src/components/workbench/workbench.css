@@ -34,9 +34,12 @@
 .wb-page.sheet > [data-testid="workbench-scroller"],
 .wb-page.sheet > .wb-pane { padding-top: var(--sheet-pad-top); }
 
-/* Cards, summary and composer share one column. Desktop home docks the
- * 260px project list, so the column takes most of what is left, up to 860px. */
-.wb-col { width: min(860px, 84%); margin: 0 auto; padding: 0 0 56px; }
+/* The composer and the list under it share one column: the conversation's
+ * reading width (--chat-read-w, set by NewSessionPage from
+ * utils/readingWidth.ts), and on a narrower pane the pane less 1rem a side.
+ * These are the edges of a session's composer (READ_COL_COMPOSER in
+ * ChatView.tsx), so the input keeps its width when a session opens. */
+.wb-col { width: min(var(--chat-read-w), calc(100% - 2rem)); margin: 0 auto; padding: 0 0 56px; }
 .wb-phone .wb-col { width: auto; padding: 4px 16px 32px; }
 
 /* The golden section (2026-11-05): the composer's top edge at 38.2% of the

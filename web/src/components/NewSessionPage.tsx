@@ -70,7 +70,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Dispatch, SetStateAction } from 'react';
+import type { CSSProperties, Dispatch, SetStateAction } from 'react';
 import type { AgentRunStatus, Project } from '../types';
 import type { Route } from '../route';
 import { api } from '../config';
@@ -99,6 +99,7 @@ import { formatRelativeTime } from '../utils/relativeTime';
 import { buildRecent } from './workbench/recentModel';
 import AgentGlyph from './welcome/AgentGlyph';
 import AgentErrorNotice from './AgentErrorNotice';
+import { chatReadingWidth } from '../utils/readingWidth';
 import './workbench/workbench.css';
 
 /** The example prompts a page with nothing yet offers (the chat's own three). */
@@ -412,7 +413,7 @@ export default function NewSessionPage({
         {/* A direct child of the scroller, so its % height is of the
             scroller's (definite) height: the golden section of the screen. */}
         {!phone && <div className="wb-golden" aria-hidden="true" />}
-        <div className="wb-col">
+        <div className="wb-col" style={{ '--chat-read-w': `${chatReadingWidth}px` } as CSSProperties}>
           {!phone && <h1 className="wb-greeting" data-testid="workbench-greeting">{t('workbench.headline')}</h1>}
           {openError && (
             <div

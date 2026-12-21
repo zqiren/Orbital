@@ -93,6 +93,7 @@ import ComposerPhoneMenu from './ComposerPhoneMenu';
 import WorktreeToggle, { BranchMark, canCreateWorktree, readNewWorktree, writeNewWorktree } from './WorktreeToggle';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
+import { chatReadingWidth } from '../utils/readingWidth';
 import { useContextUsage } from '../hooks/useContextUsage';
 import { useT, translate } from '../i18n/useT';
 import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdown';
@@ -1070,24 +1071,8 @@ function hasMachineBlocks(content: string): boolean {
 const COMPOSER_MAX_HEIGHT_PX = 160;
 
 /**
- * The conversation's reading width (2026-12-19, "the text spans the full
- * width of the screen"). On a pane wider than this, the messages and the
- * composer sit in one centred column this wide; a narrower pane (the
- * Workbench pane, beside the docked panel, the phone) keeps its usual
- * edges. The one value to change to try another width.
- */
-const CHAT_READING_WIDTH_PX = 820;
-
-/** Dev server only: `?readw=<px>` tries another width by eye. A build
- *  replaces `import.meta.env.DEV` with false, so none of this ships. */
-const chatReadingWidth: number = (() => {
-  if (!import.meta.env.DEV || typeof window === 'undefined') return CHAT_READING_WIDTH_PX;
-  const asked = Number(new URLSearchParams(window.location.search).get('readw'));
-  return Number.isFinite(asked) && asked >= 320 ? asked : CHAT_READING_WIDTH_PX;
-})();
-
-/**
- * Side padding that caps the content at `--chat-read-w` and centres it,
+ * Side padding that caps the content at `--chat-read-w` (the reading width,
+ * utils/readingWidth.ts) and centres it,
  * never less than the pane's own edge (1.75rem for the messages, 1rem for
  * the composer, so a narrow pane is unchanged). The percentage is the chat
  * root's width, the same for both. The messages' right side also gives back
