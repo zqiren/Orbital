@@ -24,7 +24,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
-import { CircleAlert, Plus, Sparkles } from 'lucide-react';
+import { CircleAlert, Plus, Sparkles } from './icons';
 import type { Project } from '../types';
 import type { Route } from '../route';
 import { useT } from '../i18n/useT';
@@ -63,7 +63,7 @@ export interface WorkbenchPageProps {
 function RowMark({ dot, t }: { dot: ArrivalItem['dot']; t: ReturnType<typeof useT> }) {
   if (dot === 'run') return <span className="session-spin" role="img" aria-label={t('sidebar.session.state.running')} />;
   if (dot === 'need') return <span className="mk-need" role="img" aria-label={t('sidebar.session.state.need')}><NeedMark size={13} /></span>;
-  if (dot === 'fail') return <span className="mk-fail" role="img" aria-label={t('sidebar.session.state.error')}><CircleAlert size={13} strokeWidth={2.1} /></span>;
+  if (dot === 'fail') return <span className="mk-fail" role="img" aria-label={t('sidebar.session.state.error')}><CircleAlert size={13} /></span>;
   if (dot === 'new') return <span className="session-unread-dot" role="img" aria-label={t('sidebar.session.state.unread')} style={{ width: 8, height: 8 }} />;
   return null;
 }
@@ -140,7 +140,7 @@ export default function WorkbenchPage({ setRoute, projects, phone = false }: Wor
     }
     return (
       <span className="src-mk is-md is-neutral" title={t('workbench.composer.auto')}>
-        <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
+        <Sparkles size={13} aria-hidden="true" />
       </span>
     );
   }
@@ -180,7 +180,7 @@ export default function WorkbenchPage({ setRoute, projects, phone = false }: Wor
               data-testid="workbench-add-source"
               onClick={() => (sourcesOpen !== false ? setSourcesOpen(false) : openSources(null))}
             >
-              <span className="pl"><Plus size={13} strokeWidth={2} aria-hidden="true" /></span>
+              <span className="pl"><Plus size={13} aria-hidden="true" /></span>
               <span>{t('workbench.addSource')}</span>
             </button>
           </div>

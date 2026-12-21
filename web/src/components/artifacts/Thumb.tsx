@@ -23,7 +23,7 @@
  */
 
 import { memo, useEffect, useRef, useState, type IframeHTMLAttributes, type ReactNode } from 'react';
-import { File, FileText, Globe, Image as ImageIcon, Presentation, Sheet } from 'lucide-react';
+import { File, FileText, Globe, Image as ImageIcon, Presentation, Sheet } from '../icons';
 import { api, apiBytes } from '../../config';
 import { fileContentPath } from '../../hooks/useFiles';
 import type { FileContent } from '../../types';
@@ -50,7 +50,7 @@ type ThumbData =
   | { k: 'none' };
 
 export function TypeIcon({ kind, size = 13 }: { kind: ArtifactKind; size?: number }) {
-  const p = { size, strokeWidth: 1.8, 'aria-hidden': true as const };
+  const p = { size, 'aria-hidden': true as const };
   switch (kind) {
     case 'image': return <ImageIcon {...p} />;
     case 'html': return <Globe {...p} />;
@@ -272,7 +272,7 @@ function HtmlFrame({ html, title }: { html: string; title: string }) {
           {...({ csp: HTML_IFRAME_CSP } as unknown as IframeHTMLAttributes<HTMLIFrameElement>)}
         />
       ) : (
-        <span className="th-icon"><Globe size={22} strokeWidth={1.5} /></span>
+        <span className="th-icon"><Globe size={22} /></span>
       )}
     </div>
   );

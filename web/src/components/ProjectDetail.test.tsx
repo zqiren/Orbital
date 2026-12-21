@@ -1287,7 +1287,8 @@ describe('ProjectDetail — collapsing the session column', () => {
     const svg = handle.querySelector('svg.lucide-chevron-left');
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute('width', '16');
-    expect(svg).toHaveAttribute('stroke-width', '2.5');
+    // 2026-12-21: the app's one icon weight, 1px drawn (24/16 on the grid).
+    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
     // Reachable by Tab.
     expect(handle.tabIndex).toBe(0);
     handle.focus();

@@ -30,7 +30,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Globe, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Globe, Loader2, ICON_STROKE_STRONG } from '../icons';
 import { api } from '../../config';
 import { useCredentialCards } from '../../hooks/useCredentialCards';
 import { useSubAgentList } from '../../hooks/useSubAgentList';
@@ -94,7 +94,7 @@ function LocaleToggle() {
   const { locale, setLocale } = useLocale();
   return (
     <div className="inline-flex shrink-0 items-center gap-1.5">
-      <Globe className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
+      <Globe size={14} className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />
       <Select
         aria-label={t('global.language')}
         data-testid="wizard-locale-select"
@@ -112,8 +112,8 @@ function LocaleToggle() {
 
 function Chevron({ open }: { open: boolean }) {
   return open
-    ? <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-secondary" strokeWidth={2} />
-    : <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-secondary" strokeWidth={2} />;
+    ? <ChevronDown size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-secondary" />
+    : <ChevronRight size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-secondary" />;
 }
 
 const foldedRow =
@@ -128,7 +128,7 @@ function LineCheckbox({ state }: { state: 'all' | 'some' | 'none' }) {
         state === 'none' ? 'border-muted bg-card' : 'border-accent bg-accent text-white'
       }`}
     >
-      {state === 'all' && <Check className="h-3 w-3" strokeWidth={3} />}
+      {state === 'all' && <Check size={12} strokeWidth={ICON_STROKE_STRONG} className="h-3 w-3" />}
       {state === 'some' && <span className="h-[2px] w-2 rounded bg-white" />}
     </span>
   );
@@ -337,7 +337,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
         <AddFolderLine onAdded={(picked) => setChoices((prev) => withAddedFolder(prev, data, picked))} />
       ) : !found ? (
         <div className="flex h-12 items-center gap-2 px-3.5 text-body text-secondary" data-testid="welcome-projects-scanning">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           <span className="truncate">{t('importProjects.scanning')}</span>
         </div>
       ) : (
@@ -360,7 +360,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
               {lineAgents.slice(0, 4).map((slug) => <AgentGlyph key={slug} slug={slug} size={14} />)}
               {lineAgents.length > 4 && <span className="ml-0.5 text-micro text-secondary">+{lineAgents.length - 4}</span>}
             </span>
-            {scanning && <Loader2 aria-label={t('importProjects.scanning')} className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />}
+            {scanning && <Loader2 size={14} aria-label={t('importProjects.scanning')} className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />}
             <span className="flex-1" />
             <button
               type="button"
@@ -372,7 +372,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
               {reviewing ? t('welcome.review.done') : (
                 <>
                   {t('welcome.review')}
-                  <ChevronDown aria-hidden="true" className="h-3 w-3" />
+                  <ChevronDown size={12} aria-hidden="true" className="h-3 w-3" />
                 </>
               )}
             </button>
@@ -401,7 +401,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
     <span className="flex min-w-0 items-center gap-1.5" data-testid="welcome-orb-value">
       <ProviderLogo id={conn.provider} size={16} />
       <span className="truncate font-mono text-caption text-primary">{conn.model}</span>
-      <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-success-text" strokeWidth={2.2} />
+      <Check size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-success-text" />
     </span>
   );
   const orbBand = (
@@ -507,7 +507,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
             data-testid="welcome-start"
             className="inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-[10px] bg-accent px-5 text-body font-medium text-white transition-all duration-150 hover:bg-accent/90 disabled:opacity-45 max-md:min-h-[44px]"
           >
-            {busy && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busy && <Loader2 size={16} className="h-4 w-4 animate-spin" aria-hidden="true" />}
             {label}
           </button>
         </div>

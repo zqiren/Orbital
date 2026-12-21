@@ -11,6 +11,7 @@ import {
   type SubAgentMemoryEntry,
 } from './SubAgentMemoryCard';
 import { useT } from '../i18n/useT';
+import { svgStroke } from './icons';
 
 interface Props {
   projectId: string;
@@ -141,7 +142,7 @@ export default function SubAgentCard({
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              strokeWidth="2"
+              strokeWidth={svgStroke(14)}
               strokeLinecap="round"
               strokeLinejoin="round"
             >

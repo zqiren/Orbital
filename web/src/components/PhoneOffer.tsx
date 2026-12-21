@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useState } from 'react';
-import { Bell, Globe, RefreshCw, Smartphone, X } from 'lucide-react';
+import { Bell, Globe, RefreshCw, Smartphone, X } from './icons';
 import { api, isRemotePhone } from '../config';
 import { useT } from '../i18n/useT';
 import HintSign from './HintSign';
@@ -111,7 +111,7 @@ function PhoneOfferInner() {
         data-offer={offer}
         className="pointer-events-auto flex w-full max-w-md items-center gap-2.5 rounded-[var(--r-card)] border border-border bg-sidebar px-3 py-2 shadow-lg"
       >
-        <Icon className="h-4 w-4 shrink-0 text-accent" />
+        <Icon size={16} className="h-4 w-4 shrink-0 text-accent" />
         <span className="min-w-0 flex-1 text-caption text-primary">{text}</span>
         {offer === 'home-screen' && (
           <HintSign label={t('phone.notify.homeScreenHintAria')} align="right">
@@ -126,7 +126,7 @@ function PhoneOfferInner() {
             disabled={busy}
             className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-caption font-medium text-white hover:bg-accent/90 disabled:opacity-60 min-h-[36px]"
           >
-            {busy && <RefreshCw className="h-3 w-3 animate-spin" />}
+            {busy && <RefreshCw size={12} className="h-3 w-3 animate-spin" />}
             {action}
           </button>
         )}
@@ -137,7 +137,7 @@ function PhoneOfferInner() {
           onClick={() => dismiss(offer)}
           className="shrink-0 rounded-lg p-2 -m-1 text-muted hover:text-primary min-h-[36px] min-w-[36px] inline-flex items-center justify-center"
         >
-          <X className="h-4 w-4" />
+          <X size={16} className="h-4 w-4" />
         </button>
       </div>
     </div>

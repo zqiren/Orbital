@@ -11,7 +11,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { FileText } from 'lucide-react';
+import { FileText } from '../icons';
 import { useT } from '../../i18n/useT';
 import { useHistoryEpoch } from '../../hooks/useFileHistory';
 import { fetchArtifacts, SESSION_PAGE, type ArtifactSession } from './artifactsModel';
@@ -45,7 +45,7 @@ export default function SessionDocsPill({ projectId, sessionId, onOpen }: {
       data-testid="session-docs-pill"
       onClick={() => onOpen(head)}
     >
-      <FileText size={12} strokeWidth={1.9} aria-hidden="true" />
+      <FileText size={12} aria-hidden="true" />
       <span>{head.total}</span>
     </button>
   );

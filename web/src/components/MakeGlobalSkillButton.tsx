@@ -18,7 +18,7 @@
  */
 
 import { useState } from 'react';
-import { Check, Globe } from 'lucide-react';
+import { Check, Globe } from './icons';
 import { api, ApiError } from '../config';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -95,7 +95,7 @@ export default function MakeGlobalSkillButton({
         aria-label={t('settings.skills.isGlobal')}
         className="group relative flex shrink-0 items-center justify-center rounded-md p-1 text-secondary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent max-md:min-w-[44px] max-md:min-h-[44px]"
       >
-        <Check size={16} strokeWidth={2} aria-hidden="true" />
+        <Check size={16} aria-hidden="true" />
         <IconTip text={t('settings.skills.isGlobal')} />
       </span>
     );
@@ -124,7 +124,7 @@ export default function MakeGlobalSkillButton({
       aria-label={t('settings.skills.makeGlobal')}
       className="group relative shrink-0 rounded-md text-secondary hover:text-primary transition-colors p-1 focus:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50 max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center"
     >
-      <Globe size={16} strokeWidth={2} aria-hidden="true" />
+      <Globe size={16} aria-hidden="true" />
       <IconTip text={t('settings.skills.makeGlobal')} />
     </button>
   );

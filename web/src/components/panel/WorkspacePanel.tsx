@@ -15,7 +15,7 @@
  * Files is the tab's old layout, tree on the left and the file on the right.
  */
 import type { ReactNode } from 'react';
-import { Maximize2, Minimize2, Upload } from 'lucide-react';
+import { Maximize2, Minimize2, Upload } from '../icons';
 import type { PanelView } from '../../utils/panelSelectors';
 import { useT } from '../../i18n/useT';
 

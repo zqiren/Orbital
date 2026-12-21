@@ -29,7 +29,7 @@
  * swallows submit. Enter is handled on the fields themselves.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Ban, CircleCheck, KeyRound, Loader2, LogOut, RotateCw, Server } from 'lucide-react';
+import { Ban, CircleCheck, KeyRound, Loader2, LogOut, RotateCw, Server } from '../icons';
 import type { CredentialCard, LLMSdk, ProviderCheckResult } from '../../types';
 import { api } from '../../config';
 import { useT } from '../../i18n/useT';
@@ -694,7 +694,7 @@ export default function ConnectPanel({
     return (
       <>
         <div className="flex items-center gap-2 py-4 text-body text-secondary">
-          <Loader2 className="h-4 w-4 animate-spin" />
+          <Loader2 size={16} className="h-4 w-4 animate-spin" />
           {t('llm.loading')}
         </div>
         {embedded && footer({ ...ctx, canSubmit: false })}
@@ -718,7 +718,7 @@ export default function ConnectPanel({
       {isCustom && (
         <>
           <div className="flex h-[42px] items-center gap-2 pl-3 pr-1.5">
-            <Server aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.6} />
+            <Server size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
             <input
               type="text"
               value={customUrl}
@@ -748,7 +748,7 @@ export default function ConnectPanel({
         </>
       )}
       <div className="flex h-[42px] items-center gap-2 pl-3 pr-1.5">
-        <KeyRound aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.6} />
+        <KeyRound size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
         <input
           ref={keyInputRef}
           type="password"
@@ -769,10 +769,10 @@ export default function ConnectPanel({
           className="h-full min-w-0 flex-1 bg-transparent font-mono tracking-[0.06em] text-body text-primary outline-none placeholder:font-sans placeholder:tracking-normal placeholder:text-muted"
         />
         {keyStatus === 'testing' && (
-          <Loader2 aria-label={t('llm.testing')} data-testid="connect-key-testing" className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />
+          <Loader2 size={14} aria-label={t('llm.testing')} data-testid="connect-key-testing" className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />
         )}
         {keyStatus === 'ok' && (
-          <CircleCheck aria-label={t('connect.key.passed')} data-testid="connect-key-ok" className="h-3.5 w-3.5 shrink-0 text-success-text" strokeWidth={1.75} />
+          <CircleCheck size={14} aria-label={t('connect.key.passed')} data-testid="connect-key-ok" className="h-3.5 w-3.5 shrink-0 text-success-text" />
         )}
         {showRegion && <RegionToggle value={region} onChange={changeRegion} />}
         {url && <GetKeyLink url={url} />}
@@ -829,7 +829,7 @@ export default function ConnectPanel({
       {signin === 'waiting' && (
         <div className="flex items-center gap-2 @md:gap-3" data-testid="connect-signin-waiting">
           <div className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-[11px] bg-primary/80 px-4 text-body font-medium text-card">
-            <Loader2 aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            <Loader2 size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 animate-spin" />
             <span className="truncate">{t('connect.signin.waiting')}</span>
           </div>
           <button
@@ -840,7 +840,7 @@ export default function ConnectPanel({
             onClick={() => void reopenBrowser()}
             className="inline-grid h-9 w-9 shrink-0 place-items-center rounded-[9px] text-secondary hover:bg-card-hover hover:text-primary"
           >
-            <RotateCw aria-hidden="true" className="h-4 w-4" strokeWidth={1.6} />
+            <RotateCw size={16} aria-hidden="true" className="h-4 w-4" />
           </button>
           <button
             type="button"
@@ -867,7 +867,7 @@ export default function ConnectPanel({
               onClick={() => void signOut()}
               className="inline-grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-muted hover:bg-card-hover hover:text-primary"
             >
-              <LogOut aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.6} />
+              <LogOut size={14} aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </div>
           <div className="mx-3 h-px bg-border" />
@@ -884,7 +884,7 @@ export default function ConnectPanel({
       )}
       {signin === 'refused' && (
         <div className="flex items-start gap-2.5 rounded-[11px] bg-sidebar px-3.5 py-3" data-testid="connect-signin-refused">
-          <Ban aria-hidden="true" className="mt-[3px] h-3.5 w-3.5 shrink-0 text-error-text" strokeWidth={1.75} />
+          <Ban size={14} aria-hidden="true" className="mt-[3px] h-3.5 w-3.5 shrink-0 text-error-text" />
           <div className="min-w-0 flex-1">
             <div className="flex items-start gap-1.5">
               <span className="text-body font-medium text-primary">{t('connect.signin.refused')}</span>

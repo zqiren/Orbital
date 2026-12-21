@@ -13,7 +13,7 @@ import {
   Plus,
   FolderOpen,
   SquareArrowOutUpRight,
-} from 'lucide-react';
+} from './icons';
 import { api, isRemotePhone } from '../config';
 import type { FileEntry, DirectoryListing, FileContent } from '../types';
 import FilePreview from './FilePreview';

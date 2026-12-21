@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, CircleAlert, Files, FolderInput, GripVertical, LayoutGrid, ListTodo, Loader2, X } from 'lucide-react';
+import { ChevronUp, CircleAlert, Files, FolderInput, GripVertical, LayoutGrid, ListTodo, Loader2, X } from './icons';
 import {
   DndContext,
   MouseSensor,
@@ -184,7 +184,7 @@ function SortableProjectRow({
  *  blue unread dot, amber "!" failed. */
 function TreeGlyph({ session }: { session: TreeSession }) {
   if (session.kind === 'need' && session.failed) {
-    return <CircleAlert data-testid="sidebar-session-failed" size={11} strokeWidth={2.2} className="text-warning-text" aria-hidden="true" />;
+    return <CircleAlert data-testid="sidebar-session-failed" size={11} className="text-warning-text" aria-hidden="true" />;
   }
   if (session.kind === 'need' || session.status === 'pending_approval') {
     return <span data-testid="sidebar-session-need" className="flex text-accent"><NeedMark size={11} /></span>;
@@ -193,7 +193,7 @@ function TreeGlyph({ session }: { session: TreeSession }) {
     return <span data-testid="sidebar-session-unread-dot" className="session-unread-dot" style={{ width: 8, height: 8 }} />;
   }
   if (session.status === 'error') {
-    return <CircleAlert data-testid="sidebar-session-failed" size={11} strokeWidth={2.2} className="text-warning-text" aria-hidden="true" />;
+    return <CircleAlert data-testid="sidebar-session-failed" size={11} className="text-warning-text" aria-hidden="true" />;
   }
   if (session.status && !getStatusDisplay(session.status).resting) {
     return <span data-testid="sidebar-session-working" className="session-spin" style={{ width: 9, height: 9 }} />;
@@ -572,7 +572,7 @@ export default function Sidebar({
             }`}
           >
             <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-              <LayoutGrid size={14} strokeWidth={1.5} aria-hidden="true" />
+              <LayoutGrid size={14} aria-hidden="true" />
               {anythingWaiting && route.name !== 'workbench' && (
                 <span
                   data-testid="sidebar-workbench-dot"
@@ -599,7 +599,7 @@ export default function Sidebar({
             }`}
           >
             <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-              <ListTodo size={14} strokeWidth={1.5} aria-hidden="true" />
+              <ListTodo size={14} aria-hidden="true" />
             </span>
             <span className={`min-w-0 flex-1 text-caption text-primary block truncate${todoCurrent ? ' font-medium' : ''}`}>
               {t('todo.title')}
@@ -626,7 +626,7 @@ export default function Sidebar({
             }`}
           >
             <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
-              <Files size={14} strokeWidth={1.5} aria-hidden="true" />
+              <Files size={14} aria-hidden="true" />
             </span>
             <span className={`text-caption text-primary block truncate${artifactsCurrent ? ' font-medium' : ''}`}>
               {t('artifacts.title')}
@@ -642,7 +642,7 @@ export default function Sidebar({
         </span>
         <span className="inline-flex items-center gap-1.5 text-micro tabular-nums text-secondary">
           {importing && (
-            <Loader2
+            <Loader2 size={12}
               role="status"
               aria-label={t('sidebar.import.running')}
               data-testid="sidebar-import-spinner"
@@ -783,7 +783,7 @@ export default function Sidebar({
                 }}
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-body text-primary transition-colors duration-150 hover:bg-surface max-md:min-h-[44px]"
               >
-                <FolderInput className="h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
+                <FolderInput size={16} className="h-4 w-4 shrink-0 text-secondary" aria-hidden="true" />
                 <span className="flex min-w-0 flex-col">
                   <span>{t('importProjects.menuItem')}</span>
                   <span className="text-micro text-secondary">{t('importProjects.menuHint')}</span>
@@ -814,7 +814,7 @@ export default function Sidebar({
                     importMenuOpen ? 'bg-card/80 text-primary' : ''
                   }`}
                 >
-                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ChevronUp size={14} className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </>
             )}

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from './icons';
 import { useBlockedCount } from '../hooks/useBlockedCount';
 import { useT } from '../i18n/useT';
 

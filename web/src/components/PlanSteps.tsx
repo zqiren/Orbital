@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Check, Circle, CircleDot } from 'lucide-react';
+import { Check, Circle, CircleDot } from './icons';
 
 export interface PlanEntry {
   content: string;

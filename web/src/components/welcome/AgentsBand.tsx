@@ -16,7 +16,7 @@
  */
 
 import { useCallback, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, KeyRound, Loader2, Plus, RotateCw } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, KeyRound, Loader2, Plus, RotateCw } from '../icons';
 import type { SubAgentListEntry } from '../../hooks/useSubAgentList';
 import { useAgentLogin } from '../../hooks/useAgentLogin';
 import { useT } from '../../i18n/useT';
@@ -71,7 +71,7 @@ function AgentIssue({ entry, update, recheck, checking }: {
           data-testid={`welcome-agent-update-${entry.slug}`}
           className={action}
         >
-          {update.busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+          {update.busy && <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
           {!update.busy && t('subAgentCard.update')}
         </button>
       )}
@@ -86,8 +86,8 @@ function AgentIssue({ entry, update, recheck, checking }: {
           className="inline-flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] text-secondary transition-colors duration-150 hover:bg-card-hover hover:text-primary disabled:opacity-60 max-md:min-h-[44px] max-md:min-w-[44px]"
         >
           {checking
-            ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            : <RotateCw className="h-3.5 w-3.5" aria-hidden="true" strokeWidth={1.8} />}
+            ? <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            : <RotateCw size={14} className="h-3.5 w-3.5" aria-hidden="true" />}
         </button>
       )}
     </>
@@ -120,10 +120,9 @@ function AgentTile({ entry, state, emphasis, onChanged, recheck, checking }: {
         {entry.beta && <BetaBadge />}
         {(state === 'off' || entry.beta) && <span className="min-w-0 flex-1" aria-hidden="true" />}
         {state === 'ready' && (
-          <Check
+          <Check size={16}
             aria-label={t('wizard.agents.signedIn')}
             className="h-4 w-4 shrink-0 text-success-text"
-            strokeWidth={2.2}
             data-testid={`welcome-agent-ready-${entry.slug}`}
           />
         )}
@@ -133,7 +132,7 @@ function AgentTile({ entry, state, emphasis, onChanged, recheck, checking }: {
             title={t('wizard.agents.needsKey')}
             data-testid={`welcome-agent-key-${entry.slug}`}
           >
-            <KeyRound aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <KeyRound size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">{t('welcome.agents.keyInSettings')}</span>
           </span>
         )}
@@ -149,7 +148,7 @@ function AgentTile({ entry, state, emphasis, onChanged, recheck, checking }: {
               emphasis ? 'bg-accent text-white hover:bg-accent/90' : 'bg-card-hover text-primary hover:bg-nav-hover'
             }`}
           >
-            {login.busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            {login.busy && <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
             {!login.busy && t('wizard.agents.signIn')}
           </button>
         )}
@@ -207,7 +206,7 @@ export function AgentsBandBody({ entries, error, reload }: AgentsBandProps) {
           data-testid="welcome-agents-retry"
           className="inline-flex items-center gap-1.5 font-medium text-accent-text hover:underline disabled:opacity-60 max-md:min-h-[44px]"
         >
-          {checking && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+          {checking && <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
           {t('importProjects.retry')}
         </button>
       </div>
@@ -216,7 +215,7 @@ export function AgentsBandBody({ entries, error, reload }: AgentsBandProps) {
   if (entries === null) {
     return (
       <div className="mt-2 inline-flex items-center gap-2 text-body text-secondary" data-testid="welcome-agents-loading">
-        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+        <Loader2 size={16} className="h-4 w-4 animate-spin" aria-hidden="true" />
         {t('wizard.agents.loading')}
       </div>
     );
@@ -259,11 +258,11 @@ export function AgentsBandBody({ entries, error, reload }: AgentsBandProps) {
             data-testid="welcome-agents-add"
             className="inline-flex items-center gap-1 text-caption text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
           >
-            {!none && <Plus className="h-3.5 w-3.5" strokeWidth={2} aria-hidden="true" />}
+            {!none && <Plus size={14} className="h-3.5 w-3.5" aria-hidden="true" />}
             {none ? t('wizard.agents.notFound.heroHeading') : t('welcome.agents.add')}
             {addOpen
-              ? <ChevronUp className="h-3 w-3" aria-hidden="true" />
-              : <ChevronDown className="h-3 w-3" aria-hidden="true" />}
+              ? <ChevronUp size={12} className="h-3 w-3" aria-hidden="true" />
+              : <ChevronDown size={12} className="h-3 w-3" aria-hidden="true" />}
           </button>
           {addOpen && (
             <div className="mt-2" data-testid="welcome-agents-missing">
@@ -316,7 +315,7 @@ export function AgentsBandBody({ entries, error, reload }: AgentsBandProps) {
                 data-testid="welcome-agents-recheck"
                 className="mt-2 inline-flex items-center gap-1.5 text-caption font-medium text-accent-text hover:underline disabled:opacity-60 max-md:min-h-[44px]"
               >
-                {checking && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                {checking && <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                 {t('wizard.agents.checkAgain')}
               </button>
             </div>
@@ -343,7 +342,7 @@ export function AgentsSummary({ entries }: { entries: SubAgentListEntry[] | null
         {shown.length > 8 && <span className="text-caption text-secondary">+{shown.length - 8}</span>}
       </span>
       {ready.length > 0 && (
-        <Check aria-label={t('wizard.agents.signedIn')} className="h-3.5 w-3.5 shrink-0 text-success-text" strokeWidth={2.2} />
+        <Check size={14} aria-label={t('wizard.agents.signedIn')} className="h-3.5 w-3.5 shrink-0 text-success-text" />
       )}
       {out > 0 && (
         <span className="truncate text-caption text-warning-text">

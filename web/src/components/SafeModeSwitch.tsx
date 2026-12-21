@@ -14,7 +14,7 @@
  */
 
 import { useState } from 'react';
-import { Info } from 'lucide-react';
+import { Info } from './icons';
 import { useT } from '../i18n/useT';
 
 interface SafeModeSwitchProps {

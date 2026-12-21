@@ -8,7 +8,7 @@
  * The mirror image of the left EdgeStrip, so the shell reads symmetrically.
  * CONTRACT FILE: props are final.
  */
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft } from '../icons';
 import { useT } from '../../i18n/useT';
 import { appShortcutAria } from '../../hooks/usePanelShortcuts';
 
@@ -43,7 +43,7 @@ export default function PanelHandle({ working, onExpand }: PanelHandleProps) {
         data-testid="panel-handle-chevron"
         className="flex h-7 w-5 shrink-0 items-center justify-center rounded-md text-secondary transition-colors group-hover:bg-card-hover group-hover:text-primary"
       >
-        <ChevronLeft size={16} strokeWidth={2.5} aria-hidden="true" />
+        <ChevronLeft size={16} aria-hidden="true" />
       </span>
       {working && (
         <span

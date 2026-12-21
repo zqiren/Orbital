@@ -10,7 +10,7 @@
  */
 
 import { forwardRef } from 'react';
-import { X } from 'lucide-react';
+import { X } from '../icons';
 import { useT } from '../../i18n/useT';
 import './sessionSelect.css';
 

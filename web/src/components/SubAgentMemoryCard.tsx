@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../config';
 import { useT } from '../i18n/useT';
+import { svgStroke } from './icons';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -240,7 +241,7 @@ export default function SubAgentMemoryCard({ projectId, entry, onSaved }: Props)
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
-            strokeWidth="2"
+            strokeWidth={svgStroke(14)}
             strokeLinecap="round"
             strokeLinejoin="round"
           >

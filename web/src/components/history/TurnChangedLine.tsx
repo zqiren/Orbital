@@ -13,6 +13,7 @@ import { useState } from 'react';
 import type { TurnFile, TurnFiles } from '../../types';
 import { useT } from '../../i18n/useT';
 import { splitTurnFiles, undoneCount } from './historyModel';
+import { svgStroke } from '../icons';
 
 /**
  * Chips shown before the rest fold into "+N more" (a turn can touch
@@ -29,7 +30,7 @@ const TOGGLE_CLS =
 
 function FileGlyph() {
   return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={svgStroke(13)} aria-hidden>
       <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
       <path d="M14 3v5h5" />
     </svg>
@@ -39,7 +40,7 @@ function FileGlyph() {
 /** Also the undo-since glyph in a user message's action row (spec 196 D1). */
 export function UndoGlyph({ size = 15 }: { size?: number }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={svgStroke(size)} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M9 14 4 9l5-5" />
       <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
     </svg>

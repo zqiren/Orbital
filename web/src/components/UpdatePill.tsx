@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { X } from 'lucide-react';
+import { X } from './icons';
 import type { UpdateInstallerLinks, WebSocketEvent } from '../types';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { useUpdateInstall, type InstallState } from '../hooks/useUpdateInstall';
@@ -236,7 +236,7 @@ export default function UpdatePill({
           data-testid="update-pill-dismiss"
           className="p-1 rounded-full text-secondary hover:text-primary hover:bg-border/50 transition-colors duration-150"
         >
-          <X className="w-3 h-3" />
+          <X size={12} className="w-3 h-3" />
         </button>
       )}
       {progress !== null && (

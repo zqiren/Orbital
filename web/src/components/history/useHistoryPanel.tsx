@@ -38,6 +38,7 @@ import {
   rowKeyForVersion,
   selectionFor,
 } from './historyModel';
+import { svgStroke } from '../icons';
 
 export interface HistoryPanelOptions {
   projectId: string;
@@ -259,7 +260,7 @@ export function useHistoryPanel(
         open ? 'bg-accent/12 text-primary [&>svg]:text-accent-text' : 'text-secondary hover:text-primary hover:bg-accent/10'
       }`}
     >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={svgStroke(14)} strokeLinecap="round" aria-hidden>
         <circle cx="12" cy="12" r="9" />
         <path d="M12 7v5l3 2" />
       </svg>

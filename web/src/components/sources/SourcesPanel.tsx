@@ -18,7 +18,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Folder, Plus, X } from 'lucide-react';
+import { ChevronRight, Folder, Plus, X } from '../icons';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -123,7 +123,7 @@ function KindRow({ typeDef, accounts, onPick }: { typeDef: CatalogType; accounts
       {typeDef.type === 'calendar' && <Hint text={t('sources.calendar.hint')} />}
       {custom && <Hint text={t('sources.custom.hint')} />}
       <span className="sp" />
-      <span className="cv"><ChevronRight size={14} strokeWidth={2} aria-hidden="true" /></span>
+      <span className="cv"><ChevronRight size={14} aria-hidden="true" /></span>
     </button>
   );
 }
@@ -235,17 +235,17 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
     <div className={`wb-ph${opts.back ? ' hb' : ''}`}>
       {opts.back && (
         <button type="button" className="ib" onClick={back} title={t('sources.back')} aria-label={t('sources.back')} data-testid="src-back">
-          <ChevronRight size={16} strokeWidth={2.2} style={{ transform: 'rotate(180deg)' }} aria-hidden="true" />
+          <ChevronRight size={16} style={{ transform: 'rotate(180deg)' }} aria-hidden="true" />
         </button>
       )}
       <span className="pt" data-testid="src-title">{title}</span>
       {opts.plus && (
         <button type="button" className="ib" onClick={() => push({ v: 'add' })} title={t('sources.add')} aria-label={t('sources.add')} data-testid="src-plus">
-          <Plus size={16} strokeWidth={2} aria-hidden="true" />
+          <Plus size={16} aria-hidden="true" />
         </button>
       )}
       <button type="button" className="ib" onClick={onClose} title={t('sources.close')} aria-label={t('sources.close')} data-testid="src-close">
-        <X size={16} strokeWidth={1.9} aria-hidden="true" />
+        <X size={16} aria-hidden="true" />
       </button>
     </div>
   );
@@ -343,14 +343,14 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
                   </span></div>
                   <div className="gl">{t('sources.guide.1')}</div>
                 </div>
-                <span className="garr"><ChevronRight size={14} strokeWidth={2} aria-hidden="true" /></span>
+                <span className="garr"><ChevronRight size={14} aria-hidden="true" /></span>
                 <div className="gb">
                   <div className="gpic"><span className="gcard"><span className="gdot" /><span className="gln"><i /><i /></span></span></div>
                   <div className="gl">{t('sources.guide.2')}</div>
                 </div>
-                <span className="garr"><ChevronRight size={14} strokeWidth={2} aria-hidden="true" /></span>
+                <span className="garr"><ChevronRight size={14} aria-hidden="true" /></span>
                 <div className="gb">
-                  <div className="gpic"><span className="gproj"><Folder size={12} strokeWidth={1.9} aria-hidden="true" /><span className="t">{(() => { const pr = projects.find((p) => !p.is_scratch) ?? projects[0]; return pr ? projectDisplayName(pr, t) : 'Orbital'; })()}</span></span></div>
+                  <div className="gpic"><span className="gproj"><Folder size={12} aria-hidden="true" /><span className="t">{(() => { const pr = projects.find((p) => !p.is_scratch) ?? projects[0]; return pr ? projectDisplayName(pr, t) : 'Orbital'; })()}</span></span></div>
                   <div className="gl">{t('sources.guide.3')}</div>
                 </div>
               </div>
@@ -359,7 +359,7 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
                   <div className="kg type-label">{t('sources.guide.ready')}</div>
                   <div className="kc">{ready.map(kindRow)}</div>
                   <button type="button" className="gmore" onClick={() => push({ v: 'add' })} data-testid="src-guide-more">
-                    {t('sources.guide.more')}<ChevronRight size={13} strokeWidth={2} aria-hidden="true" />
+                    {t('sources.guide.more')}<ChevronRight size={13} aria-hidden="true" />
                   </button>
                 </>
               ) : (

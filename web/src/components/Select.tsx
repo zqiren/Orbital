@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { SelectHTMLAttributes } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown } from './icons';
 
 /** Room for the chevron, as an inline style rather than a `pr-7` class.
  *  Call sites set their own horizontal padding (`px-2`, `px-2.5`, `px-3`),

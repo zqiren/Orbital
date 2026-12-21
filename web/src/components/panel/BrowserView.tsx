@@ -22,7 +22,7 @@
  * CONTRACT FILE: props are final; workstream D implements.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, RotateCw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, RotateCw, X } from '../icons';
 import { useT } from '../../i18n/useT';
 import { useFiles } from '../../hooks/useFiles';
 import { useBrowserLive, type NavAction } from '../../hooks/useBrowserLive';

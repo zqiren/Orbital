@@ -21,7 +21,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight } from './icons';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import {

@@ -10,7 +10,7 @@
  * provider with no list at all gets a plain text field.
  */
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Search } from '../icons';
 import { useT } from '../../i18n/useT';
 import { needsSearch } from './providerMeta';
 
@@ -52,7 +52,7 @@ function ModelList({ models, labels, value, onChange, font }: {
       <div className="mx-3 h-px bg-border" />
       {big && (
         <div className="mx-2 mb-0.5 mt-2 flex h-9 items-center gap-2 rounded-[9px] bg-card px-2.5 text-muted">
-          <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+          <Search size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
           <input
             ref={searchRef}
             type="text"
@@ -91,7 +91,7 @@ function ModelList({ models, labels, value, onChange, font }: {
             <span className={`min-w-0 flex-1 truncate text-primary ${font} ${m === value ? 'font-medium' : ''}`}>
               {label(m)}
             </span>
-            {m === value && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-accent" />}
+            {m === value && <Check size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-accent" />}
           </button>
         ))}
         {typed && (
@@ -148,9 +148,9 @@ export default function ModelRow({ models, labels = {}, value, open, onToggle, o
           {labels[value] || value}
         </span>
         {open ? (
-          <ChevronUp aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
+          <ChevronUp size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
         ) : (
-          <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
+          <ChevronDown size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
         )}
       </button>
       {open && <ModelList models={models} labels={labels} value={value} onChange={onChange} font={font} />}

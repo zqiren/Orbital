@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2 } from './icons';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
@@ -69,7 +69,7 @@ export default function BrowserSignInCard() {
 
       {opening ? (
         <div className="inline-flex items-center gap-2 text-body text-secondary">
-          <Loader2 className="w-4 h-4 animate-spin" />
+          <Loader2 size={16} className="w-4 h-4 animate-spin" />
           {t('global.browserSignIn.opening')}
         </div>
       ) : (

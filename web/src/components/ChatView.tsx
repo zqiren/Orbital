@@ -6,7 +6,8 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, use
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
   Clock, CornerDownLeft, FolderSearch, ListChecks, MessageSquareQuote, type LucideIcon,
-} from 'lucide-react';
+  ICON_STROKE_STRONG,
+} from './icons';
 import ExamplePrompt from './ExamplePrompt';
 import LeftOffCards from './LeftOffCards';
 import PrivateNotesCard from './PrivateNotesCard';
@@ -6060,7 +6061,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           data-testid="jump-to-latest"
           className="absolute left-1/2 bottom-24 max-md:bottom-[calc(var(--composer-h,160px)_+_12px)] -translate-x-1/2 z-30 flex items-center justify-center w-9 h-9 rounded-full bg-accent text-white shadow-lg hover:opacity-90 transition-opacity"
         >
-          <ArrowDown size={18} />
+          <ArrowDown strokeWidth={ICON_STROKE_STRONG} size={18} />
         </button>
       )}
 

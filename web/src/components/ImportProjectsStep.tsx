@@ -32,7 +32,7 @@
  */
 
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import { Check, ChevronDown, ChevronRight, FolderOpen, FolderPlus, Loader2, Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FolderOpen, FolderPlus, Loader2, Search } from './icons';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -311,7 +311,7 @@ export default function ImportProjectsStep({
     if (c.already_imported) {
       return (
         <li key={c.path} data-testid={`import-candidate-${c.path}`} className="flex items-start gap-3 surface-float-static surface-float-nested px-3 py-2.5 opacity-75">
-          <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+          <Check size={16} className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
           {body}
         </li>
       );
@@ -390,7 +390,7 @@ export default function ImportProjectsStep({
                 data-testid={`import-group-choose-${g.id}`}
                 className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-caption font-medium text-primary transition-colors duration-150 hover:bg-surface max-md:min-h-[44px]"
               >
-                <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <FolderOpen size={14} className="h-3.5 w-3.5" aria-hidden="true" />
                 {folder ? t('importProjects.group.change') : t('importProjects.group.choose')}
               </button>
             </div>
@@ -419,7 +419,7 @@ export default function ImportProjectsStep({
     <>
       {embedded && rowCount >= SEARCH_FROM && (
         <div className="mb-3 flex h-8 items-center gap-2 rounded-[9px] bg-sidebar px-2.5" data-testid="import-search">
-          <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" strokeWidth={1.6} />
+          <Search size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-muted" />
           <input
             type="search"
             value={query}
@@ -443,7 +443,7 @@ export default function ImportProjectsStep({
 
       {!embedded && !data && !scan.error && (
         <div className="mb-4 inline-flex items-center gap-2 text-body text-secondary">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <Loader2 size={16} className="h-4 w-4 animate-spin" aria-hidden="true" />
           {t('importProjects.scanning')}
         </div>
       )}
@@ -474,8 +474,8 @@ export default function ImportProjectsStep({
               className="-mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
             >
               {addBusy
-                ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                : <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+                ? <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                : <FolderPlus size={14} className="h-3.5 w-3.5" aria-hidden="true" />}
               {t('importProjects.addFolder')}
             </button>
           </div>
@@ -513,7 +513,7 @@ export default function ImportProjectsStep({
                     data-testid="import-older-toggle"
                     className="inline-flex items-center gap-1 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
                   >
-                    {showOlder ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                    {showOlder ? <ChevronDown size={14} className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight size={14} className="h-3.5 w-3.5" aria-hidden="true" />}
                     {t(older.length === 1 ? 'importProjects.older.toggle.one' : 'importProjects.older.toggle.other', { n: older.length })}
                   </button>
                 </div>
@@ -530,7 +530,7 @@ export default function ImportProjectsStep({
                 data-testid="import-minor-toggle"
                 className="mt-2 inline-flex items-center gap-1 pl-10 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
               >
-                {showMinor ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+                {showMinor ? <ChevronDown size={14} className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight size={14} className="h-3.5 w-3.5" aria-hidden="true" />}
                 {t(minor.length === 1 ? 'importProjects.minor.toggle.one' : 'importProjects.minor.toggle.other', { n: minor.length })}
               </button>}
               {minorOpen && <ul className="mt-2 space-y-2" data-testid="import-minor-list">{minor.map(renderFolder)}</ul>}
@@ -558,7 +558,7 @@ export default function ImportProjectsStep({
           {groups.length > 0 && <ul className="space-y-2" data-testid="import-groups">{groups.map(renderGroup)}</ul>}
           {scanning && (
             <div className="mt-1 inline-flex items-center gap-2 text-caption text-secondary" data-testid="import-groups-scanning">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
               {t('importProjects.scanning')}
             </div>
           )}
@@ -604,7 +604,7 @@ export default function ImportProjectsStep({
           data-testid="import-submit"
           className="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-body font-medium text-white transition-all duration-150 hover:bg-accent/90 disabled:opacity-50"
         >
-          {importing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+          {importing && <Loader2 size={16} className="h-4 w-4 animate-spin" aria-hidden="true" />}
           {importing
             ? t('importProjects.importing')
             : t(count === 1 ? 'importProjects.import.one' : 'importProjects.import.other', { n: count })}

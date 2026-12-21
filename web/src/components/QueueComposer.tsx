@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Plus, Send } from 'lucide-react';
+import { Plus, Send, ICON_STROKE_STRONG } from './icons';
 import { useRef, useState } from 'react';
 import { useT } from '../i18n/useT';
 import { isPastedChip, pastedTexts, useAttachments } from '../hooks/useAttachments';
@@ -163,7 +163,7 @@ export default function QueueComposer({
           data-testid="queue-composer-attach"
           className="shrink-0 text-muted hover:text-primary rounded disabled:opacity-40 disabled:cursor-not-allowed transition-colors max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
         >
-          <Plus className="w-4 h-4" />
+          <Plus size={16} className="w-4 h-4" />
         </button>
         <textarea
           value={value}
@@ -184,7 +184,7 @@ export default function QueueComposer({
           data-testid="queue-composer-submit"
           className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary text-card text-micro font-medium px-2.5 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors max-md:min-h-[40px]"
         >
-          <Send className="w-3 h-3" /> {t('queue.composer.submit')}
+          <Send size={12} strokeWidth={ICON_STROKE_STRONG} className="w-3 h-3" /> {t('queue.composer.submit')}
         </button>
       </div>
       {attachError && (

@@ -25,7 +25,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, ChevronUp, MessageSquare } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronUp, MessageSquare } from '../icons';
 import type { AgentRunStatus, FileContent, Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useFiles } from '../../hooks/useFiles';
@@ -149,7 +149,7 @@ export default function ArtifactReader({
   const header = (
     <>
       <button type="button" className="ard-back" onClick={onBack} data-testid="rd-back">
-        <ChevronLeft size={16} strokeWidth={2.2} aria-hidden="true" />
+        <ChevronLeft size={16} aria-hidden="true" />
         <span>{backLabel}</span>
       </button>
       <span className="ard-title">
@@ -160,12 +160,12 @@ export default function ArtifactReader({
         <span className="ard-nav">
           <button type="button" className="ard-ab" onClick={() => go(-1)} disabled={pos === 0}
             aria-label={t('artifacts.prev')} title={`${t('artifacts.prev')} ←`} data-testid="rd-prev">
-            <ChevronLeft size={16} strokeWidth={2} aria-hidden="true" />
+            <ChevronLeft size={16} aria-hidden="true" />
           </button>
           <span className="ard-pos" data-testid="rd-pos">{pos + 1} / {items.length}</span>
           <button type="button" className="ard-ab" onClick={() => go(1)} disabled={pos === items.length - 1}
             aria-label={t('artifacts.next')} title={`${t('artifacts.next')} →`} data-testid="rd-next">
-            <ChevronRight size={16} strokeWidth={2} aria-hidden="true" />
+            <ChevronRight size={16} aria-hidden="true" />
           </button>
         </span>
       )}
@@ -174,7 +174,7 @@ export default function ArtifactReader({
           aria-label={`${t('artifacts.showChat')}: ${sessionName}`} title={t('artifacts.showChat')} data-testid="chat-open">
           <AgentGlyph slug={session.agent ?? 'orbital'} size={16} />
           <span className="nm">{sessionName}</span>
-          <span className="ci" aria-hidden="true"><MessageSquare size={13} strokeWidth={1.9} /></span>
+          <span className="ci" aria-hidden="true"><MessageSquare size={13} /></span>
         </button>
       )}
     </>
@@ -225,8 +225,8 @@ export default function ArtifactReader({
             aria-label={`${t('artifacts.showChat')}: ${sessionName}`} data-testid="chat-dock">
             <AgentGlyph slug={session.agent ?? 'orbital'} size={16} />
             <span className="nm">{sessionName}</span>
-            <span className="ci" aria-hidden="true"><MessageSquare size={13} strokeWidth={1.9} /></span>
-            <span className="cv" aria-hidden="true"><ChevronUp size={15} strokeWidth={2} /></span>
+            <span className="ci" aria-hidden="true"><MessageSquare size={13} /></span>
+            <span className="cv" aria-hidden="true"><ChevronUp size={15} /></span>
           </button>
         )}
         {narrow && pane}

@@ -24,7 +24,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown } from './icons';
 import ProviderLogo from './connect/ProviderLogo';
 import {
   labelFor,
@@ -105,7 +105,7 @@ function Option({ checked, onClick, testId, lead, children }: {
       {lead}
       <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1">{children}</span>
       <span aria-hidden className="grid w-3.5 shrink-0 place-items-center text-accent">
-        {checked && <Check size={14} strokeWidth={2.2} />}
+        {checked && <Check size={14} />}
       </span>
     </button>
   );
@@ -345,7 +345,7 @@ function FreeTextModel({ info, onChange, t }: {
                    placeholder:text-muted focus:border-accent focus:outline-none max-md:text-base"
       />
       <span aria-hidden className="grid w-3.5 shrink-0 place-items-center text-accent">
-        {custom && <Check size={14} strokeWidth={2.2} />}
+        {custom && <Check size={14} />}
       </span>
     </div>
   );

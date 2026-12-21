@@ -10,7 +10,7 @@ import {
 import { createPortal } from 'react-dom';
 import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { FileText, PanelRightOpen } from 'lucide-react';
+import { FileText, PanelRightOpen } from './icons';
 import {
   decodeHref, detectWorkspaceImage, detectWorkspacePath, joinUnder, namedAbsolutePaths, type DetectedPath, type PathKind,
 } from '../utils/pathDetection';

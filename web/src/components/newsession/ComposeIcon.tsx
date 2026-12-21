@@ -10,8 +10,11 @@
  * the strip's (15px) and the chevrons (16px) carry exactly the same line.
  */
 
-/** The line every thin icon carries, in rendered pixels (≈1.3 on the grid at 17px). */
-export const THIN_PX = 0.92;
+import { ICON_STROKE, svgStroke } from '../icons';
+
+/** The line every thin icon carries, in rendered pixels: the app's one icon
+ *  weight (components/icons), so these match every lucide icon. */
+export const THIN_PX = ICON_STROKE;
 
 function Thin({ size, children, className }: { size: number; children: React.ReactNode; className?: string }) {
   return (
@@ -23,7 +26,7 @@ function Thin({ size, children, className }: { size: number; children: React.Rea
       stroke="currentColor"
       strokeLinecap="round"
       strokeLinejoin="round"
-      strokeWidth={(THIN_PX * 24) / size}
+      strokeWidth={svgStroke(size, 24, THIN_PX)}
       aria-hidden="true"
       focusable="false"
       className={className}

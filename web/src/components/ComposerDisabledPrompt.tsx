@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2 } from './icons';
 import { useT } from '../i18n/useT';
 
 interface ComposerDisabledPromptProps {

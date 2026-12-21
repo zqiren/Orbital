@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState, useEffect } from 'react';
-import { Key, Trash2, RotateCcw, Loader2, Plus, X } from 'lucide-react';
+import { Key, Trash2, RotateCcw, Loader2, Plus, X } from './icons';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 
@@ -125,7 +125,7 @@ export default function CredentialStore({ projectId }: { projectId?: string }) {
       onClick={() => setShowForm(true)}
       className="flex items-center gap-1.5 text-body text-secondary hover:text-primary transition-all duration-150 mt-2"
     >
-      <Plus className="w-3.5 h-3.5" />
+      <Plus size={14} className="w-3.5 h-3.5" />
       {t('credStore.addButton')}
     </button>
   );
@@ -135,7 +135,7 @@ export default function CredentialStore({ projectId }: { projectId?: string }) {
       <div className="flex items-center justify-between">
         <span className="text-body font-medium text-primary">{t('credStore.form.title')}</span>
         <button onClick={() => { setShowForm(false); setFormError(''); }} className="p-1 text-secondary hover:text-primary">
-          <X className="w-4 h-4" />
+          <X size={16} className="w-4 h-4" />
         </button>
       </div>
       {formError && <p className="text-caption text-error">{formError}</p>}
@@ -209,7 +209,7 @@ export default function CredentialStore({ projectId }: { projectId?: string }) {
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-body text-secondary py-4">
-        <Loader2 className="w-4 h-4 animate-spin" />
+        <Loader2 size={16} className="w-4 h-4 animate-spin" />
         {t('credStore.loading')}
       </div>
     );
@@ -235,7 +235,7 @@ export default function CredentialStore({ projectId }: { projectId?: string }) {
         >
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0">
-              <Key className="w-4 h-4 text-secondary shrink-0 mt-0.5" />
+              <Key size={16} className="w-4 h-4 text-secondary shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <div className="text-body font-medium text-primary">{cred.name}</div>
                 <div className="text-caption text-secondary mt-0.5">{cred.domain}</div>
@@ -247,7 +247,7 @@ export default function CredentialStore({ projectId }: { projectId?: string }) {
                 title={t('credStore.revokeTitle')}
                 className="p-1.5 text-secondary hover:text-primary rounded-md hover:bg-primary/5 transition-all duration-150"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw size={14} className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => handleDelete(cred.name)}
@@ -256,8 +256,8 @@ export default function CredentialStore({ projectId }: { projectId?: string }) {
                 className="p-1.5 text-secondary hover:text-error rounded-md hover:bg-error/5 transition-all duration-150 disabled:opacity-50"
               >
                 {deleting === cred.name
-                  ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  : <Trash2 className="w-3.5 h-3.5" />}
+                  ? <Loader2 size={14} className="w-3.5 h-3.5 animate-spin" />
+                  : <Trash2 size={14} className="w-3.5 h-3.5" />}
               </button>
             </div>
           </div>

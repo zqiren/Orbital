@@ -20,7 +20,7 @@ import {
   type AnywhereState,
 } from '../phone/anywhere';
 import PhoneNotificationsRow from './PhoneNotificationsRow';
-import { Smartphone, RefreshCw, Trash2, Wifi, Globe } from 'lucide-react';
+import { Smartphone, RefreshCw, Trash2, Wifi, Globe, ICON_STROKE_STRONG } from './icons';
 
 interface PairedDevice {
   phone_id: string;
@@ -154,12 +154,12 @@ export default function PairPhone() {
         <div className="surface-float-static overflow-hidden" data-testid="pair-card" data-qr-kind={kind}>
           {kind === 'wait' ? (
             <div className="p-6 flex items-center justify-center gap-3" data-testid="anywhere-turning-on">
-              <RefreshCw className="w-4 h-4 text-secondary animate-spin" />
+              <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
               <span className="text-body text-secondary">{t('pairPhone.anywhere.turningOn')}</span>
             </div>
           ) : qrLoading && !qrUrl ? (
             <div className="p-6 flex items-center justify-center gap-3">
-              <RefreshCw className="w-4 h-4 text-secondary animate-spin" />
+              <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
               <span className="text-body text-secondary">
                 {kind === 'anywhere' ? t('pairPhone.anywhere.preparing') : t('pairPhone.lan.detecting')}
               </span>
@@ -189,9 +189,9 @@ export default function PairPhone() {
 
                 <div className="flex items-center gap-3 mt-5 pt-4 border-t border-border">
                   {kind === 'anywhere' ? (
-                    <Globe className="w-3.5 h-3.5 text-secondary" />
+                    <Globe size={14} className="w-3.5 h-3.5 text-secondary" />
                   ) : (
-                    <Wifi className="w-3.5 h-3.5 text-secondary" />
+                    <Wifi size={14} className="w-3.5 h-3.5 text-secondary" />
                   )}
                   <span className="text-caption text-secondary truncate">
                     {kind === 'anywhere' ? t('pairPhone.anywhere.network') : t('pairPhone.lan.localNetwork')}
@@ -200,7 +200,7 @@ export default function PairPhone() {
                     onClick={fetchGrant}
                     className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-accent hover:text-accent/80 transition-colors"
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <RefreshCw size={12} className="w-3 h-3" />
                     {t('pairPhone.refresh')}
                   </button>
                 </div>
@@ -229,7 +229,7 @@ export default function PairPhone() {
                 onClick={fetchGrant}
                 className="inline-flex shrink-0 items-center gap-2 bg-accent text-white text-caption font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:min-h-[44px]"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw size={14} strokeWidth={ICON_STROKE_STRONG} className="w-3.5 h-3.5" />
                 {t('pairPhone.retry')}
               </button>
             </div>
@@ -237,7 +237,7 @@ export default function PairPhone() {
             /* No LAN / error state */
             <div className="p-6 flex items-center gap-5">
               <div className="flex-shrink-0 w-24 h-24 rounded-[var(--r-card)] bg-accent/5 border border-accent/10 flex flex-col items-center justify-center gap-1.5">
-                <Wifi className="w-8 h-8 text-accent/40" />
+                <Wifi size={32} className="w-8 h-8 text-accent/40" />
                 <span className="type-label text-secondary">
                   LAN
                 </span>
@@ -255,7 +255,7 @@ export default function PairPhone() {
                   onClick={fetchGrant}
                   className="inline-flex items-center gap-2 bg-accent text-white text-caption font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:w-full max-md:min-h-[44px] max-md:justify-center"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
+                  <RefreshCw size={14} strokeWidth={ICON_STROKE_STRONG} className="w-3.5 h-3.5" />
                   {t('pairPhone.retry')}
                 </button>
               </div>
@@ -284,7 +284,7 @@ export default function PairPhone() {
                   }`}
                 >
                   <div className="w-8 h-8 rounded-lg bg-accent/10 flex items-center justify-center flex-shrink-0">
-                    <Icon className="w-4 h-4 text-accent" />
+                    <Icon size={16} className="w-4 h-4 text-accent" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="text-body text-primary font-medium truncate">
@@ -309,7 +309,7 @@ export default function PairPhone() {
                       disabled={isRemoving}
                       className="flex items-center gap-1.5 text-caption text-secondary hover:text-error opacity-0 group-hover:opacity-100 max-md:opacity-100 transition-all duration-150 rounded-lg px-2.5 py-1.5 hover:bg-error/5 max-md:min-h-[44px] flex-shrink-0"
                     >
-                      <Trash2 className="w-3 h-3" />
+                      <Trash2 size={12} className="w-3 h-3" />
                       {t('pairPhone.devices.remove')}
                     </button>
                   )}
@@ -350,7 +350,7 @@ function AnywhereSwitch({
   return (
     <div className="surface-float-static px-4 py-3 mb-3" data-testid="anywhere-switch-row" data-view={view}>
       <div className="flex items-center gap-3">
-        <Globe className="w-4 h-4 text-secondary shrink-0" />
+        <Globe size={16} className="w-4 h-4 text-secondary shrink-0" />
         <span className="text-body text-primary min-w-0">{t('pairPhone.anywhere.switch')}</span>
         <HintSign label={t('pairPhone.anywhere.hintAria')} testId="anywhere-hint">
           {t('pairPhone.anywhere.hint')}
@@ -420,7 +420,7 @@ function PhoneSide({ via, anywhere }: { via: string | null; anywhere: AnywhereSt
       {canMove && (
         <div className="surface-float-static px-4 py-3" data-testid="phone-move-row">
           <div className="flex items-center gap-3">
-            <Globe className="w-4 h-4 text-secondary shrink-0" />
+            <Globe size={16} className="w-4 h-4 text-secondary shrink-0" />
             <span className="text-body text-primary min-w-0 flex-1">{t('phone.move.title')}</span>
             <button
               type="button"
@@ -429,7 +429,7 @@ function PhoneSide({ via, anywhere }: { via: string | null; anywhere: AnywhereSt
               disabled={moving}
               className="shrink-0 inline-flex items-center gap-1.5 bg-accent text-white text-caption font-medium rounded-lg px-3 py-1.5 hover:bg-accent/90 disabled:opacity-60 min-h-[36px]"
             >
-              {moving && <RefreshCw className="w-3 h-3 animate-spin" />}
+              {moving && <RefreshCw size={12} className="w-3 h-3 animate-spin" />}
               {t('phone.move.action')}
             </button>
           </div>

@@ -14,7 +14,7 @@
  */
 
 import type { MouseEventHandler, TouchEventHandler } from 'react';
-import { ArrowUp } from 'lucide-react';
+import { ArrowUp, ICON_STROKE_STRONG } from './icons';
 
 interface SendButtonProps {
   kind?: 'send' | 'stop';
@@ -55,7 +55,7 @@ export default function SendButton({
             <rect width="10" height="10" rx="2.5" fill="currentColor" />
           </svg>
         ) : (
-          <ArrowUp size={16} strokeWidth={2.25} aria-hidden="true" />
+          <ArrowUp strokeWidth={ICON_STROKE_STRONG} size={16} aria-hidden="true" />
         )}
       </span>
     </button>

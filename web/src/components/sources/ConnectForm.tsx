@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronUp, Copy, Eye, EyeOff, X } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronUp, Copy, Eye, EyeOff, X } from '../icons';
 import { QRCodeSVG } from 'qrcode.react';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -64,11 +64,11 @@ function AgentPromptCard({ prompt, defaultOpen = false, or = true }: { prompt: s
           <span className="sp" />
           <button type="button" className="tbtn agp" aria-expanded={open} onClick={() => setOpen((o) => !o)} data-testid="src-agent-peek">
             {t(open ? 'sources.agent.hide' : 'sources.agent.peek')}
-            {open ? <ChevronUp size={10} strokeWidth={2.4} aria-hidden="true" /> : <ChevronDown size={10} strokeWidth={2.4} aria-hidden="true" />}
+            {open ? <ChevronUp size={10} aria-hidden="true" /> : <ChevronDown size={10} aria-hidden="true" />}
           </button>
           {supported && (
             <button type="button" className={`agb${copied ? ' ok' : ''}`} onClick={() => void copy(prompt)} data-testid="src-agent-copy">
-              {copied ? <Check size={12} strokeWidth={2.6} aria-hidden="true" /> : <Copy size={12} strokeWidth={2} aria-hidden="true" />}
+              {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
               <span>{t(copied ? 'sources.agent.copied' : 'sources.agent.copy')}</span>
             </button>
           )}
@@ -94,12 +94,12 @@ export function CustomPane({ typeDef, onBack, onClose }: { typeDef: CatalogType;
     <div className="src-view is-in" data-testid="src-custom" data-type={typeDef.type}>
       <div className="wb-ph hb">
         <button type="button" className="ib" onClick={onBack} title={t('sources.back')} aria-label={t('sources.back')} data-testid="src-back">
-          <ChevronLeft size={16} strokeWidth={2.2} aria-hidden="true" />
+          <ChevronLeft size={16} aria-hidden="true" />
         </button>
         <span className="pgl"><SourceMark type={typeDef.type} size="md" /></span>
         <span className="pt" data-testid="src-title">{t('sources.type.custom')}</span>
         <button type="button" className="ib" onClick={onClose} title={t('sources.close')} aria-label={t('sources.close')}>
-          <X size={16} strokeWidth={1.9} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       <div className="src-body">
@@ -147,7 +147,7 @@ function FieldInput({ typeDef, field, draft, bad, onChange }: {
         />
         {field.secret && (
           <button type="button" className="eye" title={t(shown ? 'sources.hide' : 'sources.show')} aria-label={t(shown ? 'sources.hide' : 'sources.show')} onClick={() => setShown((s) => !s)}>
-            {shown ? <EyeOff size={14} strokeWidth={1.8} aria-hidden="true" /> : <Eye size={14} strokeWidth={1.8} aria-hidden="true" />}
+            {shown ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
           </button>
         )}
       </div>
@@ -216,7 +216,7 @@ function QrCard({ typeDef, draft, setDraft, onUnavailable }: {
       <div className="pk qrc" data-testid="src-qr" data-state="done">
         <div className="qr-done">
           <SourceMark type={typeDef.type} size="xl" />
-          <span className="t"><Check size={14} strokeWidth={2.4} aria-hidden="true" />{label ?? typeName(t, typeDef.type)}</span>
+          <span className="t"><Check size={14} aria-hidden="true" />{label ?? typeName(t, typeDef.type)}</span>
         </div>
       </div>
     );
@@ -337,7 +337,7 @@ export default function ConnectForm({ typeDef, source, accounts, onAccountsCheck
   const linkKey = `sources.lk.${typeDef.type}`;
   const link = typeDef.setup_link && !qr ? (
     <a className="lout" href={typeDef.setup_link} target="_blank" rel="noopener noreferrer" data-testid="src-setup-link">
-      {hasKey(linkKey) ? t(linkKey) : t('sources.lk.default')}<ArrowUpRight size={11} strokeWidth={2.2} aria-hidden="true" />
+      {hasKey(linkKey) ? t(linkKey) : t('sources.lk.default')}<ArrowUpRight size={11} aria-hidden="true" />
     </a>
   ) : null;
   const formError = verify?.st === 'fail' && !verify.field ? verify.text : null;
@@ -346,7 +346,7 @@ export default function ConnectForm({ typeDef, source, accounts, onAccountsCheck
     <div className="src-view is-in" data-testid={reconnect ? 'src-reconnect' : 'src-connect'} data-type={typeDef.type}>
       <div className="wb-ph hb">
         <button type="button" className="ib" onClick={onBack} title={t(reconnect ? 'sources.backForm' : 'sources.back')} aria-label={t(reconnect ? 'sources.backForm' : 'sources.back')} data-testid="src-back">
-          <ChevronLeft size={16} strokeWidth={2.2} aria-hidden="true" />
+          <ChevronLeft size={16} aria-hidden="true" />
         </button>
         <span className="pgl"><SourceMark type={typeDef.type} size="md" /></span>
         {reconnect ? <span className="pt">{source?.name || svc}</span> : (
@@ -360,7 +360,7 @@ export default function ConnectForm({ typeDef, source, accounts, onAccountsCheck
           />
         )}
         <button type="button" className="ib" onClick={onClose} title={t('sources.close')} aria-label={t('sources.close')}>
-          <X size={16} strokeWidth={1.9} aria-hidden="true" />
+          <X size={16} aria-hidden="true" />
         </button>
       </div>
       <div className="src-body">

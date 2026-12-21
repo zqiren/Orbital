@@ -25,7 +25,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
-import { ChevronDown, ChevronRight, Folder, Plus } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, Plus } from './icons';
 import type { Project } from '../types';
 import type { Route } from '../route';
 import { api, ApiError } from '../config';
@@ -290,7 +290,7 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
             onClick={(e) => { if (e.target === e.currentTarget) inputRef.current?.focus(); }}
           >
             <span className="td-mark" aria-hidden="true">
-              <span className="td-plus"><Plus size={14} strokeWidth={2} /></span>
+              <span className="td-plus"><Plus size={14} /></span>
             </span>
             <textarea
               ref={inputRef}
@@ -318,9 +318,9 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
                 data-testid="todo-chip"
                 onClick={() => setPop((v) => !v)}
               >
-                <span className="inline-flex shrink-0"><Folder size={12} strokeWidth={1.9} aria-hidden="true" /></span>
+                <span className="inline-flex shrink-0"><Folder size={12} aria-hidden="true" /></span>
                 <span className="wb-nm">{chipLabel}</span>
-                <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
+                <span className="wb-cv"><ChevronDown size={11} aria-hidden="true" /></span>
               </button>
               {pop && (
                 <ProjectPicker
@@ -361,7 +361,7 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
                   data-testid="todo-done-toggle"
                   onClick={() => setShowDone((v) => !v)}
                 >
-                  <span className="cv"><ChevronRight size={14} strokeWidth={2} aria-hidden="true" /></span>
+                  <span className="cv"><ChevronRight size={14} aria-hidden="true" /></span>
                   <span>{t('todo.doneFold')}</span>
                   <span className="n">{model.done.length}</span>
                 </button>

@@ -19,7 +19,7 @@
 
 import { useCallback, useState, type FocusEvent, type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUp, Clock, Paperclip, Pencil, Trash2 } from 'lucide-react';
+import { ArrowUp, Clock, Paperclip, Pencil, Trash2 } from './icons';
 import { useT } from '../i18n/useT';
 import { getAgentIcon } from '../utils/agentIcons';
 import type { QueueRow } from '../utils/composerQueue';
@@ -113,13 +113,13 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
                 </span>
               ) : (
                 <span className="qlead" aria-hidden="true">
-                  <Clock size={14} strokeWidth={1.75} />
+                  <Clock size={14} />
                 </span>
               )}
               {row.text && <span className="qtxt" data-testid="queue-row-text">{row.text}</span>}
               {chip && (
                 <span className="qchip" data-testid="queue-row-chip">
-                  <Paperclip size={12} strokeWidth={2} aria-hidden="true" className="shrink-0" />
+                  <Paperclip size={12} aria-hidden="true" className="shrink-0" />
                   <span>{row.chips.length > 1 ? `${chipName(chip)} +${row.chips.length - 1}` : chipName(chip)}</span>
                 </span>
               )}
@@ -134,7 +134,7 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
                     onClick={() => { setTip(null); onEdit(row); }}
                     {...tipHandlers(t('chat.queued.edit'))}
                   >
-                    <Pencil size={14} strokeWidth={1.9} aria-hidden="true" />
+                    <Pencil size={14} aria-hidden="true" />
                   </button>
                 )}
                 <button
@@ -146,7 +146,7 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
                   onClick={() => { setTip(null); onDelete(row); }}
                   {...tipHandlers(t('chat.queued.delete'))}
                 >
-                  <Trash2 size={14} strokeWidth={1.9} aria-hidden="true" />
+                  <Trash2 size={14} aria-hidden="true" />
                 </button>
                 {row.canSendNow && (
                   <button
@@ -158,7 +158,7 @@ export default function QueueBlock({ rows, agentName, onEdit, onDelete, onSendNo
                     onClick={() => { setTip(null); onSendNow(row); }}
                     {...tipHandlers(sendNow)}
                   >
-                    <ArrowUp size={14} strokeWidth={2} aria-hidden="true" />
+                    <ArrowUp size={14} aria-hidden="true" />
                   </button>
                 )}
               </span>

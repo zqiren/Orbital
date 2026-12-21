@@ -9,7 +9,7 @@
  * inside it goes there.
  */
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight } from '../icons';
 import { useT } from '../../i18n/useT';
 import { hostOf } from './providerMeta';
 
@@ -73,7 +73,7 @@ export default function GetKeyLink({ url }: { url: string }) {
         }}
         className="inline-grid h-6 w-6 place-items-center rounded-[7px] text-muted hover:bg-card-hover hover:text-primary focus-visible:outline-2 focus-visible:outline-accent [-webkit-tap-highlight-color:transparent]"
       >
-        <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.6} />
+        <ArrowUpRight size={14} aria-hidden="true" className="h-3.5 w-3.5" />
       </a>
       {open && (
         <span

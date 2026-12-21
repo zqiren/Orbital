@@ -8,7 +8,7 @@
  * with no mark gets a monogram; Custom gets a server glyph; ChatGPT is the
  * OpenAI mark in a filled circle; TokenDance is the Watcha avatar.
  */
-import { Server } from 'lucide-react';
+import { Server } from '../icons';
 import watchaLogo from '../../assets/watcha-logo.png';
 import anthropic from '../../assets/provider-logos/anthropic.svg?raw';
 import deepseek from '../../assets/provider-logos/deepseek.svg?raw';
@@ -82,7 +82,7 @@ export default function ProviderLogo({
     );
   }
   if (id === CUSTOM) {
-    return <Server aria-hidden="true" className="shrink-0 text-secondary" style={{ width: size, height: size }} strokeWidth={1.6} />;
+    return <Server size={size} aria-hidden="true" className="shrink-0 text-secondary" style={{ width: size, height: size }} />;
   }
   const svg = MARKS[id];
   if (svg) return <Mark svg={svg} size={size} inset={FULL_BLEED.has(id) ? 0.8 : 1} />;

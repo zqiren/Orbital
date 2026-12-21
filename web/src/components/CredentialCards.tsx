@@ -24,7 +24,7 @@
  * its connection test passes; a one-click sign-in stores its card itself.
  */
 import { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, ICON_STROKE_STRONG } from './icons';
 import type { ProviderRegistry } from '../types';
 import { useCredentialCards } from '../hooks/useCredentialCards';
 import { useT } from '../i18n/useT';
@@ -52,7 +52,7 @@ export default function CredentialCards({ providers }: CredentialCardsProps) {
           onClick={() => setAdding(true)}
           className="inline-flex items-center gap-1.5 bg-accent text-white text-body font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:min-h-[44px]"
         >
-          <Plus className="w-4 h-4" />
+          <Plus size={16} strokeWidth={ICON_STROKE_STRONG} className="w-4 h-4" />
           {t('cards.add')}
         </button>
       </div>

@@ -21,6 +21,7 @@ import { useLocale } from '../../i18n/LocaleContext';
 import { bumpFileHistory, historyApi, SETTLE_MS, useTurnFiles } from '../../hooks/useFileHistory';
 import { AgentLogo, AuthorLogos, YouGlyph } from './AgentLogo';
 import { dayLabel, defaultChecked, formatBytes, formatClock, linesLabel, splitOnSlot, splitTurnFiles } from './historyModel';
+import { svgStroke, ICON_STROKE_STRONG } from '../icons';
 
 export interface TurnRef {
   sessionId: string;
@@ -88,7 +89,7 @@ function changeOf(file: TurnFile, t: ReturnType<typeof useT>): string {
 
 function CheckGlyph() {
   return (
-    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={svgStroke(11, 24, ICON_STROKE_STRONG)} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M5 12.5l4.5 4.5L19 7.5" />
     </svg>
   );
@@ -96,7 +97,7 @@ function CheckGlyph() {
 
 function EyeGlyph() {
   return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={svgStroke(15)} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
       <circle cx="12" cy="12" r="3" />
     </svg>

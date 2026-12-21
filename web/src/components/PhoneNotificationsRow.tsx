@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState } from 'react';
-import { Bell, RefreshCw } from 'lucide-react';
+import { Bell, RefreshCw } from './icons';
 import { useT } from '../i18n/useT';
 import HintSign from './HintSign';
 import {
@@ -62,7 +62,7 @@ export default function PhoneNotificationsRow() {
         disabled={asking}
         className="shrink-0 inline-flex items-center gap-1.5 bg-accent text-white text-caption font-medium rounded-lg px-3 py-1.5 hover:bg-accent/90 disabled:opacity-60 min-h-[36px]"
       >
-        {asking && <RefreshCw className="w-3 h-3 animate-spin" />}
+        {asking && <RefreshCw size={12} className="w-3 h-3 animate-spin" />}
         {failed ? t('pairPhone.retry') : t('phone.notify.turnOnShort')}
       </button>
     );
@@ -71,7 +71,7 @@ export default function PhoneNotificationsRow() {
   return (
     <div className="surface-float-static px-4 py-3" data-testid="phone-notify-row">
       <div className="flex items-center gap-3">
-        <Bell className="w-4 h-4 text-secondary shrink-0" />
+        <Bell size={16} className="w-4 h-4 text-secondary shrink-0" />
         <span className="text-body text-primary shrink-0">{t('phone.notify.label')}</span>
         <span className="ml-auto flex min-w-0 justify-end">{value}</span>
       </div>

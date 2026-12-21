@@ -39,7 +39,7 @@
  */
 
 import { useEffect, useLayoutEffect, useState, type KeyboardEvent, type MouseEvent, useRef } from 'react';
-import { Check, ChevronDown, Send, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, Send, Sparkles, X } from '../icons';
 import type { Project, WorkbenchFeedRow } from '../../types';
 import { useT } from '../../i18n/useT';
 import { changeOptionPrefill, isChangeOption } from '../../utils/changeOptionPrefill';
@@ -345,7 +345,7 @@ export default function TaskCard({
         data-tip={t('workbench.card.unsend')}
         onClick={unsend}
       >
-        <X size={14} strokeWidth={1.75} aria-hidden="true" />
+        <X size={14} aria-hidden="true" />
       </button>
     </div>
   ) : canConfirm ? (
@@ -358,7 +358,7 @@ export default function TaskCard({
         data-tip={t('workbench.card.confirm')}
         onClick={confirm}
       >
-        <Check size={14} strokeWidth={1.75} aria-hidden="true" />
+        <Check size={14} aria-hidden="true" />
       </button>
     </div>
   ) : null;
@@ -444,10 +444,10 @@ export default function TaskCard({
   const slotInner = slotText !== null ? (
     <>
       <span className={`wb-mk${marked ? '' : ' is-off'}`} title={marked && !picking ? t('workbench.card.autoPicked') : undefined} data-testid="wb-card-mark" data-on={marked ? 'true' : 'false'}>
-        <span className="wb-mk-in"><span className="wb-mk-gl"><Sparkles size={11} strokeWidth={2} aria-hidden="true" /></span></span>
+        <span className="wb-mk-in"><span className="wb-mk-gl"><Sparkles size={11} aria-hidden="true" /></span></span>
       </span>
       <SlotName text={slotText} shim={picking} phone={phone} />
-      {pickable && <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>}
+      {pickable && <span className="wb-cv"><ChevronDown size={11} aria-hidden="true" /></span>}
     </>
   ) : null;
   const slot = slotInner === null ? null : pickable ? (

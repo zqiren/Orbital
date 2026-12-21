@@ -17,7 +17,7 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown, ICON_STROKE_STRONG } from './icons';
 import type { ConnectorAccess, ConnectorAgent } from '../types';
 import { useT } from '../i18n/useT';
 import { AgentLogo } from './history/AgentLogo';
@@ -215,7 +215,7 @@ export default function ConnectorAccessControl({
                           checked ? 'border-accent bg-accent text-white' : 'border-border'
                         } ${all ? 'opacity-50' : ''}`}
                       >
-                        {checked && <Check size={11} strokeWidth={3} />}
+                        {checked && <Check strokeWidth={ICON_STROKE_STRONG} size={11} />}
                       </span>
                       <span className={`flex min-w-0 flex-1 items-center gap-2 ${a.supported ? '' : 'opacity-50'}`}>
                         <AgentLogo slug={a.id} title={a.name} />

@@ -18,7 +18,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronLeft, Folder, MoreHorizontal, RotateCw, Sparkles, Trash2, Unplug, User, Users, X,
-} from 'lucide-react';
+} from '../icons';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -286,8 +286,8 @@ function ItemRow({ source, row, projects, hl, onOpenSession, toast }: {
   const place = a.place ? (
     <>
       <span className="plc">
-        {a.place.kind === 'dm' ? <User size={11} strokeWidth={2} aria-hidden="true" />
-          : a.place.kind === 'group' ? <Users size={11} strokeWidth={2} aria-hidden="true" /> : null}
+        {a.place.kind === 'dm' ? <User size={11} aria-hidden="true" />
+          : a.place.kind === 'group' ? <Users size={11} aria-hidden="true" /> : null}
         <span className="t">{placeName(t, a.place)}</span>
       </span>
       <span className="dotsep">·</span>
@@ -314,9 +314,9 @@ function ItemRow({ source, row, projects, hl, onOpenSession, toast }: {
     t2 = (
       <>
         <button ref={setProjEl} type="button" className={`rp${picker ? ' is-open' : ''}`} aria-haspopup="listbox" aria-expanded={picker} onClick={() => setPicker((p) => !p)} data-testid="src-arv-project">
-          {auto ? <Sparkles size={10} strokeWidth={2} aria-hidden="true" /> : <Folder size={11} strokeWidth={1.9} aria-hidden="true" />}
+          {auto ? <Sparkles size={10} aria-hidden="true" /> : <Folder size={11} aria-hidden="true" />}
           <span className="t">{(() => { const pr = projects.find((p) => p.project_id === a.project_id); return pr ? projectDisplayName(pr, t) : a.project_name ?? ''; })()}</span>
-          <ChevronDown size={9} strokeWidth={2.4} aria-hidden="true" />
+          <ChevronDown size={9} aria-hidden="true" />
         </button>
         <span className="dotsep">·</span>
         <span className="ss" data-testid="src-arv-state">
@@ -326,15 +326,15 @@ function ItemRow({ source, row, projects, hl, onOpenSession, toast }: {
       </>
     );
   } else if (a.state === 'routing') {
-    t2 = <span className="rp picking"><Sparkles size={10} strokeWidth={2} aria-hidden="true" /><span className="t">{t('sources.auto')}</span></span>;
+    t2 = <span className="rp picking"><Sparkles size={10} aria-hidden="true" /><span className="t">{t('sources.auto')}</span></span>;
   } else if (a.state === 'unrouted') {
     t2 = (
       <>
         <span className="why warn">{t(`sources.unrouted.${a.reason ?? 'send_failed'}` as 'sources.unrouted.send_failed')}</span>
         <button ref={setProjEl} type="button" className={`chip${picker ? ' is-open' : ''}`} onClick={() => setPicker((p) => !p)} data-testid="src-arv-pick">
-          <span className="ic"><Folder size={12} strokeWidth={1.9} aria-hidden="true" /></span>
+          <span className="ic"><Folder size={12} aria-hidden="true" /></span>
           <span className="nm">{t('sources.pickProject')}</span>
-          <span className="cv"><ChevronDown size={10} strokeWidth={2.2} aria-hidden="true" /></span>
+          <span className="cv"><ChevronDown size={10} aria-hidden="true" /></span>
         </button>
       </>
     );
@@ -345,7 +345,7 @@ function ItemRow({ source, row, projects, hl, onOpenSession, toast }: {
     <>
       <span className="dotsep">·</span>
       <button type="button" className={`mg${openUps ? ' open' : ''}`} aria-expanded={openUps} onClick={() => setOpenUps((o) => !o)} data-testid="src-arv-updates">
-        {t('sources.updates', { n: a.count })}<ChevronDown size={10} strokeWidth={2.2} aria-hidden="true" />
+        {t('sources.updates', { n: a.count })}<ChevronDown size={10} aria-hidden="true" />
       </button>
     </>
   ) : null;
@@ -482,7 +482,7 @@ export default function SourceDetail({
         {t('sources.catchUp.n', { n: source.catch_up.count })}<span>·</span><b>{t('sources.catchUp.go')}</b>
       </button>
       <button type="button" className="cux" title={t('sources.catchUp.skip')} aria-label={t('sources.catchUp.skip')} onClick={() => void act(() => dismissHeld(source.id))}>
-        <X size={12} strokeWidth={2.2} aria-hidden="true" />
+        <X size={12} aria-hidden="true" />
       </button>
     </span>
   ) : null;
@@ -491,7 +491,7 @@ export default function SourceDetail({
     <div className="src-view is-in" data-testid="src-detail" data-id={source.id}>
       <div className="wb-ph hb">
         <button type="button" className="ib" onClick={onBack} title={t('sources.back')} aria-label={t('sources.back')} data-testid="src-back">
-          <ChevronLeft size={16} strokeWidth={2.2} aria-hidden="true" />
+          <ChevronLeft size={16} aria-hidden="true" />
         </button>
         <span className="pgl"><SourceMark type={source.type} size="md" /></span>
         <input
@@ -507,7 +507,7 @@ export default function SourceDetail({
         <Switch on={source.on} label={t('sources.toggle')} disabled={source.status === 'unavailable'} onChange={(on) => { putDetail({ ...source, on }); void patch({ on }); }} testId="src-detail-switch" />
         <button ref={moreRef} type="button" className={`ib${menu ? ' is-open' : ''}`} title={t('sources.more')} aria-label={t('sources.more')} aria-haspopup="menu"
           onClick={() => { setMenuAnchor(moreRef.current); setMenu((m) => (m ? null : 'more')); }} data-testid="src-more">
-          <MoreHorizontal size={16} strokeWidth={2} aria-hidden="true" />
+          <MoreHorizontal size={16} aria-hidden="true" />
         </button>
       </div>
       <div className="src-body">
@@ -539,7 +539,7 @@ export default function SourceDetail({
               <div className="hlr"><span className="type-label">{t('sources.recent')}</span>{catchup}</div>
               {rows.map((r) => r.kind === 'gap' ? (
                 <div key={r.id} className="gap" title={t('sources.gap')} data-testid="src-gap">
-                  <Unplug size={11} strokeWidth={2} aria-hidden="true" /><span>{gapLabel(r.entry, now, locale, tr)}</span>
+                  <Unplug size={11} aria-hidden="true" /><span>{gapLabel(r.entry, now, locale, tr)}</span>
                 </div>
               ) : r.kind === 'wait' ? (
                 <div key="wait" className="arv quiet" data-testid="src-wait">
@@ -570,9 +570,9 @@ export default function SourceDetail({
                 <div className="wb-opt is-static"><span className="wb-gl"><SourceMark type={source.type} size="md" /></span><span className="wb-tx"><span className="wb-n1">{source.label}</span></span></div>
               )}
               {formType && (
-                <MenuOption glyph={<RotateCw size={14} strokeWidth={1.9} aria-hidden="true" />} label={t('sources.action.reconnect')} onSelect={() => { setMenu(null); onReconnect(); }} testId="src-menu-reconnect" />
+                <MenuOption glyph={<RotateCw size={14} aria-hidden="true" />} label={t('sources.action.reconnect')} onSelect={() => { setMenu(null); onReconnect(); }} testId="src-menu-reconnect" />
               )}
-              <MenuOption danger glyph={<Trash2 size={14} strokeWidth={1.9} aria-hidden="true" />} label={t('sources.delete')} onSelect={() => setMenu('confirm')} testId="src-menu-delete" />
+              <MenuOption danger glyph={<Trash2 size={14} aria-hidden="true" />} label={t('sources.delete')} onSelect={() => setMenu('confirm')} testId="src-menu-delete" />
             </>
           )}
         </AnchoredMenu>

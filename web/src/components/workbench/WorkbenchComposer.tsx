@@ -67,7 +67,7 @@
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent,
 } from 'react';
-import { Check, ChevronDown, Folder, Plus, Settings2, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, Folder, Plus, Settings2, Sparkles, X } from '../icons';
 import type { Project } from '../../types';
 import { translate, useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -503,7 +503,7 @@ export default function WorkbenchComposer({
   }
 
   const ck = (on: boolean) => (
-    <span className="wb-ck">{on ? <Check size={14} strokeWidth={2.4} aria-hidden="true" /> : null}</span>
+    <span className="wb-ck">{on ? <Check size={14} aria-hidden="true" /> : null}</span>
   );
 
   const agentLeft = agentChipRef.current?.offsetLeft ?? 84;
@@ -591,7 +591,7 @@ export default function WorkbenchComposer({
             // Desktop app: the native dialog attaches by local path.
             onClick={() => { setAttError(null); void openPicker(() => fileInputRef.current?.click()); }}
           >
-            <Plus size={16} strokeWidth={2} aria-hidden="true" />
+            <Plus size={16} aria-hidden="true" />
           </button>
           <span className="wb-pchip">
             <button
@@ -611,11 +611,11 @@ export default function WorkbenchComposer({
             >
               <span className="inline-flex shrink-0">
                 {routing && !landed ? <span className="session-spin wb-chip-spin" aria-hidden="true" />
-                  : pick.kind === 'auto' && !routing ? <Sparkles size={13} strokeWidth={1.9} aria-hidden="true" />
-                    : <Folder size={13} strokeWidth={1.9} aria-hidden="true" />}
+                  : pick.kind === 'auto' && !routing ? <Sparkles size={13} aria-hidden="true" />
+                    : <Folder size={13} aria-hidden="true" />}
               </span>
               <span className={`wb-nm${routing && !landed ? ' wb-shim' : ''}`}>{projectLabel}</span>
-              <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
+              <span className="wb-cv"><ChevronDown size={11} aria-hidden="true" /></span>
             </button>
             {clearable && (
               <button
@@ -627,7 +627,7 @@ export default function WorkbenchComposer({
                 data-testid="wb-chip-project-clear"
                 onClick={clearPick}
               >
-                <X size={11} strokeWidth={2.2} aria-hidden="true" />
+                <X size={11} aria-hidden="true" />
               </button>
             )}
           </span>
@@ -649,11 +649,11 @@ export default function WorkbenchComposer({
               <AgentMark slug={agent} />
             ) : (
               <>
-                <span className="inline-flex shrink-0"><Sparkles size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+                <span className="inline-flex shrink-0"><Sparkles size={13} aria-hidden="true" /></span>
                 <span className="wb-nm">{t('workbench.composer.auto')}</span>
               </>
             )}
-            <span className="wb-cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
+            <span className="wb-cv"><ChevronDown size={11} aria-hidden="true" /></span>
           </button>
           {/* The picked worker's week (2026-11-30). Only for an explicit pick:
               beside 自动 a ring would not say whose week it is. */}
@@ -716,7 +716,7 @@ export default function WorkbenchComposer({
           }}
         >
           <button type="button" role="option" aria-selected={!agent} className="wb-opt" onClick={() => { setAgent(null); setPop('none'); }}>
-            <span className="wb-gl"><Sparkles size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+            <span className="wb-gl"><Sparkles size={13} aria-hidden="true" /></span>
             <span className="wb-tx"><span className="wb-n1">{t('workbench.composer.auto')}</span></span>
             {ck(!agent)}
           </button>
@@ -783,7 +783,7 @@ export default function WorkbenchComposer({
                 window.dispatchEvent(new CustomEvent('open-global-settings', { detail: { section: 'user-memory' } }));
               }}
             >
-              <span className="wb-gl"><Settings2 size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+              <span className="wb-gl"><Settings2 size={13} aria-hidden="true" /></span>
               <span className="wb-tx"><span className="wb-n1">{t('workbench.composer.whoDoesWhat')}</span></span>
             </button>
           </div>

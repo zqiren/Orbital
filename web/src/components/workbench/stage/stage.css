@@ -186,7 +186,7 @@
 .wb-stage .st-foot .mks .src-mk + .src-mk { margin-left: -4px; }
 .wb-stage .st-foot .mks .src-mk svg { width: 10px; height: 10px; }
 .wb-stage .st-foot .mks .src-mk.is-cal svg { width: 100%; height: 100%; }
-.wb-stage .st-foot .mks .src-mk.is-neutral svg { width: 9px; height: 9px; }
+.wb-stage .st-foot .mks .src-mk.is-neutral svg { width: 9px; height: 9px; stroke-width: 2.6667; } /* 1px drawn (components/icons) at the 9px this rule forces */
 .wb-stage .st-foot .mks .src-mk.is-neutral { background: color-mix(in srgb, var(--color-muted) 16%, var(--st-ground)); color: var(--color-secondary); }
 .st-foot-new { color: var(--color-accent-text); }
 .st-foot-new .session-unread-dot { width: 6px; height: 6px; }

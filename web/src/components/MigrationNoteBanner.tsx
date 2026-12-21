@@ -12,7 +12,7 @@
  * by a card deletion. An unrecognised kind is shown verbatim rather than
  * swallowed: losing a warning is worse than showing a raw one.
  */
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from './icons';
 import type { CredentialCard } from '../types';
 import { useT } from '../i18n/useT';
 
@@ -62,7 +62,7 @@ export default function MigrationNoteBanner({ note, cards }: MigrationNoteBanner
       data-testid="migration-note"
       className="flex items-start gap-2 border border-warning/30 bg-warning/5 rounded-lg px-3 py-2 mb-3"
     >
-      <AlertTriangle className="w-4 h-4 text-warning shrink-0 mt-0.5" />
+      <AlertTriangle size={16} className="w-4 h-4 text-warning shrink-0 mt-0.5" />
       <p className="text-caption text-primary min-w-0">
         {text}
         {named && !named.model && (

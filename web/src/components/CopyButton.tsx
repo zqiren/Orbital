@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy } from './icons';
 import { useCopyToClipboard } from '../hooks/useCopyToClipboard';
 import { useT } from '../i18n/useT';
 

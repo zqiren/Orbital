@@ -27,7 +27,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, Dispatch, SetStateAction } from 'react';
-import { Check, ChevronDown, ChevronRight, ChevronUp, Folder, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, ChevronUp, Folder, Search, X } from './icons';
 import type { AgentRunStatus, Project } from '../types';
 import type { Route } from '../route';
 import { api } from '../config';
@@ -246,7 +246,7 @@ export default function ArtifactsPage({
           {pj && <span className="dot" aria-hidden="true">·</span>}
           <span className="ag">{age}</span>
         </span>
-        {s.listed && <span className="go" aria-hidden="true"><ChevronRight size={14} strokeWidth={2} /></span>}
+        {s.listed && <span className="go" aria-hidden="true"><ChevronRight size={14} /></span>}
       </>
     );
     return s.listed ? (
@@ -288,7 +288,7 @@ export default function ArtifactsPage({
         <div className="af-col" ref={colRef}>
           <div className="af-top">
             <label className="af-search" data-testid="art-search">
-              <span className="sic" aria-hidden="true"><Search size={15} strokeWidth={2} /></span>
+              <span className="sic" aria-hidden="true"><Search size={15} /></span>
               <input
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
@@ -307,9 +307,9 @@ export default function ArtifactsPage({
                 onClick={() => setPopOpen((o) => !o)}
                 data-testid="art-filter-chip"
               >
-                <Folder size={13} strokeWidth={2} aria-hidden="true" />
+                <Folder size={13} aria-hidden="true" />
                 <span className="nm" title={filterName ?? undefined}>{filterName ?? t('artifacts.allProjects')}</span>
-                {!projectFilter && <span className="cv" aria-hidden="true"><ChevronDown size={12} strokeWidth={2} /></span>}
+                {!projectFilter && <span className="cv" aria-hidden="true"><ChevronDown size={12} /></span>}
               </button>
               {projectFilter && (
                 <button
@@ -320,24 +320,24 @@ export default function ArtifactsPage({
                   onClick={() => { setProjectFilter(null); setPopOpen(false); }}
                   data-testid="art-filter-clear"
                 >
-                  <X size={12} strokeWidth={2.2} aria-hidden="true" />
+                  <X size={12} aria-hidden="true" />
                 </button>
               )}
               {popOpen && (
                 <div className="af-pop" role="menu" data-testid="art-filter-pop">
                   <button type="button" role="menuitemradio" aria-checked={projectFilter === null} className="af-opt"
                     onClick={() => { setProjectFilter(null); setPopOpen(false); }}>
-                    <span className="gl" aria-hidden="true"><Folder size={15} strokeWidth={1.8} /></span>
+                    <span className="gl" aria-hidden="true"><Folder size={15} /></span>
                     <span className="n1">{t('artifacts.allProjects')}</span>
-                    <span className="ck" aria-hidden="true">{projectFilter === null && <Check size={14} strokeWidth={2.2} />}</span>
+                    <span className="ck" aria-hidden="true">{projectFilter === null && <Check size={14} />}</span>
                   </button>
                   <div className="af-sep" />
                   {sortedProjects.map((p) => (
                     <button key={p.project_id} type="button" role="menuitemradio" aria-checked={projectFilter === p.project_id}
                       className="af-opt" onClick={() => { setProjectFilter(p.project_id); setPopOpen(false); }}>
-                      <span className="gl" aria-hidden="true"><Folder size={15} strokeWidth={1.8} /></span>
+                      <span className="gl" aria-hidden="true"><Folder size={15} /></span>
                       <span className="n1">{projectDisplayName(p, t)}</span>
-                      <span className="ck" aria-hidden="true">{projectFilter === p.project_id && <Check size={14} strokeWidth={2.2} />}</span>
+                      <span className="ck" aria-hidden="true">{projectFilter === p.project_id && <Check size={14} />}</span>
                     </button>
                   ))}
                 </div>
@@ -399,7 +399,7 @@ export default function ArtifactsPage({
                     )}
                     {b.less && (
                       <button type="button" className="af-card af-less" data-testid="less-tile" onClick={() => collapse(s)}>
-                        <span className="af-thumb"><ChevronUp size={18} strokeWidth={2} aria-hidden="true" /></span>
+                        <span className="af-thumb"><ChevronUp size={18} aria-hidden="true" /></span>
                         <span className="af-cbody"><span className="af-cname"><span className="nm">{t('artifacts.showLess')}</span></span></span>
                       </button>
                     )}

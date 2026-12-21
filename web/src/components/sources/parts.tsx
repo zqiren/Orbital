@@ -13,7 +13,7 @@ import {
   useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUpRight, Check, ChevronDown, Copy, Folder, Info, Plus, Tag } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, Copy, Folder, Info, Plus, Tag } from '../icons';
 import { useT } from '../../i18n/useT';
 import { useCopyToClipboard } from '../../hooks/useCopyToClipboard';
 import { getAgentIcon, MAIN_AGENT_HANDLE } from '../../utils/agentIcons';
@@ -109,7 +109,7 @@ export function MenuOption({ label, onSelect, on, glyph, note, danger, mono, tes
     <button type="button" role="menuitemradio" aria-checked={!!on} className={`wb-opt${danger ? ' is-danger' : ''}`} onClick={onSelect} data-testid={testId}>
       {glyph !== undefined && <span className="wb-gl">{glyph}</span>}
       <span className="wb-tx"><span className={`wb-n1${mono ? ' mono' : ''}`}>{label}{note}</span></span>
-      <span className="wb-ck">{on ? <Check size={14} strokeWidth={2.4} aria-hidden="true" /> : null}</span>
+      <span className="wb-ck">{on ? <Check size={14} aria-hidden="true" /> : null}</span>
     </button>
   );
 }
@@ -135,7 +135,7 @@ export function Hint({ text }: { text: string }) {
       onBlur={() => setAt(null)}
       onClick={(e) => { e.stopPropagation(); if (at) setAt(null); else show(); }}
     >
-      <Info size={12} strokeWidth={2} aria-hidden="true" />
+      <Info size={12} aria-hidden="true" />
       {at && createPortal(<div className="src-tip" style={at}>{text}</div>, document.body)}
     </span>
   );
@@ -157,7 +157,7 @@ export function InstallLink({ url, children }: { url: string; children?: ReactNo
   return (
     <div className="accmd">
       <a className="lout" href={url} target="_blank" rel="noopener noreferrer" data-testid="src-install-link">
-        {t('sources.cli.download')}<ArrowUpRight size={11} strokeWidth={2.2} aria-hidden="true" />
+        {t('sources.cli.download')}<ArrowUpRight size={11} aria-hidden="true" />
       </a>
       <span className="sp" />
       {children}
@@ -174,7 +174,7 @@ export function CommandRow({ cmd, children }: { cmd: string; children?: ReactNod
       <span className="mono">{cmd}</span>
       {supported && (
         <button type="button" className={`ib${copied ? ' ok' : ''}`} title={t(copied ? 'sources.copied' : 'sources.copy')} aria-label={t('sources.copy')} onClick={() => void copy(cmd)}>
-          {copied ? <Check size={14} strokeWidth={2.2} aria-hidden="true" /> : <Copy size={14} strokeWidth={1.9} aria-hidden="true" />}
+          {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
         </button>
       )}
       {children}
@@ -230,7 +230,7 @@ export function AccountField({ typeDef, accounts, value, onPick, onCheck, bad }:
         <button ref={setRowEl} type="button" className={`acrow${open ? ' is-open' : ''}`} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)} data-testid="src-account-row">
           <Avatar login={who!} index={list.findIndex((a) => a.login === who)} />
           <span className="acn"><span className="l">{whoLine!.name}</span>{whoLine!.host && <span className="h">{whoLine!.host}</span>}</span>
-          <span className="cv"><ChevronDown size={12} strokeWidth={2.2} aria-hidden="true" /></span>
+          <span className="cv"><ChevronDown size={12} aria-hidden="true" /></span>
         </button>
       ) : (
         <div className="acrow off" data-testid="src-account-off">
@@ -262,7 +262,7 @@ export function AccountField({ typeDef, accounts, value, onPick, onCheck, bad }:
             />
           ))}
           <div className="wb-sep" />
-          <MenuOption glyph={<Plus size={14} strokeWidth={2} aria-hidden="true" />} label={t('sources.account.add')} onSelect={() => { setOpen(false); setAdding(true); }} />
+          <MenuOption glyph={<Plus size={14} aria-hidden="true" />} label={t('sources.account.add')} onSelect={() => { setOpen(false); setAdding(true); }} />
         </AnchoredMenu>
       )}
     </div>
@@ -294,14 +294,14 @@ function ParamChip({ typeDef, kinds, kind, param, onChange, loadChoices, bad }: 
       setItems(await loadChoices(param.choices, kinds[kind] ?? {}));
     } catch { setFailed(true); setItems([]); }
   }
-  const icon = param.choices === 'labels' ? <Tag size={12} strokeWidth={2} aria-hidden="true" /> : <Folder size={13} strokeWidth={1.9} aria-hidden="true" />;
+  const icon = param.choices === 'labels' ? <Tag size={12} aria-hidden="true" /> : <Folder size={13} aria-hidden="true" />;
   const mono = param.choices === 'repos' || param.choices === 'labels';
   return (
     <>
       <button ref={setChipEl} type="button" className={`chip${shown ? ' is-set' : ''}${open ? ' is-open' : ''}${bad ? ' is-bad' : ''}`} aria-invalid={bad || undefined} onClick={() => void openMenu()} data-testid={`src-param-${param.key}`}>
         <span className="ic">{icon}</span>
         <span className={`nm${shown && mono ? ' mono' : ''}`}>{shown ?? labelText(t, param.label_key)}</span>
-        <span className="cv"><ChevronDown size={11} strokeWidth={2.2} aria-hidden="true" /></span>
+        <span className="cv"><ChevronDown size={11} aria-hidden="true" /></span>
       </button>
       {open && (
         <AnchoredMenu anchor={chipEl} onClose={() => setOpen(false)} width={mono ? 260 : 220} testId={`src-param-menu-${param.key}`}>
@@ -310,7 +310,7 @@ function ParamChip({ typeDef, kinds, kind, param, onChange, loadChoices, bad }: 
               : items.map((it) => (
                 <MenuOption
                   key={it.value}
-                  glyph={param.choices === 'labels' ? undefined : <Folder size={13} strokeWidth={1.9} aria-hidden="true" />}
+                  glyph={param.choices === 'labels' ? undefined : <Folder size={13} aria-hidden="true" />}
                   label={it.label}
                   mono={mono}
                   on={shown === it.value}
@@ -393,7 +393,7 @@ export function KindsCard({ typeDef, kinds, onChange, who, loadChoices, bad }: {
     const on = !!(kinds[kind]?.[p.key] ?? p.default);
     return (
       <button key={p.key} type="button" className={`pill2${on ? ' on' : ''}`} aria-pressed={on} onClick={() => onChange(setParam(typeDef, kinds, kind, p.key, !on))} data-testid={`src-param-${p.key}`}>
-        {on && <Check size={12} strokeWidth={2.4} aria-hidden="true" />}<span>{labelText(t, p.label_key)}</span>
+        {on && <Check size={12} aria-hidden="true" />}<span>{labelText(t, p.label_key)}</span>
       </button>
     );
   };
@@ -431,7 +431,7 @@ export function KindsCard({ typeDef, kinds, onChange, who, loadChoices, bad }: {
             : labelText(t, k.label_key);
           return (
             <button key={k.key} type="button" className={`pill2${on ? ' on' : ''}`} aria-pressed={on} onClick={() => onChange(toggleKind(typeDef, kinds, k.key))} data-testid={`src-kind-${k.key}`}>
-              {on && <Check size={12} strokeWidth={2.4} aria-hidden="true" />}<span>{label}</span>
+              {on && <Check size={12} aria-hidden="true" />}<span>{label}</span>
             </button>
           );
         })}
@@ -465,7 +465,7 @@ export function PickCard({ items, on, onToggle, label }: {
               return (
                 <button key={it.value} type="button" className={`pill2${ticked ? ' on' : ''}`} aria-pressed={ticked} title={it.label}
                   onClick={() => onToggle(it.value)} data-testid="src-pick-item" data-value={it.value}>
-                  {ticked && <Check size={12} strokeWidth={2.4} aria-hidden="true" />}<span className="t">{it.label}</span>
+                  {ticked && <Check size={12} aria-hidden="true" />}<span className="t">{it.label}</span>
                 </button>
               );
             })}

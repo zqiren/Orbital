@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, ExternalLink } from 'lucide-react';
+import { Check, Copy, ExternalLink } from './icons';
 import { api } from '../config';
 import HintSign from './HintSign';
 import { useT } from '../i18n/useT';
@@ -319,7 +319,7 @@ export default function ConnectPanel({
                 className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-accent/10 px-2.5 text-caption font-medium text-accent-text transition-colors duration-150 hover:bg-accent/[.18] dark:bg-accent/[.16]"
               >
                 {copied
-                  ? <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                  ? <Check size={12} aria-hidden="true" />
                   : <Copy size={12} aria-hidden="true" />}
                 {copied ? t('subAgentCard.locate.copied') : t('subAgentCard.connect.copyPrompt')}
               </button>

@@ -9,7 +9,7 @@
  */
 
 import { useState } from 'react';
-import { FolderPlus, Loader2 } from 'lucide-react';
+import { FolderPlus, Loader2 } from '../icons';
 import { api } from '../../config';
 import { useT } from '../../i18n/useT';
 import type { FolderCandidatesResponse } from '../../utils/onboarding';
@@ -52,8 +52,8 @@ export default function AddFolderLine({ onAdded }: { onAdded: (picked: FolderCan
         className="flex h-12 w-full min-w-0 items-center gap-2.5 px-3.5 text-left text-body font-medium text-secondary transition-colors duration-150 hover:text-primary"
       >
         {busy
-          ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
-          : <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />}
+          ? <Loader2 size={16} className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+          : <FolderPlus size={16} className="h-4 w-4 shrink-0" aria-hidden="true" />}
         <span className="truncate">{t('importProjects.addFolder')}</span>
       </button>
       {open && (

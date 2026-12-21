@@ -16,7 +16,7 @@
  * is a small absolutely-placed span inside the 20px mark box.
  */
 import { memo, useEffect, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight } from './icons';
 import { getAgentIcon } from '../utils/agentIcons';
 import { formatElapsed } from './FanoutCard';
 import { cardDot, type CardDot, type DispatchCardItem } from '../utils/dispatchCards';

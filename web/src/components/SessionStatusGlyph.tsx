@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { CircleAlert, Hourglass, Pin } from 'lucide-react';
+import { CircleAlert, Hourglass, Pin } from './icons';
 import type { RowState } from './sessionStatus';
 import { useT } from '../i18n/useT';
 
@@ -65,13 +65,13 @@ export function SessionMark({ state, pinned = false, detail }: SessionMarkProps)
           title={detail ? t('sessionGlyph.errored.withDetails', { details: detail }) : undefined}
           className="flex text-warning-text"
         >
-          <CircleAlert size={13} strokeWidth={2.1} aria-hidden="true" />
+          <CircleAlert size={13} aria-hidden="true" />
         </span>
       );
     case 'limited':
       return (
         <span data-testid="session-mark-limited" role="img" aria-label={t('sessionItem.limited')} className="flex text-muted">
-          <Hourglass size={12} strokeWidth={2} aria-hidden="true" />
+          <Hourglass size={12} aria-hidden="true" />
         </span>
       );
     case 'unread':

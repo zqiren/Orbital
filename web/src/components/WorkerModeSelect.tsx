@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, ChevronDown, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, ShieldAlert, ShieldCheck } from './icons';
 import { useT } from '../i18n/useT';
 import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
@@ -140,7 +140,7 @@ export default function WorkerModeSelect({ modes, value, onChange, disabled = fa
               >
                 <RowIcon size={16} aria-hidden="true" className="shrink-0" />
                 <span className="flex-1 truncate">{workerModeLabel(mode, t)}</span>
-                {checked && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+                {checked && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
               </button>
             );
           })}

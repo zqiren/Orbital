@@ -1635,9 +1635,10 @@ describe('SessionRail — the collapsed session column', () => {
     expect(svg).not.toBeNull();
     // Round 3: at the rail's vertical centre (where the open column's handle
     // is). 2026-11-30: the folded right panel's chevron (PanelHandle): 16px
-    // at a 2.5 stroke, secondary at rest, its box lighting on hover. No pill.
+    // secondary at rest, its box lighting on hover. No pill. 2026-12-21: the
+    // app's one icon weight, 1px drawn (24/16 on the grid).
     expect(svg).toHaveAttribute('width', '16');
-    expect(svg).toHaveAttribute('stroke-width', '2.5');
+    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
     expect(chevron).toHaveClass('absolute', 'top-1/2', '-translate-y-1/2');
     expect(chevron).toHaveClass('h-7', 'w-5', 'rounded-md', 'text-secondary', 'group-hover:bg-chrome-hover', 'group-hover:text-primary');
     expect(chevron).not.toHaveClass('border');

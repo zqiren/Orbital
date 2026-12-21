@@ -21,7 +21,7 @@
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Search } from 'lucide-react';
+import { Search } from './icons';
 import type { AgentRunStatus, Project } from '../types';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -241,7 +241,7 @@ function SearchBox({
         className="surface-float-pop mt-[max(56px,14vh)] flex h-fit max-h-[calc(100dvh-max(56px,14vh)-24px)] w-[min(520px,calc(100vw-48px))] flex-col overflow-hidden animate-[session-pop_120ms_ease-out] motion-reduce:animate-none"
       >
         <label className="flex h-12 shrink-0 items-center gap-2.5 px-4">
-          <Search size={16} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-muted" />
+          <Search size={16} aria-hidden="true" className="shrink-0 text-muted" />
           <input
             ref={inputRef}
             type="text"
