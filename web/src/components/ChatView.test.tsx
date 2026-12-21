@@ -2358,8 +2358,10 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     await flushEffects();
     const stop = container.querySelector('button[aria-label="Stop"]') as HTMLButtonElement;
     expect(stop).not.toBeNull();
-    // The shortcut is named only in the tooltip.
-    expect(stop.getAttribute('title')).toBe('Stop (Esc)');
+    // The shortcut is named only in the hover label: the name, then the key.
+    expect(stop.getAttribute('data-tip')).toBe('Stop');
+    expect(stop.getAttribute('data-tip-keys')).toBe('escape');
+    expect(stop).not.toHaveAttribute('title');
     expect(stop.textContent ?? '').toBe('');
     expect(container.querySelector('button[aria-label="Send"]')).toBeNull();
     await act(async () => { typeInComposer('more'); });

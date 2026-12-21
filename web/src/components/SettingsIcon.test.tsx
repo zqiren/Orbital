@@ -19,15 +19,17 @@ describe('SettingsIcon', () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the provided title attribute', () => {
+  it('uses the provided title as its hover label, with no native title', () => {
     render(<SettingsIcon onClick={vi.fn()} title="Open settings" />);
     const btn = screen.getByRole('button', { name: /project settings/i });
-    expect(btn.getAttribute('title')).toBe('Open settings');
+    expect(btn.getAttribute('data-tip')).toBe('Open settings');
+    expect(btn).not.toHaveAttribute('title');
   });
 
-  it('defaults title to "Project settings" when not provided', () => {
+  it('defaults its hover label to "Project settings" when not provided', () => {
     render(<SettingsIcon onClick={vi.fn()} />);
     const btn = screen.getByRole('button', { name: /project settings/i });
-    expect(btn.getAttribute('title')).toBe('Project settings');
+    expect(btn.getAttribute('data-tip')).toBe('Project settings');
+    expect(btn).not.toHaveAttribute('title');
   });
 });

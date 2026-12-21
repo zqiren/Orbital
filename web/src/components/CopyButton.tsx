@@ -52,7 +52,7 @@ export default function CopyButton({
         void copy(text);
       }}
       aria-label={ariaLabel ?? label}
-      title={label}
+      data-tip={withLabel ? undefined : label}
       data-testid={testId}
       data-copied={copied ? 'true' : undefined}
       className={`inline-flex items-center gap-1 rounded text-secondary hover:text-primary transition-colors ${className}`}

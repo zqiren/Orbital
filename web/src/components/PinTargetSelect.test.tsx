@@ -115,12 +115,13 @@ describe('PinTargetSelect', () => {
     // No agentHandle → the avatar resolves to Orbital's own mark.
     const restAvatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(restAvatar?.getAttribute('data-agent-handle') ?? null).toBeNull();
-    expect(trigger().title).toBe('Orbital — manager');
+    expect(trigger().dataset.tip).toBe('Orbital — manager');
+    expect(trigger()).not.toHaveAttribute('title');
 
     rerender(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
     const pinnedAvatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(pinnedAvatar?.getAttribute('data-agent-handle')).toBe('codex');
-    expect(trigger().title).toBe('Codex — direct chat, Orbital stays out');
+    expect(trigger().dataset.tip).toBe('Codex — direct chat, Orbital stays out');
   });
 
   it('names who the chat talks to beside the logo; Orbital at rest (layout 2b)', () => {
@@ -668,7 +669,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     render(<PinTargetSelect agents={ROWS} value="codex" onChange={() => {}} />);
     fireEvent.mouseEnter(trigger());
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
-    expect(trigger().title).toBe('Codex — direct chat, Orbital stays out');
+    expect(trigger().dataset.tip).toBe('Codex — direct chat, Orbital stays out');
     fireEvent.mouseLeave(trigger());
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
   });

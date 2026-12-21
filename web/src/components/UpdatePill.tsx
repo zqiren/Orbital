@@ -231,6 +231,8 @@ export default function UpdatePill({
           type="button"
           onClick={handleDismiss}
           aria-label={t('update.pill.dismiss')}
+          data-tip={t('update.pill.dismiss')}
+          data-tip-side="top"
           data-testid="update-pill-dismiss"
           className="p-1 rounded-full text-secondary hover:text-primary hover:bg-border/50 transition-colors duration-150"
         >

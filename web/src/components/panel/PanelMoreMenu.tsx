@@ -117,7 +117,7 @@ export default function PanelMoreMenu({ items, className }: PanelMoreMenuProps) 
         ref={triggerRef}
         type="button"
         aria-label={t('panel.more')}
-        title={t('panel.more')}
+        data-tip={open ? undefined : t('panel.more')}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}

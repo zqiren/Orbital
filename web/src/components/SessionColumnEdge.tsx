@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { ChevronLeft } from 'lucide-react';
+import { appShortcutAria } from '../hooks/usePanelShortcuts';
 
 /**
  * The hairline on the session column's left edge (2026-11-30): the one line
@@ -33,7 +34,8 @@ export default function SessionColumnEdge() {
  * 2026-11-30: in the folded right panel's look (PanelHandle) — a bare 16px
  * chevron at a 2.5 stroke, secondary at rest, its box lighting on hover —
  * instead of the raised pill; inside the column, clear of the rows' times.
- * No hover tip; the aria-label names it.
+ * Hover label with its key, to the right (2026-12-19, reverses the no-tip
+ * call).
  */
 export function SessionColumnHandle({ label, onCollapse }: { label: string; onCollapse: () => void }) {
   return (
@@ -41,7 +43,11 @@ export function SessionColumnHandle({ label, onCollapse }: { label: string; onCo
       type="button"
       data-testid="session-column-handle"
       aria-label={label}
+      data-tip={label}
+      data-tip-keys="mod+shift+b"
+      data-tip-side="right"
       aria-expanded={true}
+      aria-keyshortcuts={appShortcutAria('sessions')}
       onClick={onCollapse}
       className="absolute top-[calc(50%+var(--chrome-top)/2)] right-0 z-10 flex h-7 w-5 -translate-y-1/2 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >

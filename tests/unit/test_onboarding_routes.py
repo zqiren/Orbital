@@ -20,7 +20,9 @@ from agent_os.onboarding.import_scanner import ImportCandidate
 CANDIDATE_KEYS = {"source", "name", "path", "session_count", "last_activity",
                   "already_imported", "kind", "minor", "is_git", "by_agent", "notes",
                   # 1216: the default tick, decided by the daemon.
-                  "preticked"}
+                  "preticked",
+                  # 1219: the folder's identity (realpath), shared with Add folder rows.
+                  "key"}
 
 
 class _StubScanner:

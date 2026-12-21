@@ -392,7 +392,7 @@ function PanelFileHeader({
         type="button"
         onClick={onBack}
         aria-label={backLabel ?? t('panel.files.back')}
-        title={backLabel ?? t('panel.files.back')}
+        data-tip={backLabel ?? t('panel.files.back')}
         className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
       >
         <ChevronLeft size={16} aria-hidden />
@@ -887,7 +887,7 @@ export default function FilePreview({
         type="button"
         onClick={() => onOpenInBrowser(quotePath)}
         aria-label={openInBrowserLabel}
-        title={openInBrowserLabel}
+        data-tip={openInBrowserLabel}
         className="flex items-center shrink-0 text-secondary hover:text-primary transition-colors"
       >
         <Globe size={14} aria-hidden />

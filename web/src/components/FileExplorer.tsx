@@ -393,7 +393,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
                 type="button"
                 onClick={() => void handleReveal('')}
                 aria-label={t('fileExplorer.openProjectFolder')}
-                title={t('fileExplorer.openProjectFolder')}
+                data-tip={t('fileExplorer.openProjectFolder')}
                 className="
                   flex items-center justify-center shrink-0
                   w-10 h-10 md:w-9 md:h-9 rounded-full md:rounded-lg
@@ -517,7 +517,7 @@ function TreeItem({ node, depth, selectedPath, onToggle, onFileClick, onReveal }
               onReveal(node.path);
             }}
             aria-label={t(revealLabelKey())}
-            title={t(revealLabelKey())}
+            data-tip={t(revealLabelKey())}
             className="
               absolute right-1 top-1/2 -translate-y-1/2
               flex items-center justify-center w-6 h-6 rounded

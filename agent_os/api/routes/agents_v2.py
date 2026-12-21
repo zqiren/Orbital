@@ -13,6 +13,7 @@ import hashlib
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -790,9 +791,10 @@ def _maybe_sync_instructions_to_goals(workspace: str, *, goals_content: str | No
 
 # ---- Manual project order (spec 056) ----
 
-# Sort position for a project that has never been dragged. +inf parks every
-# such project after all placed ones, where the stable sort preserves creation
-# order — which is exactly the ordering that existed before this feature.
+# Sort position for a record with no key (created by an older version and never
+# dragged). +inf parks every such project after all placed ones, where the
+# stable sort preserves creation order. Projects created since 2026-12-19 carry
+# a key from birth (``top_sort_position``).
 _UNPLACED_SORT_KEY = float("inf")
 
 
@@ -817,6 +819,23 @@ def _project_sort_key(project: dict) -> float:
     if value != value:  # NaN never orders consistently; treat it as unplaced.
         return _UNPLACED_SORT_KEY
     return value
+
+
+def top_sort_position() -> int:
+    """The position just above the list's top, for a new project (2026-12-19).
+
+    A new project is placed where a drag to the top would put it: below the
+    smallest finite ``sort_key`` of any regular project (0 when none is
+    placed). Creating therefore writes only the new project's own key — the
+    dragged order and every keyless legacy project stay where they were, and
+    the list route's sort rule is unchanged (an older daemon reading the same
+    ``projects.json`` shows the same order). Returns the exclusive bound: the
+    caller takes ``top_sort_position() - 1`` (or ``- n`` for a block).
+    """
+    placed = [k for k in (_project_sort_key(p) for p in _project_store.list_projects()
+                          if not p.get("is_scratch"))
+              if math.isfinite(k)]
+    return math.floor(min(placed)) if placed else 0
 
 
 # ---- Project Endpoints ----
@@ -932,6 +951,11 @@ async def create_project_from_request(req: CreateProjectRequest, *,
         project_data.update(extra_fields)
     if deferred_seed:
         project_data[DEFERRED_SEED_FIELD] = True
+    # A new project goes on top of the list (2026-12-19). An import passes its
+    # own ``sort_key`` in ``extra_fields`` so its block keeps the import order.
+    # Computed with no await before the create, so two creates cannot share it.
+    if not req.is_scratch and "sort_key" not in project_data:
+        project_data["sort_key"] = top_sort_position() - 1
     try:
         pid = _project_store.create_project(project_data)
     except ValueError as e:
@@ -1031,11 +1055,10 @@ async def list_projects():
     #      scratch project even if a client puts it there; the invariant is a
     #      property of the sort, not of endpoint validation.
     #   2. ``sort_key`` — the manual position written by POST /projects/reorder.
-    #      A project that has never been placed carries no key and sorts to the
-    #      bottom; Python's sort is stable, so keyless projects (legacy records
-    #      and freshly created ones alike) keep today's creation order there.
-    #      A fresh install with no keys at all therefore renders exactly as it
-    #      did before this feature existed.
+    #      A new project is created with a key above every placed one
+    #      (``top_sort_position``), so it lists on top, newest first. A record
+    #      with no key (left by an older version) sorts to the bottom; Python's
+    #      sort is stable, so keyless projects keep their creation order there.
     projects.sort(key=lambda p: (not p.get("is_scratch", False), _project_sort_key(p)))
     for p in projects:
         p.setdefault("agent_name", p.get("name", ""))

@@ -171,6 +171,7 @@ export default function AnnotateOverlay({ active, boxes, onAdd, onRemove }: Anno
             <button
               type="button"
               aria-label={t('panel.annotation.remove')}
+              data-tip={t('panel.annotation.remove')}
               onClick={(e) => {
                 e.stopPropagation();
                 onRemove(n);

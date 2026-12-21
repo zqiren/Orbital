@@ -502,7 +502,8 @@ export default function Stage({
                 className="st-tile is-ghost"
                 data-ghost={g.type}
                 data-testid={`wb-stage-connect-${g.type}`}
-                title={g.name}
+                // Its name hides on a narrow stage: the hover label keeps it.
+                data-tip={g.name}
                 onClick={(e) => { e.stopPropagation(); onConnect(g.type); }}
               >
                 <SourceMark type={g.type} />

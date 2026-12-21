@@ -8,6 +8,7 @@ import './index.css'
 import App from './App.tsx'
 import { WebSocketProvider } from './hooks/useWebSocket'
 import PairingGate from './components/PairingGate'
+import HoverLabels from './components/HoverLabels'
 import { LocaleProvider } from './i18n/LocaleContext'
 import { devI18nEditorEnabled } from './i18n/devEditor/enabled'
 
@@ -37,6 +38,8 @@ createRoot(document.getElementById('root')!).render(
           <App />
         </WebSocketProvider>
       </PairingGate>
+      {/* Icon buttons' hover labels: one layer reading `data-tip`. */}
+      <HoverLabels />
       {DevI18nEditor && <Suspense fallback={null}><DevI18nEditor /></Suspense>}
     </LocaleProvider>
   </StrictMode>,

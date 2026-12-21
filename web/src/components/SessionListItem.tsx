@@ -499,6 +499,7 @@ function SessionListItemBase({
           <button
             type="button"
             aria-label={t('sessionItem.optionsAria', { label: ariaLabel })}
+            data-tip={t('sessionItem.more')}
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             data-testid="session-three-dot-trigger"

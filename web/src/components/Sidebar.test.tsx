@@ -212,6 +212,8 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'list' }} onNewSession={onNewSession} />);
     const btn = screen.getByTestId('sidebar-new-session');
     expect(btn).toHaveAttribute('aria-label', 'New session');
+    // Hover label (2026-12-19), never a native title; ⌘N from aria-keyshortcuts.
+    expect(btn).toHaveAttribute('data-tip', 'New session');
     expect(btn).not.toHaveAttribute('title');
     expect(btn).toHaveAttribute('aria-current', 'page');
     expect(btn.className).toContain('is-on');
@@ -648,7 +650,9 @@ describe('Sidebar — the collapse chevron', () => {
     render(<Sidebar {...defaultProps} onSelectProject={onSelectProject} narrow onCollapse={onCollapse} />);
     const button = screen.getByRole('button', { name: 'Collapse projects' });
     expect(button).toHaveAttribute('data-testid', 'sidebar-collapse');
-    // No hover tip (2026-11-18); the aria-label names it.
+    // Hover label with its key (2026-12-19), never a native title.
+    expect(button).toHaveAttribute('data-tip', 'Collapse projects');
+    expect(button).toHaveAttribute('data-tip-keys', 'mod+b');
     expect(button).not.toHaveAttribute('title');
     expect(button).toHaveAttribute('aria-expanded', 'true');
     const svg = button.querySelector('svg');

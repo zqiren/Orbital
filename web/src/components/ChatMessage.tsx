@@ -84,15 +84,15 @@ interface ChatMessageProps {
 
 /**
  * The muted row under a message (spec 156 §5.1, placement A): drawn in the
- * timeline's existing 16px gap, out of the layout flow, so revealing it moves
- * nothing. Desktop shows it on hover or keyboard focus of the message; the
- * phone (no hover) always shows it.
+ * timeline's existing 16px gap, out of the layout flow, so it adds no height.
+ * Always visible, on desktop as on the phone (2026-12-19: a reply that failed
+ * showed no way to retry until hovered).
  */
 function ActionRow({ side, children }: { side: 'left' | 'right'; children: ReactNode }) {
   return (
     <div
       data-testid="message-actions"
-      className={`absolute top-full z-[4] flex h-4 items-center gap-0.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100 ${
+      className={`absolute top-full z-[4] flex h-4 items-center gap-0.5 ${
         side === 'right' ? 'right-0 -mr-[5px] max-md:-mr-[9px]' : 'left-0 -ml-[5px] max-md:-ml-[9px]'
       }`}
     >
@@ -117,7 +117,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
       type="button"
       data-testid="message-retry"
       aria-label={t('chat.message.retry')}
-      title={t('chat.message.retry')}
+      data-tip={t('chat.message.retry')}
       disabled={waiting}
       onClick={(e) => {
         e.stopPropagation();
@@ -551,7 +551,7 @@ export default function ChatMessage({
                 type="button"
                 data-testid="message-edit"
                 aria-label={t('chat.message.edit')}
-                title={t('chat.message.edit')}
+                data-tip={t('chat.message.edit')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onEdit(message);
@@ -566,7 +566,7 @@ export default function ChatMessage({
                 type="button"
                 data-testid="message-undo-since"
                 aria-label={t('chat.message.undoSince')}
-                title={t('chat.message.undoSince')}
+                data-tip={t('chat.message.undoSince')}
                 onClick={(e) => {
                   e.stopPropagation();
                   onUndoSince(message);

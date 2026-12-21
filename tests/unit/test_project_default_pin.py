@@ -130,11 +130,81 @@ class TestAvailability:
                       agent_status("codex", creds=False)])
         assert row["effective_pinned_target"] is None
 
-    def test_engine_order_decides_the_first_worker(self, tmp_path):
-        _tc, _deps, row = _project(
-            tmp_path, keyed=False,
-            statuses=[agent_status("codex"), agent_status("claude-code")])
-        assert row["effective_pinned_target"] == "codex"
+class TestKeylessFirstChoice:
+    """With no key and nothing remembered, Orbital picks on purpose (owner,
+    2026-12-19): Claude Code, then Codex, then the other ready agents in the
+    setup engine's (alphabetical-manifest) order. Before, the first ready
+    agent in that order won, so Antigravity beat Claude Code."""
+
+    @staticmethod
+    def _effective(tmp_path, statuses, *, keyed=False, default=None,
+                   disabled=None):
+        tc, deps, row = _project(tmp_path, keyed=keyed, statuses=statuses)
+        pid = row["project_id"]
+        updates = {}
+        if default is not None:
+            updates["default_pinned_target"] = default
+        if disabled is not None:
+            updates["disabled_sub_agents"] = disabled
+        if updates:
+            deps["project_store"].update_project(pid, updates)
+        got = tc.get(f"/api/v2/projects/{pid}").json()["effective_pinned_target"]
+        minted = tc.post(f"/api/v2/agents/{pid}/new-session").json()["pinned_target"]
+        assert minted == got
+        return got
+
+    def test_claude_code_beats_an_earlier_agent(self, tmp_path):
+        statuses = [agent_status("built-in"), agent_status("antigravity"),
+                    agent_status("claude-code"), agent_status("codex")]
+        assert self._effective(tmp_path, statuses) == "claude-code"
+
+    def test_codex_when_claude_code_is_absent(self, tmp_path):
+        statuses = [agent_status("built-in"), agent_status("antigravity"),
+                    agent_status("codex")]
+        assert self._effective(tmp_path, statuses) == "codex"
+
+    def test_codex_before_claude_code_in_engine_order_still_loses(self, tmp_path):
+        statuses = [agent_status("codex"), agent_status("claude-code")]
+        assert self._effective(tmp_path, statuses) == "claude-code"
+
+    def test_neither_keeps_todays_order(self, tmp_path):
+        statuses = [agent_status("built-in"), agent_status("antigravity"),
+                    agent_status("cursor")]
+        assert self._effective(tmp_path, statuses) == "antigravity"
+
+    @pytest.mark.parametrize("claude", [
+        {"creds": False}, {"installed": False}, {"update_needed": True},
+    ])
+    def test_a_claude_code_that_is_not_ready_is_skipped(self, tmp_path, claude):
+        statuses = [agent_status("antigravity"),
+                    agent_status("claude-code", **claude), agent_status("codex")]
+        assert self._effective(tmp_path, statuses) == "codex"
+
+    def test_agents_turned_off_in_the_project_are_skipped(self, tmp_path):
+        statuses = [agent_status("antigravity"), agent_status("claude-code"),
+                    agent_status("codex")]
+        assert self._effective(tmp_path, statuses,
+                               disabled=["claude-code", "codex"]) == "antigravity"
+
+    def test_the_remembered_agent_still_wins(self, tmp_path):
+        statuses = [agent_status("antigravity"), agent_status("claude-code"),
+                    agent_status("codex")]
+        for keyed in (False, True):
+            assert self._effective(tmp_path / str(keyed), statuses, keyed=keyed,
+                                   default="antigravity") == "antigravity"
+
+    def test_a_key_still_means_orbital(self, tmp_path):
+        statuses = [agent_status("antigravity"), agent_status("claude-code"),
+                    agent_status("codex")]
+        assert self._effective(tmp_path, statuses, keyed=True) is None
+
+    def test_the_agent_list_keeps_engine_order(self, tmp_path):
+        """Only the default changes: the pin switcher's list is untouched."""
+        statuses = [agent_status("antigravity"), agent_status("claude-code"),
+                    agent_status("codex")]
+        tc, _deps, row = _project(tmp_path, keyed=False, statuses=statuses)
+        got = tc.get(f"/api/v2/projects/{row['project_id']}").json()
+        assert got["available_workers"] == ["antigravity", "claude-code", "codex"]
 
 
 # ---------------------------------------------------------------------------

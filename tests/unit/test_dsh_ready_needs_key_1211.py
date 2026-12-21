@@ -231,9 +231,16 @@ def test_dsh_without_a_key_is_never_the_default_agent(tmp_path, dsh_home):
 
 def test_dsh_with_a_key_is_picked_again(tmp_path, dsh_home):
     dsh = _dsh_status(tmp_path, orbital_key="sk-orbital")
-    _tc, row = _keyless_project(tmp_path, [
-        agent_status("built-in"), dsh, agent_status("codex")])
+    _tc, row = _keyless_project(tmp_path / "a", [
+        agent_status("built-in"), dsh, agent_status("opencode")])
     assert row["effective_pinned_target"] == "dsh"
+    assert row["available_workers"] == ["dsh", "opencode"]
+    # Codex still comes first when it is ready (owner, 2026-12-19); dsh stays
+    # in the list.
+    _tc, row = _keyless_project(tmp_path / "b", [
+        agent_status("built-in"), dsh, agent_status("codex")])
+    assert row["effective_pinned_target"] == "codex"
+    assert row["available_workers"] == ["dsh", "codex"]
 
 
 def test_a_key_appearing_in_dsh_home_env_file_is_noticed(tmp_path, dsh_home):

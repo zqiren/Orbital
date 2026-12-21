@@ -342,7 +342,7 @@ export default function TaskCard({
         className="wb-ab"
         data-testid="wb-card-unsend"
         aria-label={t('workbench.card.unsend')}
-        title={t('workbench.card.unsend')}
+        data-tip={t('workbench.card.unsend')}
         onClick={unsend}
       >
         <X size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -355,7 +355,7 @@ export default function TaskCard({
         className="wb-ab is-ok"
         data-testid="wb-card-confirm"
         aria-label={t('workbench.card.confirm')}
-        title={t('workbench.card.confirm')}
+        data-tip={t('workbench.card.confirm')}
         onClick={confirm}
       >
         <Check size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -407,7 +407,7 @@ export default function TaskCard({
             type="button"
             className="wb-snd"
             aria-label={t('workbench.composer.send')}
-            title={t('workbench.composer.send')}
+            data-tip={t('workbench.composer.send')}
             onClick={() => void sendReply()}
             disabled={sending}
           >

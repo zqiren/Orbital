@@ -83,17 +83,26 @@ export default function FolderBrowserPanel({ onSelect, compact = false, suggeste
   const [newFolderError, setNewFolderError] = useState<string | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const newFolderInputRef = useRef<HTMLInputElement>(null);
+  // Every listing request takes the next number; only the answer to the most
+  // recent one may touch the picker. Without this, a slow first (home) listing
+  // that lands after the user typed or clicked elsewhere sends the picker back
+  // to home, and "Use this folder" then picks home.
+  const latestBrowseRef = useRef(0);
 
   const browse = useCallback(async (path?: string) => {
+    const requestId = ++latestBrowseRef.current;
+    const isLatest = () => requestId === latestBrowseRef.current;
     setLoading(true);
     setError(null);
     try {
       const query = path ? `?path=${encodeURIComponent(path)}` : '';
       const data = await api<BrowseResponse>(`/api/v2/platform/browse${query}`);
+      if (!isLatest()) return;
       setCurrentPath(data.path);
       setEntries(data.entries);
       setManualInput(data.path);
     } catch (e) {
+      if (!isLatest()) return;
       if (e instanceof ApiError) {
         setError(e.detail);
       } else {
@@ -107,7 +116,7 @@ export default function FolderBrowserPanel({ onSelect, compact = false, suggeste
         setError(translate(locale, 'folderPicker.browseError'));
       }
     } finally {
-      setLoading(false);
+      if (isLatest()) setLoading(false);
     }
   }, [locale]);
 

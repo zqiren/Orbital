@@ -274,6 +274,37 @@ async def importable_projects():
             "groups": groups}
 
 
+@router.get("/folder-candidates")
+async def folder_candidates(path: str):
+    """1219, Add folder in the import list: the rows a picked folder adds
+    (:func:`import_scanner.scan_folder`): its sub-folders, or the folder
+    itself as one row. Read-only; nothing is stored. The rows come in
+    ticked (``preticked``) unless already a project, and are imported by
+    ``POST /import`` like every other row. 404 for a folder that is not
+    there, 403 for one that cannot be read."""
+    from agent_os.onboarding.import_scanner import path_key, scan_folder
+
+    if not path or not os.path.isabs(path):
+        raise HTTPException(status_code=400, detail="not an absolute path")
+    analysis = get_scanner().analysis()
+    convo = list(analysis.projects) if analysis is not None else []
+    # Orbital's own folders, as the repo walk leaves out its data dir.
+    exclude = [d for d in (_data_dir, os.path.join(os.path.expanduser("~"), "orbital")) if d]
+    try:
+        found = await asyncio.to_thread(
+            scan_folder, path, existing_workspaces=_existing_workspaces(),
+            conversation_folders=convo, exclude=exclude)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="this folder cannot be read")
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(status_code=404, detail="no such folder")
+    rows = [c.to_dict() for c in found.rows]
+    for row in rows:
+        row["preticked"] = not row["already_imported"]
+    return {"path": found.path, "key": path_key(found.path), "single": found.single,
+            "candidates": rows}
+
+
 # --------------------------------------------------------------------------
 # Batch import
 # --------------------------------------------------------------------------
@@ -310,14 +341,19 @@ def _folder_members(analysis, folder: str) -> list[dict]:
     return []
 
 
-async def _create_imported(folder: str, members: list[dict]) -> dict:
+async def _create_imported(folder: str, members: list[dict],
+                           sort_key: int | None = None) -> dict:
+    """``sort_key``: the block slot a batch import reserved; ``None`` puts the
+    project on top like any new project."""
     from agent_os.api.routes import agents_v2
     req = agents_v2.CreateProjectRequest(
         name=os.path.basename(os.path.normpath(folder)) or folder,
         workspace=folder, auto_unique_name=True)
     from agent_os.onboarding.deferred_seed import IMPORTED_FIELD
 
-    extra = {IMPORTED_FIELD: True}
+    extra: dict = {IMPORTED_FIELD: True}
+    if sort_key is not None:
+        extra["sort_key"] = sort_key
     if members:
         extra["imported_sessions"] = members
     return await agents_v2.create_project_from_request(
@@ -352,6 +388,13 @@ async def import_projects(body: ImportBody):
     taken = {path_key(w) for w in _existing_workspaces()}
     created: list[dict] = []
     skipped: list[dict] = []
+    # 2026-12-19: the import lands as one block on top of the list, in the
+    # request's own order. Every slot is reserved below the current top up
+    # front, so the block is in order while the import is still running (the
+    # sidebar polls the list meanwhile); skipped folders leave harmless gaps.
+    from agent_os.api.routes import agents_v2
+    top = agents_v2.top_sort_position()
+    slots = iter(range(top - len(body.folders) - len(body.groups), top))
 
     async def create(path: str, origin: str, members: list[dict]) -> None:
         if not path or not os.path.isabs(path):
@@ -364,7 +407,7 @@ async def import_projects(body: ImportBody):
             skipped.append({"path": path, "reason": "already_imported"})
             return
         try:
-            project = await _create_imported(path, members)
+            project = await _create_imported(path, members, next(slots))
         except HTTPException as e:
             logger.warning("onboarding import: %s refused (%s)", path, e.detail)
             skipped.append({"path": path, "reason": "invalid"})

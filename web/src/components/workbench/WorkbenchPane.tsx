@@ -128,7 +128,7 @@ export default function WorkbenchPane({
       data-testid="wb-pane-doc-maximize"
       onClick={() => setMaximized((m) => !m)}
       aria-label={maximized ? t('panel.restore') : t('panel.maximize')}
-      title={maximized ? t('panel.restore') : t('panel.maximize')}
+      data-tip={maximized ? t('panel.restore') : t('panel.maximize')}
       className="flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
       {maximized ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />}
@@ -162,7 +162,7 @@ export default function WorkbenchPane({
           className="wb-ab"
           data-testid="wb-pane-close"
           aria-label={t('workbench.pane.close')}
-          title={t('workbench.pane.close')}
+          data-tip={t('workbench.pane.close')}
           onClick={onClose}
         >
           <X size={15} strokeWidth={1.75} aria-hidden="true" />

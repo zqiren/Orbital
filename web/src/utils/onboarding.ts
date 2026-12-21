@@ -62,6 +62,27 @@ export interface ImportCandidate {
   /** 1216: the daemon's default tick (worked on in the last 30 days, else
    *  the three most recently active real folders). Absent on an older daemon. */
   preticked?: boolean;
+  /** 1219: which folder this is (realpath on the daemon), so a folder added
+   *  with Add folder and a detected row for it are one row. */
+  key?: string;
+}
+
+/** 1219: GET /api/v2/onboarding/folder-candidates — what one picked folder
+ *  adds: its sub-folders, or the folder itself as one row (`single`). */
+export interface FolderCandidatesResponse {
+  path: string;
+  key: string;
+  single: boolean;
+  candidates: ImportCandidate[];
+}
+
+/** A folder the user added with Add folder: shown as one block (its path,
+ *  one checkbox for all its rows), or as one row when `single`. */
+export interface AddedFolder {
+  path: string;
+  key: string;
+  single: boolean;
+  rows: ImportCandidate[];
 }
 
 export interface GroupReason {
@@ -218,9 +239,60 @@ export interface ImportChoices {
   ticks: TickOverrides;
   offered: string[] | null;
   chosen: Record<string, string>;
+  /** 1219: folders added with Add folder, newest first. Nothing is stored
+   *  before the import. */
+  added?: AddedFolder[];
 }
 
-export const NO_CHOICES: ImportChoices = { ticks: {}, offered: null, chosen: {} };
+export const NO_CHOICES: ImportChoices = { ticks: {}, offered: null, chosen: {}, added: [] };
+
+const identity = (c: ImportCandidate) => c.key ?? c.path;
+
+/**
+ * 1219: the list with the added folders in it. Their rows join the candidates
+ * (so the count, the ticks and the import request treat them like any row),
+ * and a detected row for the same folder is not shown twice: it lives in the
+ * added block. Idempotent, so a list that already has them is unchanged.
+ */
+export function withAdded(data: ImportableResponse, added: readonly AddedFolder[] | undefined): ImportableResponse;
+export function withAdded(data: ImportableResponse | null, added: readonly AddedFolder[] | undefined): ImportableResponse | null;
+export function withAdded(data: ImportableResponse | null, added: readonly AddedFolder[] | undefined): ImportableResponse | null {
+  if (!data || !added || added.length === 0) return data;
+  const rows = added.flatMap((b) => b.rows);
+  const inBlock = new Set(rows.map(identity));
+  return { ...data, candidates: [...data.candidates.filter((c) => !inBlock.has(identity(c))), ...rows] };
+}
+
+/**
+ * 1219: one folder picked with Add folder. Its rows come in ticked (not the
+ * ones already imported). A row the list already has — detected, or in an
+ * earlier added folder — moves into this block, keeping the detected row's
+ * path and details. Picking the same folder again replaces its block. `data`
+ * is the list as it comes from the daemon.
+ */
+export function withAddedFolder(
+  prev: ImportChoices,
+  data: ImportableResponse | null,
+  picked: FolderCandidatesResponse,
+): ImportChoices {
+  const shown = withAdded(data, prev.added);
+  const known = new Map((shown?.candidates ?? []).map((c) => [identity(c), c]));
+  const rows = picked.candidates.map((r) => {
+    const had = known.get(identity(r));
+    const imported = !!(had?.already_imported || r.already_imported);
+    return { ...(had ?? r), key: identity(r), minor: false, already_imported: imported, preticked: !imported };
+  });
+  const moved = new Set(rows.map(identity));
+  const others = (prev.added ?? [])
+    .filter((b) => b.key !== picked.key)
+    .map((b) => ({ ...b, rows: b.rows.filter((r) => !moved.has(identity(r))) }))
+    .filter((b) => b.rows.length > 0);
+  const added = [{ path: picked.path, key: picked.key, single: picked.single, rows }, ...others];
+  const next = { ...prev, added };
+  const tick = rows.filter((r) => !r.already_imported).map((r) => folderKey(r.path));
+  const base = data ?? { candidates: [] };
+  return withTicksChange(next, withAdded(base, added), tick, true);
+}
 
 /** Every row key on the list (folders not yet imported, and groups). */
 export function rowKeys(data: ImportableResponse): string[] {

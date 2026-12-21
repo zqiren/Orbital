@@ -395,11 +395,24 @@ describe('ChatMessage — action row (spec 156 §5.1, 164)', () => {
     // The label line keeps "you · HH:MM" and nothing else.
     const label = container.querySelector('.font-mono') as HTMLElement;
     expect(label.querySelector('button')).toBeNull();
-    // Out of flow in the gap, so hover moves nothing; always on below md.
+    // Out of flow in the gap, so showing it moves nothing.
     expect(row.className).toContain('absolute');
     expect(row.className).toContain('top-full');
-    expect(row.className).toContain('group-hover:opacity-100');
-    expect(row.className).toContain('max-md:opacity-100');
+  });
+
+  it('the row is visible at rest on desktop, not only on hover (2026-12-19)', () => {
+    render(
+      <>
+        <ChatMessage message={userMsg('q')} />
+        <ChatMessage message={agentMsg('a')} />
+      </>,
+    );
+    const rows = screen.getAllByTestId('message-actions');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
+      expect(row.className).not.toContain('group-hover:');
+    }
   });
 
   it('copy on every message with a body: user, agent, sub-agent', () => {
@@ -455,7 +468,8 @@ describe('ChatMessage — action row (spec 156 §5.1, 164)', () => {
     expect(ids).toEqual(['user-message-copy', 'message-edit', 'message-undo-since']);
     fireEvent.click(screen.getByTestId('message-undo-since'));
     expect(onUndoSince).toHaveBeenCalledWith(msg);
-    expect(screen.getByTestId('message-undo-since')).toHaveAttribute('title', 'Undo changes since this message');
+    expect(screen.getByTestId('message-undo-since')).toHaveAttribute('data-tip', 'Undo changes since this message');
+    expect(screen.getByTestId('message-undo-since')).not.toHaveAttribute('title');
     rerender(<ChatMessage message={msg} canUndoSince={false} onUndoSince={onUndoSince} />);
     expect(screen.queryByTestId('message-undo-since')).toBeNull();
     rerender(<ChatMessage message={agentMsg('a')} canUndoSince onUndoSince={onUndoSince} />);

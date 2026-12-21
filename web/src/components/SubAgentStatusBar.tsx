@@ -173,7 +173,8 @@ export default function SubAgentStatusBar({ projectId, sessionId, live }: Props)
             {state !== 'idle' && (
               <button
                 data-testid={`sub-agent-stop-${a.handle}`}
-                title={t('subAgentBar.stopTitle', { name: a.display_name })}
+                data-tip={t('subAgentBar.stopTitle', { name: a.display_name })}
+                data-tip-side="top"
                 aria-label={t('subAgentBar.stopTitle', { name: a.display_name })}
                 disabled={stopping === a.handle}
                 onClick={() => setConfirming(a)}

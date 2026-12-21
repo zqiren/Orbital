@@ -19,13 +19,20 @@
  * and starts nothing: batch 1114 removed the background read). Each section
  * heading carries one checkbox that clears or ticks its rows (spec 178).
  *
+ * 1219: Add folder, on the folders heading, opens the folder picker. The
+ * folder picked comes in as one block (its path, one checkbox for all its
+ * sub-folders, each untickable) or, when it is itself a project or has no
+ * sub-folders, as one row; ticked either way. A detected row for a folder in
+ * the block moves into it. Nothing is stored before the import, which is the
+ * same one POST.
+ *
  * Candidates render at once; groups arrive when the scan is ready (the
  * `scan` prop polls). Data comes from `useOnboardingScan` so the wizard can
  * decide whether to show this step before it does.
  */
 
 import { useState, type Dispatch, type SetStateAction } from 'react';
-import { Check, ChevronDown, ChevronRight, FolderOpen, Loader2, Search } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, FolderOpen, FolderPlus, Loader2, Search } from 'lucide-react';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -43,9 +50,13 @@ import {
   sectionToggle,
   uncheckedCount,
   withLateRowsUnchecked,
+  withAdded,
+  withAddedFolder,
   withTickChange,
   withTicksChange,
   NO_CHOICES,
+  type AddedFolder,
+  type FolderCandidatesResponse,
   type GroupReason,
   type ImportChoices,
   type ImportCandidate,
@@ -137,7 +148,8 @@ export default function ImportProjectsStep({
   // The user's choices. The wizard holds them itself so they survive Back to
   // Agents and forward again (this step remounts); the dialog keeps its own.
   const ownChoices = useState<ImportChoices>(NO_CHOICES);
-  const [{ ticks: userTicks, offered, chosen }, setChoices] = choices ?? ownChoices;
+  const [{ ticks: userTicks, offered, chosen, added: addedFolders }, setChoices] = choices ?? ownChoices;
+  const added: AddedFolder[] = addedFolders ?? [];
   const setChosen = (update: (prev: Record<string, string>) => Record<string, string>) =>
     setChoices((prev) => ({ ...prev, chosen: update(prev.chosen) }));
   const [showMinor, setShowMinor] = useState(false);
@@ -146,14 +158,26 @@ export default function ImportProjectsStep({
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState(false);
   const [query, setQuery] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [addBusy, setAddBusy] = useState(false);
+  const [addError, setAddError] = useState<'unreadable' | 'empty' | null>(null);
 
-  const data = scan.importable;
+  const raw = scan.importable;
+  // The list with the added folders' rows in it: counts, ticks and the
+  // import request treat them like every row.
+  const data = withAdded(raw, added);
   const candidates = data?.candidates ?? [];
+  const inBlock = new Set(added.flatMap((b) => b.rows.map((r) => folderKey(r.path))));
+  const detected = candidates.filter((c) => !inBlock.has(folderKey(c.path)));
   const allGroups = data?.groups ?? [];
   const q = embedded ? query.trim().toLowerCase() : '';
   const hit = (text: string) => !q || text.toLowerCase().includes(q);
   const searching = q.length > 0;
-  const shownCandidates = candidates.filter((c) => hit(`${c.name} ${c.path}`));
+  const shownCandidates = detected.filter((c) => hit(`${c.name} ${c.path}`));
+  const shownBlocks = added
+    .map((b) => ({ ...b, rows: b.rows.filter((c) => hit(`${c.name} ${c.path}`)) }))
+    .filter((b) => b.rows.length > 0);
+  const blockRows = shownBlocks.flatMap((b) => b.rows);
   const groups = allGroups.filter((g) => hit(`${groupFolder(g, chosen) ?? ''} ${(g.reasons ?? []).map((r) => r.value).join(' ')}`));
   const major = shownCandidates.filter((c) => !c.minor && !isOlderFolder(c));
   const older = shownCandidates.filter(isOlderFolder);
@@ -179,7 +203,7 @@ export default function ImportProjectsStep({
   const isFolderTicked = (key: string) => folderTicked.get(key) ?? false;
   const keysOf = (rows: ImportCandidate[]) => open(rows).map((c) => folderKey(c.path));
   const folderSection = sectionToggle(
-    [...keysOf(major), ...(olderOpen ? keysOf(older) : []), ...(minorOpen ? keysOf(minor) : [])],
+    [...keysOf(blockRows), ...keysOf(major), ...(olderOpen ? keysOf(older) : []), ...(minorOpen ? keysOf(minor) : [])],
     [...(olderOpen ? [] : keysOf(older)), ...(minorOpen ? [] : keysOf(minor))],
     isFolderTicked,
   );
@@ -192,6 +216,55 @@ export default function ImportProjectsStep({
   const toggleSection = (section: { keys: string[]; checked: boolean }) => {
     setChoices((prev) => withTicksChange(prev, data, section.keys, section.checked));
   };
+
+  async function addFolder(path: string) {
+    if (addBusy) return;
+    setAddBusy(true);
+    setAddError(null);
+    try {
+      const picked = await api<FolderCandidatesResponse>(
+        `/api/v2/onboarding/folder-candidates?path=${encodeURIComponent(path)}`,
+      );
+      if (!picked || !Array.isArray(picked.candidates) || picked.candidates.length === 0) {
+        setAddError('empty');
+        return;
+      }
+      setChoices((prev) => withAddedFolder(prev, raw, picked));
+      setAddOpen(false);
+    } catch {
+      // 403 unreadable, 404 gone: the picker stays open for another choice.
+      setAddError('unreadable');
+    } finally {
+      setAddBusy(false);
+    }
+  }
+
+  function renderAdded(b: AddedFolder) {
+    if (b.single) {
+      return <ul key={b.key} className="mb-2 space-y-2" data-testid={`import-added-${b.path}`}>{b.rows.map(renderFolder)}</ul>;
+    }
+    const section = sectionToggle(keysOf(b.rows), [], isFolderTicked);
+    const name = basename(b.path);
+    return (
+      <div key={b.key} className="mb-3" data-testid={`import-added-${b.path}`}>
+        <div className="mb-2 flex min-w-0 items-center gap-3 px-3">
+          {section.keys.length > 0 && (
+            <SectionCheckbox
+              state={section.state}
+              label={t('importProjects.addFolder.toggleAll', { name })}
+              onToggle={() => toggleSection(section)}
+              testId={`import-added-check-${b.path}`}
+            />
+          )}
+          <span className="flex min-w-0 flex-1 items-baseline gap-2" title={b.path}>
+            <span className="max-w-[60%] shrink-0 truncate text-body font-medium text-primary">{name}</span>
+            <span className="min-w-0 flex-1 truncate font-mono text-micro text-secondary" data-testid={`import-added-path-${b.path}`}>{b.path}</span>
+          </span>
+        </div>
+        <ul className="space-y-2">{b.rows.map(renderFolder)}</ul>
+      </div>
+    );
+  }
 
   async function handleImport() {
     if (!data || count === 0 || importing) return;
@@ -379,9 +452,9 @@ export default function ImportProjectsStep({
         <p className="mb-4 text-body text-secondary" data-testid="import-empty">{t('importProjects.empty')}</p>
       )}
 
-      {(major.length > 0 || older.length > 0 || minor.length > 0) && (
+      {(major.length > 0 || older.length > 0 || minor.length > 0 || shownBlocks.length > 0 || (!searching && !!data)) && (
         <section className="mb-5" aria-labelledby="import-folders-heading">
-          <div className="mb-2 flex items-center gap-3 px-3">
+          <div className="mb-2 flex min-w-0 items-center gap-3 px-3">
             {folderSection.keys.length > 0 && (
               <SectionCheckbox
                 state={folderSection.state}
@@ -390,10 +463,35 @@ export default function ImportProjectsStep({
                 testId="import-folders-toggle"
               />
             )}
-            <h2 id="import-folders-heading" className="min-w-0 text-body font-medium text-primary">
+            <h2 id="import-folders-heading" className="min-w-0 flex-1 truncate text-body font-medium text-primary">
               {t('importProjects.folders.heading')}
             </h2>
+            <button
+              type="button"
+              onClick={() => { setAddOpen((v) => !v); setAddError(null); }}
+              aria-expanded={addOpen}
+              data-testid="import-add-folder"
+              className="-mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
+            >
+              {addBusy
+                ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                : <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />}
+              {t('importProjects.addFolder')}
+            </button>
           </div>
+          {addOpen && (
+            <div className="mb-3">
+              <div className="overflow-hidden rounded-lg border border-border" data-testid="import-add-folder-browser">
+                <FolderBrowserPanel compact onSelect={(path) => { void addFolder(path); }} />
+              </div>
+              {addError && (
+                <p className="mt-1.5 px-3 text-caption text-error" role="alert" data-testid="import-add-folder-error">
+                  {t(addError === 'empty' ? 'importProjects.addFolder.empty' : 'importProjects.addFolder.unreadable')}
+                </p>
+              )}
+            </div>
+          )}
+          {shownBlocks.map(renderAdded)}
           {major.length > 0 && <ul className="space-y-2" data-testid="import-list">{major.map(renderFolder)}</ul>}
           {older.length > 0 && (
             <>

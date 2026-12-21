@@ -189,8 +189,9 @@ describe('ImportProjectsStep — section checkboxes (spec 178 §5.1)', () => {
     expect(folders().indeterminate).toBe(false);
     expect(folders().getAttribute('aria-label')).toBe('Select or clear all folders');
     expect(groupsToggle().getAttribute('aria-label')).toBe('Select or clear all these conversations');
-    // No visible text beside it other than the heading itself.
-    expect(folders().parentElement?.textContent).toBe("Folders you've worked in");
+    // No visible text beside it other than the heading itself (and, since
+    // 1219, the heading row's Add folder control).
+    expect(folders().parentElement?.textContent).toBe("Folders you've worked inAdd folder");
   });
 
   it('clearing both sections disables Import; ticking folders again restores the non-minor rows only', () => {

@@ -10,9 +10,10 @@
  * fixed footer with one button.
  *
  *  - Agents: every agent detected on this computer (AgentsBand).
- *  - Projects: only when the history scan found something. One line,
- *    "导入 N 个项目", with a live checkbox; 查看全部 opens the existing
- *    checklist (ImportProjectsStep, embedded) as the working area.
+ *  - Projects: one line, "导入 N 个项目", with a live checkbox; 查看全部
+ *    opens the existing checklist (ImportProjectsStep, embedded) as the
+ *    working area. When the scan found nothing, the line is 添加文件夹
+ *    alone (AddFolderLine); a picked folder brings the import line back.
  *  - The Orbital Agent: open by default, optional. The connect screen
  *    (ConnectPanel, embedded) with DeepSeek preselected.
  *
@@ -38,7 +39,7 @@ import type { CredentialCard } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
 import { LOCALES } from '../../i18n/locales';
-import { hasImportables, NO_CHOICES, uncheckedCount, type ImportChoices } from '../../utils/onboarding';
+import { hasImportables, NO_CHOICES, uncheckedCount, withAdded, withAddedFolder, type ImportChoices } from '../../utils/onboarding';
 import { isEmptyImport, startBackgroundImport } from '../../utils/backgroundImport';
 import { sendTelemetry } from '../../utils/telemetry';
 import ConnectPanel, { type ConnectFooterCtx } from '../connect/ConnectPanel';
@@ -46,6 +47,7 @@ import ProviderLogo from '../connect/ProviderLogo';
 import HintSign from '../HintSign';
 import ImportProjectsStep from '../ImportProjectsStep';
 import Select from '../Select';
+import AddFolderLine from './AddFolderLine';
 import AgentGlyph from './AgentGlyph';
 import AutoHeight from './AutoHeight';
 import { AgentsBandBody, AgentsSummary } from './AgentsBand';
@@ -174,8 +176,15 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
   }, []);
 
   const data = scan.importable;
-  const found = !!data && hasImportables(data);
-  const showProjects = found || scan.error || (!scan.settled && !found);
+  const added = choices.added ?? [];
+  // 1219: folders added with Add folder count as found: the band turns into
+  // the usual import line once one is picked.
+  const shown = withAdded(data, added);
+  const found = !!shown && (hasImportables(shown) || added.length > 0);
+  // The scan answered and found nothing: the band is Add folder alone. While
+  // it runs, the band says so; Add folder takes its place only once it ends.
+  const nothingFound = scan.settled && !scan.error && !!data && !found;
+  const showProjects = found || scan.error || !scan.settled || nothingFound;
   const ready = readyAgentCount(agents.entries);
   const inputs: FoldInputs = { ready, connected: conn.connected, hasProjects: found };
   const agentsFolded = isFolded('agents', fold, inputs);
@@ -324,6 +333,8 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
             {t('importProjects.retry')}
           </button>
         </div>
+      ) : nothingFound ? (
+        <AddFolderLine onAdded={(picked) => setChoices((prev) => withAddedFolder(prev, data, picked))} />
       ) : !found ? (
         <div className="flex h-12 items-center gap-2 px-3.5 text-body text-secondary" data-testid="welcome-projects-scanning">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />

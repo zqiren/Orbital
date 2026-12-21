@@ -56,6 +56,12 @@ vi.mock('../connect/ConnectPanel', async () => {
     },
   };
 });
+// 1219: Add folder's picker, as a button that picks a scratch folder.
+vi.mock('../FolderBrowserPanel', () => ({
+  default: ({ onSelect }: { onSelect: (p: string) => void }) => (
+    <button type="button" data-testid="fake-browser" onClick={() => onSelect('/tmp/af/projects')}>pick</button>
+  ),
+}));
 type WsHandler = (event: unknown) => void;
 const wsHandlers = vi.hoisted(() => new Map<string, Set<(event: unknown) => void>>());
 vi.mock('../../hooks/useWebSocket', () => ({
@@ -124,6 +130,16 @@ function mockApi(r: Routes) {
       return r.importable ?? ONE_PROJECT;
     }
     if (path === '/api/v2/onboarding/import') return { created: [], skipped: [] };
+    if (path.startsWith('/api/v2/onboarding/folder-candidates')) {
+      return {
+        path: '/tmp/af/projects', key: '/tmp/af/projects', single: false,
+        candidates: ['a', 'b', 'c'].map((n) => ({
+          source: 'folder', name: n, path: `/tmp/af/projects/${n}`, session_count: 0, last_activity: null,
+          already_imported: false, kind: 'folder', minor: false, is_git: false, by_agent: {}, preticked: true,
+          key: `/tmp/af/projects/${n}`,
+        })),
+      };
+    }
     return {};
   });
 }
@@ -306,11 +322,86 @@ describe('WelcomePage — Start', () => {
 });
 
 describe('WelcomePage — bands', () => {
-  it('no history: the Projects band is absent', async () => {
+  it('nothing detected: the Projects band is Add folder alone (no count, no tick box, no Review)', async () => {
     mockApi({ importable: NO_PROJECTS });
     render(<WelcomePage onComplete={vi.fn()} />);
     await waitFor(() => expect(startBtn().textContent).toBe('Start'));
-    await waitFor(() => expect(screen.queryByTestId('welcome-band-projects')).toBeNull());
+    const band = await waitFor(() => screen.getByTestId('welcome-band-projects'));
+    const add = await waitFor(() => screen.getByTestId('welcome-add-folder'));
+    expect(band.contains(add)).toBe(true);
+    expect(add.textContent).toBe('Add folder');
+    expect(band.querySelectorAll('button')).toHaveLength(1);
+    expect(screen.queryByTestId('welcome-import-check')).toBeNull();
+    expect(screen.queryByTestId('welcome-import-label')).toBeNull();
+    expect(screen.queryByTestId('welcome-review')).toBeNull();
+    expect(screen.queryByTestId('welcome-projects-scanning')).toBeNull();
+  });
+
+  it('nothing detected, scan still running: the band says scanning, never Add folder first', async () => {
+    mockApi({ importable: { status: 'scanning', candidates: [], groups: [] } });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-projects-scanning')).toBeTruthy());
+    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
+  });
+
+  it('nothing detected: Add folder brings the usual line with the count; Review shows the block; Start imports it', async () => {
+    mockApi({ importable: NO_PROJECTS });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-add-folder')));
+    await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
+    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
+    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 3 projects');
+    expect(screen.getByTestId('welcome-import-check').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByTestId('welcome-review'));
+    expect(screen.getByTestId('import-added-/tmp/af/projects')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('import-check-/tmp/af/projects/b'));
+    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 2 projects');
+    await waitFor(() => expect(startBtn().textContent).toBe('Import 2 projects and start'));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    const imp = calls('/api/v2/onboarding/import', 'POST');
+    expect(imp).toHaveLength(1);
+    expect(JSON.parse(imp[0][1].body)).toEqual({ folders: ['/tmp/af/projects/a', '/tmp/af/projects/c'], groups: [] });
+  });
+
+  it('nothing detected, folder added then everything unticked: the usual zero line, Start imports nothing', async () => {
+    mockApi({ importable: NO_PROJECTS });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-add-folder')));
+    await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
+    const check = screen.getByTestId('welcome-import-check');
+    fireEvent.click(check);
+    expect(check.getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 3 projects');
+    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
+    await waitFor(() => expect(startBtn().textContent).toBe('Start'));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    expect(calls('/api/v2/onboarding/import')).toHaveLength(0);
+  });
+
+  it('nothing detected: a folder the daemon cannot read says so and keeps the picker open', async () => {
+    mockApi({ importable: NO_PROJECTS });
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path.startsWith('/api/v2/onboarding/folder-candidates')) throw new Error('403');
+      return base(path, o);
+    });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-add-folder')));
+    await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
+    expect(screen.getByTestId('welcome-add-folder-error').textContent).toBe("Can't open this folder");
+    expect(screen.getByTestId('fake-browser')).toBeTruthy();
+    expect(screen.queryByTestId('welcome-import-label')).toBeNull();
+  });
+
+  it('projects detected: no separate Add folder line in the band', async () => {
+    mockApi({});
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 1 project'));
+    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
   });
 
   it('a scan error is shown in the band with Try again', async () => {
@@ -336,6 +427,26 @@ describe('WelcomePage — bands', () => {
     fireEvent.click(link);
     expect(screen.getByTestId('welcome-locate-chip-pi')).toBeTruthy();
     expect(screen.getByTestId('welcome-install-line')).toBeTruthy();
+  });
+
+  it('Add folder in the review: the line and Start count the added folders, Start imports them', async () => {
+    mockApi({});
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    const review = await waitFor(() => screen.getByTestId('welcome-review'));
+    fireEvent.click(review);
+    fireEvent.click(screen.getByTestId('import-add-folder'));
+    await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
+    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 4 projects');
+    fireEvent.click(screen.getByTestId('import-check-/tmp/af/projects/b'));
+    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 3 projects');
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    expect(startBtn().textContent).toBe('Import 3 projects and start');
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    const imp = calls('/api/v2/onboarding/import', 'POST');
+    expect(imp).toHaveLength(1);
+    expect(JSON.parse(imp[0][1].body).folders.sort()).toEqual(['/Users/x/orbital-test', '/tmp/af/projects/a', '/tmp/af/projects/c']);
   });
 
   it('View all opens the checklist and folds the other bands; Esc puts them back', async () => {
