@@ -37,6 +37,15 @@ green after the shell ends or never lights for it — not a crash, and eviction
 stays descendant-gated so no work is killed. The instance attribute remains so
 tests (and a future re-close) can set it False for the two-state path.
 
+Claude Code reports these shells itself too (2026-12-21): ``task_started``
+(``local_bash``, ``data.is_backgrounded``) when the shell process really
+starts, and a terminal ``task_updated`` / ``task_notification`` when it ends.
+``SDKTransport.background_agents`` keeps them, and the worker's status and the
+idle sweep read that first, so a shell that starts after the capture window
+(observed 7-9 s after its Bash call) no longer reads finished. This registry
+stays the source for every other case (an older CLI that does not mark the
+shell) and for the user's Stop, which kills and reports anchored subtrees.
+
 Known accepted limitation (do not chase): work detached via raw foreground
 ``&``/``nohup`` reparents away from the agent tree and is invisible to both
 provenance and any tree walk. It equally escapes the reap kill.
@@ -65,6 +74,9 @@ class BackgroundWorkRecord:
     command: str
     registered_at: float
     anchor: "psutil.Process | None" = None
+    # The Bash call's id: the same shell as the CLI's own task of that call
+    # (SDKTransport.background_jobs), which the status chip lists once.
+    tool_use_id: str | None = None
     capture_task: "asyncio.Task | None" = field(default=None, repr=False)
 
     def capture_pending(self) -> bool:
@@ -105,11 +117,13 @@ class BackgroundWorkRegistry:
 
     # ------------------------------------------------------------- write ----
     def register(self, project_id: str, session_id: str, handle: str, *,
-                 command: str, root_proc: "psutil.Process | None") -> BackgroundWorkRecord:
+                 command: str, root_proc: "psutil.Process | None",
+                 tool_use_id: str | None = None) -> BackgroundWorkRecord:
         """Register provenance for a run_in_background launch and start the
         anchor capture against ``root_proc``'s direct children."""
         key = (project_id, session_id, handle)
-        rec = BackgroundWorkRecord(command=command, registered_at=time.monotonic())
+        rec = BackgroundWorkRecord(command=command, registered_at=time.monotonic(),
+                                   tool_use_id=tool_use_id)
         self._records.setdefault(key, []).append(rec)
         self._last_activity[key] = time.monotonic()
 
@@ -243,6 +257,11 @@ class BackgroundWorkRegistry:
 
     def live_commands(self, project_id: str, session_id: str, handle: str) -> list[str]:
         return [r.command for r in self._prune((project_id, session_id, handle))]
+
+    def live_tool_use_ids(self, project_id: str, session_id: str, handle: str) -> set[str]:
+        """The Bash call ids of this key's live records."""
+        return {r.tool_use_id for r in self._prune((project_id, session_id, handle))
+                if r.tool_use_id}
 
     def records(self, project_id: str, session_id: str, handle: str) -> list[BackgroundWorkRecord]:
         """Raw records (no pruning) — provenance log, incl. finished work."""

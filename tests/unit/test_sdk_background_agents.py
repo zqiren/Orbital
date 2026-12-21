@@ -311,8 +311,10 @@ async def test_a_shell_the_background_agent_starts_counts_as_its_job(tmp_path):
         await _stop(transport)
 
 
-async def test_the_main_agents_own_shell_is_not_a_background_agent(tmp_path):
-    """The main agent's run_in_background shell stays the BackgroundWorkRegistry's."""
+async def test_a_main_agent_shell_not_marked_backgrounded_is_not_a_job(tmp_path):
+    """A main-agent ``local_bash`` task without ``data.is_backgrounded`` (a
+    foreground Bash call, or an older CLI) is left to the
+    BackgroundWorkRegistry. Marked shells: tests/unit/test_bg_shell_1221.py."""
     transport, client = _transport(str(tmp_path))
     try:
         await transport.dispatch("go")

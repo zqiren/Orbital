@@ -5297,16 +5297,24 @@ class SubAgentManager:
                             handle: str) -> list[str]:
         """What runs in the background under a worker, for the status chip
         and its stop dialog: its registered background shells, then the
-        descriptions of Claude Code's own background agents."""
+        descriptions of Claude Code's own background jobs (a shell the
+        registry already lists, matched by its Bash call, is not repeated)."""
         from agent_os.daemon_v2.background_work import BackgroundWorkRegistry
         commands: list[str] = []
+        listed: set[str] = set()
         registry = getattr(self._process_manager, "background_work", None)
         if isinstance(registry, BackgroundWorkRegistry):
             commands.extend(registry.live_commands(project_id, session_id, handle))
+            listed = registry.live_tool_use_ids(project_id, session_id, handle)
         adapter = self._adapters.get(
             make_session_key(project_id, session_id), {}).get(handle)
-        commands.extend(_transport_background_agents(
-            getattr(adapter, "_transport", None)))
+        transport = getattr(adapter, "_transport", None)
+        jobs = getattr(transport, "background_jobs", None)
+        if isinstance(jobs, list):
+            commands.extend(desc for tool_id, desc in jobs
+                            if isinstance(desc, str) and not (tool_id and tool_id in listed))
+        else:
+            commands.extend(_transport_background_agents(transport))
         return commands
 
     def _awaiting_approval(self, adapter, project_id: str, session_id: str,
