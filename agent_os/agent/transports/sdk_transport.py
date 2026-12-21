@@ -76,6 +76,17 @@ except ImportError:
     _TaskStarted = _TaskNotification = ()
 
 try:
+    # A task's terminal state can come only as ``task_updated`` (TaskStop's
+    # ``killed``: the SDK documents the notification as sometimes
+    # suppressed). Same sentinel for an older SDK.
+    from claude_agent_sdk.types import TaskUpdatedMessage as _TaskUpdated
+except ImportError:
+    _TaskUpdated = ()
+
+#: Terminal task statuses on ``task_updated`` / ``task_notification``.
+_TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "killed", "stopped"})
+
+try:
     # Not re-exported by the package; same ``()`` sentinel so a move degrades
     # to "every consumer error is checked against the reader".
     from claude_agent_sdk._errors import MessageParseError as _MessageParseError
@@ -348,12 +359,16 @@ class SDKTransport(AgentTransport):
         # Dispatch bookkeeping. A ResultMessage closes the pending dispatch
         # when one is pending; otherwise it ends a self-initiated turn.
         self._pending_dispatch: bool = False
-        # Claude Code's own background agents (the Agent tool, local_agent /
-        # local_workflow tasks, and shells those agents start): task id →
-        # description, from task_started until task_notification. Background
-        # jobs of the worker: they never hold a dispatch open, and the
-        # worker's status reads them (``background_agents``).
+        # Claude Code's own background jobs as the CLI reports them (the
+        # Agent tool's local_agent / local_workflow tasks, shells those
+        # agents start, and the main agent's run_in_background shells):
+        # task id → description, from task_started until its terminal
+        # task_notification / task_updated. They never hold a dispatch
+        # open, and the worker's status reads them (``background_agents``).
         self._background_agents: dict[str, str] = {}
+        # task id → the tool call that started it (dedupes the chip against
+        # the BackgroundWorkRegistry's record of the same shell).
+        self._background_tool_ids: dict[str, str] = {}
         # The blocking send() variant rides the same reader: it awaits this
         # future (resolved by the dispatch-origin boundary) and returns the
         # message text collected while the dispatch was pending.
@@ -375,6 +390,12 @@ class SDKTransport(AgentTransport):
         # the dispatch after ``STEER_ECHO_TIMEOUT_S`` of silence.
         self._held_echo_seen: bool = False
         self._steer_echo_timer: "asyncio.TimerHandle | None" = None
+        # 2026-12-21: the CLI has echoed the pending dispatch's own prompt
+        # (its turn has begun). Until then a result of a turn that is not
+        # the prompt's (a leftover task notification on resume) does not
+        # close the dispatch; ``_prompt_start_timer`` bounds that wait.
+        self._prompt_echo_seen: bool = True
+        self._prompt_start_timer: "asyncio.TimerHandle | None" = None
         # Spec 197: this turn hit the subscription limit (the CLI's
         # ``rate_limit`` error on its synthetic message, or a rejected
         # rate_limit_event with no paid overage). Read and reset at the
@@ -895,7 +916,11 @@ class SDKTransport(AgentTransport):
         self._held_result = False
         self._held_echo_seen = False
         self._cancel_steer_echo_timer()
+        self._cancel_prompt_start_timer()
         self._last_prompt_uuid = prompt_uuid
+        # Only a stamped prompt can be recognised in the echo (and only a
+        # non-ephemeral client asks for echoes, start()).
+        self._prompt_echo_seen = not (prompt_uuid and not self._ephemeral)
         if prompt_uuid:
             await self._client.query(_one_prompt(message, prompt_uuid))
         else:
@@ -969,7 +994,11 @@ class SDKTransport(AgentTransport):
             self._held_echo_seen = True
             self._cancel_steer_echo_timer()
             return True
-        return echo == self._last_prompt_uuid
+        if echo == self._last_prompt_uuid:
+            self._prompt_echo_seen = True
+            self._cancel_prompt_start_timer()
+            return True
+        return False
 
     def _cancel_steer_echo_timer(self) -> None:
         timer = self._steer_echo_timer
@@ -1007,6 +1036,38 @@ class SDKTransport(AgentTransport):
         self._steers_waiting = set()
         self._close_dispatch(cause)
 
+    #: How long a dispatch whose prompt the CLI has not taken in yet waits,
+    #: after a result of some other turn (a leftover task notification), with
+    #: nothing arriving from the CLI, for a sign that the prompt's turn began:
+    #: its ``init`` or the prompt's echo. Then the dispatch ends anyway.
+    PROMPT_START_TIMEOUT_S = 60.0
+
+    def _cancel_prompt_start_timer(self) -> None:
+        timer = self._prompt_start_timer
+        self._prompt_start_timer = None
+        if timer is not None:
+            timer.cancel()
+
+    def _arm_prompt_start_timer(self) -> None:
+        self._cancel_prompt_start_timer()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._prompt_start_timer = loop.call_later(
+            self.PROMPT_START_TIMEOUT_S, self._prompt_start_timed_out)
+
+    def _prompt_start_timed_out(self) -> None:
+        self._prompt_start_timer = None
+        if not self._pending_dispatch or self._prompt_echo_seen:
+            return
+        logger.warning(
+            "SDKTransport: the dispatch's prompt was never taken in (no echo, "
+            "nothing from the CLI for %gs after another turn's result); "
+            "ending the dispatch instead of holding it open",
+            self.PROMPT_START_TIMEOUT_S)
+        self._close_dispatch("success")
+
     def _ensure_reader(self) -> None:
         """Start the persistent reader if it is not running."""
         task = self._reader_task
@@ -1027,22 +1088,41 @@ class SDKTransport(AgentTransport):
 
     @property
     def background_agents(self) -> list[str]:
-        """Descriptions of Claude Code's own background agents still running
-        (the Agent tool's async agents and the shells they started). The
-        worker's status reports them while its turn is closed."""
+        """Descriptions of Claude Code's own background jobs still running
+        (the Agent tool's async agents, the shells they started, and the main
+        agent's run_in_background shells). The worker's status reports them
+        while its turn is closed."""
         return list(self._background_agents.values())
+
+    @property
+    def background_jobs(self) -> list[tuple[str | None, str]]:
+        """``(tool_use_id, description)`` of each job in
+        ``background_agents``: the tool call that started it, so a reader
+        can tell it apart from the registry's record of the same shell."""
+        return [(self._background_tool_ids.get(tid), desc)
+                for tid, desc in self._background_agents.items()]
 
     def _track_background_task(self, msg) -> None:
         """Keep ``_background_agents`` from the CLI's task frames.
 
         ``TaskStartedMessage`` adds an agent task (``local_agent`` /
-        ``local_workflow``, anything but ``local_bash``) and a shell a
+        ``local_workflow``, anything but ``local_bash``), a shell a
         background agent started (``local_bash`` with
         ``data.owned_by_subagent``, live-captured 2026-11-22: the agent's own
         notification can come while its shell still runs, and it resumes
-        when the shell ends). ``TaskNotificationMessage`` (terminal status)
-        removes it. The main agent's own ``run_in_background`` shells stay
-        the BackgroundWorkRegistry's (registered from the Bash tool call).
+        when the shell ends), and the main agent's own ``run_in_background``
+        shell (``local_bash`` with ``data.is_backgrounded``, live-captured
+        2026-12-21: started when the shell process really starts, however
+        long after the Bash call that is; a foreground Bash call is a
+        ``local_bash`` task too, with ``is_backgrounded`` False, and is not
+        tracked). A terminal ``TaskNotificationMessage`` or
+        ``TaskUpdatedMessage`` removes it.
+
+        The main agent's shells were left to the BackgroundWorkRegistry's
+        process anchor alone until 2026-12-21; a shell that started after
+        its 6 s capture window then read as finished, and the idle sweep
+        stopped the worker under it. The registry still anchors them (the
+        user's Stop kills and reports that subtree).
 
         None of this holds the dispatch: the main agent's result closes it,
         and its follow-up turn after a job ends arrives as a self turn.
@@ -1052,18 +1132,26 @@ class SDKTransport(AgentTransport):
             tid = getattr(msg, "task_id", None)
             data = getattr(msg, "data", None) or {}
             if tid and (getattr(msg, "task_type", None) != "local_bash"
-                        or data.get("owned_by_subagent") is True):
+                        or data.get("owned_by_subagent") is True
+                        or data.get("is_backgrounded") is True):
                 self._background_agents[tid] = (
                     getattr(msg, "description", None) or tid)
-        elif _TaskNotification and isinstance(msg, _TaskNotification):
+                tool_id = getattr(msg, "tool_use_id", None)
+                if tool_id:
+                    self._background_tool_ids[tid] = tool_id
+        elif ((_TaskNotification and isinstance(msg, _TaskNotification))
+              or (_TaskUpdated and isinstance(msg, _TaskUpdated)
+                  and getattr(msg, "status", None) in _TERMINAL_TASK_STATUSES)):
             tid = getattr(msg, "task_id", None)
             if tid:
                 self._background_agents.pop(tid, None)
+                self._background_tool_ids.pop(tid, None)
         if len(self._background_agents) != before:
             self._status_changed()
 
     def _forget_background_agents(self) -> None:
         """The CLI process is gone, and its background agents with it."""
+        self._background_tool_ids = {}
         if self._background_agents:
             self._background_agents = {}
             self._status_changed()
@@ -1139,6 +1227,16 @@ class SDKTransport(AgentTransport):
             self._on_reported_mode(msg.subtype, (getattr(msg, "data", None) or {}).get("permissionMode"))
         if self._note_user_echo(msg):
             return
+        if (self._prompt_start_timer is not None
+                and not isinstance(msg, ResultMessage)):
+            if (isinstance(msg, SystemMessage)
+                    and getattr(msg, "subtype", None) == "init"):
+                # A turn opened after the stray result: the prompt's, most
+                # likely (its echo comes only with its first output). Its
+                # result decides; no clock meanwhile.
+                self._cancel_prompt_start_timer()
+            else:
+                self._arm_prompt_start_timer()
         if (self._steer_echo_timer is not None
                 and not isinstance(msg, ResultMessage)):
             if (isinstance(msg, SystemMessage)
@@ -1158,7 +1256,11 @@ class SDKTransport(AgentTransport):
                 self._dispatch_text.append(event.raw_text)
             await self._event_queue.put(event)
         if isinstance(msg, ResultMessage):
-            self._on_result(bool(getattr(msg, "is_error", False)))
+            origin = getattr(msg, "origin", None)
+            self._on_result(
+                bool(getattr(msg, "is_error", False)),
+                origin_kind=origin.get("kind") if isinstance(origin, dict) else None,
+                num_turns=getattr(msg, "num_turns", None))
             self._maybe_ask_mcp_status()
 
     # Agent-held connectors: Claude Code's own MCP servers, as it reports
@@ -1202,10 +1304,37 @@ class SDKTransport(AgentTransport):
         if servers is not None:
             self._publish_mcp_servers(servers)
 
-    def _on_result(self, is_error: bool) -> None:
+    def _on_result(self, is_error: bool, *, origin_kind: str | None = None,
+                   num_turns: int | None = None) -> None:
+        # The result of a turn the CLI ran for something other than a user
+        # prompt: ``origin`` names it (claude-agent-sdk: ``None`` or
+        # ``human`` for our own prompt; ``task-notification`` for a
+        # background job's notification).
+        foreign = origin_kind is not None and origin_kind != "human"
+        if foreign and num_turns == 0:
+            # Live 2026-12-21: on ``--resume`` after the CLI was stopped with
+            # a shell running, it first records a leftover "stopped"
+            # notification with no model call and sends this empty result.
+            # Nothing ran: it is no turn of the worker's, and it does not
+            # end a dispatch.
+            logger.info("SDKTransport: a %s result with no turn (num_turns=0) "
+                        "is not a turn; ignored", origin_kind)
+            if self._pending_dispatch and not self._prompt_echo_seen:
+                self._arm_prompt_start_timer()
+            return
         if not self._pending_dispatch:
             self._emit_turn_complete(
                 origin="self", cause="error" if is_error else "success")
+            return
+        if foreign and not self._prompt_echo_seen:
+            # The dispatch's prompt has not been taken in (no echo), so this
+            # turn did not answer it: the prompt runs next, and its result
+            # closes the dispatch. The turn's rows already carry the
+            # dispatch's id (it was pending); its end is not reported apart.
+            logger.info("SDKTransport: a %s turn ended before the dispatch's "
+                        "prompt was taken in; the dispatch stays open",
+                        origin_kind)
+            self._arm_prompt_start_timer()
             return
         if self._steers_waiting:
             if self._held_result and not self._held_echo_seen:
@@ -1237,6 +1366,8 @@ class SDKTransport(AgentTransport):
         self._held_result = False
         self._held_echo_seen = False
         self._cancel_steer_echo_timer()
+        self._cancel_prompt_start_timer()
+        self._prompt_echo_seen = True
         self._emit_turn_complete(origin="dispatch", cause=cause)
         done = self._dispatch_done
         self._dispatch_done = None
@@ -1368,6 +1499,7 @@ class SDKTransport(AgentTransport):
             # from): the boundary still has to be written.
             self._close_dispatch("stopped")
         self._background_agents = {}
+        self._background_tool_ids = {}
 
         # 1. Best-effort graceful disconnect. The SDK's Query.close() exits an
         #    anyio task group that was entered in a DIFFERENT task (the one that

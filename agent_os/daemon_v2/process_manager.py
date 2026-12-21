@@ -602,6 +602,7 @@ class ProcessManager:
                                 project_id, session_id or "", handle,
                                 command=str(tool_input.get("command", "")),
                                 root_proc=root_proc,
+                                tool_use_id=meta.get("tool_id"),
                             )
 
                     if chunk.chunk_type == "error":
