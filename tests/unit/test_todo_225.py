@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Spec 225 — the To-do page's data: which asks are on the list ("done by
-hand"), the feed's ``todos`` / ``ticked`` keys, ``POST /workbench/todos``,
+"""Spec 225 — the To-do page's data: which asks are on the list (the open
+ones; an answered or closed ask is in the Done fold), the feed's ``todos`` / ``ticked`` keys, ``POST /workbench/todos``,
 the composer answer's ``by:answer`` close, and the hand-off link
 (``todo_id`` on the inject route).
 """
@@ -24,7 +24,7 @@ from agent_os.daemon_v2.checked_store import CheckedStore
 
 NOW = datetime(2026, 12, 20, 12, 0, 0, tzinfo=timezone.utc)
 TODAY = "2026-12-20"
-SINCE = asks.TODO_SINCE
+SINCE = "2026-12-17"
 
 
 # ---------------------------------------------------------------------------
@@ -88,29 +88,14 @@ def test_on_the_list_rule():
     )
     by_id = _by_id(content)
     on = {i for i, a in by_id.items() if asks.is_todo(a)}
-    assert on == {"aaaaa1", "aaaaa2", "aaaaa5", "aaaaa6", "aaaaa7", "aaaaa8", "aaaaa9"}
+    # Only what still waits on the user: an ask answered from the composer,
+    # closed by an agent, the memory editor or by hand has left the list.
+    assert on == {"aaaaa1", "aaaaa8"}
     assert asks.is_ticked(by_id["aaaaa4"])
     assert not asks.is_ticked(by_id["aaaaa2"])
 
 
-def test_the_upgrade_guard_keeps_old_agent_closes_off():
-    """Closes by others before TODO_SINCE count as already ticked."""
-    day_before = (datetime.fromisoformat(SINCE).date().toordinal() - 1)
-    before = datetime.fromordinal(day_before).date().isoformat()
-    content = _log(
-        "- open bbbbb1 2026-01-01 old",
-        f"- done bbbbb1 {before} by:agent \"fine\"",
-        "- open bbbbb2 2026-01-01 boundary",
-        f"- done bbbbb2 {SINCE} by:agent \"fine\"",
-    )
-    by_id = _by_id(content)
-    assert not asks.is_todo(by_id["bbbbb1"])
-    assert asks.is_todo(by_id["bbbbb2"])
-    # The constant can be overridden (tests, a later re-base).
-    assert not asks.is_todo(by_id["bbbbb2"], since="2099-01-01")
-
-
-def test_recently_ticked_is_user_closes_in_seven_days_newest_first():
+def test_done_fold_is_every_close_in_seven_days_newest_first():
     content = _log(
         "- open ccccc1 2026-12-01 one",
         "- done ccccc1 2026-12-19 by:user",
@@ -120,9 +105,14 @@ def test_recently_ticked_is_user_closes_in_seven_days_newest_first():
         "- done ccccc3 2026-12-01 by:user",
         "- open ccccc4 2026-12-01 four, by agent",
         "- done ccccc4 2026-12-20 by:agent \"x\"",
+        "- open ccccc5 2026-12-01 five, answered from the composer",
+        "- done ccccc5 2026-12-18 by:answer \"blue\"",
+        "- open ccccc6 2026-12-01 six, agent close too old",
+        "- done ccccc6 2026-12-02 by:agent \"ok\"",
+        "- open ccccc7 2026-12-01 seven, still open",
     )
     got = [a.id for a in asks.recently_ticked(asks.fold(content), TODAY)]
-    assert got == ["ccccc2", "ccccc1"]
+    assert got == ["ccccc4", "ccccc2", "ccccc1", "ccccc5"]
 
 
 def test_a_file_the_new_build_writes_still_folds_with_old_rules(tmp_path):
@@ -243,7 +233,7 @@ async def test_feed_carries_todos_and_ticked(tmp_path, world):
     body = (await client.get("/api/v2/workbench/feed")).json()
     todos = {(t["project_id"], t["id"]): t for t in body["todos"]}
     assert set(todos) == {("proj_a", "a00001"), ("proj_a", "a00002"), ("proj_a", "a00003"),
-                          ("proj_a", "a00004"), ("proj_q", "b00001")}
+                          ("proj_q", "b00001")}
     # Every ask of a session is linked, not only its last open one.
     assert todos[("proj_a", "a00001")]["session_id"] == "s_multi"
     assert todos[("proj_a", "a00002")]["session_id"] == "s_multi"
@@ -252,14 +242,16 @@ async def test_feed_carries_todos_and_ticked(tmp_path, world):
     assert todos[("proj_a", "a00002")]["agent"] == "claude-code"
     # The Memory session is never the link (it is hidden).
     assert todos[("proj_a", "a00003")]["session_id"] is None
-    answered = todos[("proj_a", "a00004")]
-    assert answered["answered"] is True and answered["closed_by"] == "agent"
-    assert answered["closed_at"] == TODAY and answered["session_id"] == "s_answered"
     assert todos[("proj_a", "a00001")]["answered"] is False
     for key in ("text", "detail", "due", "opened", "options", "order"):
         assert key in todos[("proj_a", "a00001")]
-    ticked = [(t["project_id"], t["id"]) for t in body["ticked"]]
-    assert ticked == [("proj_a", "a00006")]
+    # The Done fold: ticked by the user, or answered (here in chat, closed by
+    # the agent) in the last seven days; never the one answered long ago.
+    ticked = {(t["project_id"], t["id"]): t for t in body["ticked"]}
+    assert set(ticked) == {("proj_a", "a00004"), ("proj_a", "a00006")}
+    answered = ticked[("proj_a", "a00004")]
+    assert answered["answered"] is True and answered["closed_by"] == "agent"
+    assert answered["closed_at"] == TODAY and answered["session_id"] == "s_answered"
     # The rows are as before: the multi-ask session still shows its last open ask.
     rows = {(r["project_id"], r["session_id"]): r for r in body["rows"]}
     assert rows[("proj_a", "s_multi")]["ask"]["id"] == "a00002"
@@ -326,19 +318,27 @@ async def test_add_a_todo_on_auto_rides_pick_project(tmp_path, world, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_the_tick_route_closes_an_answered_ask(tmp_path, world):
+async def test_an_answered_ask_comes_back_from_the_done_fold(tmp_path, world):
     projects, sessions = world
     client, _ = _client(tmp_path, projects, sessions)
-    r = await client.post("/api/v2/workbench/proj_a/entries/a00004/exit", json={"kind": "fulfilled"})
-    assert r.status_code == 200
-    body = (await client.get("/api/v2/workbench/feed")).json()
-    assert ("proj_a", "a00004") not in {(t["project_id"], t["id"]) for t in body["todos"]}
-    assert ("proj_a", "a00004") in {(t["project_id"], t["id"]) for t in body["ticked"]}
     # Untick = reopen: back on the list, open.
-    await client.post("/api/v2/workbench/proj_a/asks/a00004/reopen")
+    r = await client.post("/api/v2/workbench/proj_a/asks/a00004/reopen")
+    assert r.status_code == 200
     body = (await client.get("/api/v2/workbench/feed")).json()
     t = {(x["project_id"], x["id"]): x for x in body["todos"]}[("proj_a", "a00004")]
     assert t["answered"] is False
+    assert ("proj_a", "a00004") not in {(x["project_id"], x["id"]) for x in body["ticked"]}
+
+
+@pytest.mark.asyncio
+async def test_answering_from_the_composer_moves_the_ask_to_done(tmp_path, world):
+    projects, sessions = world
+    client, _ = _client(tmp_path, projects, sessions)
+    wb.close_answered_ask(projects[0], "a00001", "the blue one")
+    body = (await client.get("/api/v2/workbench/feed")).json()
+    assert ("proj_a", "a00001") not in {(t["project_id"], t["id"]) for t in body["todos"]}
+    done = {(t["project_id"], t["id"]): t for t in body["ticked"]}
+    assert done[("proj_a", "a00001")]["closed_by"] == "answer"
 
 
 def test_close_answered_ask_writes_by_answer(tmp_path, world):
@@ -347,7 +347,7 @@ def test_close_answered_ask_writes_by_answer(tmp_path, world):
     wb.close_answered_ask(projects[0], "a00001", "the blue one")
     a = {x.id: x for x in asks.read_asks(os.path.join(projects[0]["workspace"], "orbital"))}
     assert a["a00001"].closed_by == "answer"
-    assert asks.is_todo(a["a00001"])
+    assert not asks.is_todo(a["a00001"])
 
 
 # ---------------------------------------------------------------------------

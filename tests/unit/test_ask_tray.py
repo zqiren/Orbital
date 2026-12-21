@@ -135,9 +135,9 @@ async def test_a_closed_ask_leaves_the_list(tmp_path, project):
     workbench.close_answered_ask(project, ask_id, "Keep them")
     assert (await workbench.session_asks("p1", session.session_id))["asks"] == []
     closed = [a for a in asks.read_asks(_orbital(tmp_path)) if a.id == ask_id][0]
-    # Spec 225: an answer is not the user's tick; it stays on the To-do list.
+    # An answered ask has left the To-do list too (it is in the Done fold).
     assert closed.closed_by == "answer" and "Keep them" in closed.note
-    assert asks.is_todo(closed)
+    assert not asks.is_todo(closed)
 
 
 @pytest.mark.asyncio

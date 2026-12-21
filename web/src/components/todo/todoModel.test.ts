@@ -93,7 +93,7 @@ describe('buildTodo', () => {
     expect(buildTodo(f, PROJECTS).groups[0].items[0].state).toBe('run');
   });
 
-  it('keeps a session-less to-do and an answered one on the list', () => {
+  it('lists every to-do the feed carries, with or without a session', () => {
     const f = feed({
       todos: [
         todo({ project_id: 'p_a', id: 'a1' }),

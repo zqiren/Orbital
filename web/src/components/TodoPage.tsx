@@ -11,10 +11,10 @@
  * The main journey is clicking a to-do to reach its session. Adding is one
  * quiet line at the top (never a composer card); its project chip shows only
  * while typing and starts on 自动 (`POST /workbench/todos`, which routes the
- * way the composer's 自动 does). Only the ring takes a to-do off the list
+ * way the composer's 自动 does). The ring takes a to-do off the list
  * (`done by:user` through the Workbench ✓ route): the card fades, a toast
- * offers Undo (reopen), and the Done fold lists what was ticked in the last
- * week. A to-do with no session hands itself to an agent from its hover
+ * offers Undo (reopen). Answering an ask takes it off too. The Done fold
+ * lists what was ticked or answered in the last week. A to-do with no session hands itself to an agent from its hover
  * arrow, through the composer's own send (`sendWorkbenchTask` + `todo_id`);
  * the page stays where it is.
  *

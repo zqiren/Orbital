@@ -7,8 +7,8 @@
  *
  * A to-do is one of:
  *  - a recorded to-do: an ask in a project's `orbital/ASKS.md` (the feed's
- *    `todos`: open, or answered by someone other than the user and not yet
- *    ticked). Id `<project_id>/<ask_id>`, stable for a later sync;
+ *    `todos`: the open ones; an ask ticked or answered is in `ticked`, the
+ *    Done fold). Id `<project_id>/<ask_id>`, stable for a later sync;
  *  - a session that needs the user for a permission or a question (spec 222
  *    `needs_you.kind` approval | question) with no listed to-do of its own.
  *    It has no ring: it leaves when the session stops needing the user.

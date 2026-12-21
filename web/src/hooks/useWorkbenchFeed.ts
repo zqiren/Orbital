@@ -94,9 +94,8 @@ export interface FeedState {
   unmarked: ReadonlySet<string>;
   /** Spec 180: card moves in flight or just done, by session id. */
   moves: ReadonlyMap<string, MoveOverride>;
-  /** Spec 225: the To-do page's to-dos (open asks, and asks answered but
-   *  not ticked) and the recently ticked ones (its Done fold). Empty on an
-   *  older daemon. */
+  /** Spec 225: the To-do page's to-dos (open asks) and the ones ticked or
+   *  answered in the last week (its Done fold). Empty on an older daemon. */
   todos: TodoEntry[];
   ticked: TodoEntry[];
   /** Spec 225: to-dos ticked here (`todoKey`), hidden until the feed agrees. */
@@ -122,7 +121,7 @@ export interface TodoEntry {
   session_name: string | null;
   /** The session's pinned worker; null = Orbital. */
   agent: string | null;
-  /** Closed by someone other than the user (still to tick). */
+  /** Closed by someone other than the user (their answer, or an agent). */
   answered: boolean;
   closed_by: string | null;
   closed_at: string | null;
