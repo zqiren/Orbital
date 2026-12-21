@@ -8499,7 +8499,8 @@ describe('1214 A: the transcript pads by the phone composer\'s measured height',
     // go below the pane's old edges (px-7 for messages, px-4 for the composer).
     expect(chatRoot().style.getPropertyValue('--chat-read-w')).toBe('820px');
     const el = scroller();
-    expect(el.className).toContain('pl-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2))]');
+    // The left side gives back the avatar gutter, so the text meets the composer's left edge.
+    expect(el.className).toContain('pl-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_2.25rem))]');
     expect(el.className).toContain('pr-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_var(--chat-sb,0px)))]');
     expect(el.className).not.toMatch(/(^|\s)px-7(\s|$)/);
     expect(composer().className).toContain('px-[max(1rem,calc((100%_-_var(--chat-read-w))/2))]');
