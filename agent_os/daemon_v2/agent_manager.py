@@ -243,6 +243,29 @@ def _sanitize_project_name(name: str) -> str:
     return s[:30] if s else 'project'
 
 
+def resolve_user_file_paths(global_settings) -> tuple[str, str]:
+    """``(global preferences path, user memory path)`` from Global Settings.
+
+    The one resolution for the manager's AgentConfig and the worker prompt.
+    Both default to the ~/orbital siblings when Global Settings leaves them
+    unset. The isinstance guard keeps duck-typed settings stores in tests
+    (MagicMock) from leaking non-string paths into the prompt layer. The
+    memory path is "" when the toggle is off — the single gate for the
+    remember_about_user tool and every prompt that names the file.
+    """
+    prefs_path = getattr(global_settings, "user_preferences_path", None) if global_settings else None
+    if not isinstance(prefs_path, str) or not prefs_path:
+        prefs_path = os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
+    memory_enabled = getattr(global_settings, "user_memory_enabled", True) if global_settings else True
+    if memory_enabled is False:
+        memory_path = ""
+    else:
+        memory_path = getattr(global_settings, "user_memory_path", None) if global_settings else None
+        if not isinstance(memory_path, str) or not memory_path:
+            memory_path = os.path.join(os.path.expanduser("~"), "orbital", "user_memory.md")
+    return prefs_path, memory_path
+
+
 # Spec 124 §3.7: how long the pass waits for the triggering run's first LLM
 # call to finish before starting the Memory turn (the call that primes the
 # provider's prefix cache). Generous: a long first call is exactly the case
@@ -2855,22 +2878,8 @@ class AgentManager:
         # Spec 073 §2.1 — user-scoped file paths. global_preferences_path was
         # declared on AgentConfig and read into PromptContext, but this (only)
         # construction site never assigned it, so the "## Global User
-        # Preferences" section silently never rendered. Both paths default to
-        # the ~/orbital siblings when Global Settings leaves them unset. The
-        # isinstance guard keeps duck-typed settings stores in tests
-        # (MagicMock) from leaking non-string paths into the prompt layer.
-        # user_memory_path stays "" when the toggle is off — the single gate
-        # for both the remember_about_user tool and the prompt section.
-        prefs_path = getattr(global_settings, "user_preferences_path", None) if global_settings else None
-        if not isinstance(prefs_path, str) or not prefs_path:
-            prefs_path = os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
-        memory_enabled = getattr(global_settings, "user_memory_enabled", True) if global_settings else True
-        if memory_enabled is False:
-            memory_path = ""
-        else:
-            memory_path = getattr(global_settings, "user_memory_path", None) if global_settings else None
-            if not isinstance(memory_path, str) or not memory_path:
-                memory_path = os.path.join(os.path.expanduser("~"), "orbital", "user_memory.md")
+        # Preferences" section silently never rendered.
+        prefs_path, memory_path = resolve_user_file_paths(global_settings)
 
         return AgentConfig(
             workspace=project["workspace"],
@@ -2958,6 +2967,13 @@ class AgentManager:
             logger.warning("orbital_worker_models(%s): card list failed",
                            project_id, exc_info=True)
             return []
+
+    def user_file_paths(self) -> tuple[str, str]:
+        """The user's own files as the manager's config resolves them, read
+        live from Global Settings. Wired to ``SubAgentManager._user_files_resolver``
+        so workers are named the same files. Blocking (reads the settings file)."""
+        settings = self._settings_store.get() if self._settings_store else None
+        return resolve_user_file_paths(settings)
 
     async def _abuild_agent_config_from_project(self, project_id: str) -> AgentConfig:
         """``_build_agent_config_from_project`` off the event loop (spec 101).

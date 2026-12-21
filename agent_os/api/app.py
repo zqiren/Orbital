@@ -601,6 +601,9 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     # Session worktree: workers launch in their session's working folder.
     sub_agent_manager._working_dir_resolver = agent_manager.session_working_dir
     sub_agent_manager._worktree_resolver = agent_manager.session_worktree
+    # Workers are named the same user files (global preferences, about the
+    # user) the manager reads, from the same resolution.
+    sub_agent_manager._user_files_resolver = agent_manager.user_file_paths
 
     # 6b. Trigger manager
     trigger_manager = TriggerManager(project_store, agent_manager, ws_manager=ws_manager,

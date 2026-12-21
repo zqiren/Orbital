@@ -314,6 +314,11 @@ class SubAgentManager:
         # (``AgentManager.session_worktree``): the worker brief's "started
         # from" branch. None = the brief names no branch.
         self._worktree_resolver = None
+        # ``() -> (global preferences path, user memory path)``
+        # (``AgentManager.user_file_paths``), set at app startup: the worker
+        # prompt names the same user files the manager reads. None (tests, an
+        # unwired manager) = the prompt names neither.
+        self._user_files_resolver = None
         # Prompt execution is serialized independently for every owning
         # management session and sub-agent handle.  The existing
         # ProcessManager dispatch-id deque labels transcript boundaries; it
@@ -1399,6 +1404,36 @@ class SubAgentManager:
         base = meta.get("base_branch") if isinstance(meta, dict) else None
         return base if isinstance(base, str) and base else None
 
+    @staticmethod
+    def _system_prompt_route(manifest) -> str | None:
+        """How the rendered worker prompt reaches this agent: "transport"
+        (SDK / pipe, Pi), "persona" (its composition file carries it: dsh),
+        or None (Codex, other ACP agents, PTY: it never arrives)."""
+        runtime = manifest.runtime
+        hint = getattr(runtime, "transport", "auto")
+        mode = getattr(runtime, "mode", None)
+        # Mirrors _resolve_transport: `auto` + non-pipe mode → pty.
+        if not (hint in ("pty", "acp-sdk", "codex-appserver")
+                or (hint == "auto" and mode != "pipe")):
+            return "transport"
+        template = getattr(runtime, "config_template", "")
+        if isinstance(template, str) and template:
+            return "persona"
+        return None
+
+    def _user_file_paths(self) -> tuple[str, str]:
+        """The user's own files for the worker brief, ("", "") when unknown.
+        Blocking (reads the settings file); a failure names neither file."""
+        resolver = getattr(self, "_user_files_resolver", None)
+        if resolver is None:
+            return "", ""
+        try:
+            prefs, memory = resolver()
+        except Exception:
+            logger.warning("user file lookup failed", exc_info=True)
+            return "", ""
+        return prefs or "", memory or ""
+
     def _resume_home(self, handle: str, account: str | None) -> str | None:
         """The vendor folder the resume pre-check looks through (spec 212):
         the account's folder, or the normal home (a locate card's
@@ -2272,6 +2307,7 @@ class SubAgentManager:
         # MEMORY.md is created LAZILY just before injection, never at project init.
         system_prompt: str | None = None
         peer_slugs: tuple[str, ...] = ()
+        prompt_route = self._system_prompt_route(manifest)
         if workspace:
             try:
                 from agent_os.agent.sub_agent_prompt import (
@@ -2303,20 +2339,15 @@ class SubAgentManager:
                 # regression test 5: peer memory files are not created at
                 # dispatch of another sub-agent).
                 #
-                # Skip the create when the manifest's transport drops
-                # system_prompt (PTY / ACP today — see Track D investigation
-                # 2026-05-20 at TASK/INVESTIGATION-sub-agent-memory-write-path.md).
-                # The sub-agent never learns about the file via Orbital, so
-                # the stub is a permanent orphan with zero user benefit.
-                # Mirrors the auto-resolution in `_resolve_transport`:
-                # `auto` + non-pipe mode → pty, which also drops.
+                # Skip the create unless the transport itself forwards
+                # system_prompt (see Track D investigation 2026-05-20 at
+                # TASK/INVESTIGATION-sub-agent-memory-write-path.md): a worker
+                # that never learns about the file leaves a permanent orphan.
+                # dsh (prompt via its persona file) keeps the skip it always
+                # had, though it does hear about the file.
                 transport_hint = getattr(manifest.runtime, "transport", "auto")
                 runtime_mode = getattr(manifest.runtime, "mode", None)
-                skips_system_prompt = (
-                    transport_hint in (
-                        "pty", "acp-sdk", "codex-appserver")
-                    or (transport_hint == "auto" and runtime_mode != "pipe")
-                )
+                skips_system_prompt = prompt_route != "transport"
                 if skips_system_prompt:
                     logger.info(
                         "Skipping ensure_memory_md for project=%s handle=%s "
@@ -2332,6 +2363,8 @@ class SubAgentManager:
                         workspace, project_id, handle,
                     )
 
+                prefs_path, user_memory_path = await asyncio.to_thread(
+                    self._user_file_paths)
                 system_prompt = render_sub_agent_prompt(
                     workspace=workspace,
                     namespace=None,
@@ -2342,6 +2375,8 @@ class SubAgentManager:
                     working_dir=launch_dir if launch_dir != workspace else None,
                     base_branch=launch_base_branch,
                     background_record=self._records_on_fork(manifest),
+                    global_preferences_path=prefs_path,
+                    user_memory_path=user_memory_path,
                 )
             except Exception:
                 logger.exception(
@@ -2533,6 +2568,9 @@ class SubAgentManager:
         # does every seat-holder's dispatch line (spec 161/168, below).
         adapter._orbital_first_turn_note = (
             jobs_hint if transport_kind == "codex-appserver" else None)
+        # What the rendered prompt carries that the message must carry
+        # instead (the user's own files, _worker_user_files_note).
+        adapter._drops_system_prompt = prompt_route is None
         adapter._dispatch_token = dispatch_token
         # Spec 184 §5.1: how this process was started, whatever the mount
         # did. A worker Orbital started is rebuilt once when the user takes
@@ -3589,8 +3627,9 @@ class SubAgentManager:
             # Batch 1118: the user's own worker command (`/compact`, `/review
             # x`) runs only at the very start of the prompt, so it goes out
             # alone. Nothing held is spent: the first-turn note stays, the
-            # skills note is not marked sent, and the recap's watermark does
-            # not move (recap.py reads this marker as "context held"), so the
+            # skills and user-files notes are not marked sent, and the
+            # recap's watermark does not move (recap.py reads this marker as
+            # "context held"), so the
             # next ordinary message carries all of it. A fresh process
             # remembers the command, so that message's block leaves out what
             # its thread now holds natively.
@@ -3614,6 +3653,10 @@ class SubAgentManager:
                 session_search=self._offers_session_search(adapter, prompt.initiator))
             skills_note = await self._worker_skills_note(
                 adapter, project_id, session_id, handle)
+            user_files = await self._worker_user_files_note(
+                adapter, project_id, session_id, handle)
+            if user_files:
+                preamble = f"{user_files}\n\n{preamble}"
             if skills_note:
                 preamble = f"{skills_note}\n\n{preamble}"
             first_turn = getattr(adapter, "_orbital_first_turn_note", None)
@@ -3702,16 +3745,46 @@ class SubAgentManager:
             logger.warning("skills listing failed for %s/%s — dispatching without",
                            project_id, handle, exc_info=True)
             return ""
+        return self._note_due(adapter, "skills", (project_id, session_id, handle), note)
+
+    async def _worker_user_files_note(self, adapter, project_id: str, session_id: str,
+                                      handle: str) -> str:
+        """The block naming the user's own files, or "", for a worker whose
+        transport drops the system prompt that names them
+        (``adapter._drops_system_prompt``, set at spawn). The skills note's
+        rule (``_note_due``): the block holds only paths, so new contents
+        alone never re-send it. Never raises: a failure dispatches without."""
+        if getattr(adapter, "_drops_system_prompt", None) is not True:
+            return ""
+        from agent_os.agent import sub_agent_prompt as _sap
+
+        def build() -> str:
+            return "\n".join(_sap.user_files_lines(*self._user_file_paths()))
+
+        try:
+            note = await asyncio.to_thread(build)
+        except Exception:
+            logger.warning("user files block failed for %s/%s — dispatching without",
+                           project_id, handle, exc_info=True)
+            return ""
+        return self._note_due(adapter, "user_files", (project_id, session_id, handle), note)
+
+    def _note_due(self, adapter, kind: str, key: tuple, note: str) -> str:
+        """``note`` if it is due at this worker session ``key``, else "".
+        Due the first time, when its hash changed since it was last sent
+        there, or when the worker's thread started over (a fresh spawn's
+        first counted message). ``kind`` keeps each note's bookkeeping apart,
+        so one note changing never re-sends another."""
         digest = hashlib.sha256(note.encode("utf-8")).hexdigest() if note else ""
         status = getattr(adapter, "_resume_status", None)
+        primed = f"_{kind}_note_primed"
         thread_new = (isinstance(status, tuple) and bool(status) and status[0] == "fresh"
-                      and getattr(adapter, "_skills_note_primed", None) is not True)
+                      and getattr(adapter, primed, None) is not True)
         try:
-            adapter._skills_note_primed = True
+            setattr(adapter, primed, True)
         except Exception:
             pass
-        sent = self.__dict__.setdefault("_skills_note_sent", {})
-        key = (project_id, session_id, handle)
+        sent = self.__dict__.setdefault(f"_{kind}_note_sent", {})
         if not thread_new and sent.get(key) == digest:
             return ""
         sent[key] = digest

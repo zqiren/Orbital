@@ -45,6 +45,40 @@ def _memory_md_path(workspace: str, agent_slug: str) -> str:
     )
 
 
+def _has_content(path: str) -> bool:
+    """True when ``path`` is a readable file with non-whitespace text.
+
+    The user-level files are named to a worker only then, so it is never sent
+    to a read that fails or returns nothing. Never raises.
+    """
+    if not path:
+        return False
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return bool(f.read().strip())
+    except OSError:
+        return False
+
+
+def user_files_lines(global_preferences_path: str, user_memory_path: str) -> list[str]:
+    """The block naming the user's own files, as lines; ``[]`` when neither
+    has content. One wording for both routes: the worker system prompt and,
+    for transports that drop it, the worker's message
+    (``SubAgentManager._worker_user_files_note``). Never raises."""
+    # 2026-12-21: a rule the user sets in Global Settings reached only the
+    # management agent. Workers get the paths, like the project files;
+    # standing rules, so "read them", not "the ones the task needs".
+    user_files = [(p, label) for p, label in (
+        (global_preferences_path, "global preferences"),
+        (user_memory_path, "what the user has said about themselves"),
+    ) if _has_content(p)]
+    if not user_files:
+        return []
+    return ["The user's own preferences, the same in every project. "
+            "Read them; they apply to you:"] + [
+        f"- {path}   — {label}" for path, label in user_files]
+
+
 def _pinned_dropped_asks(workspace: str) -> list[str]:
     """Texts of the user's recently dropped asks, for the pinned contract.
 
@@ -73,6 +107,8 @@ def render_sub_agent_prompt(
     working_dir: str | None = None,
     base_branch: str | None = None,
     background_record: bool = False,
+    global_preferences_path: str = "",
+    user_memory_path: str = "",
 ) -> str:
     """Render the sub-agent inheritance system prompt.
 
@@ -100,6 +136,10 @@ def render_sub_agent_prompt(
             says Orbital records in the background. Fixed per agent, never
             per session: a session that falls back to the in-session record
             keeps the same prompt (that message explains itself).
+        global_preferences_path / user_memory_path: The user's own files, the
+            same ones the management agent inlines (AgentConfig carries both;
+            ``user_memory_path`` is "" when the user-memory toggle is off).
+            Each is named only when it has content at render time.
 
     Returns:
         The full rendered system prompt string. Callers must not cache it.
@@ -161,6 +201,10 @@ def render_sub_agent_prompt(
         "consequential and unresolved."
     )
     lines.append("")
+    user_files = user_files_lines(global_preferences_path, user_memory_path)
+    if user_files:
+        lines.extend(user_files)
+        lines.append("")
     lines.append("You have your own long-term memory at:")
     lines.append(f"  {own_memory}")
     lines.append("")
