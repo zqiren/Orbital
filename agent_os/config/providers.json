@@ -3127,6 +3127,7 @@
       "sdk": "openai",
       "suggested_models": [
         "gemini-3.1-pro-preview",
+        "gemini-helium",
         "gemini-3-flash-preview",
         "gemini-2.5-flash"
       ],
@@ -3163,6 +3164,10 @@
         "gemini-2.5-flash-lite": {
           "input_per_1m": 0.1,
           "output_per_1m": 0.4
+        },
+        "gemini-helium": {
+          "input_per_1m": 1.5,
+          "output_per_1m": 7.5
         }
       },
       "models": {
@@ -3301,6 +3306,25 @@
             "enable": "param:reasoning_effort=medium",
             "notes": "Lite variant; same lenient 2.5 semantics.",
             "needs_verification": true
+          }
+        },
+        "gemini-helium": {
+          "display_name": "Gemini Helium",
+          "tier": "flagship",
+          "context_window": 1048576,
+          "max_output": 65536,
+          "capabilities": {
+            "vision": true,
+            "tool_use": true,
+            "streaming": true
+          },
+          "reasoning": {
+            "supported": true,
+            "field": "reasoning_content",
+            "echo_back": "required",
+            "enable": "param:reasoning_effort=medium",
+            "needs_verification": true,
+            "notes": "Successor to Gemini Hydrogen. Thinking levels minimal/low/medium/high (default)/xhigh. Row shape copied from gemini-3.1-pro-preview; tool-turn thought_signature behaviour on this endpoint NOT verified for Helium (no Google key at add time, 2026-12-19; the OpenRouter route was verified). Do not send temperature/top_p/top_k. https://aistudio.google.com/docs/models/gemini-helium"
           }
         }
       },
@@ -3976,6 +4000,7 @@
       "suggested_models": [
         "anthropic/claude-opus-4.7",
         "anthropic/claude-sonnet-4.6",
+        "google/gemini-helium",
         "google/gemini-3-flash-preview",
         "moonshotai/kimi-k2.6",
         "deepseek/deepseek-v3.2",
@@ -3988,6 +4013,10 @@
         "_default": {
           "input_per_1m": 2.0,
           "output_per_1m": 8.0
+        },
+        "google/gemini-helium": {
+          "input_per_1m": 1.5,
+          "output_per_1m": 7.5
         }
       },
       "models": {
@@ -4052,6 +4081,24 @@
             "echo_back": "optional",
             "enable": "param:reasoning.max_tokens=N",
             "notes": "Gemini thinking via OR's unified reasoning param. Upstream Gemini does not require echo-back for pure text."
+          }
+        },
+        "google/gemini-helium": {
+          "display_name": "Gemini Helium",
+          "tier": "flagship",
+          "context_window": 1048576,
+          "max_output": 65536,
+          "capabilities": {
+            "vision": true,
+            "tool_use": true,
+            "streaming": true
+          },
+          "reasoning": {
+            "supported": true,
+            "field": "reasoning",
+            "echo_back": "optional",
+            "enable": "param:reasoning.max_tokens=N",
+            "notes": "Gemini Helium (successor to Gemini Hydrogen) via OR's unified reasoning param. Upstream thinking levels minimal/low/medium/high (default)/xhigh. Upstream Gemini does not require echo-back for pure text. https://aistudio.google.com/docs/models/gemini-helium"
           }
         },
         "moonshotai/kimi-k2.6": {
