@@ -84,7 +84,15 @@ interface EdgeStripProps {
   children: ReactNode;
 }
 
-type HoverZone = 'strip' | 'flyout';
+/** `edge`: the pointer went off the page through its left edge, past the
+ *  rail. Pushing the mouse to the far left of the screen is the plainest way
+ *  to ask for the list, and it ends up there, not on the rail: on the
+ *  window's own resize border (which takes the mouse from the page), or on
+ *  the desktop beside a window that is not flush with the screen. */
+type HoverZone = 'strip' | 'flyout' | 'edge';
+
+// The rail's width: the pointer left the page over the rail's column.
+const RAIL_PX = 20;
 
 /** Aggregate dot color + count over every project except `currentProjectId`.
  *  Precedence: error beats pending-approval beats nothing (running elsewhere
@@ -145,7 +153,7 @@ export default function EdgeStrip({
   // to be a ref (not state) — a value captured in a closure at schedule time
   // would go stale by the time the timer fires (see CLAUDE.md's note on
   // closures + setState updaters; same hazard, same fix here).
-  const insideRef = useRef<{ strip: boolean; flyout: boolean }>({ strip: false, flyout: false });
+  const insideRef = useRef<Record<HoverZone, boolean>>({ strip: false, flyout: false, edge: false });
 
   // What the user sees: docked, or floated by hover-intent.
   const visible = pinned || open;
@@ -185,6 +193,9 @@ export default function EdgeStrip({
   function handleZoneLeave(zone: HoverZone) {
     insideRef.current[zone] = false;
     if (pinned) return;
+    // Still on another zone (the pointer went from the rail off the left
+    // edge): nothing was left.
+    if (insideRef.current.strip || insideRef.current.flyout || insideRef.current.edge) return;
     // A brush-past that never reached the open delay must not open later.
     clearOpenTimer();
     if (!open) return;
@@ -193,7 +204,7 @@ export default function EdgeStrip({
       closeTimerRef.current = null;
       // Re-check at fire time: entering the flyout (or strip) in the
       // meantime cancels this close, per §4.2.
-      if (!insideRef.current.strip && !insideRef.current.flyout) {
+      if (!insideRef.current.strip && !insideRef.current.flyout && !insideRef.current.edge) {
         setOpen(false);
       }
     }, CLOSE_DELAY_MS);
@@ -202,9 +213,35 @@ export default function EdgeStrip({
   function closeFlyout() {
     clearOpenTimer();
     clearCloseTimer();
-    insideRef.current = { strip: false, flyout: false };
+    insideRef.current = { strip: false, flyout: false, edge: false };
     setOpen(false);
   }
+
+  // The left edge of the page counts as the rail. React hears nothing when
+  // the pointer leaves the page, so these listen on the document: leaving
+  // over the rail's column (not through the top or bottom) is an enter; the
+  // next pointer move on the page, or the window losing focus, is the leave.
+  // A move that lands on the rail or the list has already fired that zone's
+  // own enter, so the leave here finds it inside and closes nothing.
+  // No dependency list: the handlers read this render's `pinned` and `open`.
+  useEffect(() => {
+    function onPageLeave(e: MouseEvent) {
+      if (e.clientX >= RAIL_PX || e.clientY <= 0 || e.clientY >= window.innerHeight) return;
+      handleZoneEnter('edge');
+    }
+    function onBack() {
+      if (insideRef.current.edge) handleZoneLeave('edge');
+    }
+    const root = document.documentElement;
+    root.addEventListener('mouseleave', onPageLeave);
+    document.addEventListener('mousemove', onBack);
+    window.addEventListener('blur', onBack);
+    return () => {
+      root.removeEventListener('mouseleave', onPageLeave);
+      document.removeEventListener('mousemove', onBack);
+      window.removeEventListener('blur', onBack);
+    };
+  });
 
   function closeAndFocusStrip() {
     closeFlyout();
