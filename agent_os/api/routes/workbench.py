@@ -619,7 +619,7 @@ def _todo_entry(project_id: str, order: int, a, link: dict | None) -> dict:
         "session_uuid": (link or {}).get("session_uuid"),
         "session_name": (link or {}).get("name"),
         "agent": ((link or {}).get("pinned_target") or None),
-        # Closed by someone other than the user: answered, still to tick.
+        # Closed by someone other than the user (their answer, an agent).
         "answered": closed and a.closed_by != "user",
         "closed_by": a.closed_by if closed else None,
         "closed_at": a.updated if closed else None,
@@ -853,8 +853,8 @@ async def get_feed(recent: int = Query(RECENT_DEFAULT, ge=0, le=RECENT_MAX)):
                   if (c[1]["project_id"], c[1]["session_id"]) not in live]
     candidates.sort(key=lambda c: c[0], reverse=True)
     ticked.sort(key=lambda t: (t.get("closed_at") or "", t.get("order", 0)), reverse=True)
-    # Spec 225 (additive): ``todos`` — every to-do on the To-do page (open
-    # asks and asks answered but not ticked), ``ticked`` — the Done fold.
+    # Spec 225 (additive): ``todos`` — every to-do on the To-do page (the
+    # open asks), ``ticked`` — the Done fold (ticked or answered this week).
     return {"rows": rows, "window_days": FEED_WINDOW_DAYS,
             "recent": [row for _at, row in candidates[:recent]],
             "todos": todos, "ticked": ticked}

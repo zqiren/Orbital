@@ -95,8 +95,8 @@ _BACKUP_PREFIX = "asks-migration-"
 CLOSE_KINDS = ("done", "dropped")
 EVENT_KINDS = ("open", "reopen") + CLOSE_KINDS
 # Spec 225: ``answer`` = the user answered the ask from the composer's ask
-# tray. That clears the tray and the session's "?" like an agent close, but it
-# is not the user ticking the to-do off (only ``by:user`` is).
+# tray. Like every other close it takes the ask off the To-do list and into
+# the Done fold; the writer says how it was closed.
 WRITERS = ("user", "agent", "editor", "answer")
 
 # "Recently dropped" bounds (spec §3.5) — the never-re-propose list handed to
@@ -105,12 +105,6 @@ DROPPED_DAYS = 60
 DROPPED_LIMIT = 15
 # Workbench "Recently closed" window (spec §3.6).
 RECENTLY_CLOSED_DAYS = 7
-# Spec 225 §5.1: a to-do leaves the To-do list only when the user ticks it (a
-# ``by:user`` close). Closes by anyone else (an agent, the memory editor, the
-# composer's answer, a hand edit) dated before the build that introduced the
-# page count as already ticked, so years of agent-closed asks do not flood
-# the list on upgrade. No file and no migration: a date in code.
-TODO_SINCE = "2026-12-17"
 
 # The file's contract, on line 1 like every other Layer-1 file — so any agent
 # that opens it, including external ones, learns the grammar from the file.
@@ -630,9 +624,8 @@ def append_event(
         if kind == "reopen" and ask.is_open:
             return [], None
         if kind in CLOSE_KINDS and not ask.is_open:
-            # Spec 225: the user's tick confirms an ask someone else closed
-            # (it is on the To-do list until ticked). Anything else closing a
-            # closed ask writes nothing.
+            # Spec 225: the user's tick may confirm an ask someone else
+            # closed. Anything else closing a closed ask writes nothing.
             if by != "user" or ask.closed_by == "user":
                 return [], None
         line = render_event(Event(kind, ask_id, today, by, note))
@@ -646,25 +639,23 @@ def is_ticked(ask: Ask) -> bool:
     return ask.state in CLOSE_KINDS and ask.closed_by == "user"
 
 
-def is_todo(ask: Ask, *, since: str = TODO_SINCE) -> bool:
-    """On the To-do list (spec 225 §5.1): open, or closed by anyone but the
-    user on or after ``since``. A close with no date counts as before it."""
-    if ask.is_open:
-        return True
-    if is_ticked(ask):
-        return False
-    return bool(ask.updated) and ask.updated >= since
+def is_todo(ask: Ask) -> bool:
+    """On the To-do list: still open. An ask leaves the list the moment it is
+    closed, whoever closed it — the user's tick, their answer from the
+    composer, or an agent recording the answer they gave in chat. It is then
+    in the Done fold (``recently_ticked``), where it can be reopened."""
+    return ask.is_open
 
 
 def recently_ticked(
     asks_list: list[Ask], today: str, *, days: int = RECENTLY_CLOSED_DAYS,
 ) -> list[Ask]:
-    """Asks the user ticked in the last ``days`` (the To-do page's Done
-    fold), newest first."""
+    """Asks closed in the last ``days`` by anyone (the To-do page's Done
+    fold), newest first. A close with no date counts as today's."""
     t = _as_date(today) or date.today()
     cutoff = t - timedelta(days=days)
     rows = [a for a in asks_list
-            if is_ticked(a) and (_as_date(a.updated) or t) >= cutoff]
+            if not a.is_open and (_as_date(a.updated) or t) >= cutoff]
     rows.sort(key=lambda a: (a.updated or "", a.seq), reverse=True)
     return rows
 
