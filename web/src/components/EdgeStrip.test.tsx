@@ -175,6 +175,117 @@ describe('EdgeStrip — hover-intent', () => {
   });
 });
 
+/** The pointer leaves the page itself (no element under it any more). React
+ *  hears nothing for this; the component listens on the document. */
+function leavePage(clientX: number, clientY: number) {
+  act(() => {
+    document.documentElement.dispatchEvent(new MouseEvent('mouseleave', { clientX, clientY }));
+  });
+}
+
+function movePointerOver(target: Element) {
+  act(() => {
+    target.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 400, clientY: 300 }));
+  });
+}
+
+describe('EdgeStrip — the pointer pushed past the left edge', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('opens when the pointer crosses the rail and leaves the page at its left edge', () => {
+    renderStrip();
+    const strip = getStrip();
+
+    // A fast push to the screen edge: on the rail for less than the open
+    // delay, then off the page (the window's own resize border, or the
+    // desktop beside the window).
+    fireEvent.mouseEnter(strip);
+    act(() => { vi.advanceTimersByTime(30); });
+    fireEvent.mouseLeave(strip);
+    leavePage(0, 300);
+    act(() => { vi.advanceTimersByTime(120); });
+
+    expect(strip).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('opens when the pointer leaves at the left edge without ever touching the rail', () => {
+    renderStrip();
+    leavePage(-2, 300);
+    act(() => { vi.advanceTimersByTime(120); });
+    expect(getStrip()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('stays open while the pointer rests past the edge', () => {
+    renderStrip();
+    leavePage(0, 300);
+    act(() => { vi.advanceTimersByTime(5000); });
+    expect(getStrip()).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('stays open when the pointer comes back onto the rail or the list', () => {
+    renderStrip();
+    const strip = getStrip();
+    leavePage(0, 300);
+    act(() => { vi.advanceTimersByTime(120); });
+
+    fireEvent.mouseEnter(getFlyout());
+    movePointerOver(getFlyout());
+    act(() => { vi.advanceTimersByTime(1000); });
+    expect(strip).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.mouseLeave(getFlyout());
+    act(() => { vi.advanceTimersByTime(160); });
+    expect(strip).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('closes when the pointer comes back somewhere else on the page', () => {
+    renderStrip();
+    const strip = getStrip();
+    leavePage(0, 300);
+    act(() => { vi.advanceTimersByTime(120); });
+    expect(strip).toHaveAttribute('aria-expanded', 'true');
+
+    movePointerOver(document.body);
+    act(() => { vi.advanceTimersByTime(160); });
+    expect(strip).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('closes when the window loses focus while the pointer is past the edge', () => {
+    renderStrip();
+    const strip = getStrip();
+    leavePage(0, 300);
+    act(() => { vi.advanceTimersByTime(120); });
+
+    act(() => { window.dispatchEvent(new Event('blur')); });
+    act(() => { vi.advanceTimersByTime(160); });
+    expect(strip).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('does not open when the pointer leaves the page anywhere else', () => {
+    renderStrip();
+    leavePage(10, -1);    // out through the top, above the rail
+    leavePage(10, 800);   // out through the bottom
+    leavePage(600, 300);  // out of the page far from the rail
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(getStrip()).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('pinned, leaving at the left edge changes nothing', () => {
+    renderStrip({ pinned: true });
+    leavePage(0, 300);
+    movePointerOver(document.body);
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(getStrip()).toHaveAttribute('aria-expanded', 'true');
+    expect(getWrapper()).toHaveAttribute('data-pinned', 'true');
+  });
+});
+
 describe('EdgeStrip — activation', () => {
   it('click asks the owner to toggle the pin — it never navigates', () => {
     const { onTogglePin } = renderStrip();
