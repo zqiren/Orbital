@@ -1561,6 +1561,11 @@ export interface SourcesQrEvent {
   label?: string | null;
 }
 
+/** A project was created, changed, reordered or deleted (global; no payload). */
+export interface ProjectsChangedEvent {
+  type: 'projects.changed';
+}
+
 /** Spec 210: a phone was paired or removed (global; no payload). */
 export interface PairingChangedEvent {
   type: 'pairing.changed';
@@ -1621,6 +1626,7 @@ export type WebSocketEvent =
   | QuotaUpdatedEvent
   | AccountsUpdatedEvent
   | UpdateAvailableEvent
+  | ProjectsChangedEvent
   | PairingChangedEvent
   | PhoneAnywhereChangedEvent;
 
