@@ -115,8 +115,13 @@ class LifecycleObserver:
 
     def set_dispatch_initiator(self, project_id: str, handle: str,
                                initiator: str, *,
-                               session_id: str | None = None) -> None:
+                               session_id: str | None = None,
+                               hidden: bool = False) -> None:
         """Record who initiated the CURRENT dispatch for this handle.
+
+        ``hidden`` marks a daemon turn the user never sees (the pinned
+        worker's memory record turn): its end is not the end of the user's
+        turn, so the phone does not hear it (``_phone_hears``).
 
         ``initiator == "user_pinned"`` marks the key pinned, ``"queue_item"``
         marks it a queue dispatch; anything else clears both. Called by
@@ -126,6 +131,11 @@ class LifecycleObserver:
         """
         key = (project_id, session_id, handle)
         self._dispatched_keys.add(key)
+        hidden_keys = self.__dict__.setdefault("_hidden_dispatches", set())
+        if hidden:
+            hidden_keys.add(key)
+        else:
+            hidden_keys.discard(key)
         if initiator == "user_pinned":
             self._pinned_dispatches.add(key)
         else:
@@ -227,6 +237,16 @@ class LifecycleObserver:
     def _is_pinned_dispatch(self, project_id: str, handle: str,
                             session_id: str | None) -> bool:
         return (project_id, session_id, handle) in self._pinned_dispatches
+
+    def _phone_hears(self, project_id: str, handle: str,
+                     session_id: str | None) -> bool:
+        """This terminal ends the user's own pinned turn: the broadcast is
+        stamped ``pinned`` and the phone buzzes (``phone_push.choice``). A
+        hidden daemon turn on a pinned worker (the memory record turn, whose
+        reply is "Recorded.") is not one."""
+        key = (project_id, session_id, handle)
+        return (key in self._pinned_dispatches
+                and key not in self.__dict__.get("_hidden_dispatches", ()))
 
     def _fire_pinned_terminal_hook(self, project_id: str,
                                    session_id: str | None) -> None:
@@ -687,7 +707,8 @@ class LifecycleObserver:
             "session_id": session_id,
             # The user's own pinned turn ended: no management run follows,
             # so this is the turn's end the phone hears (phone_push.choice).
-            **({"pinned": True} if pinned else {}),
+            **({"pinned": True}
+               if self._phone_hears(project_id, handle, session_id) else {}),
         })
 
     async def on_continued(self, project_id: str, handle: str, summary: str,
@@ -818,7 +839,8 @@ class LifecycleObserver:
             "error": error,
             "session_id": session_id,
             **extra,
-            **({"pinned": True} if pinned else {}),
+            **({"pinned": True}
+               if self._phone_hears(project_id, handle, session_id) else {}),
         })
 
     async def on_failed(self, project_id: str, handle: str, reason: str,
@@ -875,7 +897,8 @@ class LifecycleObserver:
             "handle": handle,
             "reason": reason,
             "session_id": session_id,
-            **({"pinned": True} if pinned else {}),
+            **({"pinned": True}
+               if self._phone_hears(project_id, handle, session_id) else {}),
         })
 
     async def on_queue_dropped(self, project_id: str, handle: str, *,

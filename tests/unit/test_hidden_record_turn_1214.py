@@ -219,3 +219,48 @@ async def test_agent_manager_hides_only_the_memory_record_turn(tmp_path, kind, h
     kwargs = sam.send.call_args.kwargs
     assert kwargs["daemon_turn"] is True
     assert kwargs.get("hidden", False) is hidden
+
+
+@pytest.mark.asyncio
+async def test_the_record_turns_end_does_not_buzz_the_phone():
+    """The phone buzzes on the end of the user's own pinned turn
+    (``sub_agent.completed`` stamped ``pinned``). The hidden record turn
+    that follows ends with "Recorded.": that end carries no stamp, and the
+    user's next turn is stamped again."""
+    from agent_os.daemon_v2.lifecycle_observer import LifecycleObserver
+    from agent_os.phone_push.choice import EventChoice
+
+    ws, pm, mgr, adapter, transport, _translator, _t = await _rig()
+    am = MagicMock()
+    am.inject_system_message = AsyncMock(return_value="suppressed")
+    am.has_running_children = MagicMock(return_value=False)
+    obs = LifecycleObserver(am, ws)
+    mgr._lifecycle_observer = obs
+    pm._lifecycle = obs
+
+    def _ends():
+        return [e for e in ws.events if e.get("type") == "sub_agent.completed"]
+
+    await _visible_turn(mgr, transport, ws)
+    await _until(lambda: len(_ends()) == 1)
+    assert _ends()[0]["pinned"] is True
+
+    await mgr.send(P, H, "[Orbital memory] record", session_id=S,
+                   dispatch_id=f"{S}:rec", initiator="user_pinned",
+                   daemon_turn=True, hidden=True)
+    transport.push("message", text="Recorded.")
+    transport.push("turn_complete", cause="success")
+    await _until(lambda: len(_ends()) == 2)
+    assert _ends()[1]["summary"] == "Recorded."
+    assert "pinned" not in _ends()[1]
+    assert EventChoice().choose(P, _ends()[1]) is None
+    await _until(lambda: (P, S, H) not in mgr._prompt_active)
+
+    await mgr.send(P, H, "and the tests", session_id=S, dispatch_id=f"{S}:vis2",
+                   initiator="user_pinned")
+    transport.push("message", text="tests pass")
+    transport.push("turn_complete", cause="success")
+    await _until(lambda: len(_ends()) == 3)
+    assert _ends()[2]["pinned"] is True
+    assert EventChoice().choose(P, _ends()[2])["title"] == "Task completed"
+    await pm.stop(P, H, session_id=S)

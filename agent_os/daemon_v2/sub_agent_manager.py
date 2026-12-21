@@ -3578,7 +3578,9 @@ class SubAgentManager:
                 self._lifecycle_observer, "set_dispatch_initiator", None)
             if setter is not None:
                 setter(project_id, handle, prompt.initiator,
-                       session_id=session_id)
+                       session_id=session_id,
+                       **({"hidden": True}
+                          if getattr(prompt, "hidden", False) else {}))
         self._note_turn_owner(prompt)
         self._note_hidden_turn(prompt, project_id, session_id, handle)
         self._process_manager.set_active_dispatch(

@@ -107,6 +107,26 @@ async def test_a_later_management_dispatch_to_the_same_worker_is_not_pinned():
     assert "pinned" not in _broadcast(ws, "sub_agent.completed")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["completed", "error", "failed"])
+async def test_the_hidden_memory_record_turn_is_not_marked(kind):
+    """The record turn after a pinned turn is the daemon's own bookkeeping
+    (``send(hidden=True)``): its end ("Recorded.") must not buzz the phone."""
+    obs, ws = _observer()
+    obs.set_dispatch_initiator(P, H, "user_pinned", session_id=S, hidden=True)
+    await _end(obs, kind)
+    assert "pinned" not in _broadcast(ws, f"sub_agent.{kind}")
+
+
+@pytest.mark.asyncio
+async def test_the_users_next_pinned_turn_after_a_record_turn_is_marked_again():
+    obs, ws = _observer()
+    obs.set_dispatch_initiator(P, H, "user_pinned", session_id=S, hidden=True)
+    obs.set_dispatch_initiator(P, H, "user_pinned", session_id=S)
+    await _end(obs, "completed")
+    assert _broadcast(ws, "sub_agent.completed")["pinned"] is True
+
+
 # ── 1b. which of those buzz ────────────────────────────────────────────────
 
 
