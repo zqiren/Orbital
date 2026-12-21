@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
-import { ChevronDown, ChevronLeft, PanelRight, Plus } from 'lucide-react';
+import { ChevronDown, ChevronLeft, PanelRight, Plus } from './icons';
 import type { AgentRunStatus, FileContent, Project, Trigger } from '../types';
 import type { ProjectPage, ProjectRoute, Route } from '../route';
 import { pageTrail, routeUp } from '../route';
@@ -537,7 +537,7 @@ export default function ProjectDetail({
                   data-testid="phone-back-projects"
                   className="-mr-2 inline-flex h-11 w-8 shrink-0 items-center justify-center rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors"
                 >
-                  <ChevronLeft size={20} strokeWidth={1.9} aria-hidden="true" />
+                  <ChevronLeft size={20} aria-hidden="true" />
                 </button>
               )}
               {onHome && (
@@ -569,7 +569,7 @@ export default function ProjectDetail({
                   <span className="vt-project-title truncate min-w-0 text-title font-semibold text-primary">
                     {projectName}
                   </span>
-                  <ChevronDown size={16} strokeWidth={2} aria-hidden="true" className="shrink-0 text-secondary" />
+                  <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-secondary" />
                 </button>
               </h1>
               {/* Exactly three on the right: New session (the phone has no
@@ -583,7 +583,7 @@ export default function ProjectDetail({
                   data-testid="phone-new-session"
                   className="inline-flex shrink-0 items-center justify-center w-10 h-10 rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors"
                 >
-                  <Plus size={17} strokeWidth={1.9} aria-hidden="true" />
+                  <Plus size={17} aria-hidden="true" />
                 </button>
                 {panelButton}
                 <span data-tour="project-settings" className="inline-flex">

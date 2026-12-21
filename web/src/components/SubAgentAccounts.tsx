@@ -16,7 +16,7 @@
 // as today's Logout has none.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { MoreHorizontal, Plus } from 'lucide-react';
+import { MoreHorizontal, Plus } from './icons';
 import { api } from '../config';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { useAgentAvailability } from '../hooks/useAgentAvailability';

@@ -12,7 +12,7 @@
  * sheet body's footer. `compact` adds container-query classes that drop
  * secondary pieces when the nearest `@container` is narrow.
  */
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from '../icons';
 import { useT } from '../../i18n/useT';
 import { NavButton, ZoomControls } from './NavControls';
 import type { DocumentNavState, PdfNavState, SheetNavState } from './types';

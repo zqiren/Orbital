@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useId } from 'react';
-import { X } from 'lucide-react';
+import { X } from './icons';
 import { useT } from '../i18n/useT';
 import { useOnboardingScan } from '../hooks/useOnboardingScan';
 import type { ImportResult } from '../utils/onboarding';
@@ -60,7 +60,7 @@ export default function ImportProjectsDialog({ onClose, onImported }: ImportProj
             data-testid="import-dialog-close"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-secondary transition-colors duration-150 hover:bg-surface hover:text-primary"
           >
-            <X className="h-4 w-4" aria-hidden="true" />
+            <X size={16} className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
         <ImportProjectsStep

@@ -12,7 +12,7 @@
  * restart or content change.
  */
 
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from './icons';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 
@@ -54,7 +54,7 @@ export default function ClaudemdWarningBanner({ projectId, warning, onDismiss }:
         max-md:mx-2 max-md:px-2 max-md:py-2 max-md:flex-col max-md:items-stretch
       "
     >
-      <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-400" aria-hidden />
+      <AlertTriangle size={16} className="w-4 h-4 mt-0.5 shrink-0 text-amber-400" aria-hidden />
       <div className="flex-1 min-w-0">
         <div>
           {t('claudemd.banner')}

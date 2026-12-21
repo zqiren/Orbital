@@ -19,7 +19,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Folder, Sparkles } from 'lucide-react';
+import { Clock, Folder, Sparkles } from '../../icons';
 import { useT } from '../../../i18n/useT';
 import SourceMark from '../../sources/SourceMark';
 import { NeedMark } from '../../SessionStatusGlyph';
@@ -138,7 +138,7 @@ function makeSprite(rgb: string, core: number, halo: number, haloA: number) {
 function ProjectMark({ text }: { text?: string }) {
   return (
     <span className="src-mk is-neutral">
-      {text ?? <Folder size={16} strokeWidth={1.7} aria-hidden="true" />}
+      {text ?? <Folder size={16} aria-hidden="true" />}
     </span>
   );
 }
@@ -438,7 +438,7 @@ export default function Stage({
   );
 
   const automation = (
-    <span className="src-mk is-neutral"><Clock size={17} strokeWidth={1.5} aria-hidden="true" /></span>
+    <span className="src-mk is-neutral"><Clock size={17} aria-hidden="true" /></span>
   );
 
   return (
@@ -546,7 +546,7 @@ export default function Stage({
       <div className={`st-cell rt${ghost ? ' st-off' : ''}`}>
         <div className="st-rt">
           <span className={`st-router ${nodeCls('router')}`} data-testid="wb-stage-router">
-            <Sparkles size={26} strokeWidth={1.2} aria-hidden="true" />
+            <Sparkles size={26} aria-hidden="true" />
           </span>
           {!ghost && (
             <div className="st-today" data-testid="wb-stage-today">

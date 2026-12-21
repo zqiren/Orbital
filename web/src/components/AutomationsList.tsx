@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Calendar, Clock, FolderOpen, FolderSearch, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Calendar, Clock, FolderOpen, FolderSearch, Pencil, Plus, Trash2 } from './icons';
 import ExamplePrompt from './ExamplePrompt';
 import { useTriggers, type TriggerDraft } from '../hooks/useTriggers';
 import type { Trigger } from '../types';
@@ -140,9 +140,9 @@ function AutomationRow({
     >
       <div className="flex items-center gap-2">
         {isSchedule ? (
-          <Calendar className="w-3.5 h-3.5 shrink-0 text-muted" aria-hidden />
+          <Calendar size={14} className="w-3.5 h-3.5 shrink-0 text-muted" aria-hidden />
         ) : (
-          <FolderOpen className="w-3.5 h-3.5 shrink-0 text-muted" aria-hidden />
+          <FolderOpen size={14} className="w-3.5 h-3.5 shrink-0 text-muted" aria-hidden />
         )}
         <span className="flex-1 truncate text-body font-medium text-primary">
           {trigger.name}
@@ -417,10 +417,10 @@ export default function AutomationsList({ projectId, agents = [], onTryInChat, o
               style={{ background: '#f4a38c', opacity: 0.3 }}
             />
             <span className="absolute left-[14px] top-[16px] flex h-12 w-12 -rotate-6 items-center justify-center rounded-xl border border-border bg-card text-accent shadow-[0_8px_18px_-8px_rgb(0_0_0/0.3)]">
-              <Clock size={20} strokeWidth={1.75} />
+              <Clock size={20} />
             </span>
             <span className="absolute right-[14px] top-[22px] flex h-12 w-12 rotate-6 items-center justify-center rounded-xl border border-border bg-card text-accent shadow-[0_8px_18px_-8px_rgb(0_0_0/0.3)]">
-              <FolderSearch size={20} strokeWidth={1.75} />
+              <FolderSearch size={20} />
             </span>
           </div>
           <p className="mt-4 text-title font-semibold text-primary">{t('automations.empty')}</p>

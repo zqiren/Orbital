@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Sparkles, X } from 'lucide-react';
+import { Sparkles, X } from './icons';
 import { useT } from '../i18n/useT';
 
 interface SkillChipProps {
@@ -39,7 +39,7 @@ export default function SkillChip({ name, title, onRemove, inline = false, 'data
       title={title ?? name}
       aria-label={t('chat.skill.chipAria', { name })}
     >
-      <Sparkles className={`${inline ? 'w-3 h-3' : 'w-3.5 h-3.5'} shrink-0 text-accent`} aria-hidden="true" />
+      <Sparkles size={inline ? 12 : 14} className={`${inline ? 'w-3 h-3' : 'w-3.5 h-3.5'} shrink-0 text-accent`} aria-hidden="true" />
       <span className="truncate font-medium">{name}</span>
       {onRemove && (
         <button
@@ -56,7 +56,7 @@ export default function SkillChip({ name, title, onRemove, inline = false, 'data
               : 'shrink-0 p-0.5 text-secondary hover:text-primary max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center'
           }
         >
-          <X className={inline ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
+          <X size={inline ? 12 : 14} className={inline ? 'w-3 h-3' : 'w-3.5 h-3.5'} />
         </button>
       )}
     </div>

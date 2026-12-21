@@ -11,7 +11,7 @@
  */
 import { useEffect, useId, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
-import { Check, Ellipsis } from 'lucide-react';
+import { Check, Ellipsis } from '../icons';
 import { useT } from '../../i18n/useT';
 
 export interface PanelMenuItem {

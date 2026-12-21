@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ChevronRight, Clock, Play } from 'lucide-react';
+import { ChevronRight, Clock, Play } from './icons';
 import type { Trigger } from '../types';
 import { useT } from '../i18n/useT';
 

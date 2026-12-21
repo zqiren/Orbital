@@ -31,7 +31,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown } from './icons';
 import { api } from '../config';
 import type { Project, SessionScope } from '../types';
 import { useT } from '../i18n/useT';

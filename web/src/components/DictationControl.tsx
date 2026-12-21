@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { Loader2, Mic } from 'lucide-react';
+import { Loader2, Mic } from './icons';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import HintSign from './HintSign';
 import VoiceModelList from './VoiceModelList';

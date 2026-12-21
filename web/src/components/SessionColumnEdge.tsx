@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft } from './icons';
 import { appShortcutAria } from '../hooks/usePanelShortcuts';
 
 /**
@@ -51,7 +51,7 @@ export function SessionColumnHandle({ label, onCollapse }: { label: string; onCo
       onClick={onCollapse}
       className="absolute top-[calc(50%+var(--chrome-top)/2)] right-0 z-10 flex h-7 w-5 -translate-y-1/2 items-center justify-center rounded-md text-secondary transition-colors hover:bg-chrome-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
     >
-      <ChevronLeft size={16} strokeWidth={2.5} aria-hidden="true" />
+      <ChevronLeft size={16} aria-hidden="true" />
     </button>
   );
 }

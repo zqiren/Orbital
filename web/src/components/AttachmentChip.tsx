@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useRef, useState } from 'react';
-import { Check, ClipboardList, FileText, Loader2, RotateCw, X } from 'lucide-react';
+import { Check, ClipboardList, FileText, Loader2, RotateCw, X } from './icons';
 import { humanSize } from '../lib/attachment-upload';
 import { pastedLineCount } from '../lib/pasted-text';
 import { useT } from '../i18n/useT';
@@ -93,9 +93,9 @@ export default function AttachmentChip({
           className="w-8 h-8 rounded object-cover shrink-0"
         />
       ) : isPasted ? (
-        <ClipboardList className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <ClipboardList size={16} className="w-4 h-4 shrink-0" aria-hidden="true" />
       ) : (
-        <FileText
+        <FileText size={16}
           className={`w-4 h-4 shrink-0 ${isPendingOrUploading ? 'opacity-50' : ''}`}
           aria-hidden="true"
         />
@@ -143,7 +143,7 @@ export default function AttachmentChip({
       )}
 
       {isPendingOrUploading && (
-        <Loader2
+        <Loader2 size={16}
           className="w-4 h-4 shrink-0 animate-spin"
           data-testid="chip-spinner"
           aria-label={t('attachmentChip.uploadingAria')}
@@ -151,7 +151,7 @@ export default function AttachmentChip({
       )}
 
       {isDone && (
-        <Check
+        <Check size={16}
           className="w-4 h-4 shrink-0 text-green-500"
           data-testid="chip-check"
           aria-label={t('attachmentChip.uploadedAria')}
@@ -169,7 +169,7 @@ export default function AttachmentChip({
           data-tip={t('attachmentChip.retryAria')}
           className="shrink-0 p-1 hover:text-foreground text-red-500 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
         >
-          <RotateCw className="w-4 h-4" />
+          <RotateCw size={16} className="w-4 h-4" />
         </button>
       ) : null}
 
@@ -182,7 +182,7 @@ export default function AttachmentChip({
           data-tip={t('attachmentChip.removeAria')}
           className="shrink-0 p-1 text-muted-foreground hover:text-foreground rounded max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
         >
-          <X className="w-4 h-4" />
+          <X size={16} className="w-4 h-4" />
         </button>
       )}
 

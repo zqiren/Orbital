@@ -18,6 +18,7 @@
  */
 
 import type { ReactNode } from 'react';
+import { svgStroke } from '../icons';
 
 export type MarkSize = 'sm' | 'md' | 'base' | 'xl';
 const TILE: Record<MarkSize, number> = { sm: 13, md: 22, base: 28, xl: 48 };
@@ -41,7 +42,7 @@ const svg = (px: number, viewBox: string, body: ReactNode) => (
   <svg width={px} height={px} viewBox={viewBox} aria-hidden="true" focusable="false">{body}</svg>
 );
 const stroke = (px: number, d: ReactNode) => (
-  <svg width={px} height={px} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{d}</svg>
+  <svg width={px} height={px} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={svgStroke(px)} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{d}</svg>
 );
 
 /** Brand glyphs on the white tile; `solid` brands fill the tile with their colour. */

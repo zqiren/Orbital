@@ -18,7 +18,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Folder } from 'lucide-react';
+import { Folder } from './icons';
 import { api, ApiError } from '../config';
 import type { GlobalSkill, GlobalSkillGroup, GlobalSkillsResponse } from '../types';
 import { useT } from '../i18n/useT';
@@ -58,7 +58,7 @@ export function skillOwners(skill: GlobalSkill): string[] {
 function SourceMark({ skill }: { skill: GlobalSkill }) {
   const owners = skillOwners(skill);
   if (owners.length === 0) {
-    return <Folder aria-hidden="true" className="h-[13px] w-[13px] shrink-0 text-muted" strokeWidth={1.75} />;
+    return <Folder size={13} aria-hidden="true" className="h-[13px] w-[13px] shrink-0 text-muted" />;
   }
   return (
     <span className="inline-flex items-center gap-0.5">

@@ -20,7 +20,7 @@
  * variable an updater wrote.
  */
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, File, Folder } from 'lucide-react';
+import { ChevronDown, ChevronRight, File, Folder } from '../icons';
 import type { FileContent, FileEntry, RecentFile, WebSocketEvent } from '../../types';
 import type { AnnotationDraft } from '../../utils/annotations';
 import type { TouchedFile, TouchedOp } from '../../utils/panelSelectors';

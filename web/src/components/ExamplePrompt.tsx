@@ -13,7 +13,7 @@
  * `onClick` it renders as a plain (non-interactive) card.
  */
 
-import type { LucideIcon } from 'lucide-react';
+import type { LucideIcon } from './icons';
 
 interface ExamplePromptProps {
   icon: LucideIcon;

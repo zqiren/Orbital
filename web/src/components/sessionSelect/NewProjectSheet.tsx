@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Check } from 'lucide-react';
+import { Check, ICON_STROKE_STRONG } from '../icons';
 import FolderBrowserPanel from '../FolderBrowserPanel';
 import { placePopover, type Placement } from '../workbench/ProjectPicker';
 import { ApiError } from '../../config';
@@ -225,7 +225,7 @@ export default function NewProjectSheet({ anchor, placement = 'side', fileCount,
         {fileCount > 0 && (
           <label className="np-chk" data-testid="new-project-bring">
             <input type="checkbox" checked={bring} onChange={(e) => setBring(e.target.checked)} />
-            <span className="np-bx" aria-hidden="true"><Check size={10} strokeWidth={3} /></span>
+            <span className="np-bx" aria-hidden="true"><Check strokeWidth={ICON_STROKE_STRONG} size={10} /></span>
             <span>{t(fileCount === 1 ? 'sessionSelect.bring.one' : 'sessionSelect.bring.other', { n: fileCount })}</span>
           </label>
         )}

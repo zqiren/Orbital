@@ -17,7 +17,7 @@
  * A fanout worker (spec 009) opens here too: its body is the drill-in view.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import { Loader2 } from './icons';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import { sessionMessagesKey } from '../utils/sessionMessagesStore';

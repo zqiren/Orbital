@@ -23,7 +23,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Folder, FolderPlus, MessageSquare, Sparkles } from 'lucide-react';
+import { Check, Folder, FolderPlus, MessageSquare, Sparkles } from '../icons';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { projectDisplayName } from '../../utils/projectDisplayName';
@@ -57,7 +57,7 @@ export interface ProjectPickerProps {
 }
 
 function ck(on: boolean) {
-  return <span className="wb-ck">{on ? <Check size={14} strokeWidth={2.4} aria-hidden="true" /> : null}</span>;
+  return <span className="wb-ck">{on ? <Check size={14} aria-hidden="true" /> : null}</span>;
 }
 
 export default function ProjectPicker({
@@ -83,7 +83,7 @@ export default function ProjectPicker({
             data-testid="wb-opt-new-project"
             onClick={onNewProject}
           >
-            <span className="wb-gl"><FolderPlus size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+            <span className="wb-gl"><FolderPlus size={13} aria-hidden="true" /></span>
             <span className="wb-tx"><span className="wb-n1">{t('sessionSelect.newProject')}</span></span>
             {ck(false)}
           </button>
@@ -99,7 +99,7 @@ export default function ProjectPicker({
           data-testid="wb-opt-none"
           onClick={noProject.onPick}
         >
-          <span className="wb-gl"><MessageSquare size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+          <span className="wb-gl"><MessageSquare size={13} aria-hidden="true" /></span>
           <span className="wb-tx"><span className="wb-n1">{t('newSession.noProject')}</span></span>
           {ck(noProject.selected)}
         </button>
@@ -116,7 +116,7 @@ export default function ProjectPicker({
           data-testid="wb-opt-auto"
           onClick={onAuto}
         >
-          <span className="wb-gl"><Sparkles size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+          <span className="wb-gl"><Sparkles size={13} aria-hidden="true" /></span>
           <span className="wb-tx"><span className="wb-n1">{t('workbench.composer.auto')}</span></span>
           <span className="wb-note">{t('workbench.composer.needsKey')}</span>
           {ck(false)}
@@ -131,7 +131,7 @@ export default function ProjectPicker({
           data-testid="wb-opt-auto"
           onClick={onAuto}
         >
-          <span className="wb-gl"><Sparkles size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+          <span className="wb-gl"><Sparkles size={13} aria-hidden="true" /></span>
           <span className="wb-tx"><span className="wb-n1">{t('workbench.composer.auto')}</span></span>
           {ck(auto === 'ticked' || autoSelected)}
         </button>
@@ -148,7 +148,7 @@ export default function ProjectPicker({
           data-testid={`wb-opt-project-${p.project_id}`}
           onClick={() => onPick(p.project_id)}
         >
-          <span className="wb-gl"><Folder size={13} strokeWidth={1.9} aria-hidden="true" /></span>
+          <span className="wb-gl"><Folder size={13} aria-hidden="true" /></span>
           <span className="wb-tx"><span className="wb-n1">{projectDisplayName(p, t)}</span></span>
           {ck(selectedId === p.project_id)}
         </button>

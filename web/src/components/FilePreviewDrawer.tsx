@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
-import { ChevronRight, X } from 'lucide-react';
+import { ChevronRight, X } from './icons';
 import type { FileContent } from '../types';
 import FilePreview from './FilePreview';
 import { useT } from '../i18n/useT';

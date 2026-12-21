@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ReactNode } from 'react';
-import { Minus, MoveHorizontal, Plus } from 'lucide-react';
+import { Minus, MoveHorizontal, Plus } from '../icons';
 import { useT } from '../../i18n/useT';
 
 /** Compact icon button for the navigation row (fits the narrow panel). */

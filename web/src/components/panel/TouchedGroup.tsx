@@ -12,7 +12,7 @@
  * auto-expanded folders and op badges.
  */
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, File } from 'lucide-react';
+import { ChevronDown, ChevronRight, File } from '../icons';
 import type { TouchedFile, TouchedOp } from '../../utils/panelSelectors';
 import { useT } from '../../i18n/useT';
 import type { StringKey } from '../../i18n/strings';

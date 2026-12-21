@@ -11,7 +11,7 @@
  * count and a gutter chevron; a hover pencil names a version inline.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, Pencil, X } from 'lucide-react';
+import { ChevronRight, Pencil, X } from '../icons';
 import type { FileHistoryList, HistoryVersion } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
@@ -271,7 +271,7 @@ export default function HistoryColumn({
                 open ? 'rotate-90' : ''
               }`}
             >
-              <ChevronRight size={11} strokeWidth={2.4} aria-hidden />
+              <ChevronRight size={11} aria-hidden />
             </button>
           )}
           <div className="flex min-h-5 items-center gap-[7px] text-body font-medium text-primary">

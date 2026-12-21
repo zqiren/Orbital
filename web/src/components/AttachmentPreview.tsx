@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X } from 'lucide-react';
+import { X } from './icons';
 import { useT } from '../i18n/useT';
 import { PREVIEW_MAX_BYTES } from '../lib/text-like';
 
@@ -108,7 +108,7 @@ export default function AttachmentPreview({ source, onClose }: Props) {
             data-testid="attachment-preview-close"
             className="shrink-0 p-1 rounded text-secondary hover:text-primary hover:bg-card-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 max-md:min-h-[44px] max-md:min-w-[44px] max-md:flex max-md:items-center max-md:justify-center"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X size={16} className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
         <div className="px-4 pb-4 overflow-auto flex-1 min-h-0">

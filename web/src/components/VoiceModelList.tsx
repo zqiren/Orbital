@@ -9,7 +9,7 @@
  * Download only; Settings → Voice input shows the full set.
  */
 
-import { Check, Trash2, X } from 'lucide-react';
+import { Check, Trash2, X, ICON_STROKE_STRONG } from './icons';
 import { regionForLocale } from '../i18n/locales';
 import { useLocale } from '../i18n/LocaleContext';
 import { useT } from '../i18n/useT';
@@ -78,7 +78,7 @@ export default function VoiceModelList({ snapshot, variant }: Props) {
                   active ? 'border-accent bg-accent text-white' : 'border-border'
                 } ${selectable && !active ? 'hover:border-accent' : ''} disabled:opacity-40`}
               >
-                {active && <Check size={12} strokeWidth={3} aria-hidden="true" />}
+                {active && <Check strokeWidth={ICON_STROKE_STRONG} size={12} aria-hidden="true" />}
               </button>
             )}
             <span className="flex min-w-0 flex-1 items-baseline gap-2">

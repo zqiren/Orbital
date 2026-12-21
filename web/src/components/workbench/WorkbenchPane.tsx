@@ -19,7 +19,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRight, Maximize2, Minimize2, X } from 'lucide-react';
+import { ArrowRight, Maximize2, Minimize2, X } from '../icons';
 import type { AgentRunStatus, FileContent, Project } from '../../types';
 import { useT } from '../../i18n/useT';
 import { getOutsideFileContent, revealOutsidePath, useFiles } from '../../hooks/useFiles';
@@ -155,7 +155,7 @@ export default function WorkbenchPane({
           onClick={() => onOpenSession(sessionId)}
         >
           {t('workbench.card.open')}
-          <ArrowRight size={13} strokeWidth={2} aria-hidden="true" />
+          <ArrowRight size={13} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -165,7 +165,7 @@ export default function WorkbenchPane({
           data-tip={t('workbench.pane.close')}
           onClick={onClose}
         >
-          <X size={15} strokeWidth={1.75} aria-hidden="true" />
+          <X size={15} aria-hidden="true" />
         </button>
       </div>
       <div className="wb-pbody">

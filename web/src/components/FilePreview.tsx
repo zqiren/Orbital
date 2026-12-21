@@ -22,7 +22,8 @@ import {
   Globe,
   Info,
   SquareArrowOutUpRight,
-} from 'lucide-react';
+  ICON_STROKE_STRONG,
+} from './icons';
 import type { FileContent } from '../types';
 import MarkdownContent from './MarkdownContent';
 import { OpenPathContext } from './filePreviewContext';
@@ -761,7 +762,7 @@ export default function FilePreview({
                 onClick={() => handleDownload(fileContent.content, fileContent.mime || 'application/octet-stream', fileName)}
                 className="inline-flex items-center gap-1.5 bg-accent text-white text-body font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150"
               >
-                <Download size={14} />
+                <Download strokeWidth={ICON_STROKE_STRONG} size={14} />
                 {t('fileExplorer.download')}
               </button>
             )}

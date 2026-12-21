@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { PanelLeft } from 'lucide-react';
+import { PanelLeft } from './icons';
 import { useT } from '../i18n/useT';
 
 interface AppPhoneHeaderProps {
@@ -38,7 +38,7 @@ export default function AppPhoneHeader({ wash, onHome, onProjects }: AppPhoneHea
         data-testid="mobile-projects"
         className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-secondary hover:text-primary"
       >
-        <PanelLeft size={17} strokeWidth={1.8} aria-hidden="true" />
+        <PanelLeft size={17} aria-hidden="true" />
       </button>
     </div>
   );

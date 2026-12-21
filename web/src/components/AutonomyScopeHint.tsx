@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Info } from 'lucide-react';
+import { Info } from './icons';
 import { useT } from '../i18n/useT';
 
 export default function AutonomyScopeHint() {
@@ -68,7 +68,7 @@ export default function AutonomyScopeHint() {
         }}
         className="inline-flex shrink-0 items-center rounded-full border-0 bg-transparent p-[5px] -m-[5px] ml-1 text-muted transition-colors duration-150 hover:text-primary aria-expanded:text-primary focus-visible:outline-2 focus-visible:outline-accent/45 max-md:p-[13px] max-md:-m-[13px] [-webkit-tap-highlight-color:transparent]"
       >
-        <Info aria-hidden="true" className="h-3.5 w-3.5" strokeWidth={1.75} />
+        <Info size={14} aria-hidden="true" className="h-3.5 w-3.5" />
       </button>
       {open && (
         <span

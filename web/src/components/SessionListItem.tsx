@@ -55,7 +55,7 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check } from 'lucide-react';
+import { Check, ICON_STROKE_STRONG } from './icons';
 import type { Project, SessionListEntry, SessionPlan } from '../types';
 import { AnchoredProjectPicker } from './workbench/ProjectPicker';
 import { SessionMark } from './SessionStatusGlyph';
@@ -392,7 +392,7 @@ function SessionListItemBase({
             aria-label={t('sessionSelect.tick')}
             className={`session-cbox${checked ? ' is-on' : ''}`}
           >
-            <Check size={10} strokeWidth={3} aria-hidden="true" />
+            <Check strokeWidth={ICON_STROKE_STRONG} size={10} aria-hidden="true" />
           </span>
         </span>
       ) : (
@@ -870,7 +870,7 @@ function TodoCount({ plan }: { plan: SessionPlan }) {
               return (
                 <li key={from + i} className={done ? 'is-done' : isCur ? 'is-cur' : ''} data-status={e.status}>
                   <span className="tm">
-                    {done ? <Check size={12} strokeWidth={2.25} aria-hidden="true" />
+                    {done ? <Check size={12} aria-hidden="true" />
                       : isCur ? <span className="session-spin" aria-hidden="true" />
                         : <span className="ring" aria-hidden="true" />}
                   </span>

@@ -221,7 +221,8 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     expect(btn.parentElement?.parentElement?.textContent).toContain('Orbital');
     const svg = btn.querySelector('svg')!;
     expect(svg).toHaveAttribute('width', '17');
-    expect(Number(svg.getAttribute('stroke-width'))).toBeCloseTo(1.3, 1);
+    // 2026-12-21: the app's one icon weight, 1px drawn (24/17 on the grid).
+    expect(Number(svg.getAttribute('stroke-width')) * 17 / 24).toBeCloseTo(1, 5);
     fireEvent.click(btn);
     expect(onNewSession).toHaveBeenCalledTimes(1);
     rerender(<Sidebar {...defaultProps} route={{ name: 'workbench' }} onNewSession={onNewSession} />);
@@ -447,12 +448,12 @@ describe('Sidebar — project folder and status badge', () => {
 });
 
 describe('Sidebar — workspace zone glyphs', () => {
-  it('draw at the project folder\'s weight (14px, stroke 1.5), the same as the edge strip', () => {
+  it('draw at the project folder\'s weight (14px, 1px drawn), the same as the edge strip', () => {
     render(<Sidebar {...defaultProps} onSelectTodo={vi.fn()} onSelectArtifacts={vi.fn()} />);
     for (const id of ['sidebar-workbench', 'sidebar-todo', 'sidebar-artifacts']) {
       const svg = screen.getByTestId(id).querySelector('svg')!;
       expect(svg.getAttribute('width')).toBe('14');
-      expect(svg.getAttribute('stroke-width')).toBe('1.5');
+      expect(Number(svg.getAttribute('stroke-width')) * 14 / 24).toBeCloseTo(1, 5);
     }
   });
 });
@@ -657,9 +658,10 @@ describe('Sidebar — the collapse chevron', () => {
     expect(button).toHaveAttribute('aria-expanded', 'true');
     const svg = button.querySelector('svg');
     expect(svg).not.toBeNull();
-    // 2026-12-17: redrawn in the compose icon's thin line (0.92 rendered px).
+    // 2026-12-17: redrawn in the compose icon's thin line; 2026-12-21: the
+    // app's one icon weight, 1px drawn (24/16 on the grid).
     expect(svg).toHaveAttribute('width', '16');
-    expect(Number(svg!.getAttribute('stroke-width'))).toBeCloseTo(1.38, 2);
+    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
     expect(button).toHaveClass('thin-ic');
     expect(button.closest('nav')).toBeNull();
     expect(button.parentElement?.parentElement?.textContent).toContain('Orbital');

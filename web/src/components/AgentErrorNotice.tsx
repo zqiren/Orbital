@@ -28,7 +28,7 @@
  */
 
 import { useCallback, useState } from 'react';
-import { AlertCircle, Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2 } from './icons';
 import { useT } from '../i18n/useT';
 import { useAgentLogin } from '../hooks/useAgentLogin';
 import { refreshAgentAvailability, useAgentAvailability } from '../hooks/useAgentAvailability';
@@ -69,7 +69,7 @@ function SignInButton({ agent, onSignedIn }: { agent: string; onSignedIn: () => 
         onClick={() => void login.start()}
         className="inline-flex shrink-0 items-center gap-1.5 px-2.5 py-1 rounded-md text-caption font-medium bg-accent text-white hover:bg-accent/85 transition-colors duration-150 disabled:opacity-70"
       >
-        {login.busy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+        {login.busy && <Loader2 size={12} className="h-3 w-3 animate-spin" aria-hidden="true" />}
         {login.busy ? t('subAgentCard.startingLogin') : t('wizard.agents.signIn')}
       </button>
       {login.busy && login.url && (

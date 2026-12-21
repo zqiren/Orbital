@@ -557,8 +557,8 @@ describe('EdgeStrip — the column chevron', () => {
     const svg = chevron.querySelector('svg');
     expect(svg).not.toBeNull();
     expect(svg).toHaveAttribute('width', '16');
-    // 0.92 rendered px on the 24-grid at 16px.
-    expect(Number(svg!.getAttribute('stroke-width'))).toBeCloseTo(1.38, 2);
+    // 2026-12-21: the app's one icon weight, 1px drawn (24/16 on the grid).
+    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
     // Design pass D: on the tint, the hover box is the chrome hover (white .6).
     expect(chevron).toHaveClass('rounded-md', 'group-hover:bg-chrome-hover');
     expect(getStrip()).toHaveClass('group');
@@ -622,12 +622,12 @@ describe('EdgeStrip — To-do and Artifacts glyphs (spec 225)', () => {
     expect(onTogglePin).not.toHaveBeenCalled();
   });
 
-  it('draw their glyphs at the list rows\' weight (14px, stroke 1.5), so collapsing moves nothing', () => {
+  it('draw their glyphs at the list rows\' weight (14px, 1px drawn), so collapsing moves nothing', () => {
     renderStrip({ onHome: vi.fn(), onTodo: vi.fn(), onArtifacts: vi.fn() });
     for (const id of ['strip-workbench', 'strip-todo', 'strip-artifacts']) {
       const svg = screen.getByTestId(id).querySelector('svg')!;
       expect(svg.getAttribute('width')).toBe('14');
-      expect(svg.getAttribute('stroke-width')).toBe('1.5');
+      expect(Number(svg.getAttribute('stroke-width')) * 14 / 24).toBeCloseTo(1, 5);
     }
   });
 

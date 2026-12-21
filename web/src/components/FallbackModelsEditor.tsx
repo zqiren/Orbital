@@ -14,7 +14,7 @@
  * skips null entries, so an unfinished row is inert rather than an error.
  */
 import { useState } from 'react';
-import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, X } from './icons';
 import type { CredentialCard, FallbackModelEntry } from '../types';
 import { useT } from '../i18n/useT';
 import CardPicker from './CardPicker';
@@ -59,9 +59,9 @@ export default function FallbackModelsEditor({
         className="flex items-center gap-2 text-title font-semibold text-primary hover:text-accent transition-all duration-150 w-full text-left mb-2"
       >
         {expanded ? (
-          <ChevronDown className="w-4 h-4 shrink-0" />
+          <ChevronDown size={16} className="w-4 h-4 shrink-0" />
         ) : (
-          <ChevronRight className="w-4 h-4 shrink-0" />
+          <ChevronRight size={16} className="w-4 h-4 shrink-0" />
         )}
         <span>{t('fallback.heading')}</span>
         {!expanded && models.length > 0 && (
@@ -100,7 +100,7 @@ export default function FallbackModelsEditor({
                 className="shrink-0 text-secondary hover:text-error transition-colors p-1 mt-1.5 max-md:min-w-[44px] max-md:min-h-[44px] flex items-center justify-center"
                 title={t('fallback.remove')}
               >
-                <X className="w-4 h-4" />
+                <X size={16} className="w-4 h-4" />
               </button>
             </div>
           ))}
@@ -111,7 +111,7 @@ export default function FallbackModelsEditor({
             data-testid="fallback-add"
             className="flex items-center gap-1.5 text-body text-secondary hover:text-accent transition-all duration-150"
           >
-            <Plus className="w-4 h-4" />
+            <Plus size={16} className="w-4 h-4" />
             {t('fallback.addCta')}
           </button>
         </div>

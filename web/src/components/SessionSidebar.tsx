@@ -92,7 +92,7 @@
  */
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, Plus, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Clock, FolderSearch, Layers, ListFilter, ListOrdered, Plus, Search, X } from './icons';
 import { useSessions } from '../hooks/useSessions';
 import { markUnread, useSeenReplies } from '../hooks/useSeenReplies';
 import { seenKey } from '../utils/sessionUnread';
@@ -892,7 +892,7 @@ export function SessionSidebar({
             }`}
           >
             <span className="w-[14px] shrink-0 flex items-center justify-center text-secondary">
-              <Layers size={13} strokeWidth={2} aria-hidden="true" />
+              <Layers size={13} aria-hidden="true" />
             </span>
             <span className="flex-1 min-w-0 truncate">{t('sessionSidebar.overview')}</span>
           </button>
@@ -1045,7 +1045,7 @@ export function SessionSidebar({
             className="new-session-raised w-full flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] text-left text-caption text-primary transition-colors"
           >
             <span className="w-[14px] shrink-0 flex items-center justify-center text-secondary">
-              <Plus size={13} strokeWidth={2} aria-hidden="true" />
+              <Plus size={13} aria-hidden="true" />
             </span>
             <span className="flex-1 min-w-0 truncate">{t('sessionSidebar.newSessionRow')}</span>
           </button>
@@ -1220,7 +1220,7 @@ export function SessionRail({
           data-testid="session-rail-chevron"
           className="absolute left-0 top-1/2 flex h-7 w-5 -translate-y-1/2 items-center justify-center rounded-md text-secondary transition-colors group-hover:bg-chrome-hover group-hover:text-primary"
         >
-          <ChevronRight size={16} strokeWidth={2.5} aria-hidden="true" />
+          <ChevronRight size={16} aria-hidden="true" />
         </span>
         {waiting && (
           <span

@@ -21,7 +21,7 @@
  */
 
 import type { KeyboardEvent, ReactNode } from 'react';
-import { ArrowRight, Check } from 'lucide-react';
+import { ArrowRight, Check, ICON_STROKE_STRONG } from '../icons';
 import { useT } from '../../i18n/useT';
 import { formatRelativeTime } from '../../utils/relativeTime';
 import { getAgentIcon, MAIN_AGENT_HANDLE } from '../../utils/agentIcons';
@@ -116,7 +116,7 @@ export default function TodoCard({
           else onTick(item);
         }}
       >
-        <span className="td-box"><Check size={10} strokeWidth={3} aria-hidden="true" /></span>
+        <span className="td-box"><Check strokeWidth={ICON_STROKE_STRONG} size={10} aria-hidden="true" /></span>
       </button>
     </span>
   );
@@ -167,7 +167,7 @@ export default function TodoCard({
               onHandOff(item);
             }}
           >
-            <ArrowRight size={14} strokeWidth={2} aria-hidden="true" />
+            <ArrowRight size={14} aria-hidden="true" />
           </button>
         )}
       </span>

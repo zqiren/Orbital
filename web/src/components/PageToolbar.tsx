@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft } from './icons';
 import { useT } from '../i18n/useT';
 
 export interface PageToolbarCrumb {
@@ -116,7 +116,7 @@ export default function PageToolbar({
         data-testid={backTestId}
         className="vt-settings-back inline-flex shrink-0 items-center gap-1 h-8 pl-2 pr-3 rounded-lg bg-soft-button text-body font-medium text-primary transition-colors duration-150 hover:bg-soft-button-hover max-md:min-h-[44px]"
       >
-        <ChevronLeft size={16} strokeWidth={2.2} aria-hidden="true" />
+        <ChevronLeft size={16} aria-hidden="true" />
         {t('settingsToolbar.back')}
       </button>
       <span className="w-px h-5 shrink-0 bg-border" aria-hidden="true" />

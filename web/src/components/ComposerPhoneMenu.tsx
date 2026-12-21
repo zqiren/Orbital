@@ -25,7 +25,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles } from './icons';
 import { useT } from '../i18n/useT';
 import type { SessionWorktree, WorktreeOptions } from '../types';
 import { COMPOSER_ICON_BTN } from './composerControls';
@@ -225,7 +225,7 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
                     <GitBranchPlus size={16} />
                   </span>
                   <span className="min-w-0 flex-1 truncate">{t('composer.folder.new')}</span>
-                  {folder.on && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+                  {folder.on && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
                 </button>
               )}
               {!worktreeRow && branch && (

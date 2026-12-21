@@ -40,7 +40,7 @@ import {
   memo, useEffect, useLayoutEffect, useRef, useState,
   type KeyboardEvent as ReactKeyboardEvent, type ReactNode,
 } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight } from './icons';
 import MessageAvatar from './MessageAvatar';
 import { getAgentIcon } from '../utils/agentIcons';
 import { COMPOSER_DD } from './composerControls';
@@ -976,10 +976,9 @@ function PinTargetSelect({
               {/* Right: the list opens beside the menu. A phone: down, under
                   the row, flipped while open. */}
               <span className={`flex shrink-0 ${way ? '' : isOpen ? 'text-primary' : 'text-muted'}`}>
-                <ChevronRight size={11} strokeWidth={2.2} className="max-md:hidden" />
+                <ChevronRight size={11} className="max-md:hidden" />
                 <ChevronDown
                   size={11}
-                  strokeWidth={2.2}
                   className={`hidden max-md:block transition-transform duration-150 ${isOpen ? 'rotate-180' : ''}`}
                 />
               </span>

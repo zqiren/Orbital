@@ -16,7 +16,7 @@
  * Narrow composer: the label goes and the icon stays, like the access level.
  */
 
-import { GitBranch, GitBranchPlus } from 'lucide-react';
+import { GitBranch, GitBranchPlus } from './icons';
 import { useT } from '../i18n/useT';
 import type { SessionWorktree, WorktreeOptions } from '../types';
 import { COMPOSER_DD, COMPOSER_DD_ON } from './composerControls';

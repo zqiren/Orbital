@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, ChevronDown, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, ShieldAlert, ShieldCheck } from './icons';
 import { useT } from '../i18n/useT';
 import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
@@ -46,7 +46,7 @@ export function AccessLevelChoices({ safeMode, onPick }: { safeMode: boolean; on
       >
         <ShieldCheck size={16} aria-hidden="true" className="shrink-0" />
         <span className="flex-1">{t('safeMode.label')}</span>
-        {safeMode && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+        {safeMode && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
       </button>
       <button
         type="button"
@@ -57,7 +57,7 @@ export function AccessLevelChoices({ safeMode, onPick }: { safeMode: boolean; on
       >
         <ShieldAlert size={16} aria-hidden="true" className="shrink-0" />
         <span className="flex-1">{t('composer.access.full')}</span>
-        {!safeMode && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+        {!safeMode && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
       </button>
     </>
   );

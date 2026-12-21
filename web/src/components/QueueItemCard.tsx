@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { CheckCheck, Paperclip, User, X, Zap } from 'lucide-react';
+import { CheckCheck, Paperclip, User, X, Zap } from './icons';
 import type { QueueAttempt, QueueItem } from '../types';
 import { useT } from '../i18n/useT';
 import MessageAvatar from './MessageAvatar';
@@ -79,18 +79,20 @@ function priorityMeta(priority: number): { labelKey: StringKey; cls: string } {
 
 function SourceIcon({
   source,
+  size = 12,
   className = 'w-3 h-3 shrink-0',
 }: {
   source: QueueItem['source'];
+  size?: number;
   className?: string;
 }) {
   switch (source) {
     case 'trigger':
-      return <Zap className={`${className} text-accent`} aria-hidden />;
+      return <Zap size={size} className={`${className} text-accent`} aria-hidden />;
     case 'upload':
-      return <Paperclip className={`${className} text-secondary`} aria-hidden />;
+      return <Paperclip size={size} className={`${className} text-secondary`} aria-hidden />;
     default:
-      return <User className={`${className} text-secondary`} aria-hidden />;
+      return <User size={size} className={`${className} text-secondary`} aria-hidden />;
   }
 }
 
@@ -138,7 +140,7 @@ function SourceChip({ source }: { source: QueueItem['source'] }) {
         : 'queue.item.source.you';
   return (
     <span className={`inline-flex shrink-0 items-center gap-1 ${META}`}>
-      <SourceIcon source={source} className="w-2.5 h-2.5 shrink-0" />
+      <SourceIcon source={source} size={10} className="w-2.5 h-2.5 shrink-0" />
       {t(labelKey)}
     </span>
   );
@@ -191,7 +193,7 @@ function AttachedFiles({ item }: { item: QueueItem }) {
           className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 ${META}`}
           data-testid="queue-item-file-refs"
         >
-          <Paperclip className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
+          <Paperclip size={10} className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
           {refs.map((ref) => (
             <span key={ref} className="truncate max-w-[180px]" title={ref}>
               {basename(ref)}
@@ -220,7 +222,7 @@ function TriggerOrigin({ item }: { item: QueueItem }) {
   if (!isTriggerItem(item)) return null;
   return (
     <div className={`flex items-center gap-1 ${META}`} data-testid="queue-item-trigger-origin">
-      <Zap className="w-3 h-3 shrink-0 text-muted" aria-hidden="true" />
+      <Zap size={12} className="w-3 h-3 shrink-0 text-muted" aria-hidden="true" />
       <span>{t('queue.item.from', { name: item.trigger_name ?? t('queue.item.automation') })}</span>
     </div>
   );
@@ -263,7 +265,7 @@ function RemoveButton({
           : 'text-secondary hover:text-error shrink-0 p-1 -m-1 rounded transition-colors'
       }
     >
-      <X className="w-3.5 h-3.5" />
+      <X size={14} className="w-3.5 h-3.5" />
     </button>
   );
 }
@@ -400,7 +402,7 @@ function DoneRow({
     // recedes instead of stacking full-weight cards.
     <Shell item={item} className={`${CARD} border-border/40`}>
       <div className="flex items-center gap-2.5">
-        <CheckCheck className="w-3.5 h-3.5 shrink-0 text-success/70" aria-hidden />
+        <CheckCheck size={14} className="w-3.5 h-3.5 shrink-0 text-success/70" aria-hidden />
         <div className="min-w-0 flex-1">
           <div className="truncate text-body text-secondary">{itemText(item)}</div>
           {latest?.summary && (

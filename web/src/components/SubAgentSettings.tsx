@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight } from './icons';
 import { api } from '../config';
 import { refreshAgentAvailability } from '../hooks/useAgentAvailability';
 import { useWebSocket } from '../hooks/useWebSocket';

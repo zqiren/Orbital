@@ -9,7 +9,7 @@
  * 9th, so the selection is always visible.
  */
 import { useEffect, useRef } from 'react';
-import { Check, Search } from 'lucide-react';
+import { Check, Search } from '../icons';
 import type { CatalogProvider } from '../../types';
 import { useT } from '../../i18n/useT';
 import ProviderLogo from './ProviderLogo';
@@ -68,7 +68,7 @@ export default function ProviderTiles({
         {sel ? (
           <ProviderLogo id={sel.id} name={sel.display_name} size={24} />
         ) : (
-          <Search aria-hidden="true" className="h-[22px] w-[22px] text-muted" strokeWidth={1.6} />
+          <Search size={22} aria-hidden="true" className="h-[22px] w-[22px] text-muted" />
         )}
         <span
           className={`max-w-full truncate text-micro @md:text-caption ${
@@ -126,7 +126,7 @@ export default function ProviderTiles({
       {moreOpen && (
         <div className="mt-2 surface-float-static surface-float-nested" data-testid="connect-more-panel">
           <div className="m-1 mb-0.5 flex h-9 items-center gap-2 rounded-[9px] bg-sidebar px-2.5 text-muted">
-            <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" strokeWidth={1.6} />
+            <Search size={14} aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <input
               ref={searchRef}
               type="text"
@@ -155,7 +155,7 @@ export default function ProviderTiles({
                   <span className={`min-w-0 flex-1 truncate ${selected === p.id ? 'font-medium' : ''}`}>
                     {nameOf(p)}
                   </span>
-                  {selected === p.id && <Check aria-hidden="true" className="h-3.5 w-3.5 text-accent" />}
+                  {selected === p.id && <Check size={14} aria-hidden="true" className="h-3.5 w-3.5 text-accent" />}
                 </button>
               </div>
             ))}

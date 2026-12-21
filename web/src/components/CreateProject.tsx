@@ -4,7 +4,7 @@
 
 import { useState, useEffect, useId, useRef } from 'react';
 import AutonomyScopeHint from './AutonomyScopeHint';
-import { ChevronDown, ChevronRight, Folder, FolderPlus, Lightbulb, Loader2, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderPlus, Lightbulb, Loader2, X } from './icons';
 import type {
   Autonomy,
   ProjectCreateRequest,

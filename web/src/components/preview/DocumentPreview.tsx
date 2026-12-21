@@ -29,7 +29,7 @@ import {
   type LazyExoticComponent,
   type ReactNode,
 } from 'react';
-import { Download, File } from 'lucide-react';
+import { Download, File, ICON_STROKE_STRONG } from '../icons';
 import { ApiError } from '../../config';
 import { useFileBytes } from '../../hooks/useFiles';
 import { useT } from '../../i18n/useT';
@@ -181,7 +181,7 @@ export default function DocumentPreview({
               onClick={() => saveBytes(readyBytes)}
               className="inline-flex items-center gap-1.5 bg-accent text-white text-body font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150"
             >
-              <Download size={14} aria-hidden />
+              <Download strokeWidth={ICON_STROKE_STRONG} size={14} aria-hidden />
               {t('fileExplorer.download')}
             </button>
           )}

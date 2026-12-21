@@ -43,7 +43,8 @@ import {
   SquarePen,
   Trash,
   X,
-} from 'lucide-react';
+  ICON_STROKE_STRONG,
+} from './icons';
 import type {
   CardDeleteResponse,
   CardMutationResponse,
@@ -274,7 +275,7 @@ export default function CardList({
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-body text-secondary py-4">
-        <Loader2 className="w-4 h-4 animate-spin" />
+        <Loader2 size={16} className="w-4 h-4 animate-spin" />
         {t('llm.loading')}
       </div>
     );
@@ -372,7 +373,7 @@ export default function CardList({
                       {/* The mark stays beside the name: the chips wrap, not the logo. */}
                       <span className="mt-px shrink-0">
                         {rowBusy === 'select' ? (
-                          <Loader2 className="w-[18px] h-[18px] animate-spin text-accent" />
+                          <Loader2 size={18} className="w-[18px] h-[18px] animate-spin text-accent" />
                         ) : (
                           <ProviderLogo id={card.provider} name={providerName} size={18} />
                         )}
@@ -387,7 +388,7 @@ export default function CardList({
                           data-testid={`card-selected-${card.id}`}
                           className="shrink-0 inline-flex items-center gap-1 text-micro rounded-full px-2 py-0.5 bg-accent/10 text-accent"
                         >
-                          <Check className="w-3 h-3" />
+                          <Check size={12} className="w-3 h-3" />
                           {mode === 'global'
                             ? t('cards.badge.default')
                             : t('cards.badge.inUse')}
@@ -465,7 +466,7 @@ export default function CardList({
                       busy={rowBusy === 'test'}
                       onClick={() => testCard(card)}
                     >
-                      <Activity className="w-4 h-4" strokeWidth={1.5} />
+                      <Activity size={16} className="w-4 h-4" />
                     </IconAction>
                     <IconAction
                       testId={`card-edit-${card.id}`}
@@ -476,7 +477,7 @@ export default function CardList({
                         setEditing(card);
                       }}
                     >
-                      <SquarePen className="w-4 h-4" strokeWidth={1.5} />
+                      <SquarePen size={16} className="w-4 h-4" />
                     </IconAction>
                     <IconAction
                       testId={`card-delete-${card.id}`}
@@ -486,7 +487,7 @@ export default function CardList({
                       danger
                       onClick={() => deleteCard(card)}
                     >
-                      <Trash className="w-4 h-4" strokeWidth={1.5} />
+                      <Trash size={16} className="w-4 h-4" />
                     </IconAction>
                   </div>
                 </div>
@@ -567,7 +568,7 @@ function HealthMark({ health, cardId }: { health: CardHealth; cardId: string }) 
       {/* role=img + aria-label: the text still reaches a screen reader, and
           the button this sits inside keeps a complete accessible name. */}
       <span role="img" aria-label={health.text} data-testid={`card-health-${cardId}`}>
-        <Icon className={`w-4 h-4 ${tone}`} strokeWidth={1.5} />
+        <Icon size={16} className={`w-4 h-4 ${tone}`} />
       </span>
       {/* Absolutely positioned, so revealing it never reflows the row. */}
       <span
@@ -597,7 +598,7 @@ function AddButton({ onClick, label }: { onClick: () => void; label: string }) {
       onClick={onClick}
       className="inline-flex items-center gap-1.5 text-body font-medium text-accent border border-dashed border-border rounded-lg px-3 py-2 hover:border-accent hover:bg-accent/5 transition-all duration-150 w-full justify-center max-md:min-h-[44px]"
     >
-      <Plus className="w-4 h-4" strokeWidth={1.5} />
+      <Plus size={16} className="w-4 h-4" />
       {label}
     </button>
   );
@@ -613,7 +614,7 @@ function SelectionDot({ selected }: { selected: boolean }) {
         selected ? 'border-accent bg-accent' : 'border-border bg-card'
       }`}
     >
-      {selected && <Check className="w-2.5 h-2.5 text-white" strokeWidth={3} />}
+      {selected && <Check size={10} strokeWidth={ICON_STROKE_STRONG} className="w-2.5 h-2.5 text-white" />}
     </span>
   );
 }
@@ -650,7 +651,7 @@ function IconAction({
           danger ? 'hover:text-error' : 'hover:text-accent'
         }`}
       >
-        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : children}
+        {busy ? <Loader2 size={16} className="w-4 h-4 animate-spin" /> : children}
       </button>
       {/* Our own label rather than the native `title`: three icon-only
           controls need to name themselves on hover, and the browser's
@@ -756,7 +757,7 @@ export function CardFormModal({
                     aria-busy={busy || undefined}
                     className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-accent px-5 text-body font-medium text-white transition-all duration-150 hover:bg-accent/90 disabled:opacity-45 max-md:w-full max-md:min-h-[44px]"
                   >
-                    {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                    {busy && <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
                     {t('settings.save')}
                   </button>
                 </div>

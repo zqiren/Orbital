@@ -23,7 +23,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft } from '../icons';
 import { useT } from '../../i18n/useT';
 import { useFiles } from '../../hooks/useFiles';
 import { fetchPathWithFallback } from '../../utils/openPathWithFallback';

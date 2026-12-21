@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { ChevronRight, Folder, FolderPlus, Home, Monitor, FileText, Download, Clock, Loader2 } from 'lucide-react';
+import { ChevronRight, Folder, FolderPlus, Home, Monitor, FileText, Download, Clock, Loader2 } from './icons';
 import { api, ApiError } from '../config';
 import { useT, translate } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';

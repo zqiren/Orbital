@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { Settings } from 'lucide-react';
+import { Settings } from './icons';
 import { useT } from '../i18n/useT';
 
 interface SettingsIconProps {

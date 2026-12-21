@@ -33,7 +33,7 @@
 // itself is a static layout with no enter/exit transition.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft } from 'lucide-react';
+import { ChevronLeft } from './icons';
 import { api } from '../config';
 import { useAgent } from '../hooks/useAgent';
 import { useT } from '../i18n/useT';

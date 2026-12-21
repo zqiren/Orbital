@@ -4,7 +4,7 @@
 
 import { parseAskAnswer, stripTurnNote } from '../utils/askAnswer';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Clock, Pencil, RotateCw } from 'lucide-react';
+import { Clock, Pencil, RotateCw } from './icons';
 import HintSign from './HintSign';
 import type { DisplayItem } from '../utils/chatTransform';
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
@@ -476,7 +476,7 @@ export default function ChatMessage({
           <span className="text-secondary">{senderLabel}</span>
           {time && <span className="text-secondary">· {time}</span>}
           {queuedHint && (
-            <HintSign label={queuedHint} icon={Clock} iconClassName="h-3 w-3" align="right" testId="queued-clock">
+            <HintSign label={queuedHint} icon={Clock} iconSize={12} align="right" testId="queued-clock">
               <span className="font-sans">{queuedHint}</span>
             </HintSign>
           )}
