@@ -408,3 +408,43 @@ def test_ws_endpoint_computer_window_unaffected(real_app):
         ws.send_json({"type": "subscribe", "project_ids": ["p1"]})
         assert ws.receive_json() == {"type": "subscribed", "project_ids": ["p1"]}
     assert paired_phones.get_store()._heard == {}
+
+
+# ── a notification shows plain words, not markdown signs ───────────────────
+
+@pytest.mark.parametrize("text,plain", [
+    ("**Done.** The fix is in `choice.py`.", "Done. The fix is in choice.py."),
+    ("## Result\n\n- **Cause:** a _hidden_ turn\n- *Change:* one line",
+     "Result\n• Cause: a hidden turn\n• Change: one line"),
+    ("See [the report](https://example.com/r) and ~~ignore~~ this.",
+     "See the report and ignore this."),
+    ("```python\nprint('hi')\n```\nran fine", "print('hi')\nran fine"),
+    ("1. first\n2. __second__\n> quoted", "1. first\n2. second\nquoted"),
+    # Not markdown: names with underscores, globs, arithmetic stay as written.
+    ("renamed my_var_name and tests/**/*.py, 2 * 3 * 4", "renamed my_var_name and tests/**/*.py, 2 * 3 * 4"),
+    ("", ""),
+])
+def test_plain_text_drops_markdown_signs(text, plain):
+    from agent_os.phone_push.choice import plain_text
+    assert plain_text(text) == plain
+
+
+def test_a_pinned_finish_is_shown_without_markdown_signs():
+    got = _choice().choose(P, _done(summary="**Fixed.** The phone is quiet for `Recorded.` now."))
+    assert got["body"] == "Fixed. The phone is quiet for Recorded. now."
+
+
+def test_a_management_finish_and_a_notify_are_shown_without_markdown_signs():
+    c = _choice()
+    c.choose(P, {"type": "agent.status", "status": "running", "session_id": S})
+    got = c.choose(P, {"type": "agent.status", "status": "idle", "session_id": S,
+                       "summary": "### Done\n**3 files** changed"})
+    assert got["body"] == "Done\n3 files changed"
+    got = c.choose(P, {"type": "agent.notify", "title": "**Build** ready",
+                       "body": "Open `dist/` — *all green*"})
+    assert (got["title"], got["body"]) == ("Build ready", "Open dist/ — all green")
+
+
+def test_the_cut_is_made_after_the_signs_are_gone():
+    got = _choice().choose(P, _done(summary="**" + "a" * 100 + "**"))
+    assert got["body"] == "a" * 100

@@ -28,6 +28,7 @@ Titles stay the existing English strings (backend text, not UI chrome).
 
 from __future__ import annotations
 
+import re
 import time
 
 NOTIFY_PER_HOUR = 5
@@ -80,7 +81,7 @@ class EventChoice:
                 return _out(title, (event.get("reason") or "")[:100], "high")
             if status in ("completed", "idle") and had_activity and prefs.get("task_completed", True):
                 title = "(scheduled) Task completed" if is_scheduled else "Task completed"
-                return _out(title, (event.get("summary") or "Agent finished")[:100])
+                return _out(title, (plain_text(event.get("summary")) or "Agent finished")[:100])
             return None
 
         # agent.notify
@@ -91,10 +92,11 @@ class EventChoice:
             return None
         if self._is_rate_limited(project_id):
             return None
-        title = event.get("title") or "Agent notification"
+        title = plain_text(event.get("title")) or "Agent notification"
         if is_scheduled:
             title = f"(scheduled) {title}"
-        return _out(title, (event.get("body") or "")[:200], "high" if urgency == "high" else "normal")
+        return _out(title, plain_text(event.get("body"))[:200],
+                    "high" if urgency == "high" else "normal")
 
     def _pinned_worker_end(self, project_id: str, event: dict) -> dict | None:
         """The end of the user's own turn with a pinned worker.
@@ -115,6 +117,7 @@ class EventChoice:
             summary = (event.get("summary") or "").strip()
             if summary == "(no output)":
                 summary = ""
+            summary = plain_text(summary)
             return _out("Task completed", (summary or "Agent finished")[:100])
         if not prefs.get("errors", True):
             return None
@@ -153,3 +156,38 @@ class EventChoice:
 
 def _out(title: str, body: str, urgency: str = "normal") -> dict:
     return {"title": title, "body": body, "urgency": urgency}
+
+
+# A notification is drawn as plain text, so an agent's markdown would show its
+# signs ("**Done.**"). Only paired emphasis around words, list and heading
+# marks at a line's start, code marks and links are taken; a name with
+# underscores, a glob or a product sign in the text stays as written.
+_FENCE = re.compile(r"^\s*(```|~~~).*$", re.M)
+_IMAGE_OR_LINK = re.compile(r"!?\[([^\]\n]*)\]\([^)\n]*\)")
+_CODE = re.compile(r"`+([^`\n]+?)`+")
+_HEADING = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+", re.M)
+_QUOTE = re.compile(r"^[ \t]{0,3}(?:>[ \t]?)+", re.M)
+_BULLET = re.compile(r"^([ \t]*)[-*+][ \t]+(?:\[[ xX]\][ \t]+)?", re.M)
+_RULE = re.compile(r"^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$", re.M)
+_EMPHASIS = (
+    re.compile(r"(?<![\w*/])\*{1,3}(?=[^\s*])(.+?)(?<=[^\s*])\*{1,3}(?![\w*/])"),
+    re.compile(r"(?<![\w_])_{1,3}(?=[^\s_])(.+?)(?<=[^\s_])_{1,3}(?![\w_])"),
+    re.compile(r"~~(?=\S)(.+?)(?<=\S)~~"),
+)
+
+
+def plain_text(text) -> str:
+    """``text`` (an agent's markdown) as the plain words a notification shows."""
+    if not isinstance(text, str) or not text:
+        return ""
+    out = _FENCE.sub("", text)
+    out = _IMAGE_OR_LINK.sub(r"\1", out)
+    out = _CODE.sub(r"\1", out)
+    out = _RULE.sub("", out)
+    out = _HEADING.sub("", out)
+    out = _QUOTE.sub("", out)
+    out = _BULLET.sub("\\1\u2022 ", out)
+    for pattern in _EMPHASIS:
+        out = pattern.sub(r"\1", out)
+    lines = [line.rstrip() for line in out.splitlines()]
+    return "\n".join(line for line in lines if line.strip()).strip()
