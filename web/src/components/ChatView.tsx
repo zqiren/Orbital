@@ -1093,8 +1093,12 @@ const chatReadingWidth: number = (() => {
  * root's width, the same for both. The messages' right side also gives back
  * the scroller's own scrollbar (`--chat-sb`, 0 for an overlay scrollbar) so
  * both right edges meet. The scrollbar itself stays at the pane's edge.
+ * The messages' left side also gives back the avatar gutter (2.25rem: the
+ * 26px avatar and its 10px gap, the `ml-9` of the step rows), so an agent's
+ * text, not its avatar, starts at the composer's left edge and the two are
+ * centred on each other; the avatar hangs in the margin.
  */
-const READ_COL_MSGS = 'pl-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2))] pr-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_var(--chat-sb,0px)))]';
+const READ_COL_MSGS = 'pl-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_2.25rem))] pr-[max(1.75rem,calc((100%_-_var(--chat-read-w))/2_-_var(--chat-sb,0px)))]';
 const READ_COL_COMPOSER = 'px-[max(1rem,calc((100%_-_var(--chat-read-w))/2))]';
 
 /**
