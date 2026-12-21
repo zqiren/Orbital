@@ -38,6 +38,79 @@ describe('timestampedName', () => {
     const out = timestampedName('???');
     expect(out).toMatch(/^\d{4}-\d{2}-\d{2}T\d{6}-file$/);
   });
+
+  // The five CSVs a user pasted together: the old ASCII-only scrub reduced
+  // them to "-DAU.csv", ".csv", ".csv", "-30.csv", "-30.csv" and the server
+  // silently overwrote the collisions.
+  const stripTs = (s: string) => s.replace(/^\d{4}-\d{2}-\d{2}T\d{6}-/, '');
+  const utf8Len = (s: string) => new TextEncoder().encode(s).length;
+
+  it('keeps Chinese names, so files pasted together stay distinct', () => {
+    const names = [
+      '周度DAU与新增.csv',
+      '周度手动与自动设置事件.csv',
+      '小鹅设置事件分布探查.csv',
+      '近30天设置事件来源分布.csv',
+      '近30天设置事件来源分类占比.csv',
+    ];
+    const out = names.map((n) => stripTs(timestampedName(n)));
+    expect(out).toEqual(names);
+    expect(new Set(out).size).toBe(5);
+  });
+
+  it('keeps accented Latin and combining marks, composed to NFC', () => {
+    expect(stripTs(timestampedName('résumé final.pdf'))).toBe('résumé-final.pdf');
+    // macOS hands out decomposed (NFD) names: e + U+0301.
+    expect(stripTs(timestampedName('cafe\u0301.txt'))).toBe('caf\u00e9.txt');
+  });
+
+  it('still strips separators, traversal, and characters illegal on Windows/macOS', () => {
+    expect(stripTs(timestampedName('../../报告.txt'))).toBe('报告.txt');
+    expect(stripTs(timestampedName('a\\b\\数据.csv'))).toBe('数据.csv');
+    expect(stripTs(timestampedName('报<告>:"|?*\u0000\u0007名.csv'))).toBe('报-告-名.csv');
+    expect(stripTs(timestampedName('..隐藏.txt'))).toBe('隐藏.txt');
+    expect(stripTs(timestampedName('\u202Efdp.exe'))).toBe('fdp.exe');
+    expect(stripTs(timestampedName('？？？'))).toBe('file');
+  });
+
+  it('replaces emoji with a separator and never leaves a lone surrogate', () => {
+    const out = stripTs(timestampedName('🎉派对🎉 照片.png'));
+    expect(out).toBe('派对-照片.png');
+    expect(out).not.toMatch(/[\uD800-\uDFFF]/);
+  });
+
+  it('caps a long CJK name at 200 UTF-8 bytes and keeps the extension', () => {
+    const out = timestampedName('数'.repeat(300) + '.csv');
+    expect(utf8Len(out)).toBeLessThanOrEqual(200);
+    expect(out.endsWith('.csv')).toBe(true);
+    expect(stripTs(out)).toMatch(/^数+\.csv$/);
+  });
+
+  it('never cuts an astral letter in half when truncating', () => {
+    // 𠮷 (U+20BB7) is a letter outside the BMP: a surrogate pair, 4 UTF-8 bytes.
+    const out = timestampedName('𠮷'.repeat(100) + '.txt');
+    expect(utf8Len(out)).toBeLessThanOrEqual(200);
+    expect(out.endsWith('.txt')).toBe(true);
+    expect(stripTs(out)).toMatch(/^(?:𠮷)+\.txt$/u);
+    expect(out).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  it('caps a name whose extension alone is too long', () => {
+    const out = timestampedName('a.' + '扩'.repeat(200));
+    expect(utf8Len(out)).toBeLessThanOrEqual(200);
+  });
+
+  it('keeps ASCII names byte-identical to the old behaviour', () => {
+    expect(stripTs(timestampedName('My Photo (2).jpg'))).toBe('My-Photo-2.jpg');
+    expect(stripTs(timestampedName('..\\..\\evil.txt'))).toBe('evil.txt');
+    expect(stripTs(timestampedName('a..b...c.tar.gz'))).toBe('a-b-c.tar.gz');
+    expect(stripTs(timestampedName('.env'))).toBe('env');
+    expect(stripTs(timestampedName('report-.md'))).toBe('report.md');
+    expect(stripTs(timestampedName('x_y-z.TXT'))).toBe('x_y-z.TXT');
+    const long = timestampedName('a'.repeat(300) + '.txt');
+    expect(long.length).toBe(200);
+    expect(stripTs(long)).toBe('a'.repeat(200 - 18 - 4) + '.txt');
+  });
 });
 
 describe('humanSize', () => {

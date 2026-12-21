@@ -704,6 +704,63 @@ async def write_file_content(project_id: str, req: WriteFileRequest):
     return {"path": req.path, "size": len(data)}
 
 
+_MAX_UPLOAD_NAME_TRIES = 1000
+
+
+def _same_file_bytes(path: str, data: bytes) -> bool:
+    """True when ``path`` is a regular file holding exactly ``data``."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) != len(data):
+            return False
+        with open(path, "rb") as f:
+            return f.read() == data
+    except OSError:
+        return False
+
+
+def _write_upload_no_clobber(
+    target_dir: str, safe_name: str, data: bytes, real_ws: str,
+) -> tuple[str, str]:
+    """Write an upload without ever replacing an existing file.
+
+    Tries ``name.ext``, then ``name-2.ext``, ``name-3.ext``, ... Each try
+    creates the file with exclusive create (``"xb"``), so two concurrent
+    uploads of one name cannot both claim it. A taken name that already
+    holds exactly these bytes IS this upload (a retry or a re-attach of the
+    same file): it is reused, not copied, which keeps the upload queue
+    item's ``upload:{rel_path}:{size}`` dedup working.
+
+    Each candidate is containment-checked with realpath before the write, so
+    a pre-planted symlink pointing outside the workspace is refused (400)
+    rather than followed. Returns ``(final_name, dest_path)``.
+    """
+    stem, ext = os.path.splitext(safe_name)
+    for n in range(1, _MAX_UPLOAD_NAME_TRIES + 1):
+        name = safe_name if n == 1 else f"{stem}-{n}{ext}"
+        dest = os.path.join(target_dir, name)
+        real_dest = os.path.realpath(dest)
+        if real_dest != real_ws and not real_dest.startswith(real_ws + os.sep):
+            raise HTTPException(status_code=400, detail="Path outside workspace")
+        try:
+            f = open(dest, "xb")
+        except FileExistsError:
+            if _same_file_bytes(dest, data):
+                return name, dest
+            continue
+        try:
+            with f:
+                f.write(data)
+        except BaseException:
+            # Don't leave a half-written file squatting on the name.
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
+            raise
+        return name, dest
+    raise HTTPException(status_code=409, detail="No free file name for this upload")
+
+
 @router.post("/projects/{project_id}/files/upload")
 async def upload_file(
     project_id: str,
@@ -726,22 +783,13 @@ async def upload_file(
 
     # Sanitize filename: only keep the basename to prevent path traversal via filename
     safe_name = os.path.basename(file.filename or "upload")
-    if not safe_name:
+    if safe_name in ("", ".", ".."):
         safe_name = "upload"
 
-    dest = os.path.join(target_dir, safe_name)
-
-    # Verify the destination is still within workspace — realpath so a
-    # pre-planted symlink at ``dest`` pointing outside can't redirect the write
-    # (same escape class as the editable-file write endpoint). A not-yet-created
-    # dest resolves to a real path under the workspace and is allowed.
+    # Never overwrite: a name already taken by different content gets a
+    # suffix (``name-2.csv``), and the response names the file actually written.
     real_ws = os.path.realpath(workspace)
-    real_dest = os.path.realpath(dest)
-    if real_dest != real_ws and not real_dest.startswith(real_ws + os.sep):
-        raise HTTPException(status_code=400, detail="Path outside workspace")
-
-    with open(dest, "wb") as f:
-        f.write(data)
+    safe_name, dest = _write_upload_no_clobber(target_dir, safe_name, data, real_ws)
 
     rel_path = os.path.join(path.lstrip("/"), safe_name)
 

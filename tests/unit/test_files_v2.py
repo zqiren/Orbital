@@ -218,6 +218,113 @@ class TestUpload:
         uploaded = os.path.join(str(workspace), "subdir", "custom.txt")
         assert os.path.isfile(uploaded)
 
+    def test_upload_same_name_never_overwrites(self, client, workspace):
+        """Two different files with one name both survive: the second lands
+        under a suffixed name, and each response names the file it wrote."""
+        r1 = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("data.csv", b"first", "text/csv")},
+        )
+        r2 = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("data.csv", b"second", "text/csv")},
+        )
+        r3 = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("data.csv", b"third", "text/csv")},
+        )
+        assert [r.status_code for r in (r1, r2, r3)] == [200, 200, 200]
+        paths = [r.json()["path"] for r in (r1, r2, r3)]
+        assert paths == ["uploads/data.csv", "uploads/data-2.csv", "uploads/data-3.csv"]
+        up = os.path.join(str(workspace), "uploads")
+        for rel, body in zip(paths, (b"first", b"second", b"third")):
+            with open(os.path.join(str(workspace), rel), "rb") as f:
+                assert f.read() == body
+        assert sorted(os.listdir(up)) == ["data-2.csv", "data-3.csv", "data.csv"]
+
+    def test_upload_identical_retry_reuses_the_file(self, client, workspace):
+        """A retry of the same bytes under the same name is the same file:
+        no copy, same path (keeps the upload queue item's dedup working)."""
+        for _ in range(2):
+            r = client.post(
+                "/api/v2/projects/proj_1/files/upload",
+                files={"file": ("same.txt", b"same bytes", "text/plain")},
+            )
+            assert r.status_code == 200
+            assert r.json()["path"] == "uploads/same.txt"
+        assert os.listdir(os.path.join(str(workspace), "uploads")) == ["same.txt"]
+
+    def test_upload_retry_of_a_suffixed_file_finds_it(self, client, workspace):
+        for body in (b"one", b"two", b"two"):
+            r = client.post(
+                "/api/v2/projects/proj_1/files/upload",
+                files={"file": ("r.txt", body, "text/plain")},
+            )
+        assert r.json()["path"] == "uploads/r-2.txt"
+        assert sorted(os.listdir(os.path.join(str(workspace), "uploads"))) == ["r-2.txt", "r.txt"]
+
+    def test_upload_chinese_filename_round_trips(self, client, workspace):
+        name = "2026-12-21T161520-周度手动与自动设置事件.csv"
+        body = "日期,次数\n2026-12-01,3\n".encode("utf-8")
+        r = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": (name, body, "text/csv")},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["path"] == f"uploads/{name}"
+        with open(os.path.join(str(workspace), "uploads", name), "rb") as f:
+            assert f.read() == body
+
+    def test_upload_does_not_reuse_a_directory_of_that_name(self, client, workspace):
+        os.makedirs(os.path.join(str(workspace), "uploads", "x.txt"))
+        r = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("x.txt", b"x", "text/plain")},
+        )
+        assert r.status_code == 200
+        assert r.json()["path"] == "uploads/x-2.txt"
+
+    def test_upload_concurrent_same_name_both_survive(self, workspace, monkeypatch):
+        """The pick-and-create is atomic: a file that appears between the
+        free-name check and the write is not clobbered."""
+        from agent_os.api.routes import files_v2
+
+        up = os.path.join(str(workspace), "uploads")
+        os.makedirs(up, exist_ok=True)
+        real_open = open
+        raced = {"done": False}
+
+        def racing_open(path, mode="r", *a, **kw):
+            # Another upload creates race.csv right before ours opens it.
+            if (not raced["done"] and "x" in mode
+                    and os.path.basename(str(path)) == "race.csv"):
+                raced["done"] = True
+                with real_open(path, "wb") as other:
+                    other.write(b"the other upload")
+            return real_open(path, mode, *a, **kw)
+
+        monkeypatch.setattr(files_v2, "open", racing_open, raising=False)
+        name, dest = files_v2._write_upload_no_clobber(
+            up, "race.csv", b"ours", os.path.realpath(str(workspace)))
+        assert name == "race-2.csv"
+        with real_open(os.path.join(up, "race.csv"), "rb") as f:
+            assert f.read() == b"the other upload"
+        with real_open(os.path.join(up, "race-2.csv"), "rb") as f:
+            assert f.read() == b"ours"
+
+    def test_upload_symlink_out_of_workspace_still_refused(self, client, workspace, tmp_path_factory):
+        # ``workspace`` IS tmp_path, so the outside target needs its own dir.
+        outside = tmp_path_factory.mktemp("outside") / "outside_target.txt"
+        outside.write_bytes(b"secret")
+        os.makedirs(os.path.join(str(workspace), "uploads"), exist_ok=True)
+        os.symlink(str(outside), os.path.join(str(workspace), "uploads", "link.txt"))
+        r = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("link.txt", b"pwn", "text/plain")},
+        )
+        assert r.status_code == 400
+        assert outside.read_bytes() == b"secret"
+
 
 class TestDownload:
     def test_download_file(self, client):

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+/** Cap on the whole uploaded name, in UTF-8 bytes (well under the 255-byte
+ *  name limit of APFS/ext4/NTFS-via-UTF-8). */
 const MAX_FILENAME_LEN = 200;
 
 export function timestampedName(originalName: string): string {
@@ -26,18 +28,24 @@ export function timestampedName(originalName: string): string {
     .split('/')
     .pop() ?? originalName;
 
-  // Sanitize: keep alphanumerics, ".", "-", "_"; replace everything else.
-  // Disallow leading dots so ".." doesn't survive intact. Tidy up
-  // dangling separators around the file extension so we don't ship names
-  // like "My-Photo-2-.jpg" — split, scrub each part, rejoin.
-  const lastDot = justBasename.lastIndexOf('.');
-  const rawBase = lastDot > 0 ? justBasename.slice(0, lastDot) : justBasename;
-  const rawExt = lastDot > 0 ? justBasename.slice(lastDot + 1) : '';
+  // Sanitize: keep letters, digits and combining marks in any script (so
+  // "周度DAU与新增.csv" or "résumé.pdf" keep their names), plus ".", "-",
+  // "_"; replace everything else — whitespace, punctuation, symbols/emoji,
+  // control and format characters, and the characters Windows/macOS refuse
+  // in names (<>:"|?* and NUL) — with "-". NFC first so a decomposed macOS
+  // name ("e" + U+0301) keeps its accent as one character. Disallow leading
+  // dots so ".." doesn't survive intact. Tidy up dangling separators around
+  // the file extension so we don't ship names like "My-Photo-2-.jpg" —
+  // split, scrub each part, rejoin.
+  const normalized = justBasename.normalize('NFC');
+  const lastDot = normalized.lastIndexOf('.');
+  const rawBase = lastDot > 0 ? normalized.slice(0, lastDot) : normalized;
+  const rawExt = lastDot > 0 ? normalized.slice(lastDot + 1) : '';
 
   const scrub = (s: string) =>
     s
       .replace(/\.{2,}/g, '-')
-      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/[^\p{L}\p{N}\p{M}._-]+/gu, '-')
       .replace(/-+/g, '-')
       .replace(/^[-.]+/, '')
       .replace(/[-.]+$/, '');
@@ -47,20 +55,49 @@ export function timestampedName(originalName: string): string {
   let sanitized = extClean ? `${baseClean}.${extClean}` : baseClean;
   if (!sanitized) sanitized = 'file';
 
+  // The cap is in UTF-8 bytes (a CJK character is 3, an astral one 4):
+  // file systems limit a name to 255 bytes, not 255 characters. For ASCII
+  // bytes == characters, so ASCII names truncate exactly as before.
   let combined = `${ts}-${sanitized}`;
-  if (combined.length > MAX_FILENAME_LEN) {
+  if (utf8Bytes(combined) > MAX_FILENAME_LEN) {
     // Keep the extension if there is one.
     const dotIdx = sanitized.lastIndexOf('.');
     const ext = dotIdx >= 0 ? sanitized.slice(dotIdx) : '';
     const prefix = `${ts}-`;
-    const room = MAX_FILENAME_LEN - prefix.length - ext.length;
-    const base = sanitized
-      .slice(0, dotIdx >= 0 ? dotIdx : sanitized.length)
-      .slice(0, Math.max(1, room));
+    const room = MAX_FILENAME_LEN - prefix.length - utf8Bytes(ext);
+    const base = truncateUtf8(
+      sanitized.slice(0, dotIdx >= 0 ? dotIdx : sanitized.length),
+      Math.max(1, room),
+    );
     combined = `${prefix}${base}${ext}`;
+    // An extension too long to keep: cut the whole name instead.
+    if (utf8Bytes(combined) > MAX_FILENAME_LEN) {
+      combined = truncateUtf8(combined, MAX_FILENAME_LEN);
+    }
   }
 
   return combined;
+}
+
+const utf8Encoder = new TextEncoder();
+
+function utf8Bytes(s: string): number {
+  return utf8Encoder.encode(s).length;
+}
+
+/** Longest prefix of `s` that fits in `maxBytes` UTF-8 bytes, cut on a code
+ *  point boundary (never half a surrogate pair). Always keeps at least the
+ *  first code point, matching the old `slice(0, Math.max(1, room))`. */
+function truncateUtf8(s: string, maxBytes: number): string {
+  let out = '';
+  let used = 0;
+  for (const ch of s) {
+    const n = utf8Bytes(ch);
+    if (used + n > maxBytes && out) break;
+    out += ch;
+    used += n;
+  }
+  return out;
 }
 
 export function humanSize(bytesCount: number): string {
