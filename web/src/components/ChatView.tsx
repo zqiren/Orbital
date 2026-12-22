@@ -3381,10 +3381,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, []);
 
   const showLanding = landing !== undefined && !loading && items.length === 0 && !stream;
-  // The composer (and the notices above it) join the conversation's reading
-  // column; under the project context page, which runs the pane's full
-  // width, they keep the pane's edges.
-  const composerPad = showLanding ? 'px-4' : READ_COL_COMPOSER;
+  // The composer (and the notices above it) sit in the conversation's reading
+  // column, also under the project context page (which itself runs the
+  // pane's full width), so the input keeps its width when the first message
+  // starts the session.
+  const composerPad = READ_COL_COMPOSER;
 
   // The project context page's "+ new session" (2026-11-29): the page's own
   // composer starts the session, so the column's button just puts the caret

@@ -8068,11 +8068,20 @@ describe('ChatView: the context page send opens its session with the bubble', ()
     await flushEffects();
     expect(container.querySelector('[data-testid="landing-page"]')).toBeTruthy();
     const fetchesBefore = apiWithTotalCalls.length;
+    const composerClassOnPage = container.querySelector('[data-tour="composer"]')!.className;
     await act(async () => { typeInComposer('Fix the hero copy'); });
     await act(async () => { pressKey('Enter'); });
     await flushEffects();
-    return { order, landingSent, fetchesBefore, releaseInject };
+    return { order, landingSent, fetchesBefore, releaseInject, composerClassOnPage };
   }
+
+  it('the input under the page is in the reading column, and keeps its width when the session opens', async () => {
+    const { composerClassOnPage } = await sendFromLanding();
+    expect(composerClassOnPage).toContain('px-[max(1rem,calc((100%_-_var(--chat-read-w))/2))]');
+    expect(composerClassOnPage).not.toMatch(/(^|\s)px-4(\s|$)/);
+    expect(container.querySelector('[data-testid="landing-page"]')).toBeNull();
+    expect(container.querySelector('[data-tour="composer"]')!.className).toBe(composerClassOnPage);
+  });
 
   it('opens the session before the inject answers, with the bubble and no history fetch', async () => {
     const { order, landingSent, fetchesBefore, releaseInject } = await sendFromLanding();
