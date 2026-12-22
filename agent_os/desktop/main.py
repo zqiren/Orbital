@@ -1433,6 +1433,24 @@ def open_window(port: int, held: bool = False):
             return win_titlebar.apply_titlebar_theme(
                 win_titlebar.window_handle(window), theme)
 
+    class MacApi(Api):
+        """macOS only; a page that does not find these uploads as before."""
+
+        def paste_files(self, copy_all=False):
+            """The clipboard's files and images (``native_files.collect``)."""
+            from agent_os.desktop import native_files
+            return native_files.paste_files(bool(copy_all))
+
+        def take_drop(self, token, copy_all=False):
+            """The content of a drop the shell took from the web view."""
+            from agent_os.desktop import native_files
+            return native_files.take_drop(str(token), bool(copy_all))
+
+        def save_staged(self, path, project_id, name):
+            """A pasted or dropped file, into the project's ``uploads/``."""
+            from agent_os.desktop import native_files
+            return native_files.save_staged(str(path), str(project_id), str(name))
+
     # Set icon in background thread (needs window to exist first)
     icon_thread = threading.Thread(target=_set_window_icon, daemon=True)
     icon_thread.start()
@@ -1626,7 +1644,7 @@ def open_window(port: int, held: bool = False):
         height=800,
         min_size=(800, 600),
         text_select=True,
-        js_api=Api(),
+        js_api=MacApi() if sys.platform == "darwin" else Api(),
         frameless=inline_titlebar,
         # Must be False whenever frameless is on: pywebview implements easy_drag
         # by making the *entire* WebKitHost surface a drag handle, so dragging to
@@ -1683,6 +1701,13 @@ def open_window(port: int, held: bool = False):
     # gets the microphone without WebKit's per-launch alert (macOS only).
     from agent_os.desktop import media_capture
     media_capture.install(window)
+    if sys.platform == "darwin":
+        # Drops with no real path (images, promised files); before
+        # webview.start(), which builds the view.
+        from agent_os.desktop import native_files
+        if native_files.install(window.evaluate_js):
+            window.events.loaded += lambda: _run_on_main_thread(
+                lambda: native_files.register_types(window))
     # Held for the agent: the terminal keeps the screen (no activation).
     webview.start(icon=resolve_window_icon_path(),
                   func=None if held else _activate_macos, **start_kwargs)

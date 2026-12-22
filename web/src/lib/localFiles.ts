@@ -11,7 +11,14 @@
  * for the attach button and, for drag and drop, hands the dropped files' real
  * paths to the page as an `orbital:native-drop` event. Every other client
  * (browser, phone through the relay) has neither and keeps uploading.
+ *
+ * macOS app: a paste, and a drop with no lasting path (an image dragged from
+ * WeChat or a browser), are read by the shell (`native_files.py`). What has no
+ * path comes back "staged": saved on this machine, not yet in a project. The
+ * composer moves it into `uploads/` with `saveStagedFile`, as an upload.
  */
+
+import { timestampedName } from './attachment-upload';
 
 export interface LocalFileEntry {
   /** Absolute realpath on this machine. */
@@ -20,6 +27,15 @@ export interface LocalFileEntry {
   name: string;
   size: number;
   mime: string;
+  /** Saved by the shell in its own folder; to be moved into a project. */
+  staged?: boolean;
+}
+
+/** What a paste or a drop brought: `failed` = items that were files or
+ *  images but could not be read. */
+export interface NativeFiles {
+  files: LocalFileEntry[];
+  failed: number;
 }
 
 export const NATIVE_DROP_EVENT = 'orbital:native-drop';
@@ -38,6 +54,67 @@ export async function pickLocalFiles(): Promise<LocalFileEntry[]> {
   } catch {
     return [];
   }
+}
+
+function nativeFiles(result: unknown): NativeFiles {
+  const r = (result ?? {}) as { files?: unknown; failed?: unknown };
+  return {
+    files: Array.isArray(r.files) ? r.files.filter(isEntry) : [],
+    failed: typeof r.failed === 'number' ? r.failed : 0,
+  };
+}
+
+/** True in the macOS app, whose shell reads the clipboard itself. */
+export function canPasteNative(): boolean {
+  return typeof window !== 'undefined'
+    && typeof window.pywebview?.api?.paste_files === 'function';
+}
+
+/** The clipboard's files and images; `failed` 1 when the shell cannot say. */
+export async function pasteNative(copyAll: boolean): Promise<NativeFiles> {
+  try {
+    return nativeFiles(await window.pywebview!.api.paste_files!(copyAll));
+  } catch {
+    return { files: [], failed: 1 };
+  }
+}
+
+/** The token of a drop the shell took over, on the event it sends for it. */
+export function nativeDropToken(e: Event | undefined): string | null {
+  const token = (e as { orbitalDrop?: unknown } | undefined)?.orbitalDrop;
+  return typeof token === 'string' ? token : null;
+}
+
+/** The content of a taken-over drop (waits while the source app writes it). */
+export async function takeNativeDrop(token: string, copyAll: boolean): Promise<NativeFiles> {
+  try {
+    return nativeFiles(await window.pywebview!.api.take_drop!(token, copyAll));
+  } catch {
+    return { files: [], failed: 1 };
+  }
+}
+
+/** Move a staged file into the project's `uploads/`: an upload's result. */
+export async function saveStagedFile(
+  path: string, projectId: string, name: string,
+): Promise<{ path: string; size: number }> {
+  return window.pywebview!.api.save_staged!(path, projectId, timestampedName(name));
+}
+
+/**
+ * Did this paste or drop carry a file or an image, whether or not the page
+ * can read it? Plain text and links did not. `drop`: a drop that exposes no
+ * type at all counts too (WebKit shows a raw image drag that way).
+ */
+export function carriesFile(dt: DataTransfer | null | undefined, drop = false): boolean {
+  if (!dt) return false;
+  const types = Array.from(dt.types ?? []);
+  if ((dt.files?.length ?? 0) > 0 || types.includes('Files')
+    || types.some((t) => t.startsWith('image/'))
+    || Array.from(dt.items ?? []).some((i) => i.kind === 'file')) return true;
+  if (!drop) return false;
+  return types.length === 0
+    || (!types.includes('text/plain') && /<img\b/i.test(dt.getData?.('text/html') ?? ''));
 }
 
 /** True when the desktop shell reports dropped files' real paths. */

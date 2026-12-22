@@ -192,14 +192,55 @@ class TestUpload:
         with open(uploaded, "rb") as f:
             assert f.read() == content
 
-    def test_upload_too_large(self, client):
-        # Create data just over 10MB
-        content = b"x" * (10 * 1024 * 1024 + 1)
+    def test_direct_upload_over_10mb_accepted_in_chunks(self, client, workspace, monkeypatch):
+        content = os.urandom(1024) * (10 * 1024 + 1)
+        # Streamed: nothing reads the upload whole.
+        reads = []
+        real = files_v2.shutil.copyfileobj
+
+        def spy(src, dst, length=0):
+            class Src:
+                def read(self, n=-1):
+                    reads.append(n)
+                    return src.read(n)
+            return real(Src(), dst, length)
+        monkeypatch.setattr(files_v2.shutil, "copyfileobj", spy)
         resp = client.post(
             "/api/v2/projects/proj_1/files/upload",
             files={"file": ("big.bin", content, "application/octet-stream")},
         )
+        assert resp.status_code == 200
+        assert resp.json() == {"path": "uploads/big.bin", "size": len(content)}
+        with open(os.path.join(str(workspace), "uploads", "big.bin"), "rb") as f:
+            assert f.read() == content
+        assert reads and all(0 < n <= 1024 * 1024 for n in reads)
+        # A retry of the same large file is recognised, not copied.
+        again = client.post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("big.bin", content, "application/octet-stream")},
+        )
+        assert again.json()["path"] == "uploads/big.bin"
+
+    def _relayed(self, client):
+        """The same app behind the relay endpoint's own wrapper."""
+        from agent_os.relay.endpoint import RemoteApp
+        return TestClient(RemoteApp(client.app, lambda: "testserver"))
+
+    def test_relayed_upload_over_10mb_refused(self, client, workspace):
+        content = b"x" * (10 * 1024 * 1024 + 1)
+        resp = self._relayed(client).post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("big.bin", content, "application/octet-stream")},
+        )
         assert resp.status_code == 413
+        assert not os.path.exists(os.path.join(str(workspace), "uploads", "big.bin"))
+
+    def test_relayed_upload_of_exactly_10mb_accepted(self, client):
+        resp = self._relayed(client).post(
+            "/api/v2/projects/proj_1/files/upload",
+            files={"file": ("ok.bin", b"x" * (10 * 1024 * 1024), "application/octet-stream")},
+        )
+        assert resp.status_code == 200
 
     def test_upload_path_traversal(self, client):
         resp = client.post(

@@ -5,15 +5,15 @@
 import { useCallback, useRef, useState } from 'react';
 import type { ChangeEvent, ClipboardEvent, DragEvent } from 'react';
 import { BASE_URL } from '../config';
-import { uploadFile } from '../lib/attachment-upload';
+import { uploadCap, uploadFile } from '../lib/attachment-upload';
 import {
-  canPickLocalFiles, nativeDropAvailable, pickLocalFiles, splitDrop, waitForNativeDrop,
+  canPasteNative, canPickLocalFiles, carriesFile, nativeDropAvailable, nativeDropToken,
+  pasteNative, pickLocalFiles, saveStagedFile, splitDrop, takeNativeDrop, waitForNativeDrop,
 } from '../lib/localFiles';
-import type { LocalFileEntry } from '../lib/localFiles';
+import type { LocalFileEntry, NativeFiles } from '../lib/localFiles';
 import { isLongPaste, normalizePastedText, pastedByteSize } from '../lib/pasted-text';
 import { useT } from '../i18n/useT';
 
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
 
 export interface PendingAttachment {
@@ -23,6 +23,9 @@ export interface PendingAttachment {
   /** Desktop app: the file's absolute path. Nothing is uploaded, no size
    *  cap; the chip is ready (`done`) the moment it appears. */
   localPath?: string;
+  /** macOS app: the shell saved this pasted or dropped item in its own
+   *  folder; "uploading" it moves it into the project's `uploads/`. */
+  stagedPath?: string;
   filename: string;
   mime: string;
   size: number;
@@ -69,8 +72,8 @@ export interface UseAttachmentsOptions {
   deferUpload?: boolean;
   /**
    * Desktop app: the attach button and drag and drop attach files by their
-   * absolute local path instead of uploading (chat and Workbench). Ignored
-   * in any other client, and paste always uploads.
+   * absolute local path instead of uploading (chat and Workbench), and so
+   * does a file pasted in the macOS app. Ignored in any other client.
    */
   localPaths?: boolean;
 }
@@ -83,10 +86,12 @@ export interface UploadedAttachment {
   local?: boolean;
 }
 
-/** Over the upload cap? A local-path chip never is: nothing is copied; nor
- *  is a pasted text, which is never uploaded. */
-export function overUploadCap(a: Pick<PendingAttachment, 'size' | 'localPath' | 'pastedText'>): boolean {
-  return !a.localPath && a.pastedText === undefined && a.size > MAX_ATTACHMENT_BYTES;
+/** Over the upload cap? Only a page that came through the mobile relay has
+ *  one, and there only a file it uploads counts. */
+export function overUploadCap(
+  a: Pick<PendingAttachment, 'size' | 'localPath' | 'stagedPath' | 'pastedText'>,
+): boolean {
+  return !a.localPath && !a.stagedPath && a.pastedText === undefined && a.size > uploadCap();
 }
 
 function pastedChip(text: string, name: string): PendingAttachment {
@@ -134,6 +139,9 @@ export function useAttachments(
   // The committed list, for `uploadAll` (called from an event handler, after
   // the chips it sends have rendered).
   const attachmentsRef = useRef(attachments);
+  // Pastes and drops the desktop shell is still reading. No chip shows them
+  // yet, so they count as uploading: a send must not leave without them.
+  const [reading, setReading] = useState(0);
   attachmentsRef.current = attachments;
 
   /** Upload one chip into `pid`, marking it uploading → done / error.
@@ -146,12 +154,10 @@ export function useAttachments(
         ),
       );
       try {
-        if (!att.file) throw new Error(tRef.current('chat.uploadError'));
-        const { path, size } = await uploadFile({
-          projectId: pid,
-          file: att.file,
-          baseUrl: BASE_URL,
-        });
+        if (!att.stagedPath && !att.file) throw new Error(tRef.current('chat.uploadError'));
+        const { path, size } = att.stagedPath
+          ? await saveStagedFile(att.stagedPath, pid, att.filename)
+          : await uploadFile({ projectId: pid, file: att.file!, baseUrl: BASE_URL });
         setAttachments((prev) =>
           prev.map((a) =>
             a.id === att.id
@@ -239,7 +245,7 @@ export function useAttachments(
           const id = genId();
           const isImage = file.type.startsWith('image/');
           const thumbnailUrl = isImage ? URL.createObjectURL(file) : undefined;
-          const tooBig = file.size > MAX_ATTACHMENT_BYTES;
+          const tooBig = file.size > uploadCap();
           const att: PendingAttachment = {
             id,
             file,
@@ -298,6 +304,58 @@ export function useAttachments(
       ];
     });
   }, []);
+
+  /** Chips for what the desktop shell read from a paste or a drop: a file
+   *  with a path is a path chip, a staged one is moved into the project like
+   *  an upload. `webFiles` are the web view's own copies of the same items,
+   *  used only for the image thumbnail. */
+  const addNativeFiles = useCallback((
+    entries: readonly LocalFileEntry[], webFiles: readonly File[],
+  ) => {
+    const room = MAX_ATTACHMENTS - attachmentsRef.current.length;
+    if (entries.length > room) {
+      onErrorRef.current?.(tRef.current(
+        room <= 0 ? 'chat.maxAttachments' : 'chat.onlyNAllowed', { n: MAX_ATTACHMENTS }));
+    }
+    const paired = webFiles.length === entries.length;
+    const chips = entries.slice(0, Math.max(0, room)).map((e, i): PendingAttachment => {
+      const base = {
+        id: genId(), filename: e.name, mime: e.mime || 'application/octet-stream', size: e.size,
+      };
+      if (!e.staged) return { ...base, localPath: e.path, status: 'done' };
+      const web = paired && webFiles[i].type.startsWith('image/') ? webFiles[i] : undefined;
+      return {
+        ...base,
+        stagedPath: e.path,
+        status: 'pending',
+        ...(web && { file: web, thumbnailUrl: URL.createObjectURL(web) }),
+      };
+    });
+    if (chips.length === 0) return;
+    attachmentsRef.current = [...attachmentsRef.current, ...chips];
+    setAttachments((prev) => [...prev, ...chips]);
+    if (!defer) for (const c of chips) if (c.status === 'pending') void uploadAttachment(c);
+  }, [uploadAttachment, defer]);
+
+  /** Attach what the shell read. Never silent: items that could not be
+   *  attached show the error line. `webFiles`: attached instead when the
+   *  shell has nothing (never as well: one item, one chip). */
+  const attachNative = useCallback(async (
+    read: Promise<NativeFiles>, webFiles: File[], fileLike: boolean,
+  ) => {
+    setReading((n) => n + 1);
+    try {
+      const { files, failed } = await read;
+      if (files.length > 0) addNativeFiles(files, webFiles);
+      else if (webFiles.length > 0) addAttachments(webFiles);
+      if ((files.length > 0 || webFiles.length === 0)
+        && (failed > 0 || (fileLike && files.length === 0))) {
+        onErrorRef.current?.(tRef.current('chat.attachFailed'));
+      }
+    } finally {
+      setReading((n) => n - 1);
+    }
+  }, [addNativeFiles, addAttachments]);
 
   /** A long text paste becomes a chip (counts against MAX_ATTACHMENTS like
    *  any chip). Nothing is uploaded: the text rides in the message. */
@@ -421,27 +479,51 @@ export function useAttachments(
         .filter((it) => it.kind === 'file')
         .map((it) => it.getAsFile())
         .filter((f): f is File => f !== null);
+      const raw = e.clipboardData?.getData?.('text/plain') ?? '';
+      const fileLike = carriesFile(e.clipboardData);
+      // macOS app: the shell reads the clipboard itself, so a file or an
+      // image attaches whatever the web view shows of it. Text the web view
+      // shows, with no file beside it, is pasted as text, as anywhere.
+      const native = canPasteNative() && (fileLike || !raw);
+      if (native) {
+        void attachNative(pasteNative(!localMode), files, fileLike);
+        if (files.length > 0 || !raw) {
+          if (fileLike) e.preventDefault();
+          return;
+        }
+      }
       if (files.length > 0) {
         e.preventDefault();
         addAttachments(files);
         return;
       }
+      if (fileLike && !native) onErrorRef.current?.(tRef.current('chat.attachFailed'));
       // A long text paste becomes a chip; a short one lands in the field.
-      const raw = e.clipboardData?.getData('text/plain') ?? '';
       if (!raw) return;
       const text = normalizePastedText(raw);
       if (!isLongPaste(text)) return;
       e.preventDefault();
       addPastedText(text);
     },
-    [addAttachments, addPastedText],
+    [addAttachments, addPastedText, attachNative, localMode],
   );
 
   const handleDrop = useCallback(
     (e: DragEvent<HTMLElement>) => {
       e.preventDefault();
+      // macOS app: a drop with no lasting path, taken over by the shell.
+      const token = nativeDropToken(e.nativeEvent);
+      if (token) {
+        void attachNative(takeNativeDrop(token, !localMode), [], true);
+        return;
+      }
       const files = Array.from(e.dataTransfer?.files ?? []);
-      if (files.length === 0) return;
+      if (files.length === 0) {
+        if (carriesFile(e.dataTransfer, true)) {
+          onErrorRef.current?.(tRef.current('chat.attachFailed'));
+        }
+        return;
+      }
       if (!localMode || !nativeDropAvailable()) {
         addAttachments(files);
         return;
@@ -449,25 +531,31 @@ export function useAttachments(
       // Desktop app: the shell sends the dropped files' real paths right
       // after this event. Those become path chips; any file it has no path
       // for (or all of them, if nothing arrives) is uploaded as before.
+      setReading((n) => n + 1);
       void waitForNativeDrop().then((entries) => {
+        setReading((n) => n - 1);
         const { local, upload } = splitDrop(files, entries);
         addLocalFiles(local);
         if (upload.length > 0) addAttachments(upload);
       });
     },
-    [addAttachments, addLocalFiles, localMode],
+    [addAttachments, addLocalFiles, attachNative, localMode],
   );
 
-  const anyUploading = attachments.some((a) => a.status === 'uploading');
+  const anyUploading = reading > 0 || attachments.some(
+    // Not deferred, `pending` is the moment before its upload starts.
+    (a) => a.status === 'uploading' || (!defer && a.status === 'pending'),
+  );
   const anyDone = attachments.some((a) => a.status === 'done');
-  const allError =
-    attachments.length > 0 && attachments.every((a) => a.status === 'error');
+  // A failed chip blocks the send until it is removed or retried: a message
+  // never leaves without a file the user attached.
+  const anyError = attachments.some((a) => a.status === 'error');
 
   return {
     attachments,
     anyUploading,
     anyDone,
-    allError,
+    anyError,
     addAttachments,
     addLocalFiles,
     addPastedText,

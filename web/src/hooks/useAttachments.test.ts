@@ -17,12 +17,11 @@ vi.mock('../lib/attachment-upload', async (importOriginal) => {
   return { ...actual, uploadFile: vi.fn() };
 });
 
-import { uploadFile } from '../lib/attachment-upload';
+import { RELAY_UPLOAD_BYTES, uploadFile } from '../lib/attachment-upload';
 import {
   useAttachments,
   pastedTexts,
   MAX_ATTACHMENTS,
-  MAX_ATTACHMENT_BYTES,
 } from './useAttachments';
 import { PASTE_CHIP_MIN_CHARS, PASTE_CHIP_MIN_LINES } from '../lib/pasted-text';
 
@@ -51,7 +50,7 @@ beforeEach(() => {
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
 });
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); delete window.__ORBITAL_ANYWHERE__; });
 
 describe('useAttachments', () => {
   it('uploads an added file and records the returned path', async () => {
@@ -67,12 +66,20 @@ describe('useAttachments', () => {
     expect(uploadMock.mock.calls[0][0].projectId).toBe('p1');
   });
 
-  it('flags an over-size file as an error without uploading it', async () => {
+  it('a direct page has no size cap: a 50 MB file uploads', async () => {
+    const { result } = renderHook(() => useAttachments('p1'));
+    act(() => result.current.addAttachments([hugeFile('huge.pdf', 50 * 1024 * 1024)]));
+    await waitFor(() => expect(result.current.attachments[0].status).toBe('done'));
+    expect(uploadMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('through the relay: flags an over-size file as an error without uploading it', async () => {
+    window.__ORBITAL_ANYWHERE__ = true;
     const { result } = renderHook(() => useAttachments('p1'));
 
     act(() =>
       result.current.addAttachments([
-        hugeFile('huge.pdf', MAX_ATTACHMENT_BYTES + 1),
+        hugeFile('huge.pdf', RELAY_UPLOAD_BYTES + 1),
       ]),
     );
 
@@ -80,7 +87,7 @@ describe('useAttachments', () => {
     expect(result.current.attachments[0].errorMessage).toBe(
       'File exceeds 10 MB limit',
     );
-    expect(result.current.allError).toBe(true);
+    expect(result.current.anyError).toBe(true);
     // Give the deferred upload kick a tick to prove it never fires.
     await new Promise((r) => setTimeout(r, 5));
     expect(uploadMock).not.toHaveBeenCalled();
@@ -211,10 +218,11 @@ describe('useAttachments — deferUpload (the Workbench stages, uploads at send)
     ]);
   });
 
-  it('uploadAll with ids sends only those, and skips an over-size file', async () => {
+  it('uploadAll with ids sends only those, and skips a file over the relay cap', async () => {
+    window.__ORBITAL_ANYWHERE__ = true;
     const { result } = renderHook(() => useAttachments('', opts));
     act(() => result.current.addAttachments([
-      textFile('a.txt'), textFile('b.txt'), hugeFile('big.pdf', MAX_ATTACHMENT_BYTES + 1),
+      textFile('a.txt'), textFile('b.txt'), hugeFile('big.pdf', RELAY_UPLOAD_BYTES + 1),
     ]));
     const [, b, big] = result.current.attachments;
     await act(async () => { await result.current.uploadAll('proj-a', [b.id, big.id]); });
@@ -316,7 +324,7 @@ describe('useAttachments — desktop app attach by path', () => {
     expect(result.current.attachments[0].localPath).toBeUndefined();
   });
 
-  it('paste always uploads, even in the desktop app', async () => {
+  it('paste uploads when the shell cannot read the clipboard (Windows, older shell)', async () => {
     desktop();
     (window as unknown as Win).__orbitalNativeDrop = true;
     const { result } = renderHook(() => useAttachments('p1', { localPaths: true }));
@@ -414,5 +422,227 @@ describe('long text paste → chip', () => {
       { filename: 'Pasted text', mime: 'text/plain', size: 3, pastedText: 'abc' },
     ]));
     expect(result.current.attachments[0]).toMatchObject({ pastedText: 'abc', status: 'done' });
+  });
+});
+
+/** A paste as the web view shows it. */
+function pasteOf(o: { text?: string; files?: File[]; types?: string[] }) {
+  const preventDefault = vi.fn();
+  const files = o.files ?? [];
+  const e = {
+    preventDefault,
+    clipboardData: {
+      types: o.types ?? [...(files.length ? ['Files'] : []), ...(o.text ? ['text/plain'] : [])],
+      files,
+      items: files.map((f) => ({ kind: 'file', getAsFile: () => f })),
+      getData: (type: string) => (type === 'text/plain' ? o.text ?? '' : ''),
+    },
+  } as unknown as React.ClipboardEvent<HTMLElement>;
+  return { e, preventDefault };
+}
+
+function dropOf(o: { files?: File[]; types?: string[]; html?: string; token?: string }) {
+  return {
+    preventDefault: vi.fn(),
+    dataTransfer: {
+      types: o.types ?? (o.files?.length ? ['Files'] : []), files: o.files ?? [], items: [],
+      getData: (type: string) => (type === 'text/html' ? o.html ?? '' : ''),
+    },
+    nativeEvent: { orbitalDrop: o.token },
+  } as unknown as React.DragEvent<HTMLElement>;
+}
+
+const FAILED = "Couldn't attach that file. Save it to this computer first, then add it with +";
+
+describe('never silent: a file-like paste or drop with no chip shows an error', () => {
+  function setup() {
+    const onError = vi.fn();
+    const { result } = renderHook(() => useAttachments('p1', { onError, localPaths: true }));
+    return { onError, result };
+  }
+
+  it.each([
+    ['nothing readable at all (WebKit, raw image)', {}],
+    ['a file type but no file', { types: ['Files'] }],
+    ['a web image as HTML', { types: ['text/uri-list', 'text/html'], html: '<img src="a.png">' }],
+  ])('drop: %s', (_name, o) => {
+    const { onError, result } = setup();
+    act(() => result.current.handleDrop(dropOf(o)));
+    expect(onError).toHaveBeenCalledWith(FAILED);
+  });
+
+  it('drop of plain text or a link says nothing', () => {
+    const { onError, result } = setup();
+    act(() => result.current.handleDrop(dropOf({ types: ['text/plain'] })));
+    act(() => result.current.handleDrop(dropOf({ types: ['text/uri-list', 'text/html'], html: '<a href="x">x</a>' })));
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('paste with a file type but no readable file', () => {
+    const { onError, result } = setup();
+    act(() => result.current.handlePaste(pasteOf({ types: ['Files'] }).e));
+    expect(onError).toHaveBeenCalledWith(FAILED);
+  });
+
+  it('a plain text paste says nothing', () => {
+    const { onError, result } = setup();
+    const { e, preventDefault } = pasteOf({ text: 'hi' });
+    act(() => result.current.handlePaste(e));
+    expect(onError).not.toHaveBeenCalled();
+    expect(preventDefault).not.toHaveBeenCalled();
+  });
+});
+
+describe('macOS app: the shell reads pastes and pathless drops', () => {
+  const pathFile = { path: '/Users/me/报告.pdf', name: '报告.pdf', size: 50 * 1024 * 1024, mime: 'application/pdf' };
+  const staged = { path: '/tmp/stage/1/image.png', name: 'image.png', size: 9, mime: 'image/png', staged: true };
+  const bridge = {
+    pick_folder: vi.fn(), pick_files: vi.fn(),
+    paste_files: vi.fn(), take_drop: vi.fn(), save_staged: vi.fn(),
+  };
+  type Win = { pywebview?: unknown };
+
+  beforeEach(() => {
+    for (const f of Object.values(bridge)) f.mockReset();
+    bridge.paste_files.mockResolvedValue({ files: [], failed: 0 });
+    bridge.save_staged.mockResolvedValue({ path: 'uploads/ts-image.png', size: 9 });
+    (window as unknown as Win).pywebview = { api: bridge };
+  });
+  afterEach(() => { delete (window as unknown as Win).pywebview; });
+
+  function setup(opts: Parameters<typeof useAttachments>[1] = { localPaths: true }) {
+    const onError = vi.fn();
+    const { result } = renderHook(() => useAttachments('p1', { onError, ...opts }));
+    return { onError, result };
+  }
+
+  it('a copied Finder file is one path chip, never also the web view\'s File', async () => {
+    bridge.paste_files.mockResolvedValue({ files: [pathFile], failed: 0 });
+    const { onError, result } = setup();
+    const { e, preventDefault } = pasteOf({ files: [textFile('报告.pdf')] });
+    act(() => result.current.handlePaste(e));
+    expect(preventDefault).toHaveBeenCalled();
+    expect(result.current.anyUploading).toBe(true); // Send waits for the shell
+    await waitFor(() => expect(result.current.attachments).toHaveLength(1));
+    expect(result.current.attachments[0]).toMatchObject({ localPath: pathFile.path, status: 'done' });
+    expect(result.current.anyUploading).toBe(false);
+    expect(uploadMock).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('an image the web view hides is saved into the project by the shell', async () => {
+    bridge.paste_files.mockResolvedValue({ files: [staged], failed: 0 });
+    const { result } = setup();
+    act(() => result.current.handlePaste(pasteOf({}).e));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe('done'));
+    expect(result.current.attachments[0]).toMatchObject({ uploadedPath: 'uploads/ts-image.png', size: 9 });
+    expect(bridge.save_staged).toHaveBeenCalledTimes(1);
+    const [path, pid, name] = bridge.save_staged.mock.calls[0];
+    expect([path, pid]).toEqual([staged.path, 'p1']);
+    expect(name).toMatch(/^\d{4}-\d{2}-\d{2}T\d{6}-image\.png$/);
+    expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('a pasted image keeps its thumbnail when the web view shows it too', async () => {
+    bridge.paste_files.mockResolvedValue({ files: [staged], failed: 0 });
+    const { result } = setup();
+    act(() => result.current.handlePaste(pasteOf({ files: [imageFile()] }).e));
+    await waitFor(() => expect(result.current.attachments[0]?.status).toBe('done'));
+    expect(result.current.attachments).toHaveLength(1);
+    expect(result.current.attachments[0].thumbnailUrl).toBe('blob:mock-url');
+    expect(uploadMock).not.toHaveBeenCalled();
+  });
+
+  it('text is pasted as text without asking the shell, long or short', () => {
+    const { result } = setup();
+    const short = pasteOf({ text: 'hi' });
+    act(() => result.current.handlePaste(short.e));
+    expect(short.preventDefault).not.toHaveBeenCalled();
+    act(() => result.current.handlePaste(pasteOf({ text: 'y'.repeat(PASTE_CHIP_MIN_CHARS) }).e));
+    expect(result.current.attachments[0].pastedText).toHaveLength(PASTE_CHIP_MIN_CHARS);
+    expect(bridge.paste_files).not.toHaveBeenCalled();
+  });
+
+  it('the shell fails: the web view\'s File is uploaded instead', async () => {
+    bridge.paste_files.mockRejectedValue(new Error('no answer'));
+    const { onError, result } = setup();
+    act(() => result.current.handlePaste(pasteOf({ files: [imageFile()] }).e));
+    await waitFor(() => expect(uploadMock).toHaveBeenCalledTimes(1));
+    expect(result.current.attachments).toHaveLength(1);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('nothing could be read: an error; an empty clipboard: silence', async () => {
+    const { onError, result } = setup();
+    await act(async () => { result.current.handlePaste(pasteOf({}).e); });
+    expect(onError).not.toHaveBeenCalled();
+    bridge.paste_files.mockResolvedValue({ files: [], failed: 1 });
+    await act(async () => { result.current.handlePaste(pasteOf({}).e); });
+    expect(onError).toHaveBeenCalledWith(FAILED);
+  });
+
+  it('some items failed: the good ones attach and the error shows', async () => {
+    bridge.paste_files.mockResolvedValue({ files: [pathFile], failed: 1 });
+    const { onError, result } = setup();
+    await act(async () => { result.current.handlePaste(pasteOf({ types: ['Files'] }).e); });
+    expect(result.current.attachments).toHaveLength(1);
+    expect(onError).toHaveBeenCalledWith(FAILED);
+  });
+
+  it('a drop the shell took is collected by its token', async () => {
+    bridge.take_drop.mockResolvedValue({ files: [staged, { ...staged, path: '/tmp/stage/2/image.png' }], failed: 0 });
+    const { onError, result } = setup();
+    act(() => result.current.handleDrop(dropOf({ token: 'tok' })));
+    expect(result.current.anyUploading).toBe(true);
+    await waitFor(() => expect(result.current.attachments.map((a) => a.status)).toEqual(['done', 'done']));
+    expect(bridge.take_drop).toHaveBeenCalledWith('tok', false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('a taken drop with nothing in it shows the error', async () => {
+    bridge.take_drop.mockResolvedValue({ files: [], failed: 0 });
+    const { onError, result } = setup();
+    await act(async () => { result.current.handleDrop(dropOf({ token: 'tok' })); });
+    expect(onError).toHaveBeenCalledWith(FAILED);
+    expect(result.current.anyUploading).toBe(false);
+  });
+
+  it('a failed save is an error chip, and retry saves it again', async () => {
+    bridge.paste_files.mockResolvedValue({ files: [staged], failed: 0 });
+    bridge.save_staged.mockRejectedValueOnce(new Error('disk full'));
+    const { result } = setup();
+    act(() => result.current.handlePaste(pasteOf({}).e));
+    await waitFor(() => expect(result.current.anyError).toBe(true));
+    expect(result.current.attachments[0].errorMessage).toBe('disk full');
+    act(() => result.current.retryAttachment(result.current.attachments[0].id));
+    await waitFor(() => expect(result.current.attachments[0].status).toBe('done'));
+  });
+
+  it('Workbench: staged until the project is known, then saved there', async () => {
+    bridge.paste_files.mockResolvedValue({ files: [staged], failed: 0 });
+    const { result } = setup({ localPaths: true, deferUpload: true });
+    await act(async () => { result.current.handlePaste(pasteOf({}).e); });
+    expect(result.current.attachments[0].status).toBe('pending');
+    expect(bridge.save_staged).not.toHaveBeenCalled();
+    let out: unknown;
+    await act(async () => { out = await result.current.uploadAll('proj-9'); });
+    expect(out).toEqual([{ path: 'uploads/ts-image.png', mime: 'image/png', size: 9 }]);
+    expect(bridge.save_staged.mock.calls[0][1]).toBe('proj-9');
+  });
+
+  it('the queue composer asks for copies: its items hold project files only', async () => {
+    const { result } = setup({});
+    await act(async () => { result.current.handlePaste(pasteOf({ types: ['Files'] }).e); });
+    expect(bridge.paste_files).toHaveBeenCalledWith(true);
+  });
+
+  it('keeps to the attachment limit', async () => {
+    bridge.paste_files.mockResolvedValue({
+      files: Array.from({ length: MAX_ATTACHMENTS + 1 }, () => pathFile), failed: 0,
+    });
+    const { onError, result } = setup();
+    await act(async () => { result.current.handlePaste(pasteOf({}).e); });
+    expect(result.current.attachments).toHaveLength(MAX_ATTACHMENTS);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 });

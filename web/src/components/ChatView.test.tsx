@@ -1380,6 +1380,44 @@ describe('ChatView composer attachments', () => {
     }
   });
 
+  it('a failed chip beside a good one blocks Send, says why, and unblocks when removed', async () => {
+    let n = 0;
+    uploadFileMock = async () => {
+      n += 1;
+      if (n === 1) throw new Error('boom');
+      return { path: 'uploads/good.txt', size: 4 };
+    };
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    await act(async () => { typeInComposer('here are the cards'); });
+    await act(async () => { pickFile(); });
+    await flushEffects();
+    await act(async () => { pickFile(); });
+    await flushEffects();
+    expect(container.querySelectorAll('[data-testid="chip-strip"] [data-testid="attachment-chip"]')).toHaveLength(2);
+
+    const send = () => container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    expect(send().disabled).toBe(true);
+    expect(send().getAttribute('data-tip')).toBe('A file failed to attach. Remove it or retry');
+    expect(container.querySelector('[data-testid="attach-error"]')?.textContent).toBe('A file failed to attach. Remove it or retry');
+    // Enter does not get around it.
+    const ta = container.querySelector('textarea') as HTMLTextAreaElement;
+    await act(async () => {
+      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await Promise.resolve();
+    });
+    expect(injectCalls.length).toBe(0);
+    expect(ta.value).toBe('here are the cards');
+
+    const remove = container.querySelector('[data-testid="chip-strip"] button[aria-label="Remove attachment"]') as HTMLButtonElement;
+    await act(async () => { remove.click(); });
+    expect(container.querySelector('[data-testid="attach-error"]')).toBeNull();
+    expect(send().disabled).toBe(false);
+    await act(async () => { send().click(); await Promise.resolve(); });
+    expect(injectCalls.length).toBe(1);
+    expect(injectCalls[0][4]).toHaveLength(1);
+  });
+
   it('disables Send while an upload is in flight', async () => {
     uploadFileMock = () => new Promise(() => {}); // never settles
     await renderChat({ agentStatus: 'idle', sessionId: 's1' });

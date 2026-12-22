@@ -7,16 +7,15 @@
  *
  * Lifted out of FileExplorer (spec 137 gap 2) so the workspace panel's Files
  * view can offer the same affordance the old Files tab had, from one
- * implementation: the same 10 MB cap, the same relay auth header, the same
+ * implementation: the same relay-only 10 MB cap, the same relay auth header, the same
  * error text.
  */
 import { useCallback, useState } from 'react';
 import { BASE_URL } from '../config';
+import { uploadCap } from '../lib/attachment-upload';
 import { useT } from '../i18n/useT';
 import { useFilesSession } from './filesSession';
 import { withFilesSession } from './useFiles';
-
-export const MAX_UPLOAD_SIZE = 10 * 1024 * 1024; // 10MB
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -47,7 +46,7 @@ export function useWorkspaceUpload(projectId: string, sessionId?: string): Works
 
   const upload = useCallback(
     async (file: File): Promise<boolean> => {
-      if (file.size > MAX_UPLOAD_SIZE) {
+      if (file.size > uploadCap()) {
         setError(t('fileExplorer.tooLarge', { size: formatSize(file.size) }));
         return false;
       }

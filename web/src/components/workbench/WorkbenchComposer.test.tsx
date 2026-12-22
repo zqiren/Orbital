@@ -477,3 +477,25 @@ describe('WorkbenchComposer — a long paste', () => {
     expect(screen.queryByTestId('wb-chip-strip')).toBeNull();
   });
 });
+
+describe('WorkbenchComposer — a failed file blocks the send', () => {
+  afterEach(() => { delete window.__ORBITAL_ANYWHERE__; });
+
+  it('even beside a good one and typed text; removing it unblocks', async () => {
+    window.__ORBITAL_ANYWHERE__ = true; // through the relay: a 10 MB cap
+    const onSend = vi.fn((_choice: SendChoice, _up: unknown) => Promise.resolve(true));
+    render(<WorkbenchComposer projects={PROJECTS} agents={[]} onSend={onSend} />);
+    const big = new File(['x'], 'big.pdf');
+    Object.defineProperty(big, 'size', { value: 11 * 1024 * 1024 });
+    fireEvent.change(screen.getByTestId('wb-attach-input'), { target: { files: [new File(['x'], 'ok.txt'), big] } });
+    const input = screen.getByTestId('wb-composer-input');
+    fireEvent.change(input, { target: { value: 'read these' } });
+    expect(screen.getByTestId('wb-composer-send')).toBeDisabled();
+    expect(screen.getByTestId('wb-attach-error')).toHaveTextContent('A file failed to attach. Remove it or retry');
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter', keyCode: 13 }); });
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.click(screen.getAllByLabelText('Remove attachment')[1]);
+    await act(async () => { fireEvent.click(screen.getByTestId('wb-composer-send')); });
+    expect(onSend.mock.calls[0][0].files).toMatchObject([{ filename: 'ok.txt' }]);
+  });
+});

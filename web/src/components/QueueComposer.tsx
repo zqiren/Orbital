@@ -55,6 +55,7 @@ export default function QueueComposer({
   const {
     attachments,
     anyUploading,
+    anyError,
     removeAttachment,
     retryAttachment,
     clearAttachments,
@@ -67,7 +68,7 @@ export default function QueueComposer({
   // text is text (it rides in the content), so it alone is enough.
   const hasPasted = attachments.some(isPastedChip);
   const isEmpty = value.trim().length === 0 && !hasPasted;
-  const canSubmit = !isEmpty && !disabled && !submitting && !anyUploading;
+  const canSubmit = !isEmpty && !disabled && !submitting && !anyUploading && !anyError;
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
@@ -169,7 +170,7 @@ export default function QueueComposer({
           value={value}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={handleKey}
-          onPaste={handlePaste}
+          onPaste={(e) => { setAttachError(null); handlePaste(e); }}
           placeholder={t('queue.composer.placeholder')}
           rows={1}
           disabled={disabled}
@@ -179,7 +180,8 @@ export default function QueueComposer({
         <button
           onClick={() => void handleSubmit()}
           disabled={!canSubmit}
-          title={anyUploading ? t('chat.disabled.waitingUploads') : undefined}
+          title={anyUploading ? t('chat.disabled.waitingUploads')
+            : anyError ? t('chat.disabled.removeFailed') : undefined}
           aria-label={t('queue.composer.submit.aria')}
           data-testid="queue-composer-submit"
           className="shrink-0 inline-flex items-center gap-1.5 rounded-md bg-primary text-card text-micro font-medium px-2.5 py-1.5 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-primary/90 transition-colors max-md:min-h-[40px]"

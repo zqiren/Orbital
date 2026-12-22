@@ -252,7 +252,7 @@ describe('QueueComposer — attachments', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
-  it('a failed upload offers retry and is excluded from the submitted fileRefs', async () => {
+  it('a failed upload offers retry and blocks the add until it is removed', async () => {
     uploadMock.mockRejectedValueOnce(new Error('Upload failed (500): boom'));
     const onSubmit = vi.fn(() => Promise.resolve());
     render(<QueueComposer projectId="p1" onSubmit={onSubmit} />);
@@ -268,8 +268,14 @@ describe('QueueComposer — attachments', () => {
     fireEvent.change(screen.getByTestId('queue-composer-input'), {
       target: { value: 'still a valid task' },
     });
-    fireEvent.click(screen.getByTestId('queue-composer-submit'));
+    const submit = screen.getByTestId('queue-composer-submit');
+    expect(submit).toBeDisabled();
+    expect(submit).toHaveAttribute('title', 'A file failed to attach. Remove it or retry');
+    fireEvent.keyDown(screen.getByTestId('queue-composer-input'), { key: 'Enter' });
+    expect(onSubmit).not.toHaveBeenCalled();
 
+    fireEvent.click(screen.getByLabelText('Remove attachment'));
+    fireEvent.click(submit);
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit).toHaveBeenCalledWith('still a valid task', {
       priority: 0,
