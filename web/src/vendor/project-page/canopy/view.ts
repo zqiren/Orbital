@@ -15,8 +15,10 @@
 //   is chosen is the page's, in the address (`onChoose`, `go`).
 //
 // Drag turns it, a pinch (or ⌘/ctrl and the wheel) zooms, a double click
-// sets the zoom back; left alone it turns slowly, 24 frames a second, and
-// holds still inside a folder. The slow turn goes on only while the window
+// sets the zoom back. One project's tree stands still, seen from where the
+// fewest leaves hide behind others (scene.ts fullestYaw): with nothing
+// moving, no frame or timer runs. The forest left alone turns slowly, 24
+// frames a second. Its slow turn goes on only while the window
 // is in front and the pointer is not over the picture: under the pointer it
 // slows to a stop (half a second) and picks up again when the pointer
 // leaves; another window in front or the page hidden, it stands still with
@@ -28,7 +30,7 @@
 // reaching out, a leaf opening) and the camera eases to the forest's new
 // size instead of jumping; once the read is over it settles and stops.
 
-import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, type CNode, type Scene, type TreeIn } from './scene.ts';
+import { PITCH_PROJECT, clamp, facing, folderUnits, smooth, sum, snapshot, buildScene, fullestYaw, type CNode, type Scene, type TreeIn } from './scene.ts';
 import { SLOT_ANG, type TreeAgent } from './agents.ts';
 import { TURN_FPS, turnDrawn, turnPhase, turnSpeed, turnWanted, watchFront } from '../bits.ts';
 import { FONT, PAL, drawGlyph, fmtN, homeBox, label, render, roundRect, type Box, type Buf, type Cam, type CamSpec, type Fit, type Frame, type ViewState, type Words } from './render.ts';
@@ -149,6 +151,8 @@ export class Canopy {
   private inside = false; private canHover = true;
   /** whether the window is in front (bits.ts watchFront: its focus and blur events, with document.hasFocus()) */
   private front: () => boolean;
+  /** left alone, it turns slowly: the forest only (one project's tree stands still) */
+  private readonly turns: boolean;
   /** the slow turn's phase (bits.ts turnPhase): 0 standing still, 1 turning */
   private turnP: number;
   private disposed = false;
@@ -165,11 +169,12 @@ export class Canopy {
   constructor(o: CanopyOptions) {
     this.o = o;
     this.LV = o.kind === 'all' ? { kind: 'all' } : { kind: 'tree' };
-    this.spinV = o.motion ? 1 : 0;
+    this.turns = o.motion && o.kind === 'all';
+    this.spinV = this.turns ? 1 : 0;
     // the window back in front starts the loop again (the blur needs nothing: the running loop sees it on its next frame)
     const fw = watchFront(() => { if (this.turnWantedNow()) this.kick(); });
     this.front = fw.front; this.cleanup.push(fw.dispose);
-    this.turnP = o.motion && this.front() ? 1 : 0;
+    this.turnP = this.turns && this.front() ? 1 : 0;
     const { canvas, root } = o;
     const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Document | Window, ev: K, fn: (e: HTMLElementEventMap[K]) => void, opt?: AddEventListenerOptions) => {
       el.addEventListener(ev, fn as EventListener, opt); this.cleanup.push(() => el.removeEventListener(ev, fn as EventListener, opt));
@@ -262,7 +267,7 @@ export class Canopy {
     this.SC = buildScene(input, this.o.kind, this.o.agents.length);
     this.buildMs = performance.now() - b0;
     this.BUF = null; this.CALL.clear();
-    if (first) { this.view.yaw = this.SC.yaw0; this.view.pitch = this.homePitch(); }
+    if (first) { this.view.pitch = this.homePitch(); this.view.yaw = this.o.kind === 'all' ? this.SC.yaw0 : fullestYaw(this.SC, this.view.pitch); }
     if (this.LV.kind === 'folder' && !this.SC.byPath.has(this.LV.path)) this.LV = { kind: 'tree' };
     this.markBorn(first);
     this.hover = -1; this.hoverTree = -1; this.hoverUnit = null; this.hoverFile = -1; this.hoverRoot = -1;
@@ -459,12 +464,12 @@ export class Canopy {
     this.frames.push(now); if (this.frames.length > 600) this.frames.shift();
     this.ease = 1 - Math.exp(-dt * 11);
     const idle = now - this.lastInteract, view = this.view;
-    // drifting turns the picture slowly; an open folder holds still (dragging still turns it)
-    const still = this.LV.kind === 'folder' || !!this.CAM.dur;
+    // drifting turns the forest slowly (dragging turns either picture)
+    const still = !!this.CAM.dur;
     // the turn at rest slows to a stop under the pointer and with the window behind another (bits.ts turnWanted)
     const wanted = this.turnWantedNow();
-    if (this.o.motion) this.turnP = turnPhase(this.turnP, wanted, dt);
-    if (this.o.motion && !this.drag && !this.pinch) {
+    if (this.turns) this.turnP = turnPhase(this.turnP, wanted, dt);
+    if (this.turns && !this.drag && !this.pinch) {
       const target = idle > 2600 && !still ? SPIN_SPEED : 0;
       this.spinV += (target / SPIN_SPEED - this.spinV) * Math.min(1, dt * (still ? 6 : 1.2)); view.yaw += this.spinV * SPIN_SPEED * dt * turnSpeed(this.turnP);
     }
@@ -485,12 +490,12 @@ export class Canopy {
     const busy = this.drag || this.pinch || this.inertia || this.zoomAnim || this.CAM.dur || this.BUF?.moving || this.growing || this.camMoving || this.live;
     // at rest only the slow turn moves, at TURN_FPS; standing still (under the pointer, another window in front) nothing
     // is scheduled at all until an event starts the loop again
-    const drifting = this.o.motion && !(this.LV.kind === 'folder' && this.spinV < 0.002) && turnDrawn(this.turnP, wanted);
+    const drifting = turnDrawn(this.turnP, wanted);
     if (busy) this.raf = requestAnimationFrame(this.tick);
     else if (drifting) this.timer = setTimeout(() => { this.timer = 0; this.raf = requestAnimationFrame(this.tick); }, 1000 / TURN_FPS - 4);
   };
   private turnWantedNow() {
-    return turnWanted({ focused: this.front(), shown: !document.hidden && this.visible, over: this.inside, canHover: this.canHover });
+    return this.turns && turnWanted({ focused: this.front(), shown: !document.hidden && this.visible, over: this.inside, canHover: this.canHover });
   }
 
   /* ---------------------------------------------------------------- moving between levels (one project) */

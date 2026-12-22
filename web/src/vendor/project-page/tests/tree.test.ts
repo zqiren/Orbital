@@ -5,7 +5,7 @@
 // must be the very frame a fresh scene draws. Checked on a recording context (every call and its numbers).
 
 import { eq, ok, test } from './harness.ts';
-import { buildScene, hash, type TreeIn } from '../canopy/scene.ts';
+import { buildScene, fullestYaw, hash, type TreeIn } from '../canopy/scene.ts';
 import { treeAgents } from '../canopy/agents.ts';
 import { render, type Frame, type ViewState, type Words } from '../canopy/render.ts';
 
@@ -54,4 +54,20 @@ test('tree drawing: a frame on buffers that drew other frames is the frame a fre
     const at = a.findIndex((x, i) => x !== b[i]);
     eq(at, -1, at >= 0 ? `call ${at}: ${a[at]} vs ${b[at]}` : 'the same frame');
   } finally { g.Path2D = had; }
+});
+
+test('tree at rest: it is looked at from the turn that hides the fewest leaves, the same one each time', () => {
+  const seen = (sc: ReturnType<typeof buildScene>, yaw: number, pitch = 0.52) => {
+    const q = sc.fin.rh / 75, c = Math.cos(yaw), s = Math.sin(yaw), cells = new Set<string>();
+    for (let i = 0; i < sc.nL; i++) {
+      const x = sc.L.x[i] * c + sc.L.z[i] * s, z = -sc.L.x[i] * s + sc.L.z[i] * c;
+      cells.add(`${Math.round(x / q)},${Math.round((sc.L.y[i] * Math.cos(pitch) - z * Math.sin(pitch)) / q)}`);
+    }
+    return cells.size;
+  };
+  const sc = buildScene([project(1200)], 'project', 2), yaw = fullestYaw(sc, 0.52);
+  eq(fullestYaw(buildScene([project(1200)], 'project', 2), 0.52), yaw, 'the same files, the same turn');
+  for (let a = 0; a < 24; a++) ok(seen(sc, sc.yaw0 + a / 24 * Math.PI * 2) <= seen(sc, yaw), `turn ${a} shows no more`);
+  const bare = buildScene([{ ...project(0) }], 'project', 2);
+  eq(fullestYaw(bare, 0.52), bare.yaw0, 'no files: the turn it always had');
 });

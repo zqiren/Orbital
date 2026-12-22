@@ -5,7 +5,7 @@
 > fails when a copied file differs from its manifest. Edit here, then run the sync in the app.
 
 One body of code for a project's page: the Orbit plugin's dashboard (`#project=<id>`) and the Orbital app's project
-landing (above the composer) both render `ProjectPage` from this folder. It holds both pictures (the 30° turning tree
+landing (above the composer) both render `ProjectPage` from this folder. It holds both pictures (the tree, seen from 30° above
 and the orbit, a galaxy of the project's files: `orbit/`) and their switch, the figures, the line of navigation, the artifact sheet, the styles, the data type,
 the pure model, its words, and its tests. It imports nothing from either host.
 
@@ -88,7 +88,8 @@ own folder (live reload), and the copy is left alone. Off by default. Run the sy
 the two. On the tree's canvas, `__canopy.yaw(v)` sets the turn and `__canopy.extent()` reports where the drawn tree
 reaches (the framing check over a turn); `__canopy.leafNames()` lists a small project's named leaves;
 `__canopy.info()` also tells the slow turn (`turn`: 0 standing still, 1 turning; `turnWanted`; `loop`: `frame`, `timer`
-or `none`). The turn's rule (bits.ts `turnWanted`): it turns while the window is in front and the pointer is not over
+or `none`). A project's tree stands still (`none` once drawn), opened at the turn that hides the fewest leaves
+(canopy/scene.ts `fullestYaw`); a drag turns it. Only the forest turns by itself. Its rule (bits.ts `turnWanted`): it turns while the window is in front and the pointer is not over
 the picture, slows to a stop over half a second under the pointer or with another window in front, and stands still
 with no frame or timer running then and while the page is hidden. "In front" is one rule for both pictures (bits.ts
 `inFront`, read through `watchFront`: the window's last focus or blur event, or `document.hasFocus()`; typing in a host's
