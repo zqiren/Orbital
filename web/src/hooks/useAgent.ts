@@ -163,6 +163,9 @@ export function useAgent() {
       // Spec 225: this send hands a to-do (an ask id) to the session; the
       // daemon links them after the send. An older daemon ignores it.
       todoId?: string,
+      // Supervisor mode: the composer toggle, only when the user moved it;
+      // omitted, the daemon keeps what the session has stored.
+      supervisor?: boolean,
     ) => {
       return api<InjectResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/inject`,
@@ -180,6 +183,7 @@ export function useAgent() {
             ...(routedBy && { routed_by: routedBy }),
             ...(worktree && { worktree }),
             ...(todoId && { todo_id: todoId }),
+            ...(supervisor !== undefined && { supervisor }),
           }),
         },
       );

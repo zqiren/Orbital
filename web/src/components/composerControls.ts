@@ -11,6 +11,7 @@
  *
  * Narrow composers collapse labels in a fixed order, through container
  * queries on the composer box (`@container/composer` in ChatView):
+ *   ≤640px  the on/off pills' labels go (worktree, supervisor; icons stay)
  *   ≤520px  the agent name goes (its logo stays), the ring's inline offer goes
  *   ≤440px  the access label goes (its shield stays)
  *   always  the model name truncates last, with an ellipsis and a title.
@@ -36,7 +37,7 @@ export const COMPOSER_DD = DD_BASE + 'shrink-0 ' + DD_TONE;
  *  truncates, inside a `min-w-0 shrink` wrapper. */
 export const COMPOSER_DD_SHRINK = DD_BASE + 'shrink max-w-full ' + DD_TONE;
 
-/** An on/off pill while on (new worktree): accent tint and text, pressed. */
+/** An on/off pill while on (new worktree, supervisor): accent tint and text, pressed. */
 export const COMPOSER_DD_ON = DD_BASE + 'shrink-0 ' +
   'bg-accent/10 text-accent-text ring-1 ring-inset ring-accent/30 ' +
   'hover:bg-accent/15 focus-visible:bg-accent/15';

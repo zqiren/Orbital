@@ -95,6 +95,23 @@ describe('ComposerPhoneMenu', () => {
     expect(row('folder')!.getAttribute('aria-checked')).toBe('false');
   });
 
+  it('Supervisor is an on/off row like Worktree, last, and absent with nobody to hand work to', () => {
+    const onChange = vi.fn();
+    const { rerender } = renderMenu(props({ supervisor: { on: false, onChange } }));
+    fireEvent.click(plus());
+    const r = row('supervisor')!;
+    expect(r.textContent).toBe('Supervisor');
+    expect(r.className).toBe(row('folder')!.className);
+    expect(r.previousElementSibling).toBe(row('folder'));
+    fireEvent.click(r);
+    expect(onChange).toHaveBeenCalledWith(true);
+    expect(menu()).not.toBeNull();
+    rerender(<LocaleProvider><ComposerPhoneMenu {...props({ supervisor: { on: true, onChange } })} /></LocaleProvider>);
+    expect(row('supervisor')!.getAttribute('aria-checked')).toBe('true');
+    rerender(<LocaleProvider><ComposerPhoneMenu {...props({ supervisor: null })} /></LocaleProvider>);
+    expect(row('supervisor')).toBeNull();
+  });
+
   it('Attach files runs the attach action and closes the menu', () => {
     const p = props();
     renderMenu(p);

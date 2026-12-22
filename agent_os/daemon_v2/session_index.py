@@ -46,7 +46,8 @@ INDEX_FILENAME = ".session-index.sqlite"
 #   "6": a pin to a retired slug reads as its successor (spec 193).
 #   "7": ``worktree`` on a session that works in a git worktree (2026-12-03).
 #   "8": ``_turn_end`` — how the last ended turn ended (spec 222 §5.4).
-INDEX_VERSION = "8"
+#   "9": ``supervisor`` on a session in supervisor mode; names without its line.
+INDEX_VERSION = "9"
 
 # ``_kind`` tags of daemon bookkeeping rows (spec 112 A6, 124, 146). Some are
 # ``role: "user"`` (the record turn's [MEMORY] ask), but none is the user's
@@ -303,6 +304,7 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
     stored_routed_by = None  # `routed_by` (spec 180); null once cleared
     imported_from = None  # session import (2026-10-21): {agent, native_id}
     worktree = None  # session worktree (2026-12-03): {path, branch, ...}
+    supervisor = False  # supervisor mode is on
     origin = "chat"  # session_start meta origin; legacy logs → chat
     first_user_content = None  # for name backfill
     is_worker = False  # session_kind:"worker" meta (spec 009 fanout)
@@ -346,6 +348,8 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
                     if isinstance(rec.get("worktree"), dict) and isinstance(
                             rec["worktree"].get("path"), str):
                         worktree = rec["worktree"]
+                    if isinstance(rec.get("supervisor"), dict):
+                        supervisor = rec["supervisor"].get("on") is True
                 elif rec.get("event") == "session_kind" and rec.get("kind") == "worker":
                     # Fanout native-worker session (spec 009 §3a): a one-shot,
                     # anonymous sub-task thread tagged immediately at
@@ -418,6 +422,8 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
         # carry the key, so every other row keeps its exact shape.
         entry["worktree"] = {"path": worktree.get("path"),
                              "branch": worktree.get("branch")}
+    if supervisor:
+        entry["supervisor"] = True
     if imported_from is not None:
         # A materialized imported session (contract §6): the list dedupes the
         # native session's virtual entry on ``imported_from.native_id``, and

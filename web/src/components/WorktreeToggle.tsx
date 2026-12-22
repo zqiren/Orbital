@@ -77,7 +77,7 @@ export default function WorktreeToggle({ options, on, onChange, disabled = false
       className={`${on ? COMPOSER_DD_ON : COMPOSER_DD} max-w-[200px]`}
     >
       <GitBranchPlus size={15} aria-hidden="true" className="shrink-0" />
-      <span data-testid="composer-folder-label" className="min-w-0 truncate whitespace-nowrap @max-[440px]/composer:hidden">
+      <span data-testid="composer-folder-label" className="min-w-0 truncate whitespace-nowrap @max-[640px]/composer:hidden">
         {label}
       </span>
     </button>

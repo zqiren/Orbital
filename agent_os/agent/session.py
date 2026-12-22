@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 
 from agent_os.agent import blob_store
 from agent_os.agents.retired import current_slug
+from agent_os.agent.supervisor import read_state as read_supervisor_state, strip_supervisor
 from agent_os.daemon_v2.session_index import is_user_row
 from agent_os.agent.token_utils import estimate_message_tokens
 from agent_os.utils.file_lock import session_lock
@@ -101,7 +102,7 @@ def _strip_machine_prefixes(text: str) -> tuple[str, str | None]:
             if end >= 0:
                 text = text[end + len(_QUEUE_CONTRACT_END):]
     text = _ASK_ANSWER_RE.sub("", text, count=1)
-    return text, fallback
+    return strip_supervisor(text), fallback
 
 
 def is_machine_derived_name(name) -> bool:
@@ -403,6 +404,9 @@ class Session:
         # else None. Stamped once, when the first message creates the
         # session; an older build ignores the key and works in the project.
         self.worktree: dict | None = None
+        # Supervisor mode: ``{"on", "told"}`` (agent/supervisor.py), None
+        # for a session that never used it. An older build ignores the key.
+        self.supervisor: dict | None = None
         # Spec 156 §5.4: handle -> ``{"from_session_id", "at_uuid"}`` from
         # ``event: sub_agent_fork`` meta rows (last row wins): the parent's
         # Claude Code session this fork's first spawn forks natively. Never a
@@ -554,6 +558,8 @@ class Session:
                             if isinstance(msg.get("worktree"), dict) and isinstance(
                                     msg["worktree"].get("path"), str):
                                 session.worktree = dict(msg["worktree"])
+                            if isinstance(msg.get("supervisor"), dict):
+                                session.supervisor = read_supervisor_state(msg["supervisor"])
                         elif msg.get("event") == "sub_agent_thread":
                             # Resume identity rows: append-only, last row per
                             # handle wins (TASK-resume-persistence).
@@ -958,6 +964,11 @@ class Session:
         self.worktree = dict(worktree) if isinstance(worktree, dict) else None
         if self.worktree is not None:
             self._apply_meta_fields(worktree=self.worktree)
+
+    def set_supervisor(self, state: dict) -> None:
+        """Store supervisor mode's state on the session_start meta."""
+        self.supervisor = read_supervisor_state(state)
+        self._apply_meta_fields(supervisor=self.supervisor)
 
     def set_sub_agent_params(self, slug: str, params: dict[str, str]) -> None:
         """Spec 149: replace ``slug``'s conversation overrides (empty clears)
@@ -1596,6 +1607,8 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
     # A fork goes on working where its parent worked (the same worktree).
     if isinstance(parent.get("worktree"), dict):
         meta["worktree"] = dict(parent["worktree"])
+    if isinstance(parent.get("supervisor"), dict):
+        meta["supervisor"] = read_supervisor_state(parent["supervisor"])
     meta["forked_from"] = {"session_id": parent_session_id, "at": at}
     lines = [json.dumps(meta, ensure_ascii=False) + "\n"]
     for row in cut.kept:
