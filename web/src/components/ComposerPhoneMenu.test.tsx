@@ -100,7 +100,7 @@ describe('ComposerPhoneMenu', () => {
     const { rerender } = renderMenu(props({ supervisor: { on: false, onChange } }));
     fireEvent.click(plus());
     const r = row('supervisor')!;
-    expect(r.textContent).toBe('Supervisor');
+    expect(r.textContent).toBe('Delegate only');
     expect(r.className).toBe(row('folder')!.className);
     expect(r.previousElementSibling).toBe(row('folder'));
     fireEvent.click(r);
