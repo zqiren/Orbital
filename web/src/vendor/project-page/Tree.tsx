@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The project's tree: Canopy's drawing of the folders as the agents wrote in
-// them, seen from about 30° above and turning slowly. Each agent's mark sits
+// them, seen from about 30° above. It stands still; a drag turns it. Each agent's mark sits
 // around the picture, its thin curves into the files it wrote. A folder
 // clicked opens it; a file clicked shows a small card whose Open opens the
 // file. Out again: a click on empty space, Esc, or the folder line at the
@@ -24,7 +24,7 @@ import { treeAgents } from './canopy/agents.ts';
 import type { Words } from './canopy/render.ts';
 import { Canopy, type Counts } from './canopy/view.ts';
 
-/** Seen from about 30° above, so the whole crown shows as it turns. */
+/** Seen from about 30° above, so the whole crown shows. */
 const PITCH = 0.52;
 /** A small project grows most of the way toward filling the picture (not a few dots in an empty page). */
 const FILL = 0.85;

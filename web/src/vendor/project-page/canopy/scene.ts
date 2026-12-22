@@ -416,6 +416,23 @@ export function facing(sc: Scene, n: CNode): [number, number] {
   return [Math.atan2(-d[0], d[2]), clamp(Math.atan2(d[1], Math.hypot(d[0], d[2])), 0.08, 1.1)];
 }
 
+/** The turn at which the fewest leaves hide behind others, seen from `pitch` above: where a tree that stands still is
+ *  looked at from. The one that puts leaves in the most cells of a fine grid, of 24 round the tree; `yaw0` when none
+ *  shows more (a few files). */
+export function fullestYaw(sc: Scene, pitch: number): number {
+  const { L, nL } = sc, cP = Math.cos(pitch), sP = Math.sin(pitch), q = Math.max(sc.fin.rh, 1e-3) / 75;
+  let best = sc.yaw0, most = -1;
+  for (let a = 0; a < 24; a++) {
+    const yaw = sc.yaw0 + a / 24 * Math.PI * 2, c = Math.cos(yaw), s = Math.sin(yaw), cells = new Set<string>();
+    for (let i = 0; i < nL; i++) {
+      const x = L.x[i] * c + L.z[i] * s, z = -L.x[i] * s + L.z[i] * c;
+      cells.add(`${Math.round(x / q)},${Math.round((L.y[i] * cP - z * sP) / q)}`);
+    }
+    if (cells.size > most) { most = cells.size; best = yaw; }
+  }
+  return best;
+}
+
 /** Every node and file of a scene, by project and path: the layout, to compare before and after the data grows. */
 export function snapshot(sc: Scene): Record<string, number[]> {
   const out: Record<string, number[]> = {};

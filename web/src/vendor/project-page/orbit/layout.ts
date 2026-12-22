@@ -5,7 +5,7 @@
 // (counted from the folder written last); the small folders are a belt past
 // the last orbit; the files at the top of the project circle close in. The
 // layout is built for the old edge-on angle (e0 = asin(0.2)) and drawn at the
-// default view (DEF_VIEW: 30 degrees above the disc, turned 30, rolled 12).
+// default view (DEF_VIEW: 20 degrees above the disc, turned 30, rolled 12).
 //
 // Then the size rule (scale.ts) opens the orbits and zooms a small project
 // until the disc is as wide as the rule asks, and the fit gives the scale at
@@ -34,7 +34,7 @@ import { NO_FOCUS, offW, placePoints } from './view.ts';
 /** the picture's bottom row (the memory words and the agents' marks) */
 export const STRIP = 40;
 /** the default view, degrees */
-export const DEF_VIEW = { e: 30, yaw: 30, roll: 12 } as const;
+export const DEF_VIEW = { e: 20, yaw: 30, roll: 12 } as const;
 const BAND_TILT = 0.2, BAND_REF = 1200, BAND_MIN = 0.16;
 const FIT = { edge: 14, top: 10, bottom: 16, corner: 14, ns: 16, step: 1.5 * Math.PI / 180 };
 const FIT_CS = Array.from({ length: FIT.ns }, (_, j) => [Math.cos(j / FIT.ns * TAU), Math.sin(j / FIT.ns * TAU)]);

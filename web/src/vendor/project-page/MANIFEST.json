@@ -1,8 +1,8 @@
 {
   "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the Orbit plugin repo, then run the script again.",
-  "plugin_repo": "~/orbital-wt/1203-artifacts-plugin",
+  "plugin_repo": "~/orbital-wt/1222-still-tree-plugin",
   "source": "web/src/project-page",
-  "commit": "da43dac29eff29465af5c0276502a23ab003daa6",
+  "commit": "00b692787971ef13fbec72b9d1630b3290d098e2",
   "uncommitted": false,
   "files": [
     {
@@ -17,13 +17,13 @@
     },
     {
       "path": "README.md",
-      "sha256": "666443a16d88accc535d89edc8f10fb33bbb25011cd695a0fb96b8a3aa470a2a",
-      "bytes": 8189
+      "sha256": "6ef3d3c3b72a49e7011f20aa992011e9a2f8ed541a86b0cfad98b6f29cb9f9d3",
+      "bytes": 8372
     },
     {
       "path": "Tree.tsx",
-      "sha256": "f2efd4c86f70deaebe2a0329c9d50952f2450c815e63cbfcacfa9b521ac3f546",
-      "bytes": 12396
+      "sha256": "b98b6ab0a9b21c051ca7ac8b9f47bda27e10070195868b05b4ada038d4e2e828",
+      "bytes": 12399
     },
     {
       "path": "agents.ts",
@@ -57,13 +57,13 @@
     },
     {
       "path": "canopy/scene.ts",
-      "sha256": "d3bd3b5a7f3f30bf8bbc583572b57b805f6d2619af9715e1bb916077bc74718d",
-      "bytes": 23148
+      "sha256": "f65361405bbc90f508b08834d12639f4a33130ead395951aaa9399fa6f1941a4",
+      "bytes": 24043
     },
     {
       "path": "canopy/view.ts",
-      "sha256": "9529fb61b04b00c8b1008276093aca71376c9757e74cfcc3098b7a469be66508",
-      "bytes": 59649
+      "sha256": "65f930f7d1ce83234682ab8c108b4557c44f377b0b3fadad1ef9723118d3e8a1",
+      "bytes": 59918
     },
     {
       "path": "check_shape.py",
@@ -112,7 +112,7 @@
     },
     {
       "path": "orbit/layout.ts",
-      "sha256": "546b8230a33132432478dbd99f25dd02206d6676078077e7dca0e30343da1dd5",
+      "sha256": "6f6588ccebfb117afffc1a3981e590eb7fb193b9c9784402fa09a0ff63b9aa16",
       "bytes": 18911
     },
     {
@@ -202,8 +202,8 @@
     },
     {
       "path": "tests/tree.test.ts",
-      "sha256": "a99dc8c2bed9bd9c45f4d327853c784d17409649a7c473a2a543086be272dbfa",
-      "bytes": 3486
+      "sha256": "0cf9e88aaa7a2e4726c9bdf37052e0c7b12c65743f06835cbbc48608fcae645b",
+      "bytes": 4510
     }
   ]
 }
