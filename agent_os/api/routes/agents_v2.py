@@ -2954,6 +2954,29 @@ async def _session_params_extra_allowed(slug: str, model: str, *,
     return None
 
 
+def _start_modes(project_id: str, session_id: str | None) -> dict[str, str]:
+    """``{"codex": mode}`` when a new Codex worker here starts in another
+    mode than the agent-wide default ``GET /settings/sub-agents`` names
+    (Codex 0.180.0+ decides by the folder's trust), else ``{}``. For the
+    pill's label: never stored, never a pick. Blocking (small files), never
+    probes, never raises."""
+    try:
+        from agent_os.agents.permission_modes import pill_entry
+        status = _setup_engine.cached_status("codex")
+        if status is None:
+            return {}
+        manifest = _setup_engine._registry.get("codex")
+        store = getattr(_setup_engine, "sub_agent_config_store", None)
+        known = {"user_default": store.get_mode("codex") if store is not None else None,
+                 "version": status.version}
+        folder = _agent_manager.session_working_dir(project_id, session_id)
+        here = pill_entry(manifest, workspace=folder, **known)["default"]
+        return {} if here == pill_entry(manifest, **known)["default"] else {"codex": here}
+    except Exception:  # noqa: BLE001 — display data
+        logger.debug("start mode failed for %s", project_id, exc_info=True)
+        return {}
+
+
 @router.get("/agents/{project_id}/sessions/{session_id}/sub-agent-params")
 async def get_session_sub_agent_params(project_id: str, session_id: str):
     """Spec 149: this conversation's per-worker model / thinking overrides
@@ -2972,6 +2995,9 @@ async def get_session_sub_agent_params(project_id: str, session_id: str):
     out = {"session_id": session_id, "params": params}
     if accounts:
         out["accounts"] = accounts
+    start_modes = await asyncio.to_thread(_start_modes, project_id, session_id)
+    if start_modes:
+        out["start_modes"] = start_modes
     return out
 
 
@@ -3132,7 +3158,11 @@ async def get_project_sub_agent_params(project_id: str):
     158), which the first session starts on."""
     if _project_store is not None and _project_store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    return {"params": _project_worker_params(project_id)}
+    out: dict = {"params": _project_worker_params(project_id)}
+    start_modes = await asyncio.to_thread(_start_modes, project_id, None)
+    if start_modes:
+        out["start_modes"] = start_modes
+    return out
 
 
 @router.patch("/agents/{project_id}/sub-agent-params")

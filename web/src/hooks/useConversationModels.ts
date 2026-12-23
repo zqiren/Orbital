@@ -63,6 +63,10 @@ type Overrides = Record<string, { model?: string; effort?: string; mode?: string
 /** Spec 212: which account each agent with two or more accounts is on in
  *  this conversation (the params GET's `accounts`). */
 type SessionAccounts = Record<string, string>;
+/** Where a new worker starts in this folder, for an agent whose agent-wide
+ *  default is wrong here (the params GET's `start_modes`): label only. */
+type StartModes = Record<string, string>;
+interface SessionParams { sid: string | undefined; params: Overrides; startModes?: StartModes }
 
 export function labelFor(info: WorkerModelInfo, value: string): string {
   return info.models?.find((m) => m.value === value)?.label ?? value;
@@ -147,9 +151,7 @@ export function useConversationModels(
 ): ConversationModels {
   const [entries, setEntries] = useState<SubAgentModelEntry[] | null>(entriesCache);
   const [cards, setCards] = useState(cardsCache);
-  const [overrides, setOverrides] = useState<{ sid: string | undefined; params: Overrides }>(
-    { sid: sessionId, params: {} },
-  );
+  const [overrides, setOverrides] = useState<SessionParams>({ sid: sessionId, params: {} });
   const [accounts, setAccounts] = useState<{ sid: string | undefined; map: SessionAccounts }>(
     { sid: sessionId, map: NO_ACCOUNTS },
   );
@@ -168,11 +170,11 @@ export function useConversationModels(
     : `/api/v2/agents/${encodeURIComponent(projectId)}/sub-agent-params`;
 
   const loadOverrides = useCallback(() => {
-    api<{ params?: Overrides; accounts?: SessionAccounts }>(paramsPath)
+    api<{ params?: Overrides; accounts?: SessionAccounts; start_modes?: StartModes }>(paramsPath)
       .then((r) => {
         if (alive.current) {
           setOverrides((cur) => (cur.sid === sessionId
-            ? { sid: sessionId, params: r.params ?? {} } : cur));
+            ? { sid: sessionId, params: r.params ?? {}, startModes: r.start_modes } : cur));
           const map = r.accounts && typeof r.accounts === 'object' ? r.accounts : NO_ACCOUNTS;
           if (currentSid.current === sessionId) setAccounts({ sid: sessionId, map });
         }
@@ -194,7 +196,8 @@ export function useConversationModels(
   useEffect(() => {
     setOverrides((cur) => {
       if (cur.sid === sessionId) return cur;
-      return { sid: sessionId, params: seedsSession(cur.sid, sessionId) ? cur.params : {} };
+      return seedsSession(cur.sid, sessionId)
+        ? { ...cur, sid: sessionId } : { sid: sessionId, params: {} };
     });
     const first = firstSessionRun.current;
     firstSessionRun.current = false;
@@ -202,9 +205,13 @@ export function useConversationModels(
   }, [sessionId, loadOverrides]);
 
   const refresh = useCallback(() => {
+    const first = entriesCache === null;
     api<SubAgentModelEntry[]>('/api/v2/settings/sub-agents')
       .then((list) => {
         entriesCache = Array.isArray(list) ? list : [];
+        // This read waits for the daemon's first look at the agents; the
+        // params read below does not, and `startModes` needs its answer.
+        if (first && alive.current) loadOverrides();
         if (alive.current) setEntries(entriesCache);
       })
       .catch(() => {});
@@ -248,7 +255,8 @@ export function useConversationModels(
       const v = patch[k];
       if (v) optimistic[k] = v; else delete optimistic[k];
     }
-    setOverrides({ sid: sessionId, params: { ...before, [slug]: optimistic } });
+    const { startModes } = overrides;
+    setOverrides({ sid: sessionId, params: { ...before, [slug]: optimistic }, startModes });
     try {
       const r = await api<{ params: { model?: string; effort?: string; mode?: string } }>(
         paramsPath,
@@ -256,19 +264,20 @@ export function useConversationModels(
       );
       if (alive.current) {
         setOverrides((cur) => (cur.sid === sessionId
-          ? { sid: sessionId, params: { ...cur.params, [slug]: r.params ?? {} } }
+          ? { ...cur, params: { ...cur.params, [slug]: r.params ?? {} } }
           : cur));
       }
       return true;
     } catch {
-      if (alive.current) setOverrides({ sid: sessionId, params: before });
+      if (alive.current) setOverrides({ sid: sessionId, params: before, startModes });
       return false;
     }
-  }, [paramsPath, sessionId, overrides.params]);
+  }, [paramsPath, sessionId, overrides]);
 
   // The render before the effect above runs already shows the seed.
-  const params = overrides.sid === sessionId || seedsSession(overrides.sid, sessionId)
-    ? overrides.params : NO_OVERRIDES;
+  const shown = overrides.sid === sessionId || seedsSession(overrides.sid, sessionId);
+  const params = shown ? overrides.params : NO_OVERRIDES;
+  const startModes = shown ? overrides.startModes : undefined;
   const workers = useMemo(() => {
     const out: Record<string, WorkerModelInfo> = {};
     for (const entry of entries ?? []) {
@@ -281,10 +290,15 @@ export function useConversationModels(
     const out: Record<string, WorkerModes> = {};
     for (const entry of entries ?? []) {
       const info = workerModeInfo(entry);
-      if (info) out[entry.slug] = { info, pick: params[entry.slug]?.mode || null };
+      if (!info) continue;
+      const start = startModes?.[entry.slug];
+      out[entry.slug] = {
+        info: typeof start === 'string' ? { ...info, default: start } : info,
+        pick: params[entry.slug]?.mode || null,
+      };
     }
     return out;
-  }, [entries, params]);
+  }, [entries, params, startModes]);
   return {
     workers,
     modes,

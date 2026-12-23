@@ -1121,7 +1121,8 @@ def _permission_modes_entry(s, manifest) -> dict | None:
                         if _sub_agent_config_store is not None
                         and hasattr(_sub_agent_config_store, "get_mode") else None)
         remembered = acp_model_lists.lookup(s.slug, getattr(s, "binary_path", None))
-        return pill_entry(manifest, user_default=user_default, remembered=remembered)
+        return pill_entry(manifest, user_default=user_default, remembered=remembered,
+                          version=getattr(s, "version", None))
     except Exception:  # noqa: BLE001 — display data
         logger.debug("permission modes entry failed for %s", s.slug, exc_info=True)
         return None

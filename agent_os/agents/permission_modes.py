@@ -40,8 +40,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sys
 from dataclasses import dataclass, field
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +236,6 @@ def _claude_settings_files(workspace: str | None) -> list[str]:
     source when ``setting_sources`` is unset, as Orbital leaves it."""
     home = os.path.expanduser("~")
     files: list[str] = []
-    import sys
     if sys.platform == "darwin":
         files.append("/Library/Application Support/ClaudeCode/managed-settings.json")
     elif sys.platform.startswith("win"):
@@ -312,11 +313,176 @@ def codex_config_sets_mode(config: dict | None) -> bool:
                ("approval_policy", "sandbox_mode", "approvals_reviewer"))
 
 
-def codex_saved_default(home: str | None = None) -> str | None:
+# Codex 0.180.0 (openai/codex PR 68884) picks the reviewer itself when the
+# config names none: auto-review for an eligible session, else the user. What
+# follows is that rule, for the pill's label only: nothing here is ever sent
+# to Codex. Read at tag rust-v0.180.0 and checked against the binary
+# (2026-12-23). Project-level and managed config are not read, as before.
+_CODEX_REVIEWER_DEFAULT_SINCE = (0, 180, 0)
+
+_OPENAI_API_HOSTS = frozenset(
+    [f"{p}api.openai.com" for p in (
+        "", "gov.", "us.", "eu.", "au.", "ca.", "jp.", "in.", "sg.", "kr.", "gb.",
+        "ae.", "mtls.", "mtls-us.", "mtls-eu.")]
+    + ["api.openai.org", "api.openai-staging.com",
+       "chatgpt.com", "chat.openai.com", "chatgpt-staging.com"])
+
+_CODEX_BUILTIN_PERMISSIONS = {":read-only": "read-only", ":workspace": "workspace-write",
+                              ":danger-full-access": "danger-full-access"}
+
+
+def _is_openai_api_url(url: str) -> bool:
+    """codex-rs/http-client/src/openai_endpoints.rs ``is_openai_api_url``."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port
+    except ValueError:
+        return False
+    host = host.removesuffix(".")
+    return (parts.scheme == "https" and port in (None, 443)
+            and not parts.username and parts.password is None
+            and (host in _OPENAI_API_HOSTS
+                 or host.endswith((".chatgpt.com", ".chatgpt-staging.com"))))
+
+
+def _read_git_pointer(path: str) -> str | None:
+    """A small git metadata file's text, None when it is not a plain file."""
+    if os.path.islink(path) or not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return f.read(64 * 1024).strip() or None
+
+
+def _gitdir_of(dot_git: str) -> str | None:
+    text = _read_git_pointer(dot_git)
+    if not text or not text.startswith("gitdir:"):
+        return None
+    return os.path.normpath(os.path.join(os.path.dirname(dot_git), text[7:].strip()))
+
+
+def _codex_trust_root(workspace: str) -> str | None:
+    """The repository root Codex looks trust up by: the nearest checkout, or
+    a linked worktree's main checkout once the repository confirms the link
+    (codex-rs/git-utils/src/trust.rs). Reads files, never runs git."""
+    root = workspace
+    while True:
+        dot_git = os.path.join(root, ".git")
+        if os.path.isdir(dot_git):
+            if os.path.exists(os.path.join(dot_git, "HEAD")):
+                return root
+        elif os.path.exists(dot_git):
+            break
+        parent = os.path.dirname(root)
+        if parent == root:
+            return None
+        root = parent
+    git_dir = _gitdir_of(dot_git)
+    if git_dir is None or os.path.islink(git_dir) or not os.path.isdir(git_dir):
+        return None
+    real = os.path.realpath(git_dir)
+    if os.path.basename(os.path.dirname(real)) != "worktrees":
+        return None
+    common = os.path.dirname(os.path.dirname(real))
+    checkout = _read_git_pointer(os.path.join(real, "gitdir"))
+    linked = _read_git_pointer(os.path.join(real, "commondir"))
+    if (not checkout or not linked or os.path.basename(checkout) != ".git"
+            or os.path.realpath(os.path.join(real, os.path.dirname(checkout)))
+            != os.path.realpath(root)
+            or os.path.realpath(os.path.join(real, linked)) != common):
+        return None
+    main = os.path.dirname(os.path.dirname(os.path.dirname(git_dir)))
+    main_git = os.path.join(main, ".git")
+    if not os.path.isdir(main_git):
+        main_git = _gitdir_of(main_git) or ""
+    return main if main_git and os.path.realpath(main_git) == common else None
+
+
+def _codex_trust(config: dict, workspace: str) -> str | None:
+    """The folder's ``[projects."<path>"] trust_level``: its own entry, else
+    its repository's; each by real path first, then as written."""
+    projects = config.get("projects")
+    if not isinstance(projects, dict) or not projects:
+        return None
+    fold = str.lower if sys.platform == "win32" else str
+    entries = {fold(k): v for k, v in sorted(projects.items(), reverse=True)}
+    workspace = os.path.abspath(workspace)
+    for path in (workspace, _codex_trust_root(workspace)):
+        for key in (os.path.realpath(path), path) if path else ():
+            entry = entries.get(fold(key))
+            if isinstance(entry, dict):
+                level = entry.get("trust_level")
+                return level if level in ("trusted", "untrusted") else None
+    return None
+
+
+def _codex_windows_sandbox_off(config: dict, features: dict) -> bool:
+    """Windows with no sandbox set up: Codex runs its sandbox modes (not a
+    named profile) read-only there."""
+    windows = config.get("windows")
+    return (sys.platform == "win32"
+            and not (isinstance(windows, dict) and windows.get("sandbox"))
+            and not any(features.get(k) is True for k in (
+                "elevated_windows_sandbox", "experimental_windows_sandbox",
+                "enable_experimental_windows_sandbox")))
+
+
+def codex_opens(config: dict, workspace: str | None = None) -> str | None:
+    """The preset Codex 0.180.0 and later opens a thread in on ``config``
+    (the parsed ``config.toml``) with no mode sent. None when that cannot be
+    said: it depends on the folder and ``workspace`` is unknown, Codex
+    refuses the config, or the config selects a permission profile of the
+    user's own."""
+    sandbox, named = config.get("sandbox_mode"), config.get("default_permissions")
+    if config.get("profile") is not None or (
+            sandbox is None and named is None and config.get("permissions")):
+        return None  # refused
+    if not workspace and sandbox is None and named is None:
+        return None
+    features = config.get("features")
+    features = features if isinstance(features, dict) else {}
+    trust = _codex_trust(config, workspace) if workspace else None
+    if named is not None:  # wins over sandbox_mode
+        sandbox = _CODEX_BUILTIN_PERMISSIONS.get(named)
+    else:
+        if sandbox is None:
+            sandbox = "workspace-write" if trust else "read-only"
+        if sandbox == "workspace-write" and _codex_windows_sandbox_off(config, features):
+            sandbox = "read-only"
+    if sandbox not in _CODEX_BUILTIN_PERMISSIONS.values():
+        return None
+    policy = config.get("approval_policy")
+    if policy is None:
+        policy = "untrusted" if trust == "untrusted" else "on-request"
+    elif policy == "untrusted":
+        return None  # refused
+    reviewer = config.get("approvals_reviewer")
+    if reviewer is None:
+        url = config.get("openai_base_url")
+        eligible = (config.get("model_provider") in (None, "openai")
+                    and (not url or _is_openai_api_url(url))
+                    and features.get("guardian_approval") is not False
+                    and (isinstance(policy, dict) or policy in ("on-request", "on-failure"))
+                    and sandbox == "workspace-write")
+        reviewer = "auto_review" if eligible else "user"
+    return codex_preset_of(policy, sandbox, reviewer)
+
+
+def _codex_picks_reviewer(version: str | None) -> bool:
+    from agent_os.telemetry.diagnostics import clean_version
+    number = clean_version(version)
+    return (number is not None
+            and tuple(map(int, number.split("."))) >= _CODEX_REVIEWER_DEFAULT_SINCE)
+
+
+def codex_saved_default(home: str | None = None, *, version: str | None = None,
+                        workspace: str | None = None) -> str | None:
     """The Codex preset the user's own ``~/.codex/config.toml`` names
     (top-level approval_policy / sandbox_mode / approvals_reviewer), for the
     pill before a worker runs; None when it names none. The running worker
-    asks Codex itself (``config/read``), which also sees project layers."""
+    asks Codex itself (``config/read``), which also sees project layers.
+    ``version`` (its ``--version``) from 0.180.0 on: what that Codex opens
+    in ``workspace``; unknown or older, or no such answer: the config read
+    as before."""
     path = os.path.join(os.environ.get("CODEX_HOME") or os.path.join(
         home or os.path.expanduser("~"), ".codex"), "config.toml")
     try:
@@ -327,16 +493,23 @@ def codex_saved_default(home: str | None = None) -> str | None:
         return None
     if not codex_config_sets_mode(data):
         return None
-    return codex_preset_of(data.get("approval_policy"), data.get("sandbox_mode"),
-                           data.get("approvals_reviewer"))
+    try:
+        opens = codex_opens(data, workspace) if _codex_picks_reviewer(version) else None
+    except Exception:  # noqa: BLE001 — a label: read the config as before
+        logger.debug("codex start mode failed", exc_info=True)
+        opens = None
+    return opens or codex_preset_of(data.get("approval_policy"), data.get("sandbox_mode"),
+                                    data.get("approvals_reviewer"))
 
 
 def pill_entry(manifest, *, user_default: str | None = None,
-               remembered: dict | None = None) -> dict | None:
+               remembered: dict | None = None, version: str | None = None,
+               workspace: str | None = None) -> dict | None:
     """What the composer pill needs about one agent before (or without) a
     live worker: ``{"modes": [...], "default": <mode a new worker starts
     in>}``, or None for an agent with no modes Orbital can name (Pi, or an
-    ACP agent whose list it has not seen yet)."""
+    ACP agent whose list it has not seen yet). ``version`` and ``workspace``
+    refine Codex's saved default only (``codex_saved_default``)."""
     spec = spec_of(manifest)
     transport = getattr(getattr(manifest, "runtime", None), "transport", None)
     acp = transport == ACP_TRANSPORT
@@ -375,7 +548,8 @@ def pill_entry(manifest, *, user_default: str | None = None,
     elif transport == "sdk":
         default = claude_saved_default(None) or spec.unattended
     elif transport == "codex-appserver":
-        default = codex_saved_default() or spec.unattended
+        default = (codex_saved_default(version=version, workspace=workspace)
+                   or spec.unattended)
     else:
         default = spec.unattended
     return {"modes": modes, "default": default if default in ids else (ids[0] if ids else None)}

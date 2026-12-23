@@ -21,6 +21,7 @@ vi.mock('../config', () => ({ api: apiMock }));
 
 import { __resetConversationModels, useConversationModels } from './useConversationModels';
 import { __resetAgentAvailability, noteAccountsUpdated } from './useAgentAvailability';
+import { shownWorkerMode } from '../utils/workerMode';
 
 const ENTRIES = [{
   slug: 'claude-code',
@@ -248,5 +249,87 @@ describe('useConversationModels — accounts (spec 212)', () => {
     await waitFor(() => expect(result.current.accounts).toEqual({ 'claude-code': 'home' }));
     act(() => result.current.setSessionAccount('claude-code', 'b'));
     expect(result.current.accounts).toEqual({ 'claude-code': 'b' });
+  });
+});
+
+describe('useConversationModels — where a new worker starts in this project', () => {
+  const CODEX = {
+    slug: 'codex',
+    permission_modes: {
+      modes: [{ id: 'workspace', name: 'Default' }, { id: 'auto-review', name: 'Approve for me' }],
+      default: 'workspace',
+    },
+  };
+
+  /** The params GETs answer `extra` beside their params. */
+  function answer(extra: Record<string, unknown>, params: Record<string, unknown> = {}) {
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path === '/api/v2/settings/sub-agents') return [CODEX];
+      if (path === '/api/v2/settings') return { credential_cards: [], default_card_id: null };
+      if (init?.method === 'PATCH') return { params: { model: 'm' } };
+      return { params, ...extra };
+    });
+  }
+
+  it.each([undefined, 's1'])('the folder answer replaces the agent-wide default (session %s)', async (sid) => {
+    answer({ start_modes: { codex: 'auto-review' } });
+    const { result } = renderHook(() => useConversationModels('p1', sid));
+    await waitFor(() => expect(result.current.modes.codex?.info.default).toBe('auto-review'));
+    expect(result.current.modes.codex.pick).toBeNull();
+
+    // Another pick keeps it, and it is never sent back.
+    await act(async () => { await result.current.setWorkerParams('codex', { model: 'm' }); });
+    expect(result.current.modes.codex.info.default).toBe('auto-review');
+    const sent = apiMock.mock.calls.filter(([, init]) => init?.method === 'PATCH');
+    expect(sent.map(([, init]) => JSON.parse(init.body))).toEqual([{ slug: 'codex', model: 'm' }]);
+  });
+
+  it.each([{}, { start_modes: null }, { start_modes: { codex: 3 } }])(
+    'without a usable field, the agent-wide default (%j)', async (extra) => {
+      answer(extra);
+      const { result } = renderHook(() => useConversationModels('p1', 's1'));
+      await waitFor(() => expect(result.current.modes.codex).toBeTruthy());
+      await act(async () => {});
+      expect(result.current.modes.codex.info.default).toBe('workspace');
+    });
+
+  it('the conversation pick still wins', async () => {
+    answer({ start_modes: { codex: 'auto-review' } }, { codex: { mode: 'workspace' } });
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    await waitFor(() => expect(result.current.modes.codex?.pick).toBe('workspace'));
+    expect(shownWorkerMode(result.current.modes.codex.info, result.current.modes.codex.pick, null)?.id)
+      .toBe('workspace');
+  });
+
+  it('another conversation does not inherit it', async () => {
+    const base = { params: {} };
+    answer({});
+    const settle = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => (
+      path.includes('/sessions/s1/') ? { ...base, start_modes: { codex: 'auto-review' } }
+        : settle(path, init)));
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string }) => useConversationModels('p1', sid), { initialProps: { sid: 's1' } });
+    await waitFor(() => expect(result.current.modes.codex?.info.default).toBe('auto-review'));
+    rerender({ sid: 's2' });
+    expect(result.current.modes.codex.info.default).toBe('workspace');
+  });
+
+  it('a params answer that beat the first agent sweep is read again once it lands', async () => {
+    let swept = false;
+    answer({});
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path === '/api/v2/settings/sub-agents') {
+        await new Promise((resolve) => { setTimeout(resolve, 5); });
+        swept = true;
+      }
+      if (path.endsWith('/sub-agent-params') && swept) {
+        return { params: {}, start_modes: { codex: 'auto-review' } };
+      }
+      return base(path, init);
+    });
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    await waitFor(() => expect(result.current.modes.codex?.info.default).toBe('auto-review'));
   });
 });
