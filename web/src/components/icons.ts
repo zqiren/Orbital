@@ -58,6 +58,7 @@ export const ArrowLeft = line(L.ArrowLeft);
 export const ArrowRight = line(L.ArrowRight);
 export const ArrowUp = line(L.ArrowUp);
 export const ArrowUpRight = line(L.ArrowUpRight);
+export const ArrowDownLeft = line(L.ArrowDownLeft);
 export const Ban = line(L.Ban);
 export const Bell = line(L.Bell);
 export const Calendar = line(L.Calendar);

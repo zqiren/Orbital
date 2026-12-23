@@ -28,6 +28,9 @@ export type Route =
   | { name: 'todo' }
   /** Spec 225: the Artifacts page — documents agents wrote, across projects. */
   | { name: 'artifacts' }
+  /** Spec 226: the People page — invites, the people my agents may exchange
+   *  requests with, and (with `contactId`) one person. The 联系人 row opens it. */
+  | { name: 'people'; contactId?: string }
   | {
       name: 'project';
       projectId: string;
@@ -140,6 +143,7 @@ export function routeUp(route: ProjectRoute): ProjectRoute {
  * project, page and session. Not a URL — Orbital has no URL router.
  */
 export function routeKey(route: Route): string {
+  if (route.name === 'people' && route.contactId) return `people:${route.contactId}`;
   if (route.name !== 'project') return route.name;
   return `project:${route.projectId}:${route.page ?? 'chat'}:${route.sessionId ?? ''}`;
 }

@@ -12,6 +12,10 @@ import type { UnsandboxedRunDecision } from '../types';
 import AgentGlyph from './welcome/AgentGlyph';
 import { MAIN_AGENT_HANDLE } from '../utils/agentIcons';
 import QuestionFormCard from './QuestionFormCard';
+import { isSendToPerson, personCall } from '../people/chat';
+import { DueLine } from '../people/marks';
+import { Paperclip } from './icons';
+import '../people/people.css';
 
 type TFunc = ReturnType<typeof useT>;
 
@@ -47,6 +51,24 @@ interface ApprovalCardProps {
 }
 
 function renderToolArgs(toolName: string, toolArgs: Record<string, unknown>, t: TFunc) {
+  // Spec 226: exactly the text and the files that will leave.
+  const send = personCall(toolName, toolArgs);
+  if (send) {
+    return (
+      <div className="space-y-2" data-testid="approval-person">
+        <div className="pp-leave">
+          {send.title && <div className="font-medium">{send.title}</div>}
+          {send.message}
+          {send.due && <DueLine due={send.due} />}
+        </div>
+        {send.files.length > 0 && (
+          <div className="pp-files">
+            {send.files.map((f, i) => <span key={`${i}-${f}`} title={f}><Paperclip size={12} aria-hidden="true" /><span className="f">{f}</span></span>)}
+          </div>
+        )}
+      </div>
+    );
+  }
   switch (toolName) {
     case 'shell':
       return (
@@ -137,7 +159,7 @@ export default function ApprovalCard({
       isUnsandboxedRun
         ? translate(locale, 'approval.unsandboxed.what')
         : describeLiveActivity(
-          approval.tool_name,
+          isSendToPerson(approval.tool_name) ? 'send_to_person' : approval.tool_name,
           approval.tool_args,
           undefined,
           (k, v) => translate(locale, k, v),
@@ -274,7 +296,8 @@ export default function ApprovalCard({
           </div>
         )}
 
-        <details open={!isMobile}>
+        {/* What leaves for a person is never folded away, on a phone either. */}
+        <details open={!isMobile || isSendToPerson(approval.tool_name)}>
           <summary className="text-caption text-secondary cursor-pointer select-none mb-1">
             {t('approval.actionDetails')}
           </summary>
@@ -412,16 +435,20 @@ export default function ApprovalCard({
               </>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={() => handleApprove(true)}
-                  onTouchEnd={(e) => { e.preventDefault(); handleApprove(true); }}
-                  disabled={submitting}
-                  title={t('approval.autoApprove.title')}
-                  className="border border-border bg-background text-secondary rounded-sm text-micro px-2.5 py-1 font-medium hover:bg-card-hover transition-colors duration-150 disabled:opacity-50 cursor-pointer w-full md:w-auto min-h-[44px]"
-                >
-                  {t('approval.autoApprove')}
-                </button>
+                {/* Spec 226: what leaves is confirmed one by one; ten minutes
+                    of "approve all" would only open everything else. */}
+                {!isSendToPerson(approval.tool_name) && (
+                  <button
+                    type="button"
+                    onClick={() => handleApprove(true)}
+                    onTouchEnd={(e) => { e.preventDefault(); handleApprove(true); }}
+                    disabled={submitting}
+                    title={t('approval.autoApprove.title')}
+                    className="border border-border bg-background text-secondary rounded-sm text-micro px-2.5 py-1 font-medium hover:bg-card-hover transition-colors duration-150 disabled:opacity-50 cursor-pointer w-full md:w-auto min-h-[44px]"
+                  >
+                    {t('approval.autoApprove')}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleApprove()}

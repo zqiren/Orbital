@@ -53,6 +53,8 @@ import { useAnnotations } from '../hooks/useAnnotations';
 import { usePanelDockable, usePanelMobile, usePanelState } from '../hooks/usePanelState';
 import { appShortcutAria, useAppShortcut } from '../hooks/usePanelShortcuts';
 import SessionHeading from './SessionHeading';
+import RequestHeader from '../people/RequestHeader';
+import { useSessionRequest } from '../people/store';
 import { useWorkspaceUpload } from '../hooks/useWorkspaceUpload';
 import { isRemotePhone } from '../config';
 import {
@@ -168,6 +170,10 @@ export default function ChatTab({
   const projectId = project.project_id;
   const t = useT();
   const { sessions } = useSessions(projectId);
+  // Spec 226: the open session carries a request to or from a person.
+  const personRequest = useSessionRequest(
+    route.sessionId, sessions.find((s) => s.session_id === route.sessionId)?.person_request,
+  );
   const { activeSessionId, setActiveSessionId } = useSession(projectId);
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
@@ -785,6 +791,7 @@ export default function ChatTab({
             />
           )
         )}
+        {personRequest && <RequestHeader key={personRequest.id} request={personRequest} projects={projects ?? [project]} />}
         {/* Quick Tasks scope chip (Spec 012 §2c) — chat-header area, scratch
             project only. ScopeChip also self-gates on is_scratch. */}
         {project.is_scratch && (

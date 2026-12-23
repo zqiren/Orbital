@@ -39,6 +39,8 @@ import { projectDisplayName } from '../utils/projectDisplayName';
 import { sendWorkbenchTask } from './workbench/sendTask';
 import ProjectPicker from './workbench/ProjectPicker';
 import TodoCard from './todo/TodoCard';
+import RequestRow from '../people/RequestRow';
+import { usePeople } from '../people/store';
 import { buildTodo, type TodoItem } from './todo/todoModel';
 import './workbench/workbench.css';
 import './todo/todo.css';
@@ -75,7 +77,8 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
     })),
     [projects, t],
   );
-  const model = useMemo(() => buildTodo(feed, named), [feed, named]);
+  const { requests } = usePeople();
+  const model = useMemo(() => buildTodo(feed, named, requests), [feed, named, requests]);
   const agentName = useCallback(
     (slug: string) => installed?.find((a) => a.slug === slug)?.name ?? slug,
     [installed],
@@ -341,6 +344,21 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
           </div>
 
           <div data-testid="todo-list">
+            {model.requests.length > 0 && (
+              <section className="td-group" data-testid="todo-requests">
+                <div className="td-cards">
+                  {model.requests.map((r) => (
+                    <RequestRow
+                      key={r.id}
+                      request={r}
+                      projects={projects}
+                      show="person"
+                      onOpen={(projectId, sessionId) => setRoute({ name: 'project', projectId, sessionId })}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
             {model.groups.map((g) => (
               <section key={g.projectId} className="td-group" data-testid="todo-group" data-project={g.projectId}>
                 {!g.scratch && (
