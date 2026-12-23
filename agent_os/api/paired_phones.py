@@ -59,6 +59,8 @@ from datetime import datetime, timezone
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 
+from agent_os.people import wire as peer_wire
+
 logger = logging.getLogger(__name__)
 
 COOKIE_NAME = "orbital_device"
@@ -95,6 +97,9 @@ _COMPUTER_ONLY_PATHS = frozenset({
 _COMPUTER_ONLY_TREES = ("/mcp/", "/docs/", "/redoc/")
 _DEVICE_PATH_PREFIX = "/api/v2/pairing/devices/"
 _REDEEM_PATH = "/api/v2/pairing/redeem"
+_PEER_PREFIX = "/api/v2/peer/"
+#: A peer's message with its 10 MB of files (base64) and room to spare.
+_PEER_BODY_MAX = 16 * 1024 * 1024
 #: Not static files: never handed to anyone else.
 _APP_PREFIXES = ("/api/", "/api", "/ws", "/mcp", "/docs", "/redoc", "/openapi.json")
 
@@ -497,7 +502,7 @@ def get_store() -> PhoneStore | None:
 
 @dataclass(frozen=True)
 class Caller:
-    kind: str                          # "computer" | "phone" | "anonymous"
+    kind: str                          # "computer" | "phone" | "peer" | "anonymous"
     phone_id: str | None = None
     person: str | None = None
     role: str | None = None
@@ -538,6 +543,16 @@ def classify(scope, store: PhoneStore | None = None, own=None) -> Caller:
     # Set in-process by agent_os.relay.endpoint for every request through the
     # anywhere address; a header can never set it.
     relayed = bool(scope.get("orbital.remote"))
+    if peer_wire.is_signed(headers):
+        # Another person's machine (spec 226). A request that claims to be one
+        # is only ever that, even from this computer: a bad signature is
+        # nobody, never the computer.
+        from agent_os import people
+        svc = people.current()
+        contact = (svc.peer_of(scope) if svc is not None and scope.get("type") == "http"
+                   else None)
+        return (Caller(kind="peer", person=contact, relayed=relayed) if contact
+                else Caller(kind="anonymous", relayed=relayed))
     own = machine_addresses() if own is None else own
     peer = (scope.get("client") or (None,))[0]
     forwarded = [h.strip() for name in (b"x-forwarded-for", b"x-real-ip")
@@ -562,6 +577,11 @@ def permits(caller: Caller, scope) -> tuple[bool, int, str]:
     method = (scope.get("method") or "GET").upper()
     if caller.kind == "computer":
         return True, 200, ""
+    if caller.kind == "peer":
+        # Another person's machine: the peer routes and nothing else.
+        if scope.get("type") == "http" and method == "POST" and path.startswith(_PEER_PREFIX):
+            return True, 200, ""
+        return False, 403, "not_allowed"
     computer_only = (path in _COMPUTER_ONLY_PATHS or path.startswith(_COMPUTER_ONLY_TREES)
                      or (path.startswith(_DEVICE_PATH_PREFIX) and method == "DELETE"))
     if caller.kind == "phone":
@@ -631,6 +651,8 @@ class PairingGuard:
         ok, status, code = permits(caller, scope)
         if not ok:
             return await self._refuse(scope, receive, send, status, code)
+        if caller.kind == "peer":
+            return await self._peer_request(scope, receive, send)
         if caller.kind != "phone":
             return await self.app(scope, receive, send)
         store = _store
@@ -651,6 +673,37 @@ class PairingGuard:
             await send(message)
 
         return await self.app(scope, receive, send_renewed)
+
+    async def _peer_request(self, scope, receive, send):
+        """Read the body and check it is the one that was signed, before the
+        route sees any of it."""
+        import hashlib
+        from agent_os import people
+        headers = {k: v.decode("latin-1") for k, v in scope.get("headers") or []}
+        body, more = b"", True
+        while more:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body += message.get("body") or b""
+            more = message.get("more_body", False)
+            if len(body) > _PEER_BODY_MAX:
+                return await self._refuse(scope, receive, send, 413, "too_large")
+        if hashlib.sha256(body).hexdigest() != headers.get(peer_wire.H_BODY.encode()):
+            return await self._refuse(scope, receive, send, 401, "not_paired")
+        svc = people.current()
+        scope["state"]["orbital_peer_replay"] = bool(
+            svc is not None and svc.replayed(headers[peer_wire.H_SIGNATURE.encode()]))
+        sent = False
+
+        async def replay_body():
+            nonlocal sent
+            if sent:
+                return await receive()
+            sent = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay_body, send)
 
     @staticmethod
     async def _refuse(scope, receive, send, status, code):

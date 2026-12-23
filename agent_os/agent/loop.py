@@ -26,6 +26,7 @@ from datetime import datetime, timezone
 from collections import deque
 from uuid import uuid4
 
+from agent_os import people
 from agent_os.agent.providers.types import (
     StreamAccumulator,
     StreamChunk,
@@ -2649,6 +2650,8 @@ class AgentLoop:
         same segment."""
         if not self._memory_record_enabled:
             return False
+        if people.is_read_only(getattr(self._session, "session_uuid", None)):
+            return False  # a request being settled (spec 226): nothing is written yet
         if self._memory_record_done or self._memory_record_active:
             return False
         if getattr(self._session, "origin", None) == "memory":

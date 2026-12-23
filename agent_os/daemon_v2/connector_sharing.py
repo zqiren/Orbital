@@ -168,12 +168,14 @@ class WorkerConnectorTools:
                 return cid
         return None
 
-    async def _approved(self, ctx, label: str, args: dict, request) -> bool | None:
+    async def _approved(self, ctx, label: str, args: dict, request, *,
+                        always_ask: bool = False) -> bool | None:
         """The user's answer, or None when the worker gave up on the call
         first (its client timed out or it was stopped): then the card comes
         down and the write never runs, since nobody would see its result."""
         ask = asyncio.ensure_future(
-            self._sam.request_connector_approval(ctx, label, args))
+            self._sam.request_connector_approval(
+                ctx, label, args, **({"always_ask": True} if always_ask else {})))
         watch = None
         is_disconnected = getattr(request, "is_disconnected", None)
         if callable(is_disconnected):

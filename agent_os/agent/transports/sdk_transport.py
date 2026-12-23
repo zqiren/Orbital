@@ -99,6 +99,9 @@ logger = logging.getLogger(__name__)
 #: Orbital's MCP server when that server carries connector tools (a write
 #: waits there for the user's approval).
 CONNECTOR_TOOL_TIMEOUT_MS = 3_600_000
+#: What a worker held to reading may use (``set_read_only``). ToolSearch only
+#: loads the deferred tools of Orbital's own MCP server.
+READ_ONLY_TOOLS = ("Read", "Glob", "Grep", "TodoWrite", "ToolSearch")
 
 #: Spec 222: Claude Code (2.1.345, live 2026-12-15) gives a headless SDK
 #: session no to-do tool unless this is set; with it the session gets
@@ -721,6 +724,13 @@ class SDKTransport(AgentTransport):
                 # pill's pick and the fallback for a refused Auto.
                 "allow-dangerously-skip-permissions": None,
             }
+        if self._read_only:
+            # An allowlist of Claude Code's own tools (``--tools``) and only
+            # Orbital's MCP server: no shell, no edits, no other agents, and
+            # nothing that reaches the network with what it read.
+            options_kwargs.update(tools=list(READ_ONLY_TOOLS), strict_mcp_config=True,
+                                  permission_mode="default",
+                                  allowed_tools=[ORBITAL_SERVER_RULE] if self.dispatch_mcp else [])
         if self._model is not None:
             options_kwargs["model"] = self._model
         if self._effort is not None and "effort" in getattr(
@@ -754,6 +764,13 @@ class SDKTransport(AgentTransport):
         self._ensure_reader()
         if not self._ephemeral and self._record_fork is None:
             await self._publish_server_commands()
+
+    _read_only = False
+
+    def set_read_only(self) -> None:
+        """Start this process unable to change anything (spec 226), whatever
+        the user's mode says. Before ``start`` only."""
+        self._read_only = True
 
     def _starting_mode(self, workspace: str) -> str | None:
         """The mode this worker starts in (rule 4): the user's pick, else
@@ -1595,6 +1612,11 @@ class SDKTransport(AgentTransport):
         Emits a permission_request TransportEvent and waits for approval
         via respond_to_permission().
         """
+        if self._read_only:
+            # What still asks (a read outside the project) is refused: the
+            # text that drives this session came from outside.
+            return PermissionResultDeny(
+                message="This chat may only read the project until the user presses Start.")
         # A question is not a permission: recognised first, in every mode
         # (Claude Code calls this for AskUserQuestion even under Bypass
         # Permissions, live 2026-12-09), it always waits for its answers.
