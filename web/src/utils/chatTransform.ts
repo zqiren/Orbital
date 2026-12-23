@@ -15,6 +15,7 @@ import {
   placeReplyUnderCard,
   type DispatchCardItem,
 } from './dispatchCards';
+import { isSendToPerson, personCall, personRow, type PersonCall, type PersonRow } from '../people/chat';
 import { isStatusOnly, statusOf } from './statusTag';
 
 /**
@@ -47,7 +48,15 @@ export interface Activity {
 }
 
 export type DisplayItem =
-  | { type: 'user_message'; content: string; timestamp: string; target?: string; isHistorical?: boolean }
+  | {
+      type: 'user_message';
+      content: string;
+      timestamp: string;
+      target?: string;
+      isHistorical?: boolean;
+      /** Spec 226: not my words — the other side's, or a request's first row. */
+      person?: PersonRow;
+    }
   | {
       type: 'agent_message';
       content: string;
@@ -93,6 +102,8 @@ export type DisplayItem =
        * message Orbital sent, straight from the tool call's arguments.
        */
       dispatch?: ToolCallDispatch;
+      /** Spec 226: a `send_to_person` call, from its arguments. */
+      person?: PersonCall;
       isHistorical?: boolean;
     }
   | {
@@ -158,6 +169,14 @@ export type DisplayItem =
       timestamp: string;
       lastActivity?: string;
       truncated?: boolean;
+    }
+  | {
+      /** Spec 226: a worker's `send_to_person` opened a request; its card. */
+      type: 'person_request';
+      requestId: string;
+      name: string;
+      title: string;
+      timestamp: string;
     }
   | {
       /** Spec 180: the user moved this conversation 「从 A 移到 B」 — one
@@ -510,7 +529,9 @@ function toolCallToActivity(
       break;
     }
     default:
-      description = name === 'request_credential'
+      description = name === 'send_to_person'
+        ? describePersonCall(args, tr)
+        : name === 'request_credential'
         ? tr('activity.requestedCredential', { domain: String(args.domain ?? 'website') })
         : tr('activity.usedTool', { name });
   }
@@ -577,6 +598,7 @@ export function describeWorkerTool(
   workspace: string | undefined,
   tr: ActivityTranslate = EN_ACTIVITY,
 ): string {
+  if (isSendToPerson(toolName)) return describePersonCall(args, tr);
   const key = toolName.toLowerCase();
   if (key === 'filechange' && Array.isArray(args?.changes)) {
     const paths = (args.changes as unknown[])
@@ -618,6 +640,18 @@ export function dispatchFromToolCall(
   const message = args.message;
   if (typeof message !== 'string' || message === '') return undefined;
   return { agent: String(args.agent ?? args.handle ?? args.target ?? ''), message };
+}
+
+/** Spec 226: a tool row's `person` field, present only on `send_to_person`. */
+export function personField(toolName: string, args: Record<string, unknown> | undefined): { person?: PersonCall } {
+  const person = personCall(toolName, args);
+  return person ? { person } : {};
+}
+
+/** Spec 226: the step line of a `send_to_person` call. */
+function describePersonCall(args: Record<string, unknown> | undefined, tr: ActivityTranslate): string {
+  const to = typeof args?.to === 'string' ? args.to.trim() : '';
+  return to ? tr('people.send', { name: to }) : tr('people.msg.sent');
 }
 
 function parseToolArgs(raw: string): Record<string, unknown> | undefined {
@@ -939,6 +973,15 @@ function parseDaemonRow(msg: ChatMessage): DisplayItem | null {
       type: 'daemon_row',
       event: 'worker_onboarding',
       handle: typeof meta.handle === 'string' ? meta.handle : '',
+      timestamp: msg.timestamp,
+    };
+  }
+  if (meta.event === 'person_request' && typeof meta.request_id === 'string') {
+    return {
+      type: 'person_request',
+      requestId: meta.request_id,
+      name: typeof meta.contact_name === 'string' ? meta.contact_name : '',
+      title: typeof meta.title === 'string' ? meta.title : '',
       timestamp: msg.timestamp,
     };
   }
@@ -1342,6 +1385,7 @@ export function transformChatHistory(
         target_description: row.arguments
           ? describeWorkerTool(name, row.arguments, workspace, tr)
           : `${(row.duration_seconds ?? 0).toFixed(1)}s`,
+        ...personField(name, row.arguments),
         tool_call_id: row.tool_call_id || `sub:${handle}:${msg.timestamp}:${r}`,
         category: workerToolCategory(name),
         timestamp: row.timestamp || msg.timestamp,
@@ -2028,11 +2072,13 @@ export function transformChatHistory(
     if (msg.role === 'user') {
       flushCompletionReplies();
       finalizeCapsule();
+      const person = personRow(msg._meta);
       items.push({
         type: 'user_message',
         content: msg.content ?? '',
         timestamp: msg.timestamp,
         ...(msg.target && { target: msg.target }),
+        ...(person ? { person } : {}),
       });
       i++;
       continue;
@@ -2201,6 +2247,7 @@ export function transformChatHistory(
               result_content: null,
               result_status: 'pending',
               ...(dispatch ? { dispatch } : {}),
+              ...personField(tc.function.name, isSendToPerson(tc.function.name) ? parseToolArgs(tc.function.arguments) : undefined),
             });
             currentCapsule.endedAtMs = msTime;
           }

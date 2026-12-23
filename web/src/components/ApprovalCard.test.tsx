@@ -406,3 +406,29 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     );
   });
 });
+
+describe('ApprovalCard — a message to a person (spec 226)', () => {
+  it('shows the text, the files and the due date that leave, not my notes, and approves one at a time', () => {
+    for (const tool_name of ['send_to_person', 'mcp__orbital__send_to_person']) {
+      const { unmount } = render(
+        <ApprovalCard
+          approval={{
+            ...baseApproval, tool_name,
+            tool_args: { to: '小王', title: '海报', message: '请起草', files: ['a/logo.png'], due: '2099-01-12', notes_for_my_side: 'PRIVATE' },
+          }}
+          projectId="p1"
+          sessionId="s1"
+        />,
+      );
+      expect(screen.getByText('Send to 小王')).toBeInTheDocument();
+      const what = screen.getByTestId('approval-person');
+      expect(what).toHaveTextContent('请起草');
+      expect(what).toHaveTextContent('logo.png');
+      expect(what).toHaveTextContent('Due Jan 12');
+      expect(document.body).not.toHaveTextContent('PRIVATE');
+      expect(screen.queryByRole('button', { name: /auto/i })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+      unmount();
+    }
+  });
+});

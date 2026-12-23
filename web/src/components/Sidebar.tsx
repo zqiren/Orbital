@@ -4,7 +4,7 @@
 
 import type { ReactNode } from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronUp, CircleAlert, Files, FolderInput, GripVertical, LayoutGrid, ListTodo, Loader2, X } from './icons';
+import { ChevronUp, CircleAlert, Files, FolderInput, GripVertical, LayoutGrid, ListTodo, Loader2, Users, X } from './icons';
 import {
   DndContext,
   MouseSensor,
@@ -58,6 +58,10 @@ interface SidebarProps {
   todoCount?: number;
   /** Spec 225: the 产物 row (the Artifacts page). Absent = no row. */
   onSelectArtifacts?: () => void;
+  /** Spec 226: the 联系人 row (the People page). Absent = no row. */
+  onSelectPeople?: () => void;
+  /** Someone asks to connect: the 联系人 glyph's blue dot. */
+  peopleAsking?: boolean;
   /** 2026-12-17: the compose icon on the wordmark row — the New session
    *  page. Absent = no icon. */
   onNewSession?: () => void;
@@ -240,6 +244,8 @@ export default function Sidebar({
   onSelectTodo,
   todoCount = 0,
   onSelectArtifacts,
+  onSelectPeople,
+  peopleAsking = false,
   onNewSession,
   waiting: anythingWaiting = false,
   unreadCounts = {},
@@ -310,6 +316,7 @@ export default function Sidebar({
   const homeCurrent = route.name === 'workbench';
   const todoCurrent = route.name === 'todo';
   const artifactsCurrent = route.name === 'artifacts';
+  const peopleCurrent = route.name === 'people';
   const newSessionCurrent = route.name === 'list';
   const regularProjects = projects.filter((p) => !p.is_scratch);
   const regularIds = regularProjects.map((p) => p.project_id);
@@ -630,6 +637,31 @@ export default function Sidebar({
             </span>
             <span className={`text-caption text-primary block truncate${artifactsCurrent ? ' font-medium' : ''}`}>
               {t('artifacts.title')}
+            </span>
+          </button>
+        )}
+        {onSelectPeople && (
+          <button
+            type="button"
+            onClick={onSelectPeople}
+            data-testid="sidebar-people"
+            aria-current={peopleCurrent ? 'page' : undefined}
+            className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
+              peopleCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
+            }`}
+          >
+            <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
+              <Users size={14} aria-hidden="true" />
+              {peopleAsking && (
+                <span
+                  data-testid="sidebar-people-dot"
+                  aria-hidden="true"
+                  className="absolute -right-[3px] -top-[3px] h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
+                />
+              )}
+            </span>
+            <span className={`text-caption text-primary block truncate${peopleCurrent ? ' font-medium' : ''}`}>
+              {t('people.title')}
             </span>
           </button>
         )}

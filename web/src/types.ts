@@ -771,6 +771,8 @@ export interface SessionListEntry {
   turn_started_at?: string | null;
   /** Spec 222 §9a: the last turn failed or hit a usage limit; null otherwise. */
   last_turn?: SessionLastTurn | null;
+  /** Spec 226: this session carries a request between me and this person. */
+  person_request?: import('./people/types').PersonRequestMark | null;
 }
 
 /** Spec 222 §9a: one "needs you" fact per session. `text` is one line. */
@@ -1577,8 +1579,14 @@ export interface PhoneAnywhereChangedEvent {
   state: import('./phone/anywhere').AnywhereState;
 }
 
+/** Spec 226: a contact or a request changed (global; no payload). */
+export interface PeopleChangedEvent {
+  type: 'people.changed';
+}
+
 export type WebSocketEvent =
   | AgentStatusEvent
+  | PeopleChangedEvent
   | WorkbenchChangedEvent
   | SourcesChangedEvent
   | SourcesRemovedEvent

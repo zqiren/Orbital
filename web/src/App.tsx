@@ -57,6 +57,8 @@ import NewSessionPage from './components/NewSessionPage';
 import WorkbenchPage from './components/WorkbenchPage';
 import TodoPage from './components/TodoPage';
 import ArtifactsPage from './components/ArtifactsPage';
+import PeoplePage from './people/PeoplePage';
+import { usePeople, usePeopleSync } from './people/store';
 import { clearRoutedMark, refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/useWorkbenchFeed';
 import {
   dismissBackgroundImport, importIndicator, retryBackgroundImport, useBackgroundImport,
@@ -405,6 +407,9 @@ export default function App() {
   useWorkbenchFeedSync(setupComplete === true);
   // Task sources: the 任务来源 count and the panel, live (sources.* events).
   useSourcesSync(setupComplete === true);
+  // Spec 226: people and their requests, live (people.changed).
+  usePeopleSync(setupComplete === true);
+  const people = usePeople();
   const feed = useWorkbenchFeed();
   const checkedMarks = useCheckedMarks();
   const unreadFlags = useUnreadFlags();
@@ -429,7 +434,7 @@ export default function App() {
 
   // Spec 225: the 待办 row's count (every to-do the page lists) and the To-do
   // glyph's dot (a session needs the user; recorded to-dos alone never light it).
-  const todoSummary = useMemo(() => todoNavSummary(feed), [feed]);
+  const todoSummary = useMemo(() => todoNavSummary(feed, people.requests), [feed, people.requests]);
   const todoCount = todoSummary.count;
   const todoNeedsYou = todoSummary.needsYou && route.name !== 'todo';
 
@@ -728,6 +733,12 @@ export default function App() {
     setMobileView('content');
   }
 
+  // Spec 226: the People page, beside them.
+  function handleOpenPeople() {
+    setRoute({ name: 'people' });
+    setMobileView('content');
+  }
+
   function handleNewSession() {
     setMobileView('content');
     setFocusNonce((n) => n + 1);
@@ -891,6 +902,8 @@ export default function App() {
     onSelectTodo: handleOpenTodo,
     todoCount,
     onSelectArtifacts: handleOpenArtifacts,
+    onSelectPeople: handleOpenPeople,
+    peopleAsking: people.contacts.some((c) => c.state === 'incoming') && route.name !== 'people',
     onNewSession: handleNewSession,
     waiting: anythingWaiting,
     unreadCounts: projectUnreadCounts,
@@ -949,6 +962,8 @@ export default function App() {
           onTodo={handleOpenTodo}
           todoNeedsYou={todoNeedsYou}
           onArtifacts={handleOpenArtifacts}
+          onPeople={handleOpenPeople}
+          peopleAsking={people.contacts.some((c) => c.state === 'incoming')}
           agentStatuses={agentStatuses}
           pendingApprovals={dotApprovals}
           subAgentsRunning={subAgentsRunning}
@@ -997,7 +1012,7 @@ export default function App() {
             right button opens the project list. An open project draws its
             own single row instead (batch 1214). */}
         {appPhoneHeaderShown(isMobile, mobileView, route, !!selectedProject) && (
-          <AppPhoneHeader wash={onHome || route.name === 'workbench' || route.name === 'todo' || route.name === 'artifacts'} onHome={handleGoHome} onProjects={handleMobileProjects} />
+          <AppPhoneHeader wash={onHome || route.name === 'workbench' || route.name === 'todo' || route.name === 'artifacts' || route.name === 'people'} onHome={handleGoHome} onProjects={handleMobileProjects} />
         )}
 
         {platform.status && platform.status.platform !== 'null' && !platform.status.setup_complete && (
@@ -1148,6 +1163,11 @@ export default function App() {
             sessionStatuses={sessionStatuses}
             sessionTicks={sessionTicks}
           />
+        )}
+
+        {/* Spec 226: the People page. */}
+        {route.name === 'people' && (
+          <PeoplePage setRoute={setRoute} projects={projects} contactId={route.contactId} phone={isMobile} />
         )}
 
         {/* 'blocked' route UI (BlockedBadge view) is a later task — minimal stub for now. */}

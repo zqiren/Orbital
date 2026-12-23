@@ -55,7 +55,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Files, LayoutGrid, ListTodo } from './icons';
+import { Files, LayoutGrid, ListTodo, Users } from './icons';
 import type { Project, AgentRunStatus } from '../types';
 import { useT } from '../i18n/useT';
 import { getProjectDotColor } from '../utils/projectStatus';
@@ -96,6 +96,10 @@ interface EdgeStripProps {
   onArtifacts?: () => void;
   /** The Artifacts page is on screen. */
   artifactsActive?: boolean;
+  /** Spec 226: the People glyph was clicked. Absent = no glyph. */
+  onPeople?: () => void;
+  /** Someone asks to connect (the glyph's blue dot). */
+  peopleAsking?: boolean;
   agentStatuses: Record<string, AgentRunStatus>;
   pendingApprovals: Record<string, number>;
   /** run-status `sub_agents_running` per project (spec 095). */
@@ -169,6 +173,8 @@ export default function EdgeStrip({
   todoNeedsYou = false,
   onArtifacts,
   artifactsActive = false,
+  onPeople,
+  peopleAsking = false,
   agentStatuses,
   pendingApprovals,
   subAgentsRunning = {},
@@ -508,6 +514,28 @@ export default function EdgeStrip({
             }`}
           >
             <Files size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      {/* Spec 226: People, one 34px step under Artifacts: 155 + 34 = 189. */}
+      {onPeople && !visible && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-[22] w-5 pt-chrome">
+          <button
+            type="button"
+            data-testid="strip-people"
+            aria-label={t('people.title')}
+            data-tip={t('people.title')}
+            data-tip-side="right"
+            onClick={onPeople}
+            className="pointer-events-auto relative mt-[189px] flex h-[22px] w-5 items-center justify-center rounded-[5px] text-secondary hover:text-primary focus:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+          >
+            <Users size={14} aria-hidden="true" />
+            {peopleAsking && (
+              <span
+                data-testid="strip-people-dot"
+                className="absolute right-px top-0.5 h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
+              />
+            )}
           </button>
         </div>
       )}

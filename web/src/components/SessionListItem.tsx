@@ -66,6 +66,7 @@ import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { formatRelativeTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
+import { PersonMark } from '../people/marks';
 import { agentDisplayName } from '../utils/onboarding';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { BranchMark } from './WorktreeToggle';
@@ -263,7 +264,7 @@ function SessionListItemBase({
     ? (session.imported?.agent || session.pinned_target || undefined)
     : undefined;
   const importedText = isImported ? t('session.imported') : null;
-  const ariaLabel = [importedText, chipText, label].filter(Boolean).join(' ').trim() || label;
+  const ariaLabel = [importedText, session.person_request?.contact_name, chipText, label].filter(Boolean).join(' ').trim() || label;
 
   // Focus the rename input when editing starts.
   useEffect(() => {
@@ -426,6 +427,12 @@ function SessionListItemBase({
             </span>
           </span>
         )}
+        {!editing && session.person_request && (
+          // Spec 226: a request between me and this person.
+          <span data-testid="session-person-mark" className="flex shrink-0 self-center">
+            <PersonMark name={session.person_request.contact_name} size={16} />
+          </span>
+        )}
         {!editing && chipText && !hideKindChip && (
           <span
             data-testid="session-kind-chip"
@@ -480,7 +487,7 @@ function SessionListItemBase({
         <span
           data-testid="session-line2"
           className={`session-line2 text-micro truncate${state.kind === 'need' ? ' is-need' : ''}`}
-          style={importAgent ? { paddingLeft: 22 } : undefined}
+          style={importAgent || session.person_request ? { paddingLeft: 22 } : undefined}
         >
           {line2}
         </span>

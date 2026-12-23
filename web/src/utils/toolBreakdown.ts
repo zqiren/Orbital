@@ -4,6 +4,7 @@
 
 import { translate } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
+import { isSendToPerson } from '../people/chat';
 
 type Tr = (key: StringKey, vars?: Record<string, string | number>) => string;
 const EN: Tr = (k, v) => translate('en', k, v);
@@ -17,6 +18,7 @@ const NAMED: Record<string, [StringKey, StringKey]> = {
   shell: ['chat.capsule.tool.shell.one', 'chat.capsule.tool.shell.other'],
   glob: ['chat.capsule.tool.glob.one', 'chat.capsule.tool.glob.other'],
   grep: ['chat.capsule.tool.grep.one', 'chat.capsule.tool.grep.other'],
+  send_to_person: ['chat.capsule.tool.sendToPerson.one', 'chat.capsule.tool.sendToPerson.other'],
 };
 
 /** A capsule's tool counts as one line ("6 reads, 4 writes, glob"), most
@@ -26,7 +28,9 @@ export function formatToolBreakdown(counts: Record<string, number>, tr: Tr = EN)
   if (entries.length === 0) return '';
   entries.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   return entries
-    .map(([name, n]) => {
+    .map(([raw, n]) => {
+      // The same tool through a worker's MCP door carries a prefix.
+      const name = isSendToPerson(raw) ? 'send_to_person' : raw;
       const keys = Object.prototype.hasOwnProperty.call(NAMED, name) ? NAMED[name] : undefined;
       if (keys) return tr(n === 1 ? keys[0] : keys[1], { n });
       return n === 1 ? name : tr('chat.capsule.tool.other', { n, name });

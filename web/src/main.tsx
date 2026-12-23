@@ -28,6 +28,12 @@ const DevI18nEditor = import.meta.env.DEV && devI18nEditorEnabled()
   ? lazy(() => import('./i18n/devEditor/I18nEditor'))
   : null
 
+// Dev server only: `?people=mock` answers the People routes from made-up data
+// (src/people/mock.ts). A build drops the branch and the file with it.
+if (import.meta.env.DEV && new URLSearchParams(window.location.search).get('people') === 'mock') {
+  (await import('./people/mock')).installPeopleMock()
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <LocaleProvider>

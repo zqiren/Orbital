@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkbenchFeedRow } from '../../types';
 import type { FeedState, TodoEntry } from '../../hooks/useWorkbenchFeed';
+import type { PersonRequest } from '../../people/types';
 import { buildTodo, todoKey, todoNavSummary } from './todoModel';
 
 const PROJECTS = [
@@ -142,5 +143,29 @@ describe('todoNavSummary', () => {
       rows: [row({ project_id: 'p_a', session_id: 's1', needs_you: { kind: 'question', text: 'x', source: 'codex' } })],
     });
     expect(todoNavSummary(withSession)).toEqual({ count: 2, needsYou: true });
+  });
+});
+
+describe('requests from people (spec 226)', () => {
+  const req = (over: Partial<PersonRequest>): PersonRequest => ({
+    id: 'r', contact_id: 'c', contact_name: '小王', direction: 'in', title: '海报', state: 'agreed', waiting_on: ['me'],
+    outcome_md: null, points: [], due: null, due_soon: false, late: false, project_id: 'p_a', session_id: 's1',
+    origin_session_id: null, exchanges: 0, actions: [], held: false, created_at: '2026-12-24T00:00:00Z', updated_at: '2026-12-24T00:00:00Z', ...over,
+  });
+
+  it('lists only the ones that wait on me, and counts them', () => {
+    const f = feed({ todos: [todo({ project_id: 'p_a', id: 'a1' })] });
+    const people = [req({ id: 'mine' }), req({ id: 'theirs', state: 'waiting', waiting_on: ['them'] }), req({ id: 'done', state: 'delivered' })];
+    const model = buildTodo(f, PROJECTS, people);
+    expect(model.requests.map((r) => r.id)).toEqual(['mine']);
+    expect(model.count).toBe(2);
+    expect(todoNavSummary(f, people)).toEqual({ count: 2, needsYou: true });
+    expect(todoNavSummary(f)).toEqual({ count: 1, needsYou: false });
+  });
+
+  it('draws a session once: as its request, not as a waiting session too', () => {
+    const f = feed({ rows: [row({ project_id: 'p_a', session_id: 's1', needs_you: { kind: 'question', text: 'q', source: 'manager' } })] });
+    expect(buildTodo(f, PROJECTS, [req({})]).count).toBe(1);
+    expect(buildTodo(f, PROJECTS, []).count).toBe(1);
   });
 });
