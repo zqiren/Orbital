@@ -9,13 +9,15 @@
  * Single column: a header, three bands that fold (see foldModel), and a
  * fixed footer with one button.
  *
- *  - Agents: every agent detected on this computer (AgentsBand).
- *  - Projects: one line, "导入 N 个项目", with a live checkbox; 查看全部
- *    opens the existing checklist (ImportProjectsStep, embedded) as the
- *    working area. When the scan found nothing, the line is 添加文件夹
- *    alone (AddFolderLine); a picked folder brings the import line back.
- *  - The Orbital Agent: open by default, optional. The connect screen
- *    (ConnectPanel, embedded) with DeepSeek preselected.
+ *  - Agents: every agent detected on this computer (AgentsBand); starts as
+ *    its one-line summary when one is ready and there are projects to pick.
+ *  - Projects: the user's projects by the agent they come from
+ *    (AgentProjectsList), then 添加文件夹 (AddFolderLine), which is alone
+ *    when the scan found nothing. Start imports exactly the ticks; folded by
+ *    hand, the band's line says how many and from which agents.
+ *  - The Orbital Agent: optional, folded while an agent is ready and there
+ *    are projects to pick. The connect screen (ConnectPanel, embedded) with
+ *    DeepSeek preselected.
  *
  * Start is enabled when an agent is ready (installed AND signed in) or the
  * Orbital Agent is connected. It saves a passing key (making it the default
@@ -29,8 +31,8 @@
  * `key` when a key or a sign-in passes, `done` at Start.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, Globe, Loader2, ICON_STROKE_STRONG } from '../icons';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, Globe, Loader2 } from '../icons';
 import { api } from '../../config';
 import { useCredentialCards } from '../../hooks/useCredentialCards';
 import { useSubAgentList } from '../../hooks/useSubAgentList';
@@ -39,25 +41,24 @@ import type { CredentialCard } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
 import { LOCALES } from '../../i18n/locales';
-import { hasImportables, NO_CHOICES, uncheckedCount, withAdded, withAddedFolder, type ImportChoices } from '../../utils/onboarding';
+import { agentDisplayName, hasImportables, NO_CHOICES, uncheckedCount, withAdded, withAddedFolder, type ImportChoices } from '../../utils/onboarding';
 import { isEmptyImport, startBackgroundImport } from '../../utils/backgroundImport';
 import { sendTelemetry } from '../../utils/telemetry';
 import ConnectPanel, { type ConnectFooterCtx } from '../connect/ConnectPanel';
 import ProviderLogo from '../connect/ProviderLogo';
 import HintSign from '../HintSign';
-import ImportProjectsStep from '../ImportProjectsStep';
 import Select from '../Select';
 import AddFolderLine from './AddFolderLine';
+import AgentProjectsList from './AgentProjectsList';
 import AgentGlyph from './AgentGlyph';
 import AutoHeight from './AutoHeight';
+import { glideFrom } from './glide';
 import { AgentsBandBody, AgentsSummary } from './AgentsBand';
 import {
-  canStart, closeReview, engageOrb, INITIAL_FOLD, isFolded, isReviewing, toggleBand, toggleReview,
-  type FoldInputs, type FoldState,
+  agentsStart, canStart, engageOrb, INITIAL_FOLD, isFolded, toggleBand,
+  type AgentsStart, type FoldInputs, type FoldState,
 } from './foldModel';
-import {
-  defaultImportCount, importAgents, importCount, importLineTick, importRequestOf, readyAgentCount, toggleImportLine,
-} from './welcomeModel';
+import { importCount, importRequestOf, readyAgentCount, tickedAgents, welcomeRows } from './welcomeModel';
 
 /** The provider the Orbital band opens on (the prototype's, both languages). */
 const DEFAULT_PROVIDER = 'deepseek';
@@ -120,20 +121,6 @@ const foldedRow =
   'surface-float surface-float-nested flex h-12 w-full min-w-0 items-center gap-2.5 px-3.5 text-left';
 const bandHead = 'flex h-9 w-full min-w-0 items-center gap-2 text-left';
 
-function LineCheckbox({ state }: { state: 'all' | 'some' | 'none' }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-grid h-4 w-4 shrink-0 place-items-center rounded-[4px] border transition-colors duration-150 ${
-        state === 'none' ? 'border-muted bg-card' : 'border-accent bg-accent text-white'
-      }`}
-    >
-      {state === 'all' && <Check size={12} strokeWidth={ICON_STROKE_STRONG} className="h-3 w-3" />}
-      {state === 'some' && <span className="h-[2px] w-2 rounded bg-white" />}
-    </span>
-  );
-}
-
 export default function WelcomePage({ onComplete }: WelcomePageProps) {
   const t = useT();
   const scan = useOnboardingScan();
@@ -143,7 +130,11 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
 
   const [choices, setChoices] = useState<ImportChoices>(NO_CHOICES);
   const [fold, setFold] = useState<FoldState>(INITIAL_FOLD);
+  // The Agents band's start, kept once known: signing in on the open tiles
+  // must not fold them away.
+  const [startedAs, setStartedAs] = useState<AgentsStart>('wait');
   const [conn, setConn] = useState<ConnState>(NO_CONN);
+  const [orbTouched, setOrbTouched] = useState(false);
   const submitRef = useRef<() => void>(() => {});
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -175,10 +166,10 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
     setConn((prev) => (sameConn(prev, next) ? prev : next));
   }, []);
 
-  const data = scan.importable;
+  // Everything below works on the rows this page shows, never on more.
+  const data = useMemo(() => welcomeRows(scan.importable), [scan.importable]);
   const added = choices.added ?? [];
-  // 1219: folders added with Add folder count as found: the band turns into
-  // the usual import line once one is picked.
+  // 1219: folders added with Add folder count as found.
   const shown = withAdded(data, added);
   const found = !!shown && (hasImportables(shown) || added.length > 0);
   // The scan answered and found nothing: the band is Add folder alone. While
@@ -186,23 +177,39 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
   const nothingFound = scan.settled && !scan.error && !!data && !found;
   const showProjects = found || scan.error || !scan.settled || nothingFound;
   const ready = readyAgentCount(agents.entries);
-  const inputs: FoldInputs = { ready, connected: conn.connected, hasProjects: found };
+  const checkingAgents = agents.entries === null && !agents.error;
+  const agentsStarts = startedAs !== 'wait' ? startedAs
+    : agentsStart({ ready, checking: checkingAgents, scanning: !scan.settled, found: !!data && hasImportables(data) });
+  if (agentsStarts !== startedAs) setStartedAs(agentsStarts);
+  const inputs: FoldInputs = { ready, connected: conn.connected, agentsStart: agentsStarts };
   const agentsFolded = isFolded('agents', fold, inputs);
-  const orbFolded = isFolded('orb', fold, inputs);
-  const reviewing = isReviewing(fold, inputs);
+  // The Orbital band starts folded when there are projects to pick; it opens by
+  // itself when it is the only way in, or when the scan found nothing. While
+  // the agents are still being checked it stays folded, so the list does not
+  // move when they answer.
+  const orbFolded = orbTouched
+    ? isFolded('orb', fold, inputs)
+    : (checkingAgents || ready > 0) && !nothingFound && !conn.connected;
+  const toggleOrb = () => {
+    setOrbTouched(true);
+    if (!orbTouched && orbFolded) return;
+    setFold((s) => toggleBand(s, 'orb', inputs));
+  };
   const n = importCount(data, choices);
+  // Only a list can be folded; scanning, an error and Add folder alone cannot.
+  const projectsFolded = found && isFolded('projects', fold, inputs);
+  const projectsRef = useRef<HTMLDivElement>(null);
+  const projectsFromRef = useRef<number | null>(null);
+  const toggleProjects = () => {
+    projectsFromRef.current = projectsRef.current?.getBoundingClientRect().height ?? null;
+    setFold((s) => toggleBand(s, 'projects', inputs));
+  };
+  useLayoutEffect(() => {
+    if (projectsRef.current && projectsFromRef.current !== null) glideFrom(projectsRef.current, projectsFromRef.current);
+    projectsFromRef.current = null;
+  }, [projectsFolded]);
   const gateOpen = canStart(inputs) && agents.entries !== null;
   const noneInstalled = agents.entries !== null && !agents.error && !agents.entries.some((e) => e.installed);
-
-  // Esc closes the review.
-  useEffect(() => {
-    if (!reviewing) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) setFold((s) => closeReview(s));
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [reviewing]);
 
   // ── Start ──
   const finish = useCallback(async () => {
@@ -312,83 +319,62 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
     </div>
   );
 
-  const lineTick = importLineTick(data, choices);
-  const lineN = n || defaultImportCount(data, choices);
-  const lineAgents = importAgents(data);
   const scanning = !scan.settled;
+  const from = projectsFolded ? tickedAgents(data, choices) : [];
   const projectsBand = showProjects && (
     <div
+      ref={projectsRef}
       data-testid="welcome-band-projects"
-      className={`surface-float-static surface-float-nested ${reviewing ? 'flex min-h-0 flex-1 flex-col' : ''}`}
+      className={found && !projectsFolded ? 'flex min-h-[260px] shrink flex-col' : 'shrink-0'}
     >
-      {scan.error && !found ? (
-        <div className="flex h-12 items-center gap-2 px-3.5 text-body" role="alert" data-testid="welcome-projects-error">
-          <span className="min-w-0 flex-1 truncate text-secondary">{t('importProjects.error')}</span>
-          <button
-            type="button"
-            onClick={scan.retry}
-            data-testid="welcome-projects-retry"
-            className="shrink-0 font-medium text-accent-text hover:underline max-md:min-h-[44px]"
-          >
-            {t('importProjects.retry')}
-          </button>
-        </div>
-      ) : nothingFound ? (
-        <AddFolderLine onAdded={(picked) => setChoices((prev) => withAddedFolder(prev, data, picked))} />
-      ) : !found ? (
-        <div className="flex h-12 items-center gap-2 px-3.5 text-body text-secondary" data-testid="welcome-projects-scanning">
-          <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-          <span className="truncate">{t('importProjects.scanning')}</span>
-        </div>
-      ) : (
-        <>
-          <div className="flex h-12 min-w-0 items-center gap-2.5 px-3.5">
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={lineTick === 'all' ? true : lineTick === 'some' ? 'mixed' : false}
-              onClick={() => setChoices((prev) => toggleImportLine(prev, data))}
-              data-testid="welcome-import-check"
-              className="flex min-w-0 items-center gap-2.5 max-md:min-h-[44px]"
-            >
-              <LineCheckbox state={lineTick} />
-              <span className="truncate text-body font-medium text-primary" data-testid="welcome-import-label">
-                {t(lineN === 1 ? 'importProjects.import.one' : 'importProjects.import.other', { n: lineN })}
-              </span>
-            </button>
-            <span className="flex shrink-0 items-center gap-0.5">
-              {lineAgents.slice(0, 4).map((slug) => <AgentGlyph key={slug} slug={slug} size={14} />)}
-              {lineAgents.length > 4 && <span className="ml-0.5 text-micro text-secondary">+{lineAgents.length - 4}</span>}
+      {found && (
+        // One button in both states, so the keyboard focus stays on it.
+        <button
+          type="button"
+          className={projectsFolded ? foldedRow : `${bandHead} shrink-0`}
+          onClick={toggleProjects}
+          aria-expanded={!projectsFolded}
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <span className="truncate text-body font-medium text-primary">
+              {projectsFolded && n > 0
+                ? t(n === 1 ? 'importProjects.import.one' : 'importProjects.import.other', { n })
+                : t('welcome.projects.title')}
             </span>
-            {scanning && <Loader2 size={14} aria-label={t('importProjects.scanning')} className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />}
-            <span className="flex-1" />
-            <button
-              type="button"
-              onClick={() => setFold((s) => toggleReview(s, inputs))}
-              aria-expanded={reviewing}
-              data-testid="welcome-review"
-              className="inline-flex shrink-0 items-center gap-1 text-caption text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
-            >
-              {reviewing ? t('welcome.review.done') : (
-                <>
-                  {t('welcome.review')}
-                  <ChevronDown size={12} aria-hidden="true" className="h-3 w-3" />
-                </>
-              )}
+            {from.length > 0 && (
+              <span className="flex shrink-0 items-center gap-1">
+                {from.slice(0, 4).map((a) => <AgentGlyph key={a} slug={a} size={18} title={agentDisplayName(a)} />)}
+                {from.length > 4 && <span className="text-caption text-secondary">+{from.length - 4}</span>}
+              </span>
+            )}
+            {scanning && !projectsFolded && <Loader2 size={14} aria-label={t('importProjects.scanning')} className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />}
+          </span>
+          <Chevron open={!projectsFolded} />
+        </button>
+      )}
+      {/* Mounted while folded: the open "other folders" and the folder picker keep their place. */}
+      <div className={`surface-float-static surface-float-nested ${projectsFolded ? 'hidden' : found ? 'mt-2 min-h-0 overflow-y-auto' : ''}`}>
+        {scan.error && !found ? (
+          <div className="flex h-12 items-center gap-2 px-3.5 text-body" role="alert" data-testid="welcome-projects-error">
+            <span className="min-w-0 flex-1 truncate text-secondary">{t('importProjects.error')}</span>
+            <button type="button" onClick={scan.retry} data-testid="welcome-projects-retry" className="shrink-0 font-medium text-accent-text hover:underline max-md:min-h-[44px]">
+              {t('importProjects.retry')}
             </button>
           </div>
-          {reviewing && (
-            <div className="min-h-0 flex-1 overflow-y-auto border-t border-border/60 px-3 pb-3 pt-3" data-testid="welcome-review-list">
-              <ImportProjectsStep
-                scan={scan}
-                embedded
-                choices={[choices, setChoices]}
-                onImported={() => {}}
-              />
+        ) : !found && !nothingFound ? (
+          <div className="flex h-12 items-center gap-2 px-3.5 text-body text-secondary" data-testid="welcome-projects-scanning">
+            <Loader2 size={14} className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <span className="truncate">{t('importProjects.scanning')}</span>
+          </div>
+        ) : (
+          <>
+            {data && found && <AgentProjectsList data={data} choices={[choices, setChoices]} />}
+            <div className={found ? 'border-t border-border/60' : ''}>
+              <AddFolderLine key={added.length} onAdded={(picked) => setChoices((prev) => withAddedFolder(prev, data, picked))} />
             </div>
-          )}
-        </>
-      )}
+          </>
+        )}
+      </div>
     </div>
   );
 
@@ -410,7 +396,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
         <button
           type="button"
           className={foldedRow}
-          onClick={() => setFold((s) => toggleBand(s, 'orb', inputs))}
+          onClick={toggleOrb}
           aria-expanded={false}
         >
           <AgentGlyph slug="orbital" size={20} />
@@ -425,20 +411,20 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
           <button
             type="button"
             className="flex min-w-0 items-center gap-2 text-left"
-            onClick={() => setFold((s) => toggleBand(s, 'orb', inputs))}
+            onClick={toggleOrb}
             aria-expanded={true}
           >
             <AgentGlyph slug="orbital" size={20} />
             <span className="truncate text-body font-medium text-primary">{t('wizard.steps.key')}</span>
             {optionalTag}
           </button>
-          <HintSign label={t('connect.wizard.introLabel')} testId="welcome-orb-hint">
+          <HintSign label={t('connect.wizard.introLabel')} keepInside testId="welcome-orb-hint">
             {t('connect.wizard.intro')}
           </HintSign>
           <button
             type="button"
             className="flex h-full flex-1 items-center justify-end"
-            onClick={() => setFold((s) => toggleBand(s, 'orb', inputs))}
+            onClick={toggleOrb}
             aria-label={t('wizard.steps.key')}
           >
             <Chevron open />
@@ -451,7 +437,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
           embedded
           initialProvider={DEFAULT_PROVIDER}
           replaceCardId={defaultCard && !defaultCard.key_set && !defaultCard.read_only ? defaultCard.id : null}
-          onEngage={() => setFold((s) => engageOrb(s))}
+          onEngage={() => { setOrbTouched(true); setFold((s) => engageOrb(s)); }}
           onCardStored={() => { void refreshCards(); }}
           onCardRemoved={() => { void refreshCards(); }}
           onDone={(card) => {
@@ -475,9 +461,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
     // macOS titlebar band itself (the native titlebar eats clicks there).
     <div className="flex h-dvh items-center justify-center px-4 py-6 pt-titlebar" data-testid="welcome-page">
       <div
-        className={`surface-float-static flex w-full max-w-[640px] flex-col overflow-hidden max-h-[calc(100dvh-48px-var(--titlebar-h,0px))] ${
-          reviewing ? 'h-[calc(100dvh-48px-var(--titlebar-h,0px))]' : ''
-        }`}
+        className={`surface-float-static flex w-full max-w-[640px] flex-col overflow-hidden max-h-[calc(100dvh-48px-var(--titlebar-h,0px))]`}
         data-testid="welcome-card"
       >
         <div className="flex shrink-0 items-center justify-between gap-4 px-8 pb-3 pt-7 max-md:px-5">
@@ -487,10 +471,10 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
           </div>
           <LocaleToggle />
         </div>
-        <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-8 pb-2 pt-1 max-md:px-5 ${reviewing ? '' : ''}`}>
-          {reviewing ? agentsBand : <AutoHeight>{agentsBand}</AutoHeight>}
+        <div className={`flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-8 pb-2 pt-1 max-md:px-5`}>
+          <div className="shrink-0"><AutoHeight>{agentsBand}</AutoHeight></div>
           {projectsBand}
-          {reviewing ? orbBand : <AutoHeight>{orbBand}</AutoHeight>}
+          <div className="shrink-0"><AutoHeight>{orbBand}</AutoHeight></div>
         </div>
         <div className="flex shrink-0 items-center gap-3 px-8 pb-6 pt-4 max-md:px-5">
           <p className="min-w-0 flex-1 text-right text-caption text-error-text" role={error ? 'alert' : undefined} data-testid="welcome-start-error">

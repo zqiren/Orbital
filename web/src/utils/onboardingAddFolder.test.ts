@@ -10,10 +10,10 @@
 
 import { describe, it, expect } from 'vitest';
 import {
-  buildImportRequest, folderKey, NO_CHOICES, withAdded, withAddedFolder, withLateRowsUnchecked, withTickChange,
+  buildImportRequest, folderKey, NO_CHOICES, withAdded, withAddedFolder, withLateRowsUnchecked, withTickChange, withTicksChange,
   type FolderCandidatesResponse, type ImportCandidate, type ImportableResponse, type ImportChoices,
 } from './onboarding';
-import { defaultImportCount, importCount, importLineTick, importRequestOf, toggleImportLine } from '../components/welcome/welcomeModel';
+import { importCount, importRequestOf } from '../components/welcome/welcomeModel';
 
 const row = (path: string, over: Partial<ImportCandidate> = {}): ImportCandidate => ({
   source: 'folder', name: path.split('/').pop()!, path, session_count: 0, last_activity: null,
@@ -94,20 +94,19 @@ describe('withAddedFolder — what one pick adds', () => {
   });
 });
 
-describe('the Welcome line counts added folders', () => {
-  it('importCount and the default count include them; the line reads all', () => {
+describe('Welcome counts added folders', () => {
+  it('the count includes them', () => {
     const c = withAddedFolder(NO_CHOICES, DATA, PICK);
     expect(importCount(DATA, NO_CHOICES)).toBe(1);
     expect(importCount(DATA, c)).toBe(4);
-    expect(defaultImportCount(DATA, c)).toBe(4);
-    expect(importLineTick(DATA, c)).toBe('all');
   });
 
-  it('the line checkbox clears added rows too, and ticks them again', () => {
+  it('clearing every row clears added rows too, and they can be ticked again', () => {
     const c = withAddedFolder(NO_CHOICES, DATA, PICK);
-    const cleared = toggleImportLine(c, DATA);
+    const keys = withAdded(DATA, c.added).candidates.filter((r) => !r.already_imported && r.preticked).map((r) => folderKey(r.path));
+    const cleared = withTicksChange(c, DATA, keys, false);
     expect(importCount(DATA, cleared)).toBe(0);
-    const again = toggleImportLine(cleared, DATA);
+    const again = withTicksChange(cleared, DATA, keys, true);
     expect(importRequestOf(DATA, again).folders.sort()).toEqual(['/private/tmp/p/b', '/tmp/p/a', '/tmp/p/c', '/u/work']);
   });
 

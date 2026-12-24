@@ -26,16 +26,19 @@ Hard guarantees (see backlog #34):
   this machine are filtered out (empirically ~80% of raw candidates are stale).
 * **Deduplicated.** Multiple sources / sessions pointing at the same real folder
   collapse to one candidate (session counts summed, latest activity kept).
-* **Ranked.** Agent-project candidates rank above Obsidian vaults (a vault is
-  often a personal knowledge base, not a project). Within a tier, most-recently-
-  active first.
+* **The user's own projects first (2026-12-23).** Projects from an agent's own
+  project list (:mod:`agent_os.onboarding.native_projects`) come first, in the
+  user's order and under the user's names. The folders known only from
+  conversations follow, most recently active first, then Obsidian vaults (a
+  vault is often a personal knowledge base, not a project).
 * **Folder rules (spec 138 pass 1).** A session folder inside a git repo
   folds onto the repo's main root (worktrees included); ``~``, ``~/Desktop``,
   ``~/Documents``, ``~/Downloads``, ``/`` and temp roots are never offered. A
   folder that is not a git repo, has no ``AGENTS.md`` / ``CLAUDE.md`` and
   holds fewer than 3 sessions is ``minor`` (offered unchecked).
-* **Default ticks (1216).** :func:`apply_default_ticks` marks what the list
-  ticks before the user touches it: what was worked on in the last 30 days.
+* **Groups and default ticks.** :func:`apply_default_ticks` says which agent
+  each row is listed under and which rows are ticked before the user touches
+  the list: the projects from an agent's own list.
 """
 
 from __future__ import annotations
@@ -46,11 +49,12 @@ import os
 import sqlite3
 import sys
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from agent_os.onboarding.history_paths import HistoryEnv, codex_dir as _codex_dir, history_home
+from agent_os.onboarding.native_projects import NativeProject, native_projects, open_sqlite_readonly
 
 logger = logging.getLogger(__name__)
 
@@ -58,9 +62,6 @@ logger = logging.getLogger(__name__)
 SOURCE_CLAUDE_CODE = "claude-code"
 SOURCE_CODEX = "codex"
 SOURCE_OBSIDIAN = "obsidian"
-# Batch 1114 (spec 174, widened): a git repo found on disk, never opened by
-# an agent Orbital reads the history of.
-SOURCE_GIT = "git"
 # 1219: a folder the user picked with Add folder in the import list (or one
 # of its sub-folders).
 SOURCE_FOLDER = "folder"
@@ -105,6 +106,9 @@ class ImportCandidate:
     minor: bool = False
     # Spec 153: private notes per agent kept about this folder.
     notes: dict[str, int] = field(default_factory=dict)
+    # 2026-12-23: the agents that have this folder in their own project list,
+    # the one it is listed under first. Empty: known from conversations only.
+    native_in: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -119,6 +123,8 @@ class ImportCandidate:
             "is_git": self.is_git,
             "by_agent": dict(self.by_agent),
             "notes": dict(self.notes),
+            "native": bool(self.native_in),
+            "native_in": list(self.native_in),
             # 1219: which folder this is (realpath, normcase), so a folder
             # added with Add folder and a detected row for the same folder
             # are one row in the list.
@@ -139,6 +145,7 @@ def scan_importable_projects(
     obsidian_config_path: str | None = None,
     existing_workspaces: Iterable[str] = (),
     env: HistoryEnv | None = None,
+    native: Sequence[NativeProject] | None = None,
 ) -> list[ImportCandidate]:
     """Scan all v1 sources and return ranked, deduped, path-verified candidates.
 
@@ -155,6 +162,7 @@ def scan_importable_projects(
 
     ``home`` defaults to ``$ORBITAL_HISTORY_HOME`` or ``~``; ``env`` (the
     container / temp folders of pass 1) defaults to the one for that home.
+    ``native``: the agents' own project lists when the caller has read them.
     """
     home = str(home) if home else history_home()
     env = env or HistoryEnv.for_home(home)
@@ -166,13 +174,17 @@ def scan_importable_projects(
     if obsidian_config_path is None:
         obsidian_config_path = _default_obsidian_config_path(home)
 
+    if native is None:
+        native = native_projects(home, codex_dir=codex_dir, env=env)
+    native_keys = [_path_key(p.path) for p in native]
+
     raw: list[ImportCandidate] = []
     raw.extend(_safe(_scan_claude_code, claude_projects_dir))
     raw.extend(_safe(_scan_codex, codex_dir))
     raw.extend(_safe(_scan_obsidian, obsidian_config_path))
 
     verified = [c for c in raw if _path_is_live(c.path)]
-    folded = [c for c in (_fold_to_repo(c, env) for c in verified) if c is not None]
+    folded = [c for c in (_fold_to_repo(c, env, native_keys) for c in verified) if c is not None]
     deduped = _dedupe(folded)
     for cand in deduped:
         _annotate(cand, env)
@@ -180,7 +192,7 @@ def scan_importable_projects(
     if imported_keys:
         for cand in deduped:
             cand.already_imported = _path_key(cand.path) in imported_keys
-    return _rank(deduped)
+    return _with_native(deduped, native, env, imported_keys)
 
 
 # --------------------------------------------------------------------------
@@ -323,7 +335,7 @@ def _codex_index_rows(index_path: str) -> list[tuple[str, int | None]] | None:
     is not the expected one (caller falls back to the JSONL scan).
     """
     try:
-        con = sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)
+        con = open_sqlite_readonly(index_path)
     except sqlite3.Error:
         return None
     try:
@@ -555,9 +567,30 @@ def strip_extended_prefix(path: str) -> str:
     return path
 
 
-def _fold_to_repo(cand: ImportCandidate, env: HistoryEnv) -> ImportCandidate | None:
+def _within(key: str, root_key: str) -> bool:
+    return key.startswith(root_key.rstrip(os.sep) + os.sep)
+
+
+def _native_inside(root: str, native_keys: Iterable[str]) -> list[str]:
+    """The user's own projects (keys) that are folders INSIDE the repo
+    ``root``, deepest first. A conversation held in one is that project's,
+    not the repo's (:func:`_holder`)."""
+    root_key = _path_key(root) if native_keys else ""
+    return sorted((k for k in native_keys if _within(k, root_key)), key=len, reverse=True)
+
+
+def _holder(cwd: str | None, inside: Sequence[str]) -> str | None:
+    if not cwd or not inside:
+        return None
+    key = _path_key(cwd)
+    return next((k for k in inside if key == k or _within(key, k)), None)
+
+
+def _fold_to_repo(cand: ImportCandidate, env: HistoryEnv,
+                  native_keys: Sequence[str] = ()) -> ImportCandidate | None:
     """Pass 1: a folder inside a git repo becomes the repo's main root (so a
-    worktree folds onto its repo); container and temp folders are dropped."""
+    worktree folds onto its repo), or the user's own project inside that
+    repo; container and temp folders are dropped."""
     from agent_os.onboarding.history import git_main_root
 
     path = os.path.normpath(cand.path)
@@ -565,6 +598,7 @@ def _fold_to_repo(cand: ImportCandidate, env: HistoryEnv) -> ImportCandidate | N
         root = git_main_root(path)
         if root and root != path and not env.is_container(root) and not env.is_temp(root) \
                 and _path_is_live(root):
+            root = _holder(path, _native_inside(root, native_keys)) or root
             cand.path = root
             cand.name = os.path.basename(root.rstrip("/\\")) or root
             path = root
@@ -616,94 +650,136 @@ def _rank(candidates: list[ImportCandidate]) -> list[ImportCandidate]:
     return sorted(candidates, key=sort_key)
 
 
-# When nothing was worked on lately, this many of the most recently active
-# real folders are ticked, so Start never brings in nothing (1216).
+def _with_native(rows: list[ImportCandidate], native: Sequence[NativeProject], env: HistoryEnv,
+                 imported_keys: set[str]) -> list[ImportCandidate]:
+    """The agents' own projects first, in the user's order and under the
+    user's names, carrying what the conversations say about the same folder;
+    then the other ``rows``, ranked."""
+    by_key = {_path_key(c.path): c for c in rows}
+    first: list[ImportCandidate] = []
+    for project in native:
+        key = _path_key(project.path)
+        cand = by_key.pop(key, None)
+        if cand is None:
+            cand = ImportCandidate(source=project.agents[0], name=project.name, path=project.path,
+                                   already_imported=key in imported_keys)
+            _annotate(cand, env)
+        cand.source, cand.name, cand.path = project.agents[0], project.name, project.path
+        cand.native_in, cand.minor = list(project.agents), False
+        cand.sources = list(dict.fromkeys([*project.agents, *cand.sources]))
+        first.append(cand)
+    return first + _rank(list(by_key.values()))
+
+
+# Where the rows that are not worth a line of their own go.
+GROUP_OTHER = "other"
+# With no agent project list on this computer, this many of the most recently
+# active conversation folders are ticked, so Start brings something in.
 FALLBACK_TICKED = 3
 
 
-def apply_default_ticks(candidates: list[dict], groups: list[dict], *,
-                        now: datetime | None = None) -> None:
-    """Set ``preticked`` on every row of the importable-projects payload: the
-    tick a row shows before the user touches the list (1216).
+def apply_default_ticks(candidates: list[dict], groups: list[dict]) -> None:
+    """Set ``group`` (the agent a row is listed under, or ``other``) and
+    ``preticked`` (its tick before the user touches the list) on every row of
+    the importable-projects payload (2026-12-23).
 
-    A folder is ticked when it is a real project (not minor, not already
-    imported) worked on within ``history.LEFT_OFF_WINDOW`` of ``now``; a
-    group when it was active within that window. No ``last_activity`` counts
-    as not recent. When nothing would be imported that way (no recent folder
-    and no recent group with a folder), the ``FALLBACK_TICKED`` most recently
-    active real folders are ticked instead. Every older row stays on the list,
-    unticked. The Welcome page, the Import dialog and the install command's
-    ``--import all`` (``agent_setup.default_rows``) all read this field, so
-    there is one rule. Mutates the dicts in place."""
-    from agent_os.onboarding.history import LEFT_OFF_WINDOW
+    * A project from an agent's own list: under that agent, ticked.
+    * A folder known from conversations: unticked, under the agent with the
+      most of them that keeps no such list (one that does has said which
+      folders are its projects), when it has at least
+      ``history.MIN_FOLDER_SESSIONS``; else ``other``.
+    * No agent project list at all: the ``FALLBACK_TICKED`` most recently
+      active conversation folders are ticked, under their agent whatever
+      their size.
+    * Vaults and groups of scattered conversations: unticked. The Import
+      dialog offers them; the Welcome page does not show them.
 
-    now = now or datetime.now(timezone.utc)
-    cutoff = (now - LEFT_OFF_WINDOW).timestamp()
+    Already imported rows are never ticked. The Welcome page, the Import
+    dialog and the install command's ``--import all``
+    (``agent_setup.default_rows``) all read these fields, so there is one
+    rule. Mutates the dicts in place."""
+    from agent_os.onboarding.history import MIN_FOLDER_SESSIONS
 
-    def recent(iso) -> bool:
-        return bool(iso) and _activity_epoch(iso) >= cutoff
+    native = [c for c in candidates if c.get("native")]
+    listing = {agent for c in native for agent in c.get("native_in") or [c.get("source")]}
 
-    real = [c for c in candidates if not c.get("already_imported") and not c.get("minor")]
-    real_ids = {id(c) for c in real}
+    def owners(c: dict) -> list[str]:
+        by = c.get("by_agent") or {c.get("source"): c.get("session_count") or 0}
+        return [a for a, _n in sorted(by.items(), key=lambda kv: (-kv[1], str(kv[0])))]
+
+    folders = []
     for c in candidates:
-        c["preticked"] = id(c) in real_ids and recent(c.get("last_activity"))
+        if c.get("native"):
+            c["group"] = (c.get("native_in") or [c.get("source")])[0]
+            c["preticked"] = not c.get("already_imported")
+            continue
+        c["group"], c["preticked"] = GROUP_OTHER, False
+        if c.get("source") == SOURCE_OBSIDIAN:
+            continue
+        folders.append(c)
+        if (c.get("session_count") or 0) >= MIN_FOLDER_SESSIONS:
+            c["group"] = next((a for a in owners(c) if a not in listing), GROUP_OTHER)
     for g in groups:
-        g["preticked"] = recent(g.get("last_activity"))
-    if any(c["preticked"] for c in candidates) or any(
-            g["preticked"] and g.get("suggested_folder") for g in groups):
+        g["preticked"] = False
+    if native:
         return
     # Newest first; undated last; the list's own order breaks ties.
-    newest = sorted(enumerate(real), key=lambda ic: (-_activity_epoch(ic[1].get("last_activity")), ic[0]))
-    for _i, c in newest[:FALLBACK_TICKED]:
-        c["preticked"] = True
+    fresh = sorted((c for c in folders if not c.get("already_imported")),
+                   key=lambda c: -_activity_epoch(c.get("last_activity")))
+    for c in fresh[:FALLBACK_TICKED]:
+        c["group"], c["preticked"] = owners(c)[0], True
 
 
 def candidates_from_analysis(analysis, *, vaults: Iterable[ImportCandidate] = (),
                              existing_workspaces: Iterable[str] = (),
                              notes: Iterable = (),
-                             repos: Iterable[ImportCandidate] = ()) -> list[ImportCandidate]:
+                             native: Sequence[NativeProject] = (),
+                             env: HistoryEnv | None = None) -> list[ImportCandidate]:
     """Spec 138 step 2 rows once the history scan is done: one per pass-1
     folder of ``analysis``, plus the Obsidian ``vaults`` (which have no
     history). Unlike the folder scan above, the analysis has dropped the
     sessions Orbital itself ran as a worker, automation runs and probes, and
     counts the sessions it attached to a folder by the files they touched, so
-    the rows agree with the groups. ``repos`` (:func:`scan_git_repos`) adds
-    the git repos found on disk that no history row covers: ticked, like
-    every git row."""
-    out: list[ImportCandidate] = []
+    the rows agree with the groups. ``native``: the agents' own project
+    lists; a conversation held inside such a project counts for it, also when
+    the project is a folder inside the repo the history filed it under."""
+    env = env or HistoryEnv.for_home(history_home())
+    native_keys = [_path_key(p.path) for p in native]
+    folders: dict[str, tuple[str, list]] = {}  # by key: the folder, its sessions
     for root, project in analysis.projects.items():
-        by_agent = Counter(s.agent for s in project.sessions)
-        if not by_agent:
-            continue
-        ended = [s.ended_at for s in project.sessions if s.ended_at]
-        out.append(ImportCandidate(
+        inside = _native_inside(root, native_keys)
+        for s in project.sessions:
+            home = _holder(s.cwd, inside) or root
+            folders.setdefault(_path_key(home), (home, []))[1].append(s)
+    out: list[ImportCandidate] = []
+    for root, sessions in folders.values():
+        by_agent = Counter(s.agent for s in sessions)
+        ended = [s.ended_at for s in sessions if s.ended_at]
+        cand = ImportCandidate(
             source=by_agent.most_common(1)[0][0],
             name=os.path.basename(root.rstrip("/\\")) or root,
             path=root,
-            session_count=len(project.sessions),
+            session_count=len(sessions),
             last_activity=max(ended) if ended else None,
             sources=sorted(by_agent),
             by_agent=dict(by_agent),
-            is_git=project.is_git,
-            has_agent_md=project.has_agent_md,
-            minor=project.minor,
-        ))
+        )
+        project = analysis.projects.get(root)
+        if project is None:
+            _annotate(cand, env)  # a native project inside a repo
+        else:
+            cand.is_git, cand.has_agent_md = project.is_git, project.has_agent_md
+            cand.minor = project.minor
+        out.append(cand)
     # Folder roots are unique already; a vault that is also a folder row
     # stays the folder row.
     seen = {_path_key(c.path) for c in out}
     out.extend(v for v in vaults
                if v.source == SOURCE_OBSIDIAN and _path_key(v.path) not in seen)
-    # Batch 1114: git repos found on disk; a folder the history already has
-    # stays the history row (it carries the conversations).
-    seen = {_path_key(c.path) for c in out}
-    for repo in repos:
-        key = _path_key(repo.path)
-        if key not in seen:
-            seen.add(key)
-            out.append(repo)
     imported_keys = {_path_key(w) for w in existing_workspaces if w}
     for cand in out:
         cand.already_imported = _path_key(cand.path) in imported_keys
+    out = _with_native(out, native, env, imported_keys)
     # Spec 153: the scanner's notes list, matched on the folder they were
     # kept in (a note with no known folder is never attached to a row).
     by_folder: dict[str, Counter] = {}
@@ -714,14 +790,15 @@ def candidates_from_analysis(analysis, *, vaults: Iterable[ImportCandidate] = ()
         counts = by_folder.get(_path_key(cand.path))
         if counts:
             cand.notes = dict(counts)
-    return _rank(out)
+    return out
 
 
 # --------------------------------------------------------------------------
-# Git repos on disk (batch 1114, spec 174 widened)
+# A folder the user picked (1219, "Add folder" in the import list)
 # --------------------------------------------------------------------------
 
-# Folders never walked into, by name, at any depth: app data, caches,
+
+# Sub-folders of a picked folder that are never offered, by name: app data, caches,
 # dependency trees, media libraries (TCC-protected on macOS) and Windows'
 # system folders. Dot folders are skipped by their dot.
 _WALK_SKIP_NAMES = frozenset(n.casefold() for n in (
@@ -734,137 +811,6 @@ _WALK_SKIP_NAMES = frozenset(n.casefold() for n in (
     "$WinREAgent", "OneDriveTemp", "MSOCache",
 ))
 _WINDOWS = sys.platform.startswith("win")
-# Depth below each start (a repo at ``~/a/b/c/d/e`` is depth 5).
-WALK_HOME_DEPTH = 5
-WALK_DRIVE_DEPTH = 4
-# Bounds: directories listed, and the whole walk's wall clock. A directory
-# read that hangs (a network share, a TCC prompt nobody answers) cannot be
-# interrupted, so the walk runs in its own thread and counts as finished at
-# the bound with what it found by then (batch 1115: the list fills in while
-# it runs, so the bound is not something the user waits for). Measured on a
-# dev Mac home (6,413 folders, 106 repos): 5.9 s cold, 2.5 s warm, i.e.
-# ~1 ms a folder cold; the folder cap is then reached in ~20 s, and 60 s
-# leaves a disk three times slower room to reach it while staying inside
-# the list's 90 s of polling.
-WALK_MAX_DIRS = 20000
-WALK_BOUND_S = 60.0
-
-
-def _windows_fixed_drives() -> list[str]:
-    """``C:\\``-style roots of the fixed (local, non-removable) drives."""
-    try:
-        import ctypes
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-        mask = kernel32.GetLogicalDrives()
-    except Exception:
-        return []
-    out = []
-    for i in range(26):
-        if mask & (1 << i):
-            root = f"{chr(65 + i)}:\\"
-            try:
-                if kernel32.GetDriveTypeW(root) == 3:  # DRIVE_FIXED
-                    out.append(root)
-            except Exception:
-                continue
-    return out
-
-
-def walk_starts(home: str, *, platform: str | None = None,
-                drives: Iterable[str] | None = None) -> list[tuple[str, int]]:
-    """``(folder, depth)`` starts of the walk: the home folder, Desktop,
-    Documents and Downloads included (macOS may ask once per folder; a denied
-    one is skipped). On Windows also every fixed drive's root (removable and
-    network drives are never walked); the home folder is walked from itself,
-    so the drives' ``Users`` folder is not walked again."""
-    platform = platform or sys.platform
-    starts = [(home, WALK_HOME_DEPTH)]
-    if platform.startswith("win"):
-        for root in (drives if drives is not None else _windows_fixed_drives()):
-            starts.append((root, WALK_DRIVE_DEPTH))
-    return starts
-
-
-class _Walk:
-    """The folder walk; ``on_hit(folder, is_worktree_file)`` per repo found."""
-
-    def __init__(self, env: HistoryEnv, *, max_dirs: int, skip: frozenset[str], on_hit):
-        self.env = env
-        self.max_dirs = max_dirs
-        self.skip = skip
-        self.on_hit = on_hit
-        self.dirs = 0
-        self.capped = False
-        self.stop = False
-
-    def run(self, starts: list[tuple[str, int]], drive_roots: set[str]) -> None:
-        try:
-            for start, depth in starts:
-                if self.stop or self.capped:
-                    break
-                try:
-                    dev = os.stat(start).st_dev
-                except OSError:
-                    continue
-                self._walk(start, depth, dev, top=_path_key(start) in drive_roots)
-        except Exception:  # pragma: no cover - discovery never raises
-            logger.exception("repo walk failed")
-
-    def _walk(self, start: str, max_depth: int, dev: int, *, top: bool) -> None:
-        stack = [(start, 0)]
-        while stack:
-            if self.stop:
-                return
-            if self.dirs >= self.max_dirs:
-                self.capped = True
-                return
-            folder, depth = stack.pop()
-            self.dirs += 1
-            try:
-                with os.scandir(folder) as it:
-                    entries = list(it)
-            except OSError:
-                continue  # denied, vanished, not a folder: skipped silently
-            # A start (the home folder, a drive root) and the folders the
-            # history never offers are walked through even when they are a
-            # repo (a dotfiles repo in ~).
-            container = depth == 0 or self.env.is_container(folder)
-            git = next((e for e in entries if e.name == ".git"), None)
-            if git is not None and not container:
-                try:
-                    is_file = git.is_file(follow_symlinks=False)
-                except OSError:
-                    is_file = False
-                self.on_hit(folder, is_file)
-                continue  # a repo: never walked into (submodules stay out)
-            if depth >= max_depth:
-                continue
-            children = []
-            for e in entries:
-                name = e.name
-                if name.startswith(".") or name.startswith("$") or name.casefold() in self.skip:
-                    continue
-                if top and depth == 0 and name.casefold() == "users":
-                    continue
-                try:
-                    if not e.is_dir(follow_symlinks=False):
-                        continue
-                    if _WINDOWS:
-                        # A junction (the profile's legacy "My Documents"
-                        # loops) is never followed. Windows' DirEntry.stat
-                        # carries no st_dev, so the volume check is POSIX
-                        # only; other drives are their own starts.
-                        if getattr(e, "is_junction", lambda: False)():
-                            continue
-                    elif e.stat(follow_symlinks=False).st_dev != dev:
-                        continue  # another volume mounted here
-                except OSError:
-                    continue
-                children.append(e.path)
-            for child in sorted(children, reverse=True):
-                stack.append((child, depth + 1))
-
-
 def _repo_activity(root: str) -> str | None:
     """Last activity of a repo: the newest of ``.git/index``, ``.git/HEAD``
     and ``.git/logs/HEAD`` (stat only)."""
@@ -873,157 +819,6 @@ def _repo_activity(root: str) -> str | None:
                          _safe_mtime(os.path.join(git, "HEAD")),
                          _safe_mtime(os.path.join(git, "logs", "HEAD"))) if t]
     return _iso(max(times)) if times else None
-
-
-class RepoWalk:
-    """One walk of this computer for git repos, in its own thread; the rows
-    fill in as it goes (batch 1114, made background in batch 1115).
-
-    Walks :func:`walk_starts` depth-limited, never following symlinks or
-    crossing onto another volume, skipping dot folders and
-    :data:`_WALK_SKIP_NAMES`, and stops at a repo (``.git`` folder or file).
-    A worktree folds onto its main repo through :func:`git_main_root`
-    (only for a ``.git`` file: a ``.git`` folder is a main checkout); one
-    git cannot resolve is dropped. Container and temp folders are dropped by
-    the history rules; a folder in ``exclude`` (Orbital's own data dir) is
-    never offered.
-
-    Bounded by ``max_dirs`` listed folders and ``bound_s`` of wall clock. A
-    stuck folder read cannot be interrupted: at the bound the walk counts as
-    finished with what it found, is told to stop, and its thread is left to
-    end on its own (:meth:`alive`). One line is logged at the end: the
-    summary, or that the bound cut it. Never raises."""
-
-    def __init__(self, home: str | None = None, *, env: HistoryEnv | None = None,
-                 platform: str | None = None, drives: Iterable[str] | None = None,
-                 max_dirs: int = WALK_MAX_DIRS, bound_s: float | None = None,
-                 exclude: Iterable[str] = ()):
-        import threading
-        self.home = str(home) if home else history_home()
-        self.env = env or HistoryEnv.for_home(self.home)
-        self.bound_s = WALK_BOUND_S if bound_s is None else bound_s
-        self._starts = walk_starts(self.home, platform=platform, drives=drives)
-        self._drive_roots = {_path_key(s) for s, _d in self._starts[1:]}
-        self._skip_keys = [_path_key(p).rstrip(os.sep) for p in exclude if p]
-        self._walk = _Walk(self.env, max_dirs=max_dirs, skip=_WALK_SKIP_NAMES,
-                           on_hit=self._add)
-        self._lock = threading.Lock()
-        self._rows: dict[str, ImportCandidate] = {}
-        self._thread = threading.Thread(target=self._run, name="orbital-repo-walk",
-                                        daemon=True)
-        self._ended = threading.Event()
-        self.t0: float | None = None
-        self.finished_at: float | None = None
-        self.cut = False
-
-    @property
-    def stop(self) -> bool:
-        return self._walk.stop
-
-    @stop.setter
-    def stop(self, value: bool) -> None:
-        self._walk.stop = value
-
-    def start(self) -> "RepoWalk":
-        import time as _time
-        self.t0 = _time.monotonic()
-        self._thread.start()
-        return self
-
-    def _run(self) -> None:
-        import time as _time
-        try:
-            self._walk.run(self._starts, self._drive_roots)
-        finally:
-            with self._lock:
-                if self.finished_at is None:
-                    self.finished_at = _time.monotonic()
-                cut = self.cut
-            self._ended.set()
-            if not cut:
-                logger.info("repo walk: %d dirs, %d repos, %.2f s, capped=%s",
-                            self._walk.dirs, len(self._rows),
-                            _time.monotonic() - (self.t0 or 0.0), self._walk.capped)
-
-    def _add(self, folder: str, is_file: bool) -> None:
-        from agent_os.onboarding.history import git_main_root
-        root = folder
-        if is_file:
-            main = git_main_root(os.path.normpath(folder))
-            if not main or not _path_is_live(main):
-                return
-            root = main
-        if self.env.is_container(root) or self.env.is_temp(root):
-            return
-        key = _path_key(root)
-        if any(key == k or key.startswith(k + os.sep) for k in self._skip_keys):
-            return
-        with self._lock:
-            if key in self._rows:
-                return
-        cand = ImportCandidate(
-            source=SOURCE_GIT, name=os.path.basename(root.rstrip("/\\")) or root,
-            path=root, last_activity=_repo_activity(root), sources=[SOURCE_GIT],
-            is_git=True, minor=False)
-        with self._lock:
-            if not self.cut:  # a cut walk's rows are final
-                self._rows.setdefault(key, cand)
-
-    def rows(self) -> list[ImportCandidate]:
-        """The repos found so far, as copies (the list marks its rows)."""
-        from dataclasses import replace
-        with self._lock:
-            return [replace(c, sources=list(c.sources)) for c in self._rows.values()]
-
-    def finished(self) -> bool:
-        """The walk is done, or ran into its bound (then it is cut here)."""
-        import time as _time
-        if self._ended.is_set():
-            return True
-        if self.t0 is None or _time.monotonic() - self.t0 < self.bound_s:
-            return False
-        with self._lock:
-            if self.finished_at is not None:
-                return True
-            self.cut = True
-            self.finished_at = _time.monotonic()
-            self._walk.stop = True
-            n = len(self._rows)
-        logger.warning("repo walk cut at the %.0f s bound: %d dirs, %d repos found",
-                       self.bound_s, self._walk.dirs, n)
-        return True
-
-    def wait(self, timeout: float) -> bool:
-        """Block until :meth:`finished` (at most ``timeout`` s)."""
-        import time as _time
-        end = _time.monotonic() + timeout
-        while not self.finished():
-            now = _time.monotonic()
-            if now >= end:
-                return False
-            self._ended.wait(min(0.05, end - now))
-        return True
-
-    def alive(self) -> bool:
-        """Its thread is still running (a cut walk can stay in a stuck read)."""
-        return self._thread.is_alive()
-
-
-def scan_git_repos(home: str | None = None, *, env: HistoryEnv | None = None,
-                   platform: str | None = None, drives: Iterable[str] | None = None,
-                   max_dirs: int = WALK_MAX_DIRS, deadline_s: float | None = None,
-                   exclude: Iterable[str] = ()) -> list[ImportCandidate]:
-    """A :class:`RepoWalk` run to its end (or ``deadline_s``) and its rows.
-    Blocking — call it off the event loop."""
-    walk = RepoWalk(home, env=env, platform=platform, drives=drives, max_dirs=max_dirs,
-                    bound_s=deadline_s, exclude=exclude).start()
-    walk.wait(walk.bound_s + 1.0)
-    return walk.rows()
-
-
-# --------------------------------------------------------------------------
-# A folder the user picked (1219, "Add folder" in the import list)
-# --------------------------------------------------------------------------
 
 
 @dataclass
@@ -1062,10 +857,10 @@ def scan_folder(path: str, *, env: HistoryEnv | None = None,
     only the folders the scanner never offers are left out of it (dot and
     ``$`` names, :data:`_WALK_SKIP_NAMES`, container folders, a temp root
     inside a pick that is not itself temp). A container (the home folder,
-    Desktop, ...) is never one row. Symlinks are not followed (the walk's
-    rule), so a loop cannot hang or duplicate. Rows that are already a
-    project's workspace are marked ``already_imported`` and Orbital's own
-    folders (``exclude``) are never offered, both on :func:`path_key`.
+    Desktop, ...) is never one row. Symlinks are not followed, so a loop
+    cannot hang or duplicate. Rows that are already a project's workspace
+    are marked ``already_imported`` and Orbital's own folders (``exclude``)
+    are never offered, both on :func:`path_key`.
 
     Raises ``FileNotFoundError`` for a folder that is not there and
     ``PermissionError`` for one that cannot be read."""

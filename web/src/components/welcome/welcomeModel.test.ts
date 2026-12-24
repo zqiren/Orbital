@@ -4,11 +4,8 @@
 
 import { describe, expect, it } from 'vitest';
 import type { SubAgentListEntry } from '../../hooks/useSubAgentList';
-import { NO_CHOICES, folderKey, withTickChange, type ImportableResponse } from '../../utils/onboarding';
-import {
-  agentStateOf, defaultImportCount, importAgents, importCount, importLineTick, importRequestOf, readyAgentCount,
-  toggleImportLine,
-} from './welcomeModel';
+import { NO_CHOICES, folderKey, withTickChange, type ImportableResponse, type ImportCandidate } from '../../utils/onboarding';
+import { agentStateOf, importCount, importRequestOf, readyAgentCount, rowGroup, welcomeRows } from './welcomeModel';
 
 const agent = (over: Partial<SubAgentListEntry>): SubAgentListEntry => ({
   slug: 'claude-code', name: 'Claude Code', installed: true, credentials_configured: true, ...over,
@@ -61,69 +58,46 @@ const DATA: ImportableResponse = {
   ],
 };
 
-describe('the import line', () => {
-  it('counts what the checklist would import by default', () => {
-    // a, b, v (major folders) + g1 (has a folder); not the minor one, not the imported one, not g2
-    expect(importCount(DATA, NO_CHOICES)).toBe(4);
-    expect(defaultImportCount(DATA, NO_CHOICES)).toBe(4);
-    expect(importLineTick(DATA, NO_CHOICES)).toBe('all');
-    expect(importRequestOf(DATA, NO_CHOICES)).toEqual({ folders: ['/a', '/b', '/v'], groups: [{ id: 'g1', workspace: '/g1' }] });
+describe('what the page shows is what it imports', () => {
+  it('no groups, no vaults, no repos found on disk, even when they come preticked', () => {
+    const raw: ImportableResponse = {
+      ...DATA,
+      candidates: [...DATA.candidates, { source: 'git', name: 'r', path: '/r', session_count: 0, last_activity: null, preticked: true }],
+      groups: DATA.groups!.map((g) => ({ ...g, preticked: true })),
+    };
+    // The bug: a preticked group with a folder went in unseen.
+    expect(importRequestOf(raw, NO_CHOICES).groups).toEqual([{ id: 'g1', workspace: '/g1' }]);
+    const shown = welcomeRows(raw);
+    expect(importRequestOf(shown, NO_CHOICES)).toEqual({ folders: ['/a', '/b'], groups: [] });
+    expect(importCount(shown, NO_CHOICES)).toBe(2);
+    expect(welcomeRows(null)).toBeNull();
     expect(importCount(null, NO_CHOICES)).toBe(0);
   });
 
-  it('one unticked row makes it partial', () => {
-    const c = withTickChange(NO_CHOICES, DATA, folderKey('/a'), false);
-    expect(importCount(DATA, c)).toBe(3);
-    expect(importLineTick(DATA, c)).toBe('some');
-  });
-
-  it('the checkbox clears everything, then brings the defaults back', () => {
-    const none = toggleImportLine(NO_CHOICES, DATA);
-    expect(importCount(DATA, none)).toBe(0);
-    expect(importLineTick(DATA, none)).toBe('none');
-    const back = toggleImportLine(none, DATA);
-    expect(importRequestOf(DATA, back)).toEqual(importRequestOf(DATA, NO_CHOICES));
-    // from partial, a click clears
-    const partial = withTickChange(NO_CHOICES, DATA, folderKey('/a'), false);
-    expect(importCount(DATA, toggleImportLine(partial, DATA))).toBe(0);
-  });
-
   it('a row that arrives after the user chose is not imported behind their back', () => {
-    const none = toggleImportLine(NO_CHOICES, DATA);
+    const c = withTickChange(NO_CHOICES, DATA, folderKey('/a'), false);
     const later: ImportableResponse = {
       ...DATA,
-      candidates: [...DATA.candidates, { source: 'codex', name: 'late', path: '/late', session_count: 4, last_activity: null }],
+      candidates: [...DATA.candidates, { source: 'codex', name: 'late', path: '/late', session_count: 4, last_activity: null, preticked: true }],
     };
-    expect(importCount(later, none)).toBe(0);
+    expect(importRequestOf(welcomeRows(later), c)).toEqual({ folders: ['/b'], groups: [] });
   });
+});
 
-  it('1216: the default is what the daemon pre-ticked; older rows are not part of "all"', () => {
-    const D: ImportableResponse = {
-      status: 'ready',
-      candidates: [
-        { source: 'claude-code', name: 'new', path: '/new', session_count: 5, last_activity: null, preticked: true },
-        { source: 'claude-code', name: 'old', path: '/old', session_count: 9, last_activity: null, preticked: false },
-        { source: 'claude-code', name: 'm', path: '/m', session_count: 1, last_activity: null, minor: true, preticked: false },
-      ],
-      groups: [
-        { id: 'g_new', session_count: 2, last_activity: null, by_agent: {}, reasons: [], suggested_folder: '/gn', members: [], preticked: true },
-        { id: 'g_old', session_count: 2, last_activity: null, by_agent: {}, reasons: [], suggested_folder: '/go', members: [], preticked: false },
-      ],
-    };
-    expect(defaultImportCount(D, NO_CHOICES)).toBe(2);
-    expect(importRequestOf(D, NO_CHOICES)).toEqual({ folders: ['/new'], groups: [{ id: 'g_new', workspace: '/gn' }] });
-    expect(importLineTick(D, NO_CHOICES)).toBe('all');
-    // Ticking an older one as well still reads all.
-    expect(importLineTick(D, withTickChange(NO_CHOICES, D, folderKey('/old'), true))).toBe('all');
-    // Clear, then the line brings back exactly the default: not the older rows.
-    const none = toggleImportLine(NO_CHOICES, D);
-    expect(importCount(D, none)).toBe(0);
-    const back = toggleImportLine(none, D);
-    expect(importRequestOf(D, back)).toEqual(importRequestOf(D, NO_CHOICES));
+describe('the heading a row sits under', () => {
+  const row = (over: Partial<ImportCandidate>): ImportCandidate => ({
+    source: 'claude-code', name: 'x', path: '/x', session_count: 5, last_activity: null, ...over,
   });
-
-  it('agents behind the found projects, most conversations first, no vault', () => {
-    expect(importAgents(DATA)).toEqual(['codex', 'claude-code']);
-    expect(importAgents(null)).toEqual([]);
+  it("is the daemon's group", () => {
+    expect(rowGroup(row({ group: 'codex', preticked: false }))).toBe('codex');
+    expect(rowGroup(row({ group: 'other', preticked: false }))).toBe('other');
+  });
+  it('is never "other" for a row that starts ticked', () => {
+    expect(rowGroup(row({ preticked: true }))).toBe('claude-code');
+    expect(rowGroup(row({ group: 'other', preticked: true }))).toBe('claude-code');
+    // Older than preticked: a real folder starts ticked, a minor one does not.
+    expect(rowGroup(row({}))).toBe('claude-code');
+    expect(rowGroup(row({ minor: true }))).toBe('other');
+    expect(rowGroup(row({ preticked: false }))).toBe('other');
   });
 });

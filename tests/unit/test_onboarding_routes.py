@@ -21,6 +21,9 @@ CANDIDATE_KEYS = {"source", "name", "path", "session_count", "last_activity",
                   "already_imported", "kind", "minor", "is_git", "by_agent", "notes",
                   # 1216: the default tick, decided by the daemon.
                   "preticked",
+                  # 2026-12-23: the agent it is listed under; from an agent's
+                  # own project list, and whose.
+                  "group", "native", "native_in",
                   # 1219: the folder's identity (realpath), shared with Add folder rows.
                   "key"}
 
@@ -43,12 +46,10 @@ class _StubScanner:
 
 @pytest.fixture(autouse=True)
 def _scratch_home(tmp_path, monkeypatch):
-    """The route starts the git-repo walk with its first request (batch 1115):
-    walk an empty scratch home, never the machine's."""
+    """The route reads the agents' own project lists: an empty scratch home,
+    never the machine's."""
     monkeypatch.setenv("ORBITAL_HISTORY_HOME", str(tmp_path / "home"))
-    onboarding_routes._reset_repo_walk()
     yield
-    onboarding_routes._reset_repo_walk()
 
 
 @pytest.fixture
@@ -107,7 +108,7 @@ async def test_route_passes_store_workspaces_and_payload_carries_flag(monkeypatc
 
     seen = {}
 
-    def fake_scan(*, existing_workspaces=()):
+    def fake_scan(*, existing_workspaces=(), native=()):
         seen["existing"] = set(existing_workspaces)
         return [ImportCandidate(source="codex", name="alpha", path="/p/alpha",
                                 already_imported=True)]
@@ -129,7 +130,7 @@ async def test_route_passes_store_workspaces_and_payload_carries_flag(monkeypatc
 async def test_route_without_a_store_scans_without_exclusion(client, monkeypatch):
     seen = {}
 
-    def fake_scan(*, existing_workspaces=()):
+    def fake_scan(*, existing_workspaces=(), native=()):
         seen["existing"] = list(existing_workspaces)
         return []
 

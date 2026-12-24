@@ -69,7 +69,7 @@ def test_the_rows_are_the_scanners_row_shape(tmp_path):
     _mk(parent, "one")
     row = scan_folder(str(parent), env=_env(tmp_path / "home")).rows[0].to_dict()
     assert {"source", "name", "path", "session_count", "last_activity", "already_imported",
-            "kind", "minor", "is_git", "by_agent", "notes", "key"} == set(row)
+            "kind", "minor", "is_git", "by_agent", "notes", "key", "native", "native_in"} == set(row)
     assert row["kind"] == "folder" and row["by_agent"] == {}
     assert row["key"] == path_key(str(parent / "one"))
 

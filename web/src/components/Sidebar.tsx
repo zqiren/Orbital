@@ -57,6 +57,8 @@ interface SidebarProps {
   importing?: boolean;
   /** It answered with an error: a dismissible notice with Try again. */
   importFailed?: boolean;
+  /** Only this many of them failed; absent = the whole import. */
+  importLeft?: number;
   onRetryImport?: () => void;
   onDismissImportFailure?: () => void;
   onSettings: () => void;
@@ -91,6 +93,7 @@ export default function Sidebar({
   onImportProjects,
   importing = false,
   importFailed = false,
+  importLeft,
   onRetryImport,
   onDismissImportFailure,
   onSettings,
@@ -343,6 +346,7 @@ export default function Sidebar({
       <SidebarNotices
         projects={projects}
         importFailed={importFailed}
+        importLeft={importLeft}
         onRetryImport={onRetryImport}
         onDismissImportFailure={onDismissImportFailure}
       />

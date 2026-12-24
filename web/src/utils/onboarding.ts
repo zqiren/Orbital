@@ -44,7 +44,7 @@ export interface ImportedNotes {
 
 /** One folder from GET /api/v2/onboarding/importable-projects. */
 export interface ImportCandidate {
-  /** `git`: a repo found on disk that no agent's history names (batch 1114). */
+  /** `git`: a repo found on disk, sent by daemons before 2026-12-23. */
   source: 'claude-code' | 'codex' | 'obsidian' | 'git' | string;
   name: string;
   path: string;
@@ -59,9 +59,16 @@ export interface ImportCandidate {
   by_agent?: Record<string, number>;
   /** Spec 153: private notes per agent kept about this folder. */
   notes?: Record<string, number>;
-  /** 1216: the daemon's default tick (worked on in the last 30 days, else
-   *  the three most recently active real folders). Absent on an older daemon. */
+  /** The daemon's default tick: a project from an agent's own project list,
+   *  or, with no such list on this computer, one of the three most recently
+   *  active folders. Absent on an older daemon. */
   preticked?: boolean;
+  /** 2026-12-23: the agent this row is listed under, or `other`. Absent on
+   *  an older daemon. */
+  group?: string;
+  /** From an agent's own project list, and which agents list it. */
+  native?: boolean;
+  native_in?: string[];
   /** 1219: which folder this is (realpath on the daemon), so a folder added
    *  with Add folder and a detected row for it are one row. */
   key?: string;
@@ -100,7 +107,7 @@ export interface ImportGroup {
   reasons: GroupReason[];
   suggested_folder: string | null;
   members: Array<{ agent: string; native_id: string }>;
-  /** 1216: the daemon's default tick (active in the last 30 days). */
+  /** The daemon's default tick (never, since 2026-12-23). */
   preticked?: boolean;
 }
 
@@ -162,6 +169,7 @@ export interface LeftOffResponse {
 /** Product names of the agents with a history reader. Not translated. */
 const KNOWN_AGENT_NAMES: Record<string, string> = {
   'claude-code': 'Claude Code',
+  'claude-cowork': 'Claude Cowork',
   codex: 'Codex',
   pi: 'Pi',
   'kimi-code': 'Kimi Code',
@@ -187,7 +195,7 @@ export const folderKey = (path: string) => `f:${path}`;
 export const groupKey = (id: string) => `g:${id}`;
 
 /** The tick a folder shows before the user touches the list: the daemon's
- *  `preticked` (1216: worked on lately). An older daemon without the field:
+ *  `preticked`. An older daemon without the field:
  *  every folder but the minor ones. An imported folder is not offered. */
 export function defaultFolderTick(c: ImportCandidate): boolean {
   if (c.already_imported) return false;
@@ -207,10 +215,16 @@ export function isGroupChecked(g: ImportGroup, ticks: TickOverrides): boolean {
   return ticks[groupKey(g.id)] ?? defaultGroupTick(g);
 }
 
-/** 1216: a real (not minor) folder the daemon left unticked because it was
- *  not worked on lately. It waits in its own fold under the list. */
+/** A folder that waits in the collapsed fold of the checklist: the daemon
+ *  put it in `other`; an older daemon said `minor` (one or two conversations). */
+export function isMinorFolder(c: ImportCandidate): boolean {
+  return c.group === undefined ? !!c.minor : c.group === 'other';
+}
+
+/** An older daemon (1216, no `group`): a real folder it left unticked because
+ *  it was not worked on lately. It waits in its own fold under the list. */
 export function isOlderFolder(c: ImportCandidate): boolean {
-  return !c.minor && !c.already_imported && c.preticked === false;
+  return c.group === undefined && !c.minor && !c.already_imported && c.preticked === false;
 }
 
 /** The folder a group will be imported into: the user's choice, else the
@@ -388,8 +402,8 @@ export function withLateRowsUnchecked(
 }
 
 /**
- * The list keeps filling in while it is open (the history scan, then the git
- * repos found on disk, batch 1115), and the daemon ranks every answer afresh.
+ * The list keeps filling in while it is open (the history scan), and the
+ * daemon ranks every answer afresh.
  * A row already on screen keeps its place: the rows of `next` that `shown`
  * had come first in `shown`'s order, then the new ones in the daemon's order
  * (appended, since putting one in its ranked place would push the rows under

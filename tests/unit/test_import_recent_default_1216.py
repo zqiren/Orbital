@@ -2,19 +2,19 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""1216: which projects the import list ticks by default.
+"""Which rows the import list ticks, and under which agent it shows them.
 
-Telemetry showed the list ticking nearly every folder in a user's history
-(median 23) and most users pressing Start without touching it, while users who
-do choose keep a median of 3. The default now looks like what choosers pick:
-what was worked on in the last 30 days (``history.LEFT_OFF_WINDOW``). Older
-folders stay on the list, unticked. When nothing is recent but real folders
-exist, the three most recently active are ticked, so Start is never empty.
+1216 ticked what was worked on in the last 30 days: folders rebuilt from
+conversations. 2026-12-23 replaced that rule: the projects the user already
+made in an agent that keeps a project list (Codex, Claude Cowork) are ticked,
+folders known only from conversations are not, and only when no agent list
+exists at all are the three most recently active folders ticked, so Start is
+never empty for a Claude Code only user.
 
-The rule lives on the daemon (``import_scanner.apply_default_ticks``, a
-``preticked`` field on every row of the importable-projects payload) so the
-Welcome page, the in-app Import dialog and the install command's
-``--import all`` all follow it.
+The rule lives on the daemon (``import_scanner.apply_default_ticks``: a
+``group`` and a ``preticked`` on every row of the importable-projects
+payload), so the Welcome page, the in-app Import dialog and the install
+command's ``--import all`` all follow it.
 """
 
 from __future__ import annotations
@@ -26,29 +26,46 @@ import pytest
 from fastapi import FastAPI
 
 from agent_os.onboarding import agent_setup as setup
-from agent_os.onboarding.history import LEFT_OFF_WINDOW
 from agent_os.onboarding.import_scanner import ImportCandidate, apply_default_ticks
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
 
 
-def _ago(days: float) -> str:
-    return (NOW - timedelta(days=days)).isoformat()
+def _ago(days):
+    return None if days is None else (NOW - timedelta(days=days)).isoformat()
 
 
-def _cand(path, *, days=1.0, minor=False, imported=False, source="claude-code"):
-    return {"path": path, "name": path.rsplit("/", 1)[-1], "minor": minor,
-            "already_imported": imported, "source": source, "session_count": 5,
-            "last_activity": None if days is None else _ago(days)}
+def _native(path, *agents, days=1.0, imported=False, by=None):
+    agents = list(agents or ("codex",))
+    by = by or {}
+    return {"path": path, "name": "My " + path.rsplit("/", 1)[-1], "minor": False,
+            "already_imported": imported, "source": agents[0], "native": True, "native_in": agents,
+            "session_count": sum(by.values()), "by_agent": by, "last_activity": _ago(days)}
+
+
+def _conv(path, *, days=1.0, imported=False, by=None, source=None):
+    by = {"claude-code": 5} if by is None else by
+    return {"path": path, "name": path.rsplit("/", 1)[-1], "minor": sum(by.values()) < 3,
+            "already_imported": imported, "source": source or max(by, key=by.get), "native": False,
+            "native_in": [], "session_count": sum(by.values()), "by_agent": by,
+            "last_activity": _ago(days)}
+
+
+def _vault(path):
+    return _conv(path, by={}, source="obsidian")
 
 
 def _group(gid, folder, *, days=1.0):
     return {"id": gid, "suggested_folder": folder, "session_count": 3, "by_agent": {"codex": 3},
-            "reasons": [], "members": [], "last_activity": None if days is None else _ago(days)}
+            "reasons": [], "members": [], "last_activity": _ago(days)}
 
 
 def _ticked(rows):
     return [r.get("path") or r.get("id") for r in rows if r["preticked"]]
+
+
+def _groups(rows):
+    return {r["path"]: r["group"] for r in rows}
 
 
 # ---------------------------------------------------------------------------
@@ -56,81 +73,75 @@ def _ticked(rows):
 # ---------------------------------------------------------------------------
 
 
-def test_the_window_is_the_left_off_window():
-    # One number for "worked on lately"; the import list does not invent its own.
-    assert LEFT_OFF_WINDOW == timedelta(days=30)
+def test_the_agents_own_projects_are_ticked_and_conversation_folders_are_not():
+    rows = [_native("/u/a", days=400), _native("/u/b", days=None), _native("/u/c", "claude-cowork"),
+            _conv("/u/today", days=0.1), _conv("/u/old", days=400)]
+    apply_default_ticks(rows, [])
+    # Age says nothing about a project the user made.
+    assert _ticked(rows) == ["/u/a", "/u/b", "/u/c"]
+    assert _groups(rows) == {"/u/a": "codex", "/u/b": "codex", "/u/c": "claude-cowork",
+                             "/u/today": "claude-code", "/u/old": "claude-code"}
+    assert all(isinstance(r["preticked"], bool) for r in rows)
 
 
-def test_only_folders_worked_on_in_the_last_30_days_are_ticked():
-    cands = [_cand("/u/now", days=0.1), _cand("/u/week", days=7), _cand("/u/edge", days=29.9),
-             _cand("/u/old", days=31), _cand("/u/ancient", days=400), _cand("/u/never", days=None)]
-    apply_default_ticks(cands, [], now=NOW)
-    assert _ticked(cands) == ["/u/now", "/u/week", "/u/edge"]
-    # Every row carries the field, ticked or not.
-    assert all(isinstance(c["preticked"], bool) for c in cands)
+def test_one_or_two_conversations_and_folders_codex_does_not_list_go_to_other():
+    rows = [_native("/u/a"),
+            _conv("/u/tiny", by={"claude-code": 2}),
+            _conv("/u/three", by={"claude-code": 3}),
+            _conv("/u/codex-only", by={"codex": 40}),
+            # Codex has said which folders are its projects: this one is
+            # listed under the agent that keeps no list.
+            _conv("/u/both", by={"codex": 40, "claude-code": 1, "pi": 2})]
+    apply_default_ticks(rows, [])
+    assert _groups(rows) == {"/u/a": "codex", "/u/tiny": "other", "/u/three": "claude-code",
+                             "/u/codex-only": "other", "/u/both": "pi"}
+    assert _ticked(rows) == ["/u/a"]
 
 
-def test_a_recent_minor_or_already_imported_folder_is_not_ticked():
-    cands = [_cand("/u/real", days=1), _cand("/u/tiny", days=1, minor=True),
-             _cand("/u/in", days=1, imported=True)]
-    apply_default_ticks(cands, [], now=NOW)
-    assert _ticked(cands) == ["/u/real"]
+def test_without_a_codex_list_codex_folders_are_listed_under_codex():
+    rows = [_native("/u/a", "claude-cowork"), _conv("/u/c", by={"codex": 9, "claude-code": 1})]
+    apply_default_ticks(rows, [])
+    assert _groups(rows)["/u/c"] == "codex"
 
 
-def test_groups_follow_the_same_window():
-    groups = [_group("g_new", "/u/decks", days=2), _group("g_old", "/u/slides", days=90),
-              _group("g_none", "/u/x", days=None), _group("g_nofolder", None, days=2)]
-    apply_default_ticks([_cand("/u/real", days=1)], groups, now=NOW)
-    # A recent group with no folder is still ticked (it is sent once the user
-    # picks a folder, exactly as before); an old or undated group is not.
-    assert _ticked(groups) == ["g_new", "g_nofolder"]
+def test_a_folder_native_in_two_agents_closes_both_lists():
+    rows = [_native("/u/a", "codex", "claude-cowork"), _conv("/u/c", by={"codex": 9})]
+    apply_default_ticks(rows, [])
+    assert _groups(rows) == {"/u/a": "codex", "/u/c": "other"}
 
 
-def test_nothing_recent_ticks_the_three_most_recently_active_real_folders():
-    cands = [_cand("/u/a", days=40), _cand("/u/b", days=200), _cand("/u/c", days=35),
-             _cand("/u/d", days=None), _cand("/u/e", days=60),
-             # Newer than all of them, but minor / already a project: never picked.
-             _cand("/u/tiny", days=31, minor=True), _cand("/u/in", days=31, imported=True)]
-    groups = [_group("g_old", "/u/decks", days=90)]
-    apply_default_ticks(cands, groups, now=NOW)
-    assert sorted(_ticked(cands)) == ["/u/a", "/u/c", "/u/e"]
-    assert _ticked(groups) == []
+def test_vaults_and_groups_are_never_ticked():
+    for native in ([_native("/u/a")], []):
+        rows, groups = [*native, _vault("/u/vault")], [_group("g", "/u/decks")]
+        apply_default_ticks(rows, groups)
+        assert "/u/vault" not in _ticked(rows) and _groups(rows)["/u/vault"] == "other"
+        assert _ticked(groups) == []
 
 
-def test_the_fallback_takes_what_there_is_when_fewer_than_three():
-    cands = [_cand("/u/a", days=None), _cand("/u/tiny", days=90, minor=True)]
-    apply_default_ticks(cands, [], now=NOW)
-    assert _ticked(cands) == ["/u/a"]
+def test_no_agent_list_ticks_the_three_most_recent_folders_in_the_open():
+    rows = [_conv("/u/a", days=40), _conv("/u/b", days=200), _conv("/u/tiny", days=1, by={"codex": 1}),
+            _conv("/u/d", days=None), _conv("/u/e", days=60),
+            # Newer than all of them, but already a project, or a vault.
+            _conv("/u/in", days=0, imported=True), _vault("/u/vault")]
+    apply_default_ticks(rows, [])
+    assert sorted(_ticked(rows)) == ["/u/a", "/u/e", "/u/tiny"]
+    # A ticked folder is never in "other folders", however small.
+    assert all(r["group"] != "other" for r in rows if r["preticked"])
+    assert _groups(rows)["/u/tiny"] == "codex"
 
 
-def test_no_real_folders_means_nothing_ticked():
-    cands = [_cand("/u/tiny", days=90, minor=True), _cand("/u/in", days=90, imported=True)]
-    apply_default_ticks(cands, [], now=NOW)
-    assert _ticked(cands) == []
+def test_fewer_than_three_folders_ticks_what_there_is():
+    rows = [_conv("/u/a", days=None), _vault("/u/vault")]
+    apply_default_ticks(rows, [])
+    assert _ticked(rows) == ["/u/a"]
+    apply_default_ticks([], [])
 
 
-def test_a_recent_group_with_a_folder_counts_as_something_to_start_with():
-    cands = [_cand("/u/a", days=40), _cand("/u/b", days=50)]
-    groups = [_group("g_new", "/u/decks", days=3)]
-    apply_default_ticks(cands, groups, now=NOW)
-    assert _ticked(cands) == [] and _ticked(groups) == ["g_new"]
-
-
-def test_a_recent_group_without_a_folder_does_not_stop_the_fallback():
-    # It would not be imported, so Start would bring nothing in.
-    cands = [_cand("/u/a", days=40), _cand("/u/b", days=50)]
-    groups = [_group("g_nofolder", None, days=3)]
-    apply_default_ticks(cands, groups, now=NOW)
-    assert sorted(_ticked(cands)) == ["/u/a", "/u/b"]
-
-
-def test_now_defaults_to_the_clock():
-    cands = [_cand("/u/a", days=None)]
-    cands[0]["last_activity"] = datetime.now(timezone.utc).isoformat()
-    old = _cand("/u/b", days=None)
-    old["last_activity"] = (datetime.now(timezone.utc) - timedelta(days=45)).isoformat()
-    apply_default_ticks([*cands, old], [])
-    assert cands[0]["preticked"] is True and old["preticked"] is False
+def test_an_already_imported_native_project_still_counts_as_a_list():
+    """The three-folder rule is for a computer with no agent list at all."""
+    rows = [_native("/u/a", imported=True), _conv("/u/b")]
+    apply_default_ticks(rows, [])
+    assert _ticked(rows) == []
 
 
 # ---------------------------------------------------------------------------
@@ -156,22 +167,17 @@ class _StubScanner:
 def _scratch_home(tmp_path, monkeypatch):
     from agent_os.api.routes import onboarding as routes
     monkeypatch.setenv("ORBITAL_HISTORY_HOME", str(tmp_path / "home"))
-    routes._reset_repo_walk()
     yield
-    routes._reset_repo_walk()
     routes.configure()
 
 
 async def test_the_importable_projects_payload_carries_the_default(_scratch_home, monkeypatch):
     from agent_os.api.routes import onboarding as routes
 
-    now = datetime.now(timezone.utc)
     fake = [
+        ImportCandidate(source="codex", name="氛围桌面", path="/p/desk", native_in=["codex"]),
         ImportCandidate(source="claude-code", name="fresh", path="/p/fresh", session_count=4,
-                        last_activity=(now - timedelta(days=2)).isoformat()),
-        ImportCandidate(source="claude-code", name="stale", path="/p/stale", session_count=9,
-                        last_activity=(now - timedelta(days=120)).isoformat()),
-        ImportCandidate(source="codex", name="undated", path="/p/undated", session_count=3),
+                        by_agent={"claude-code": 4}, last_activity=_ago(0)),
     ]
     monkeypatch.setattr(routes, "scan_importable_projects", lambda **_kw: fake)
     app = FastAPI()
@@ -179,8 +185,8 @@ async def test_the_importable_projects_payload_carries_the_default(_scratch_home
     app.include_router(routes.router)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
         body = (await c.get("/api/v2/onboarding/importable-projects")).json()
-    assert {c["name"]: c["preticked"] for c in body["candidates"]} == {
-        "fresh": True, "stale": False, "undated": False}
+    assert [(c["name"], c["group"], c["native"], c["preticked"]) for c in body["candidates"]] == [
+        ("氛围桌面", "codex", True, True), ("fresh", "claude-code", False, False)]
 
 
 # ---------------------------------------------------------------------------
@@ -189,28 +195,27 @@ async def test_the_importable_projects_payload_carries_the_default(_scratch_home
 
 
 def test_the_install_list_numbers_only_what_welcome_ticks():
-    data = {"candidates": [_cand("/u/code/a", days=2), _cand("/u/code/here", days=300),
-                           _cand("/u/code/old", days=45), _cand("/u/code/tiny", days=1, minor=True)],
-            "groups": [_group("g_new", "/u/decks", days=4), _group("g_old", "/u/slides", days=80)]}
-    apply_default_ticks(data["candidates"], data["groups"], now=NOW)
+    data = {"candidates": [_native("/u/code/a"), _native("/u/code/here"), _conv("/u/code/b"),
+                           _conv("/u/code/tiny", by={"codex": 1})],
+            "groups": [_group("g_new", "/u/decks")]}
+    apply_default_ticks(data["candidates"], data["groups"])
     rows, more, ws_group = setup.default_rows(data, "/u/code/here")
-    assert [(r["kind"], r["path"]) for r in rows] == [("folder", "/u/code/a"), ("group", "/u/decks")]
-    # Counted, never listed: the old folder, the minor folder, the old group.
-    assert more == 3
+    assert [(r["kind"], r["path"], r["name"]) for r in rows] == [("folder", "/u/code/a", "My a")]
+    assert more == 3  # counted, never listed
     assert ws_group is None
 
 
-def test_the_install_list_follows_the_fallback_too():
-    data = {"candidates": [_cand(f"/u/code/p{i}", days=40 + i) for i in range(5)], "groups": []}
-    apply_default_ticks(data["candidates"], data["groups"], now=NOW)
+def test_the_install_list_follows_the_three_folder_rule_too():
+    data = {"candidates": [_conv(f"/u/code/p{i}", days=40 + i) for i in range(5)], "groups": []}
+    apply_default_ticks(data["candidates"], data["groups"])
     rows, more, _ = setup.default_rows(data, "/u/elsewhere")
     assert [r["path"] for r in rows] == ["/u/code/p0", "/u/code/p1", "/u/code/p2"]
     assert more == 2
 
 
-def test_an_old_group_on_the_agents_folder_still_comes_in_with_it():
+def test_a_group_on_the_agents_folder_still_comes_in_with_it():
     data = {"candidates": [], "groups": [_group("g_here", "/u/code/here", days=200)]}
-    apply_default_ticks(data["candidates"], data["groups"], now=NOW)
+    apply_default_ticks(data["candidates"], data["groups"])
     rows, more, ws_group = setup.default_rows(data, "/u/code/here")
     assert rows == [] and more == 0
     assert ws_group["group_id"] == "g_here"

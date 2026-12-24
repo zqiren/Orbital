@@ -103,7 +103,10 @@ export default function FolderBrowserPanel({ onSelect, compact = false, suggeste
       setManualInput(data.path);
     } catch (e) {
       if (!isLatest()) return;
-      if (e instanceof ApiError) {
+      if (e instanceof ApiError && e.status === 403) {
+        // The system does not let Orbital read it (macOS, a cloud drive).
+        setError(translate(locale, 'importProjects.addFolder.unreadable'));
+      } else if (e instanceof ApiError) {
         setError(e.detail);
       } else {
         // Use `translate(locale, ...)` rather than the `t` from useT(): useT()

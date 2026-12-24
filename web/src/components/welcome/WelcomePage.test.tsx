@@ -10,7 +10,8 @@
  * Covers the Start gate (a signed-out agent does not count), Start's writes
  * (the key-skipped flag without a key, the passing key saved and made the
  * default with one, the import of what is ticked, never `sub_agents_hidden`),
- * the import line's checkbox and label, the review list and Esc, and the two
+ * the projects by agent (2026-12-23): what Start counts is what is visibly
+ * ticked, nothing unshown is imported; Add folder; and the two
  * error states that must not read as "nothing found" (the agent list fetch,
  * the history scan).
  *
@@ -148,6 +149,28 @@ const calls = (path: string, method?: string) =>
   apiMock.mock.calls.filter(([p, o]) => p === path && (!method || o?.method === method));
 const settingsPuts = () => calls('/api/v2/settings', 'PUT').map(([, o]) => JSON.parse(o.body));
 const startBtn = () => screen.getByTestId('welcome-start') as HTMLButtonElement;
+/** The project rows on screen that are ticked, by path. */
+const ticked = () => [...document.querySelectorAll('li [role=checkbox][aria-checked=true]')]
+  .map((el) => el.getAttribute('data-testid')!.replace('import-check-', ''));
+const row = (path: string) => screen.getByTestId(`import-check-${path}`);
+const agentsHead = () => {
+  const el = screen.getByTestId('welcome-band-agents');
+  return (el.tagName === 'BUTTON' ? el : el.querySelector('button')!) as HTMLButtonElement;
+};
+/** The band starts folded when there are projects to pick: open it by hand. */
+const openAgents = () => fireEvent.click(agentsHead());
+const heading = (group: string) => screen.getByTestId(`agent-projects-${group}`).querySelector('button')!;
+/** The invariant: the button's number is the visible ticks. */
+function startSaysWhatIsTicked() {
+  const n = ticked().length;
+  expect(startBtn().textContent).toBe(n === 0 ? 'Start' : `Import ${n} project${n === 1 ? '' : 's'} and start`);
+}
+async function importedBy(onComplete: ReturnType<typeof vi.fn>) {
+  await waitFor(() => expect(startBtn().disabled).toBe(false));
+  await act(async () => { fireEvent.click(startBtn()); });
+  await waitFor(() => expect(onComplete).toHaveBeenCalled());
+  return calls('/api/v2/onboarding/import', 'POST').map(([, o]) => JSON.parse(o.body));
+}
 
 beforeEach(() => {
   apiMock.mockReset();
@@ -170,6 +193,7 @@ describe('WelcomePage — Start gate', () => {
     mockApi({ agents: [READY, OUT] });
     render(<WelcomePage onComplete={vi.fn()} />);
     await waitFor(() => expect(startBtn().disabled).toBe(false));
+    openAgents();
     expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy();
   });
 
@@ -200,14 +224,16 @@ describe('WelcomePage — Start', () => {
     expect(steps).toEqual(['agents', 'done']);
   });
 
-  it('the line checkbox clears the import: the button says Start and nothing is imported', async () => {
+  it('the agent heading clears its projects: the button says Start and nothing is imported', async () => {
     mockApi({});
     const onComplete = vi.fn();
     render(<WelcomePage onComplete={onComplete} />);
-    const check = await waitFor(() => screen.getByTestId('welcome-import-check'));
+    await waitFor(() => row('/Users/x/orbital-test'));
+    const check = heading('claude-code');
     expect(check.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(check);
     expect(check.getAttribute('aria-checked')).toBe('false');
+    expect(row('/Users/x/orbital-test').getAttribute('aria-checked')).toBe('false');
     expect(startBtn().textContent).toBe('Start');
     await act(async () => { fireEvent.click(startBtn()); });
     await waitFor(() => expect(onComplete).toHaveBeenCalled());
@@ -322,7 +348,7 @@ describe('WelcomePage — Start', () => {
 });
 
 describe('WelcomePage — bands', () => {
-  it('nothing detected: the Projects band is Add folder alone (no count, no tick box, no Review)', async () => {
+  it('nothing detected: the Projects band is Add folder alone (no list, no tick box)', async () => {
     mockApi({ importable: NO_PROJECTS });
     render(<WelcomePage onComplete={vi.fn()} />);
     await waitFor(() => expect(startBtn().textContent).toBe('Start'));
@@ -331,9 +357,7 @@ describe('WelcomePage — bands', () => {
     expect(band.contains(add)).toBe(true);
     expect(add.textContent).toBe('Add folder');
     expect(band.querySelectorAll('button')).toHaveLength(1);
-    expect(screen.queryByTestId('welcome-import-check')).toBeNull();
-    expect(screen.queryByTestId('welcome-import-label')).toBeNull();
-    expect(screen.queryByTestId('welcome-review')).toBeNull();
+    expect(screen.queryByTestId('agent-projects')).toBeNull();
     expect(screen.queryByTestId('welcome-projects-scanning')).toBeNull();
   });
 
@@ -344,19 +368,20 @@ describe('WelcomePage — bands', () => {
     expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
   });
 
-  it('nothing detected: Add folder brings the usual line with the count; Review shows the block; Start imports it', async () => {
+  it('nothing detected: Add folder lists its folders ticked under "Added by you"; Start imports what is left ticked', async () => {
     mockApi({ importable: NO_PROJECTS });
     const onComplete = vi.fn();
     render(<WelcomePage onComplete={onComplete} />);
     fireEvent.click(await waitFor(() => screen.getByTestId('welcome-add-folder')));
     await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
-    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
-    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 3 projects');
-    expect(screen.getByTestId('welcome-import-check').getAttribute('aria-checked')).toBe('true');
-    fireEvent.click(screen.getByTestId('welcome-review'));
-    expect(screen.getByTestId('import-added-/tmp/af/projects')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('import-check-/tmp/af/projects/b'));
-    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 2 projects');
+    expect(heading('added').textContent).toBe('Added by you');
+    expect(heading('added').getAttribute('aria-checked')).toBe('true');
+    expect(ticked()).toEqual(['a', 'b', 'c'].map((n) => `/tmp/af/projects/${n}`));
+    // Another folder can still be added; the picker closed.
+    expect(screen.getByTestId('welcome-add-folder')).toBeTruthy();
+    expect(screen.queryByTestId('fake-browser')).toBeNull();
+    fireEvent.click(row('/tmp/af/projects/b'));
+    expect(heading('added').getAttribute('aria-checked')).toBe('mixed');
     await waitFor(() => expect(startBtn().textContent).toBe('Import 2 projects and start'));
     await act(async () => { fireEvent.click(startBtn()); });
     await waitFor(() => expect(onComplete).toHaveBeenCalled());
@@ -365,17 +390,16 @@ describe('WelcomePage — bands', () => {
     expect(JSON.parse(imp[0][1].body)).toEqual({ folders: ['/tmp/af/projects/a', '/tmp/af/projects/c'], groups: [] });
   });
 
-  it('nothing detected, folder added then everything unticked: the usual zero line, Start imports nothing', async () => {
+  it('nothing detected, folder added then everything unticked: the rows stay, Start imports nothing', async () => {
     mockApi({ importable: NO_PROJECTS });
     const onComplete = vi.fn();
     render(<WelcomePage onComplete={onComplete} />);
     fireEvent.click(await waitFor(() => screen.getByTestId('welcome-add-folder')));
     await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
-    const check = screen.getByTestId('welcome-import-check');
-    fireEvent.click(check);
-    expect(check.getAttribute('aria-checked')).toBe('false');
-    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 3 projects');
-    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
+    fireEvent.click(heading('added'));
+    expect(heading('added').getAttribute('aria-checked')).toBe('false');
+    expect(ticked()).toEqual([]);
+    expect(row('/tmp/af/projects/a')).toBeTruthy();
     await waitFor(() => expect(startBtn().textContent).toBe('Start'));
     await act(async () => { fireEvent.click(startBtn()); });
     await waitFor(() => expect(onComplete).toHaveBeenCalled());
@@ -394,14 +418,17 @@ describe('WelcomePage — bands', () => {
     await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
     expect(screen.getByTestId('welcome-add-folder-error').textContent).toBe("Can't open this folder");
     expect(screen.getByTestId('fake-browser')).toBeTruthy();
-    expect(screen.queryByTestId('welcome-import-label')).toBeNull();
+    expect(screen.queryByTestId('agent-projects')).toBeNull();
   });
 
-  it('projects detected: no separate Add folder line in the band', async () => {
+  it('projects detected: Add folder is the line under the list', async () => {
     mockApi({});
     render(<WelcomePage onComplete={vi.fn()} />);
-    await waitFor(() => expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 1 project'));
-    expect(screen.queryByTestId('welcome-add-folder')).toBeNull();
+    await waitFor(() => row('/Users/x/orbital-test'));
+    const band = screen.getByTestId('welcome-band-projects');
+    const add = screen.getByTestId('welcome-add-folder');
+    expect(band.contains(add)).toBe(true);
+    expect(screen.getByTestId('agent-projects').compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it('a scan error is shown in the band with Try again', async () => {
@@ -429,38 +456,344 @@ describe('WelcomePage — bands', () => {
     expect(screen.getByTestId('welcome-install-line')).toBeTruthy();
   });
 
-  it('Add folder in the review: the line and Start count the added folders, Start imports them', async () => {
+  it('Add folder beside found projects: Start counts the added folders and imports them', async () => {
     mockApi({});
     const onComplete = vi.fn();
     render(<WelcomePage onComplete={onComplete} />);
-    const review = await waitFor(() => screen.getByTestId('welcome-review'));
-    fireEvent.click(review);
-    fireEvent.click(screen.getByTestId('import-add-folder'));
+    await waitFor(() => row('/Users/x/orbital-test'));
+    fireEvent.click(screen.getByTestId('welcome-add-folder'));
     await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
-    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 4 projects');
-    fireEvent.click(screen.getByTestId('import-check-/tmp/af/projects/b'));
-    expect(screen.getByTestId('welcome-import-label').textContent).toBe('Import 3 projects');
-    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    expect(ticked()).toHaveLength(4);
+    fireEvent.click(row('/tmp/af/projects/b'));
+    startSaysWhatIsTicked();
     expect(startBtn().textContent).toBe('Import 3 projects and start');
-    await act(async () => { fireEvent.click(startBtn()); });
-    await waitFor(() => expect(onComplete).toHaveBeenCalled());
-    const imp = calls('/api/v2/onboarding/import', 'POST');
-    expect(imp).toHaveLength(1);
-    expect(JSON.parse(imp[0][1].body).folders.sort()).toEqual(['/Users/x/orbital-test', '/tmp/af/projects/a', '/tmp/af/projects/c']);
+    const [body] = await importedBy(onComplete);
+    expect(body.folders.sort()).toEqual(['/Users/x/orbital-test', '/tmp/af/projects/a', '/tmp/af/projects/c']);
   });
 
-  it('View all opens the checklist and folds the other bands; Esc puts them back', async () => {
+  it('the Orbital band waits folded while the agents are checked, and opens when none is ready', async () => {
+    mockApi({ agents: [OUT, MISSING] });
+    const base = apiMock.getMockImplementation()!;
+    let answer = () => {};
+    const gate = new Promise<void>((r) => { answer = r; });
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings/sub-agents') await gate;
+      return base(path, o);
+    });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => row('/Users/x/orbital-test'));
+    const expanded = () => screen.getByTestId('welcome-band-orb').querySelector('button')!.getAttribute('aria-expanded');
+    expect(expanded()).toBe('false');
+    await act(async () => { answer(); });
+    await waitFor(() => expect(expanded()).toBe('true'));
+  });
+
+  it('with a ready agent the Orbital band is folded and opens by hand; Agents opened by hand stays open', async () => {
     mockApi({});
     render(<WelcomePage onComplete={vi.fn()} />);
-    const review = await waitFor(() => screen.getByTestId('welcome-review'));
+    await waitFor(() => row('/Users/x/orbital-test'));
+    fireEvent.click(agentsHead());
     await waitFor(() => expect(screen.getByTestId('welcome-agent-list')).toBeTruthy());
-    fireEvent.click(review);
-    expect(screen.getByTestId('welcome-review-list')).toBeTruthy();
-    expect(screen.getByTestId('welcome-agents-summary')).toBeTruthy();
-    expect(screen.queryByTestId('welcome-agent-list')).toBeNull();
-    fireEvent.keyDown(window, { key: 'Escape' });
-    expect(screen.queryByTestId('welcome-review-list')).toBeNull();
+    const orb = () => screen.getByTestId('welcome-band-orb').querySelector('button')!;
+    await waitFor(() => expect(orb().getAttribute('aria-expanded')).toBe('false'));
+    fireEvent.click(orb());
+    expect(orb().getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(orb());
+    expect(orb().getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('welcome-agent-list')).toBeTruthy();
+  });
+});
+
+describe('WelcomePage — the Agents band folds when there are projects to pick (2026-12-24)', () => {
+  let watch: MutationObserver | undefined;
+  afterEach(() => { watch?.disconnect(); watch = undefined; });
+  /** Render with the two answers held back; every state the band was in. */
+  function staged(r: Routes) {
+    mockApi(r);
+    const base = apiMock.getMockImplementation()!;
+    const go: Record<string, () => void> = {};
+    const gates = Object.fromEntries(['agents', 'rows'].map((k) => [k, new Promise<void>((res) => { go[k] = res; })]));
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings/sub-agents') await gates.agents;
+      if (path === '/api/v2/onboarding/importable-projects') await gates.rows;
+      return base(path, o);
+    });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    const seen = [isOpen()];
+    const note = () => { if (screen.queryByTestId('welcome-band-agents') && seen[seen.length - 1] !== isOpen()) seen.push(isOpen()); };
+    watch = new MutationObserver(note);
+    watch.observe(document.body, { childList: true, subtree: true, attributes: true });
+    return { seen, answer: async (k: 'agents' | 'rows') => { await act(async () => { go[k](); }); note(); } };
+  }
+  const isOpen = () => agentsHead().getAttribute('aria-expanded') === 'true';
+
+  it.each([
+    ['agents', 'rows'], ['rows', 'agents'],
+  ] as const)('ready + projects: folded from the first paint, whichever answers first (%s)', async (a, b) => {
+    const p = staged({ agents: [READY, OUT, MISSING] });
+    await p.answer(a);
+    await p.answer(b);
+    await waitFor(() => row('/Users/x/orbital-test'));
+    expect(p.seen).toEqual([false]);
+    expect(screen.getByTestId('welcome-agents-summary').textContent).toContain('1');
+    fireEvent.click(agentsHead());
+    expect(isOpen()).toBe(true);
+    expect(screen.getByTestId('welcome-agent-list')).toBeTruthy();
+  });
+
+  it.each([
+    ['no agent ready', { agents: [OUT, MISSING] }],
+    ['nothing found', { importable: NO_PROJECTS }],
+    ['neither', { agents: [OUT], importable: NO_PROJECTS }],
+    ['the agent list failed', { agents: new Error('x') }],
+    ['the scan failed', { importable: new Error('x') }],
+  ])('%s: it opens once and stays open', async (_name, r) => {
+    const p = staged(r as Routes);
+    await p.answer('rows');
+    await p.answer('agents');
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect(p.seen).toEqual([false, true]);
+  });
+
+  it('signing in on the open tiles does not fold them away', async () => {
+    const routes: Routes = { agents: [OUT] };
+    mockApi(routes);
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => row('/Users/x/orbital-test'));
+    await waitFor(() => expect(isOpen()).toBe(true));
+    routes.agents = [{ ...OUT, auth_expired: false }];
+    await act(async () => { emit('login.complete', { slug: 'codex', job_id: 'j', kind: 'login' }); });
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    expect(isOpen()).toBe(true);
+  });
+});
+
+describe('WelcomePage — the projects by agent (2026-12-23)', () => {
+  const c = (path: string, over: Record<string, unknown> = {}) => ({
+    source: 'claude-code', name: path.split('/').pop(), path, key: path, session_count: 5, last_activity: null,
+    already_imported: false, minor: false, by_agent: { 'claude-code': 5 }, preticked: false, ...over,
+  });
+  const native = (path: string, name: string, agent = 'codex', over: Record<string, unknown> = {}) =>
+    c(path, { source: agent, name, group: agent, native: true, native_in: [agent], preticked: true, by_agent: {}, ...over });
+  const LIST = {
+    status: 'ready',
+    candidates: [
+      native('/w/desk', '氛围桌面', 'codex', { by_agent: { codex: 9, 'claude-code': 2 } }),
+      native('/w/shop', 'Shop'),
+      native('/w/tax', 'Tax 2026', 'claude-cowork'),
+      c('/w/invoices', { group: 'claude-code' }),
+      c('/w/tiny', { group: 'other', session_count: 1, minor: true }),
+      c('/w/unlisted', { group: 'other', source: 'codex', by_agent: { codex: 9 } }),
+    ],
+    groups: [],
+  };
+  const fold = () => screen.getByTestId('agent-projects-other').querySelector('button')!;
+
+  it("each agent's projects under its heading, own projects ticked, the rest in one fold", async () => {
+    mockApi({ importable: LIST });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => row('/w/desk'));
+    expect(row('/w/desk').textContent).toContain('氛围桌面');
+    expect([...document.querySelectorAll('[data-testid^=agent-projects-]')].map((e) => e.getAttribute('data-testid'))).toEqual(
+      ['codex', 'claude-cowork', 'claude-code', 'other'].map((g) => `agent-projects-${g}`));
+    expect(heading('claude-cowork').textContent).toBe('Claude Cowork');
+    expect(heading('codex').getAttribute('aria-checked')).toBe('true');
+    expect(heading('claude-code').getAttribute('aria-checked')).toBe('false');
+    // Only the OTHER agents' marks on a row.
+    expect([...row('/w/desk').querySelectorAll('[data-agent]')].map((e) => e.getAttribute('data-agent'))).toEqual(['claude-code']);
+    expect(fold().textContent).toBe('2 other folders');
+    expect(screen.queryByTestId('import-check-/w/tiny')).toBeNull();
+    expect(ticked()).toEqual(['/w/desk', '/w/shop', '/w/tax']);
+    startSaysWhatIsTicked();
+    // A heading ticks and clears its own rows only.
+    fireEvent.click(heading('codex'));
+    expect(ticked()).toEqual(['/w/tax']);
+    fireEvent.click(heading('claude-code'));
+    expect(ticked()).toEqual(['/w/tax', '/w/invoices']);
+    startSaysWhatIsTicked();
+    expect(await importedBy(onComplete)).toEqual([{ folders: ['/w/tax', '/w/invoices'], groups: [] }]);
+  });
+
+  it('a payload without `group`: a ticked row is in the open, never counted unseen', async () => {
+    // The coordinator's case: 5 candidates, 3 preticked, no group on any.
+    mockApi({ importable: { status: 'ready', groups: [], candidates: [
+      c('/w/a', { preticked: true }), c('/w/b', { preticked: true, source: 'codex' }), c('/w/c', { preticked: true }),
+      c('/w/d'), c('/w/e'),
+    ] } });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(startBtn().textContent).toBe('Import 3 projects and start'));
+    expect(ticked().sort()).toEqual(['/w/a', '/w/b', '/w/c']);
+    expect(fold().textContent).toBe('2 other folders');
+    expect(screen.getByTestId('agent-projects-codex').contains(row('/w/b'))).toBe(true);
+    // A click does not move the row.
+    fireEvent.click(row('/w/a'));
+    expect(screen.getByTestId('agent-projects-claude-code').contains(row('/w/a'))).toBe(true);
+    startSaysWhatIsTicked();
+  });
+
+  it('the fold never closes over a ticked row', async () => {
+    mockApi({ importable: LIST });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => row('/w/desk'));
+    fireEvent.click(fold());
+    fireEvent.click(row('/w/tiny'));
+    expect(screen.getByTestId('agent-projects-other').contains(row('/w/tiny'))).toBe(true);
+    startSaysWhatIsTicked();
+    fireEvent.click(fold()); // folds: the ticked one stays, the other goes
+    expect(fold().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('import-check-/w/unlisted')).toBeNull();
+    expect(ticked()).toContain('/w/tiny');
+    startSaysWhatIsTicked();
+    fireEvent.click(row('/w/tiny')); // unticked under the pointer: still there
+    expect(row('/w/tiny').getAttribute('aria-checked')).toBe('false');
+    startSaysWhatIsTicked();
+    fireEvent.click(fold());
+    fireEvent.click(fold());
+    expect(screen.queryByTestId('import-check-/w/tiny')).toBeNull();
+  });
+
+  it('imports nothing it does not show: groups, vaults, repos', async () => {
+    mockApi({ importable: { ...LIST,
+      candidates: [...LIST.candidates, c('/w/vault', { source: 'obsidian', preticked: true, by_agent: {} }),
+        c('/w/repo', { source: 'git', preticked: true, by_agent: {} })],
+      groups: [{ id: 'g1', session_count: 4, last_activity: null, by_agent: { codex: 4 }, reasons: [],
+        suggested_folder: '/w/decks', members: [], preticked: true }],
+    } });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => row('/w/desk'));
+    expect(screen.queryByTestId('import-check-/w/vault')).toBeNull();
+    startSaysWhatIsTicked();
+    expect(await importedBy(onComplete)).toEqual([{ folders: ['/w/desk', '/w/shop', '/w/tax'], groups: [] }]);
+  });
+
+  it('only vaults and groups on this computer reads as nothing found', async () => {
+    mockApi({ importable: { status: 'ready', candidates: [c('/w/vault', { source: 'obsidian', group: 'other' })],
+      groups: [{ id: 'g1', session_count: 4, last_activity: null, by_agent: {}, reasons: [], suggested_folder: '/w/d', members: [] }] } });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => screen.getByTestId('welcome-add-folder'));
+    expect(screen.queryByTestId('agent-projects')).toBeNull();
+    expect(startBtn().textContent).toBe('Start');
+  });
+
+  it('a project already in Orbital says so and cannot be ticked', async () => {
+    mockApi({ importable: { ...LIST, candidates: [native('/w/in', 'In', 'codex', { already_imported: true, preticked: false }), ...LIST.candidates] } });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => row('/w/desk'));
+    expect(row('/w/in').textContent).toContain('Already imported');
+    fireEvent.click(row('/w/in'));
+    expect(ticked()).not.toContain('/w/in');
+    expect(heading('codex').getAttribute('aria-checked')).toBe('true');
+    startSaysWhatIsTicked();
+  });
+});
+
+describe('WelcomePage — the Projects band folds by hand', () => {
+  const p = (path: string, group: string, over: Record<string, unknown> = {}) => ({
+    source: group === 'other' ? 'codex' : group, name: path.split('/').pop(), path, key: path, session_count: 5, last_activity: null,
+    already_imported: false, minor: false, by_agent: {}, preticked: true, group, ...over,
+  });
+  const LIST = { status: 'ready', groups: [], candidates: [
+    p('/w/desk', 'codex'), p('/w/shop', 'codex'), p('/w/tax', 'claude-cowork'),
+    p('/w/notes', 'pi', { preticked: false }), p('/w/tiny', 'other', { preticked: false }),
+  ] };
+  const band = () => screen.getByTestId('welcome-band-projects');
+  const head = () => band().querySelector('button')!;
+  const marks = () => [...head().querySelectorAll('[data-agent]')].map((e) => e.getAttribute('data-agent'));
+  const folded = () => head().getAttribute('aria-expanded') === 'false';
+  /** The number on the folded line is the one on Start. */
+  function lineMatchesStart(n: number) {
+    expect(head().textContent).toMatch(new RegExp(`^Import ${n} projects?$`));
+    expect(startBtn().textContent).toBe(`Import ${n} project${n === 1 ? '' : 's'} and start`);
+  }
+  async function show(importable: unknown = LIST, agents?: Agent[]) {
+    mockApi({ importable, agents });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => row('/w/desk'));
+    return onComplete;
+  }
+
+  it('starts open; folded it says what Start imports, with the marks of the agents ticked', async () => {
+    await show();
+    expect(head().textContent).toBe('Your projects');
+    expect(folded()).toBe(false);
+    fireEvent.click(head());
+    expect(folded()).toBe(true);
+    lineMatchesStart(3);
+    expect(marks()).toEqual(['codex', 'claude-cowork']);
+  });
+
+  it('ticks survive folding and are what Start imports while folded', async () => {
+    const onComplete = await show();
+    fireEvent.click(row('/w/shop'));
+    fireEvent.click(row('/w/tax'));
+    fireEvent.click(head());
+    lineMatchesStart(1);
+    expect(marks()).toEqual(['codex']);
+    fireEvent.click(head());
+    expect(folded()).toBe(false);
+    expect(ticked()).toEqual(['/w/desk']);
+    fireEvent.click(head());
+    expect(await importedBy(onComplete)).toEqual([{ folders: ['/w/desk'], groups: [] }]);
+  });
+
+  it('nothing ticked: the title alone', async () => {
+    await show();
+    fireEvent.click(heading('codex'));
+    fireEvent.click(heading('claude-cowork'));
+    fireEvent.click(head());
+    expect(head().textContent).toBe('Your projects');
+    expect(marks()).toEqual([]);
+    expect(startBtn().textContent).toBe('Start');
+  });
+
+  it('at most 4 marks then "+k"; one mark for two agents that share it', async () => {
+    await show({ ...LIST, candidates: ['codex', 'claude-code', 'claude-cowork', 'pi', 'opencode', 'cursor', 'antigravity']
+      .map((g, i) => p(i === 0 ? '/w/desk' : `/w/${g}`, g)) });
+    fireEvent.click(head());
+    expect(marks()).toEqual(['codex', 'claude-code', 'pi', 'opencode']);
+    expect(head().textContent).toBe('Import 7 projects+2');
+  });
+
+  it('a ticked "other" folder and an added one count, without a mark', async () => {
+    await show();
+    fireEvent.click(screen.getByTestId('agent-projects-other').querySelector('button')!);
+    fireEvent.click(row('/w/tiny'));
+    fireEvent.click(heading('codex'));
+    fireEvent.click(screen.getByTestId('welcome-add-folder'));
+    await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
+    await waitFor(() => row('/tmp/af/projects/a'));
+    fireEvent.click(head());
+    lineMatchesStart(5);
+    expect(marks()).toEqual(['claude-cowork']);
+  });
+
+  it('stays folded when the other bands move', async () => {
+    await show();
+    fireEvent.click(head());
+    fireEvent.click(agentsHead());
+    const orb = () => screen.getByTestId('welcome-band-orb').querySelector('button')!;
+    fireEvent.click(orb());
+    expect(orb().getAttribute('aria-expanded')).toBe('true');
+    expect(folded()).toBe(true);
+    fireEvent.click(orb());
+    fireEvent.click(agentsHead());
+    expect(folded()).toBe(true);
+    lineMatchesStart(3);
+  });
+
+  it.each([
+    ['scanning', { status: 'scanning', candidates: [], groups: [] }, 'welcome-projects-scanning'],
+    ['nothing found', NO_PROJECTS, 'welcome-add-folder'],
+    ['the scan failed', new Error('x'), 'welcome-projects-error'],
+  ])('%s: no fold control', async (_name, importable, shown) => {
+    mockApi({ importable });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => screen.getByTestId(shown));
+    expect(band().querySelector('[aria-expanded]:not([data-testid=welcome-add-folder])')).toBeNull();
+    expect(band().textContent).not.toContain('Your projects');
   });
 });
 
@@ -492,6 +825,7 @@ describe('WelcomePage — Antigravity (paste-the-code sign-in)', () => {
   it('not installed: behind "add another agent", with its locate chip', async () => {
     mockApi({ agents: [READY, AGY_MISSING] });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy());
     expect(screen.queryByTestId('welcome-agent-antigravity')).toBeNull();
     fireEvent.click(screen.getByTestId('welcome-agents-add'));
@@ -501,6 +835,7 @@ describe('WelcomePage — Antigravity (paste-the-code sign-in)', () => {
   it('signed in: a quiet check, and it opens Start on its own', async () => {
     mockApi({ agents: [AGY_IN, MISSING] });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-antigravity')).toBeTruthy());
     expect(startBtn().disabled).toBe(false);
   });
@@ -667,6 +1002,7 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
       setup_actions: [{ action: 'install_agent', command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }],
     }] });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agents-add')));
     fireEvent.click(screen.getByTestId('welcome-locate-chip-antigravity'));
     expect(screen.getByTestId('sub-agent-install-command-antigravity').textContent)
@@ -694,6 +1030,7 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
       return base(path, o);
     });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agents-add')));
     fireEvent.click(screen.getByTestId('welcome-locate-chip-antigravity'));
     expect(screen.getByTestId('sub-agent-not-detected-antigravity')).toBeTruthy();

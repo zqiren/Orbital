@@ -36,10 +36,12 @@ function writeNoticeDismissed(): void {
   }
 }
 
-export function SidebarNotices({ projects, importFailed = false, onRetryImport, onDismissImportFailure }: {
+export function SidebarNotices({ projects, importFailed = false, importLeft, onRetryImport, onDismissImportFailure }: {
   projects: Project[];
   /** The first-run import answered with an error. */
   importFailed?: boolean;
+  /** Only this many of them failed; absent = the whole import. */
+  importLeft?: number;
   onRetryImport?: () => void;
   onDismissImportFailure?: () => void;
 }) {
@@ -67,7 +69,8 @@ export function SidebarNotices({ projects, importFailed = false, onRetryImport, 
           className="mx-2 mb-1.5 flex items-center gap-2 surface-float-static px-2.5 py-2"
         >
           <p className="min-w-0 flex-1 truncate text-micro text-secondary">
-            {t('sidebar.import.failed')}
+            {!importLeft ? t('sidebar.import.failed')
+              : t(importLeft === 1 ? 'sidebar.import.failedSome.one' : 'sidebar.import.failedSome.other', { n: importLeft })}
           </p>
           {onRetryImport && (
             <button

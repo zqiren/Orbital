@@ -31,10 +31,8 @@ interface Options {
  * while either says `status == "scanning"` (every 1.5 s, at most 90 s). Once the scan is
  * ready the folder rows are rebuilt from it, so giving up early leaves the
  * first, noisier list; reading Codex's compressed rollouts made a cold scan
- * take 10–14 s on a dev Mac, and a heavier history takes longer. The list
- * also says scanning while the daemon's walk for git repos runs (batch 1115:
- * bounded at 60 s, inside the 90 s here), each answer carrying the repos
- * found so far; rows already shown keep their place (keepShownOrder).
+ * take 10–14 s on a dev Mac, and a heavier history takes longer. Rows
+ * already shown keep their place (keepShownOrder).
  */
 export function useOnboardingScan({ pollMs = 1500, maxMs = 90000 }: Options = {}): OnboardingScan {
   const [history, setHistory] = useState<HistoryStatus | null>(null);

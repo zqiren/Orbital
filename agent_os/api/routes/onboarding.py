@@ -26,10 +26,8 @@ Everything is local; nothing read here leaves the machine.
 """
 
 import asyncio
-import dataclasses
 import logging
 import os
-import threading
 import time
 
 from fastapi import APIRouter, HTTPException, Response
@@ -37,6 +35,7 @@ from pydantic import BaseModel
 
 from agent_os.onboarding import scan_importable_projects
 from agent_os.onboarding.import_scanner import apply_default_ticks, candidates_from_analysis
+from agent_os.onboarding.native_projects import native_names, native_projects
 
 logger = logging.getLogger(__name__)
 
@@ -51,20 +50,6 @@ _scanner = None
 
 # How long an import waits for the scan before groups are reported missing.
 _IMPORT_SCAN_WAIT_SECONDS = 30.0
-
-# The git repos found on disk (batch 1114), walked in the background so the
-# list fills in while the walk runs (batch 1115). One walk at a time: every
-# request while it runs reads its rows so far. A finished walk's rows are
-# reused for _REPO_FRESH_SECONDS after it ends; the first request after that
-# starts a new walk and is offered the old rows until it is done. 120 s: a
-# walk starts at the list's first request and ends within its bound (60 s),
-# so one opening of the list (90 s of polling) never walks twice, closing and
-# reopening it does not walk again, and a repo cloned since shows up on an
-# opening two minutes after the last walk, without restarting the app.
-_REPO_FRESH_SECONDS = 120.0
-_repo_lock = threading.Lock()
-_repo_walk = None   # the latest RepoWalk, running or finished
-_repo_last: tuple[str, list] | None = None  # home + rows of the last finished walk
 
 
 def configure(project_store=None, *, data_dir: str | None = None, setup_engine=None,
@@ -146,40 +131,6 @@ def _existing_projects() -> list[dict]:
         return []
 
 
-def _git_repos() -> tuple[list, bool]:
-    """The git repos found so far and whether a walk is still running. Never
-    blocks: starts the background walk when there is none or its rows are
-    stale (and the last walk's thread has ended: a walk cut in a stuck read
-    is not stacked on)."""
-    global _repo_walk, _repo_last
-    from agent_os.onboarding.history_paths import history_home
-    from agent_os.onboarding.import_scanner import RepoWalk, path_key
-    home = history_home()
-    with _repo_lock:
-        walk = _repo_walk if _repo_walk is not None and _repo_walk.home == home else None
-        last = _repo_last[1] if _repo_last is not None and _repo_last[0] == home else []
-        if walk is not None and walk.finished():
-            last = walk.rows()
-            _repo_last = (home, last)
-            stale = time.monotonic() - walk.finished_at >= _REPO_FRESH_SECONDS
-            if not stale or walk.alive():
-                return [dataclasses.replace(c) for c in last], False
-            walk = None
-        if walk is None:
-            walk = _repo_walk = RepoWalk(home, exclude=[_data_dir] if _data_dir else ()).start()
-        rows = {path_key(c.path): c for c in last}
-        rows.update((path_key(c.path), c) for c in walk.rows())
-        return [dataclasses.replace(c) for c in rows.values()], True
-
-
-def _reset_repo_walk() -> None:
-    """Forget the walk and its rows (tests)."""
-    global _repo_walk, _repo_last
-    with _repo_lock:
-        _repo_walk = None
-        _repo_last = None
-
-
 def _existing_workspaces() -> set[str]:
     return {p.get("workspace") for p in _existing_projects() if p.get("workspace")}
 
@@ -224,7 +175,11 @@ async def importable_projects():
     """Ranked, deduped, path-verified folder candidates for link-only import
     (metadata only, available at once) plus, once the history scan is done,
     the groups of scattered conversations (spec 138 contract §3). Never
-    raises: an unreadable or missing source contributes nothing."""
+    raises: an unreadable or missing source contributes nothing.
+
+    2026-12-23: the projects of the agents' own lists come first; every row
+    says which agent it is listed under (``group``) and whether it starts
+    ticked (:func:`import_scanner.apply_default_ticks`)."""
     scanner = get_scanner()
     scanner.start()
     # The history scan runs once per daemon life; a folder the user worked in
@@ -233,31 +188,25 @@ async def importable_projects():
     # first scan still runs.
     await asyncio.to_thread(scanner.refresh)
     try:
+        native = await asyncio.to_thread(native_projects)
         candidates = await asyncio.to_thread(
-            lambda: scan_importable_projects(existing_workspaces=_existing_workspaces()))
+            lambda: scan_importable_projects(existing_workspaces=_existing_workspaces(),
+                                             native=native))
     except Exception:
         logger.exception("importable-projects scan failed")
-        candidates = []
+        native, candidates = [], []
     # Once the history scan is done the folder rows come from its analysis:
     # the folder scan above counts the sessions Orbital itself ran as a
     # worker (rc DMG: 42 rows on a dev Mac, 35 of them smoke workspaces) and
     # is only the instant first answer while the history is read.
-    # Batch 1114/1115: plus the git repos on this computer no agent opened.
-    # The walk starts with the list's first request (alongside the history
-    # scan) and runs in its own thread; the list says scanning until it is
-    # done, carrying the repos found so far once the history is ready.
-    try:
-        repos, walking = await asyncio.to_thread(_git_repos)
-    except Exception:
-        logger.exception("importable-projects: repo walk failed")
-        repos, walking = [], False
     ready = scanner.status()["status"] == "ready"
     analysis = scanner.analysis() if ready else None
     if analysis is not None:
         try:
-            candidates = candidates_from_analysis(
-                analysis, vaults=candidates, existing_workspaces=_existing_workspaces(),
-                notes=scanner.notes(), repos=repos)
+            candidates = await asyncio.to_thread(
+                lambda: candidates_from_analysis(
+                    analysis, vaults=candidates, existing_workspaces=_existing_workspaces(),
+                    notes=scanner.notes(), native=native))
         except Exception:
             logger.exception("importable-projects: rows from the history scan failed")
     try:
@@ -266,10 +215,10 @@ async def importable_projects():
         logger.exception("importable-projects: grouping failed")
         groups = []
     rows = [c.to_dict() for c in candidates]
-    # 1216: the default ticks (worked on in the last 30 days), decided here
-    # once for Welcome, the Import dialog and the install command.
+    # The groups and the default ticks, decided here once for Welcome, the
+    # Import dialog and the install command.
     apply_default_ticks(rows, groups)
-    return {"status": "ready" if ready and not walking else "scanning",
+    return {"status": "ready" if ready else "scanning",
             "candidates": rows,
             "groups": groups}
 
@@ -288,7 +237,7 @@ async def folder_candidates(path: str):
         raise HTTPException(status_code=400, detail="not an absolute path")
     analysis = get_scanner().analysis()
     convo = list(analysis.projects) if analysis is not None else []
-    # Orbital's own folders, as the repo walk leaves out its data dir.
+    # Orbital's own folders.
     exclude = [d for d in (_data_dir, os.path.join(os.path.expanduser("~"), "orbital")) if d]
     try:
         found = await asyncio.to_thread(
@@ -342,12 +291,13 @@ def _folder_members(analysis, folder: str) -> list[dict]:
 
 
 async def _create_imported(folder: str, members: list[dict],
-                           sort_key: int | None = None) -> dict:
+                           sort_key: int | None = None, name: str | None = None) -> dict:
     """``sort_key``: the block slot a batch import reserved; ``None`` puts the
-    project on top like any new project."""
+    project on top like any new project. ``name``: what the user called this
+    project in their agent (:func:`native_names`); None = the folder's name."""
     from agent_os.api.routes import agents_v2
     req = agents_v2.CreateProjectRequest(
-        name=os.path.basename(os.path.normpath(folder)) or folder,
+        name=name or os.path.basename(os.path.normpath(folder)) or folder,
         workspace=folder, auto_unique_name=True)
     from agent_os.onboarding.deferred_seed import IMPORTED_FIELD
 
@@ -358,6 +308,16 @@ async def _create_imported(folder: str, members: list[dict],
         extra["imported_sessions"] = members
     return await agents_v2.create_project_from_request(
         req, deferred_seed=True, extra_fields=extra)
+
+
+def _not_importable(path: str) -> str | None:
+    """``missing``; ``denied`` when the system does not let Orbital read the
+    folder (a project there could not work); else None. Blocking."""
+    from agent_os.onboarding.history_paths import can_read_folder, folder_state
+    state = folder_state(path)
+    if state == "folder":
+        return None if can_read_folder(path) else "denied"
+    return state
 
 
 def _merge_imported_members(project_id: str | None, members: list[dict]) -> None:
@@ -385,6 +345,9 @@ async def import_projects(body: ImportBody):
     if body.groups or body.folders:
         await asyncio.to_thread(scanner.wait, _IMPORT_SCAN_WAIT_SECONDS)
     analysis = scanner.analysis()
+    # The names come from the agents' lists, never from the request: an older
+    # web build and the install command send paths only.
+    names = await asyncio.to_thread(native_names)
     taken = {path_key(w) for w in _existing_workspaces()}
     created: list[dict] = []
     skipped: list[dict] = []
@@ -400,14 +363,17 @@ async def import_projects(body: ImportBody):
         if not path or not os.path.isabs(path):
             skipped.append({"path": path, "reason": "invalid"})
             return
-        if not os.path.isdir(path):
-            skipped.append({"path": path, "reason": "missing"})
-            return
         if path_key(path) in taken:
             skipped.append({"path": path, "reason": "already_imported"})
             return
+        # Off the event loop: macOS may ask the user about this folder now,
+        # and a cloud drive may have to fetch its listing.
+        closed = await asyncio.to_thread(_not_importable, path)
+        if closed:
+            skipped.append({"path": path, "reason": closed})
+            return
         try:
-            project = await _create_imported(path, members, next(slots))
+            project = await _create_imported(path, members, next(slots), names.get(path_key(path)))
         except HTTPException as e:
             logger.warning("onboarding import: %s refused (%s)", path, e.detail)
             skipped.append({"path": path, "reason": "invalid"})
@@ -484,11 +450,13 @@ def _refused_folder(path: str) -> str | None:
     """Why ``path`` is not made a project, or None. Decidable only: not an
     absolute path to an existing folder, the filesystem root, or the home
     folder (the folder of everything, never one project)."""
+    from agent_os.onboarding.history_paths import folder_state
     from agent_os.onboarding.import_scanner import path_key
     if not path or not os.path.isabs(path):
         return "not an absolute path"
-    if not os.path.isdir(path):
-        return "no such folder"
+    state = folder_state(path)
+    if state != "folder":
+        return "Orbital is not allowed to read it" if state == "denied" else "no such folder"
     real = os.path.realpath(path)
     if os.path.dirname(real) == real:
         return "the filesystem root"
@@ -567,6 +535,7 @@ async def agent_setup(body: AgentSetupBody):
     """What the install command prints for the agent that ran it."""
     from agent_os.api.routes import agents_v2
     from agent_os.onboarding import agent_setup as setup
+    from agent_os.onboarding.import_scanner import path_key
 
     if _project_store is None:
         raise HTTPException(status_code=503, detail="project store unavailable")
@@ -586,7 +555,9 @@ async def agent_setup(body: AgentSetupBody):
             before = {p.get("project_id") for p in _existing_projects()}
             scanner = get_scanner()
             scanner.start()
-            project = await _create_imported(workspace, _folder_members(scanner.analysis(), workspace))
+            names = await asyncio.to_thread(native_names)
+            project = await _create_imported(workspace, _folder_members(scanner.analysis(), workspace),
+                                             name=names.get(path_key(workspace)))
             created = project.get("project_id") not in before
         pid = project.get("project_id")
         shown = await _show(pid)
@@ -701,11 +672,13 @@ async def agent_setup_import(body: AgentImportBody):
         except Exception:
             logger.exception("agent setup: could not tell who answers in %s", pid)
     names = {e.get("slug"): e.get("name") for e in agents}
+    closed = [s["path"] for s in result["skipped"] if s.get("reason") == "denied"]
     already = sum(1 for s in result["skipped"]
                   if s.get("reason") in ("already_imported", "worktree_of_project"))
     shown = await _show(pid)
     text = setup.import_text(
         workspace=workspace, created=len(result["created"]), already=already, unknown=unknown,
+        closed=closed,
         answering=answering, answering_name=names.get(answering), asked_agent=body.agent or None,
         pinned=pinned, manager_ready=ready_manager, folder_was_project=bool(pid) and not created_here)
     if not pid:

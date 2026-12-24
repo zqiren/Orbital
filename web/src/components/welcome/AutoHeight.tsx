@@ -9,16 +9,7 @@
  * while it moves: a hint bubble or a menu inside may overhang at rest.
  */
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-
-const DURATION = 180;
-
-function reducedMotion(): boolean {
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  } catch {
-    return false;
-  }
-}
+import { GLIDE_EASING, GLIDE_MS, reducedMotion } from './glide';
 
 export default function AutoHeight({ children, className = '' }: { children: ReactNode; className?: string }) {
   const innerRef = useRef<HTMLDivElement>(null);
@@ -37,7 +28,7 @@ export default function AutoHeight({ children, className = '' }: { children: Rea
       if (!firstRef.current && heightRef.current !== null && !reducedMotion()) {
         setMoving(true);
         window.clearTimeout(timerRef.current);
-        timerRef.current = window.setTimeout(() => setMoving(false), DURATION + 40);
+        timerRef.current = window.setTimeout(() => setMoving(false), GLIDE_MS + 40);
       }
       heightRef.current = h;
       firstRef.current = false;
@@ -58,7 +49,7 @@ export default function AutoHeight({ children, className = '' }: { children: Rea
       style={{
         height: height ?? undefined,
         overflow: moving ? 'hidden' : undefined,
-        transition: moving ? `height ${DURATION}ms cubic-bezier(0.2, 0, 0, 1)` : undefined,
+        transition: moving ? `height ${GLIDE_MS}ms ${GLIDE_EASING}` : undefined,
       }}
     >
       <div ref={innerRef}>{children}</div>

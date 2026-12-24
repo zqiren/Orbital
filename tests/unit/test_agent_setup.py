@@ -49,13 +49,15 @@ def _slashes(text: str) -> str:
 
 
 def _recent() -> str:
-    """Worked on yesterday: inside the 30-day default window (1216)."""
     from datetime import datetime, timedelta, timezone
     return (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
 
 
 def _cand(path, name=None, *, minor=False, imported=False):
-    return {"path": path, "name": name or os.path.basename(path), "minor": minor,
+    """A project from an agent's own list; ``minor``: a folder known from one
+    or two conversations only."""
+    return {"native": not minor, "native_in": [] if minor else ["codex"],
+            "path": path, "name": name or os.path.basename(path), "minor": minor,
             "already_imported": imported, "source": "claude-code", "session_count": 5,
             "last_activity": _recent()}
 
@@ -79,9 +81,9 @@ def test_default_rows_are_what_welcome_pre_ticks_minus_the_agents_folder():
     ], "groups": [_group("grp_1", "/u/decks"), _group("grp_2", None), _group("grp_3", "/u/code/a")]}
     rows, more, ws_group = setup.default_rows(_ticked(data), "/u/code/here")
     assert [(r["kind"], r["path"]) for r in rows] == [
-        ("folder", "/u/code/a"), ("folder", "/u/code/b"), ("group", "/u/decks")]
-    # Welcome leaves unticked: the minor folder and the group with no folder.
-    assert more == 2
+        ("folder", "/u/code/a"), ("folder", "/u/code/b")]
+    # Welcome leaves out: the minor folder and the three groups.
+    assert more == 4
     assert ws_group is None
 
 
@@ -261,7 +263,6 @@ def _client(tmp_path, monkeypatch, *, keyed=False, statuses=None, real_scan=Fals
                              sources=[claude_code.SOURCE], env=HistoryEnv.for_home(h))
     routes.configure(project_store=deps["project_store"], data_dir=str(tmp_path / "orbital-data"),
                      scanner=scanner)
-    routes._reset_repo_walk()
     monkeypatch.setattr(settings_routes, "_setup_engine", deps["setup_engine"])
     found = None
     if not real_scan:
@@ -280,7 +281,6 @@ def _teardown():
     yield
     from agent_os.api.routes import onboarding as routes
     routes.configure()
-    routes._reset_repo_walk()
     open_project.clear_window()
 
 
@@ -307,15 +307,16 @@ def _answer(tc, choice="all", **extra):
 
 @pytest.fixture
 def fresh(tmp_path, home, monkeypatch):
-    """A fresh install (no key, Welcome not done) whose scan found three
-    folders, one minor folder and a group."""
+    """A fresh install (no key, Welcome not done) whose scan found four
+    projects in the agents' own lists, a folder known from a conversation or
+    two, and a group of scattered conversations."""
     tc, deps = _client(tmp_path, monkeypatch)
     ws = _folder(home, "site")
     others = [_folder(home, n) for n in ("api", "notes", "tiny")]
     decks = _folder(home, "decks")
-    deps["found"].candidates = [_cand(str(p)) for p in (ws, *others[:2])] + [
+    deps["found"].candidates = [_cand(str(p)) for p in (ws, *others[:2], decks)] + [
         _cand(str(others[2]), minor=True)]
-    deps["found"].groups = [_group("grp_decks", str(decks))]
+    deps["found"].groups = [_group("grp_scraps", str(_folder(home, "scraps")))]
     deps.update(ws=ws, others=others, decks=decks)
     return tc, deps
 
@@ -329,13 +330,13 @@ def test_the_report_lists_and_numbers_without_changing_anything(fresh, home):
     r = _report(tc, deps["ws"])
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["state"] == "ask" and body["projects"] == 4 and body["more"] == 1
+    assert body["state"] == "ask" and body["projects"] == 4 and body["more"] == 2
     text = body["text"]
     assert "Always brought in: site (~/code/site)" in _slashes(text)
     assert "  1. api (~/code/api)" in _slashes(text)
     assert "  2. notes (~/code/notes)" in _slashes(text)
     assert "  3. decks (~/code/decks)" in _slashes(text)
-    assert "tiny" not in text
+    assert "tiny" not in text and "scraps" not in text
     assert "Ready: claude-code (claude-code), codex (codex)" in text
     assert body["agents_ready"] == ["claude-code", "codex"]
     # A report changes nothing: no project, Welcome still pending, no window.
@@ -387,23 +388,21 @@ def test_all_brings_in_the_list_and_the_folder_past_welcome(fresh, home):
     assert "Orbital is open on site (~/code/site). codex answers there." in _slashes(body["text"])
 
 
-def test_all_leaves_out_older_projects_but_always_brings_the_agents_folder(fresh, home):
-    """1216: ``--import all`` is what Welcome pre-ticks, so a folder not worked
-    on in the last 30 days is counted, not listed, and not brought in; the
-    agent's own folder comes in however old it is."""
-    from datetime import datetime, timedelta, timezone
+def test_all_leaves_out_conversation_folders_but_always_brings_the_agents_folder(fresh, home):
+    """``--import all`` is what Welcome pre-ticks, so a folder known only from
+    conversations is counted, not listed, and not brought in; the agent's own
+    folder comes in either way."""
     tc, deps = fresh
-    old = (datetime.now(timezone.utc) - timedelta(days=90)).isoformat()
     for c in deps["found"].candidates:
         if c["path"] in (str(deps["ws"]), str(deps["others"][1])):  # site, notes
-            c["last_activity"] = old
+            c.update(native=False, native_in=[])
     body = _report(tc, deps["ws"]).json()
     text = body["text"]
     assert "  1. api (~/code/api)" in _slashes(text)
     assert "  2. decks (~/code/decks)" in _slashes(text)
     assert "notes" not in text
-    # notes (older) and tiny (minor) are counted, never listed.
-    assert body["more"] == 2 and "not worked on in the last 30 days" in text
+    # notes, tiny and the group are counted, never listed.
+    assert body["more"] == 3 and "known only from past conversations" in text
     body = _answer(tc, "all").json()
     assert sorted(Path(c["workspace"]).name for c in body["created"]) == ["api", "decks", "site"]
 
@@ -549,6 +548,30 @@ def test_already_set_up_opens_the_folder_at_once(tmp_path, home, monkeypatch):
     assert len([p for p in deps["project_store"].list_projects() if not p.get("is_scratch")]) == 1
 
 
+def test_a_project_named_in_codex_keeps_its_name(tmp_path, home, monkeypatch):
+    """Both ways the command creates projects: from its list, and the folder
+    it opens at once when Orbital is already set up."""
+    site, api = _folder(home, "site"), _folder(home, "api")
+    codex = home / ".codex"
+    codex.mkdir()
+    (codex / ".codex-global-state.json").write_text(json.dumps({
+        "local-projects": {"1": {"name": "我的网站", "rootPaths": [str(site)]},
+                           "2": {"name": "The API", "rootPaths": [str(api)]}},
+        "project-order": ["1", "2"]}), encoding="utf-8")
+    monkeypatch.setenv("ORBITAL_CODEX_HOME", str(codex))
+    tc, deps = _client(tmp_path, monkeypatch, real_scan=True)
+    body = _report(tc, site, wait=20).json()
+    assert "  1. The API (~/code/api)" in _slashes(body["text"])
+    body = _answer(tc, "all").json()
+    assert sorted(c["name"] for c in body["created"]) == ["The API", "我的网站"]
+    late = _folder(home, "late")
+    (codex / ".codex-global-state.json").write_text(json.dumps({
+        "local-projects": {"3": {"name": "Late one", "rootPaths": [str(late)]}}}), encoding="utf-8")
+    body = _report(tc, late).json()  # already past Welcome
+    assert body["state"] == "opened"
+    assert deps["project_store"].get_project(body["project_id"])["name"] == "Late one"
+
+
 def test_a_user_who_skipped_the_key_on_welcome_counts_as_set_up(tmp_path, home, monkeypatch):
     tc, deps = _client(tmp_path, monkeypatch)
     deps["settings_store"].mutate(lambda s: setattr(s, "setup_api_key_skipped", True))
@@ -566,7 +589,8 @@ def _transcript(path, sid, cwd, first, ts="2026-11-20T10:00:00Z"):
 
 
 def test_end_to_end_over_the_real_scan(tmp_path, home, monkeypatch):
-    """The real history scan and repo walk, as Welcome reads them."""
+    """The real scan, as Welcome reads it: no agent project list here, so the
+    three most recently active conversation folders are the default."""
     from agent_os.onboarding.history import clear_git_cache
 
     ws = _folder(home, "site")

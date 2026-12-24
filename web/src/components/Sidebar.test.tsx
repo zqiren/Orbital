@@ -613,6 +613,13 @@ describe('Sidebar — background import', () => {
     expect(screen.queryByTestId('sidebar-import-failed')).toBeNull();
   });
 
+  it('part of it failed: the notice says how many', () => {
+    const { rerender } = render(<Sidebar {...defaultProps} importFailed importLeft={1} />);
+    expect(within(screen.getByTestId('sidebar-import-failed')).getByText("Couldn't import 1 project")).toBeInTheDocument();
+    rerender(<Sidebar {...defaultProps} importFailed importLeft={3} />);
+    expect(within(screen.getByTestId('sidebar-import-failed')).getByText("Couldn't import 3 projects")).toBeInTheDocument();
+  });
+
   it('failed: a notice with Try again and a dismiss', () => {
     const onRetryImport = vi.fn();
     const onDismissImportFailure = vi.fn();

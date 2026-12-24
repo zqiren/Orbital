@@ -12,9 +12,8 @@
 
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { useState } from 'react';
 import type { OnboardingScan } from '../hooks/useOnboardingScan';
-import { NO_CHOICES, type ImportCandidate, type ImportableResponse, type ImportChoices } from '../utils/onboarding';
+import { type ImportCandidate, type ImportableResponse } from '../utils/onboarding';
 
 const apiMock = vi.hoisted(() => vi.fn());
 const pickPath = vi.hoisted(() => ({ value: '/tmp/af/projects' }));
@@ -172,31 +171,5 @@ describe('Add folder — the block', () => {
     render(<ImportProjectsStep scan={scanOf({ status: 'ready', candidates: [], groups: [] })} onImported={vi.fn()} />);
     await addFolder();
     expect(submit().textContent).toBe('Import 6 projects');
-  });
-});
-
-describe('Add folder — embedded (Welcome)', () => {
-  function Embedded({ onChoices }: { onChoices: (c: ImportChoices) => void }) {
-    const state = useState<ImportChoices>(NO_CHOICES);
-    onChoices(state[0]);
-    return <ImportProjectsStep scan={scanOf()} embedded choices={state} onImported={vi.fn()} />;
-  }
-
-  it('40 sub-folders: the search appears and finds rows in the block', async () => {
-    folderResponse = async () => ({
-      path: '/tmp/af/projects', key: '/tmp/af/projects', single: false,
-      candidates: Array.from({ length: 40 }, (_, i) => row(`/tmp/af/projects/p${String(i).padStart(2, '0')}`)),
-    });
-    let latest: ImportChoices = NO_CHOICES;
-    render(<Embedded onChoices={(c) => { latest = c; }} />);
-    expect(screen.queryByTestId('import-search')).toBeNull();
-    await addFolder();
-    expect(screen.getByTestId('import-search')).toBeTruthy();
-    fireEvent.change(screen.getByTestId('import-search-input'), { target: { value: 'p17' } });
-    expect(screen.getByTestId('import-candidate-/tmp/af/projects/p17')).toBeTruthy();
-    expect(screen.queryByTestId('import-candidate-/tmp/af/projects/p18')).toBeNull();
-    expect(screen.queryByTestId('import-candidate-/Users/x/app')).toBeNull();
-    // the choices (the Welcome page's) hold the block, so its line counts it
-    expect(latest.added).toHaveLength(1);
   });
 });

@@ -16,9 +16,9 @@ words.
 
 The default list is exactly what the Welcome page pre-ticks: the rows of
 the importable-projects payload with ``preticked`` set
-(``import_scanner.apply_default_ticks``: real folders and groups worked on in
-the last 30 days, else the three most recently active folders), groups only
-when they have a folder. The rest is counted, never listed. The agent's own
+(``import_scanner.apply_default_ticks``: the projects of the agents' own
+lists, else the three most recently active conversation folders). The rest is
+counted, never listed. The agent's own
 folder is never numbered: it is always brought in, however old.
 
 Numbers are stable: each folder keeps the number it was first printed with,
@@ -79,8 +79,8 @@ def default_rows(importable: dict, workspace: str) -> tuple[list[dict], int, dic
     Returns ``(rows, more, workspace_group)``: ``rows`` are
     ``{"kind": "folder"|"group", "path", "name", "group_id"}`` in the
     Welcome list's order (folders as ranked, then groups); ``more`` counts
-    what Welcome leaves unticked (rows without ``preticked``: older or minor
-    folders, older groups, groups with no folder);
+    what Welcome leaves unticked (rows without ``preticked``: folders known
+    only from conversations, vaults, groups);
     ``workspace_group`` is a group whose folder is the agent's folder (its
     conversations come in with it)."""
     want = _key(workspace)
@@ -296,7 +296,7 @@ def _row_line(row: dict, home: str | None) -> str:
 def _more_line(more: int) -> str:
     if more <= 0:
         return ""
-    why = "not worked on in the last 30 days, little history, or no folder"
+    why = "known only from past conversations, or an Obsidian vault"
     what = f"1 more that Orbital found but leaves out by default ({why})" \
         if more == 1 else f"{more} more that Orbital found but leaves out by default ({why})"
     return (f"  Not listed: {what}. The user can bring "
@@ -370,7 +370,7 @@ def opened_text(workspace: str, created: bool, home: str | None = None) -> str:
 def import_text(*, workspace: str, created: int, already: int, unknown: list[int],
                 answering: str | None, answering_name: str | None, asked_agent: str | None,
                 pinned: bool, manager_ready: bool, folder_was_project: bool = False,
-                home: str | None = None) -> str:
+                closed: list[str] | None = None, home: str | None = None) -> str:
     """What the follow-up run prints."""
     name = os.path.basename(os.path.normpath(workspace)) or workspace
     here = f"{name} ({short_path(workspace, home)})"
@@ -378,9 +378,17 @@ def import_text(*, workspace: str, created: int, already: int, unknown: list[int
     if created:
         line = f"Brought {created} project{'s' if created != 1 else ''} into Orbital"
         line += f" ({already} {'was' if already == 1 else 'were'} already there)." if already else "."
-    else:
+    elif already or not closed:
         line = "Nothing new to bring in: those projects were already in Orbital."
-    out.append(line)
+    else:
+        line = ""
+    if line:
+        out.append(line)
+    if closed:
+        out.append(f"Not brought in, because this computer does not let Orbital read "
+                   f"{'it' if len(closed) == 1 else 'them'}: "
+                   f"{', '.join(short_path(p, home) for p in closed)}. The user can allow Orbital in the "
+                   "system's privacy settings, then use \"Import projects...\" in Orbital's sidebar.")
     if unknown:
         nums = ", ".join(str(n) for n in unknown)
         out.append(f"There is no project {nums} on the list, so {'it was' if len(unknown) == 1 else 'they were'} left out.")

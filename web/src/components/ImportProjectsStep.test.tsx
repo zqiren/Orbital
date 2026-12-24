@@ -13,8 +13,7 @@
 import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { OnboardingScan } from '../hooks/useOnboardingScan';
-import { useState } from 'react';
-import { NO_CHOICES, type ImportableResponse, type ImportChoices } from '../utils/onboarding';
+import { type ImportableResponse } from '../utils/onboarding';
 
 const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../config', () => ({ api: apiMock }));
@@ -26,6 +25,7 @@ vi.mock('./FolderBrowserPanel', () => ({
   ),
 }));
 
+import { getBackgroundImport, resetBackgroundImportForTests } from '../utils/backgroundImport';
 import ImportProjectsStep from './ImportProjectsStep';
 
 const DAY = 86_400_000;
@@ -311,6 +311,14 @@ describe('ImportProjectsStep — git repos keep arriving while the list is open 
 });
 
 describe('ImportProjectsStep — Import', () => {
+  it('a folder the daemon could not read is left in the sidebar notice, not dropped in silence', async () => {
+    importResponse = async () => ({ created: [], skipped: [{ path: '/Users/x/orbital-test', reason: 'denied' }] });
+    render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
+    await act(async () => { fireEvent.click(submit()); });
+    expect(getBackgroundImport()).toMatchObject({ status: 'failed', left: 1 });
+    resetBackgroundImportForTests();
+  });
+
   it('POSTs one import with the checked folders and groups, reports unchecks, and hands back the landing project', async () => {
     importResponse = async () => ({
       created: [
@@ -474,18 +482,6 @@ describe('ImportProjectsStep — the feed replaces the list after the user chose
     expect(submit().textContent).toBe('Import 1 project');
   });
 
-  it('the wizard-held choices survive the step remounting (Back and forward) mid-scan', () => {
-    function Harness({ data, shown }: { data: ImportableResponse; shown: boolean }) {
-      const choices = useState<ImportChoices>(NO_CHOICES);
-      return shown ? <ImportProjectsStep scan={scanOf({ settled: false, importable: data })} onImported={vi.fn()} choices={choices} /> : null;
-    }
-    const { rerender } = render(<Harness data={FIRST} shown />);
-    for (const n of ['a', 'b', 'c']) fireEvent.click(check(`import-check-/Users/x/${n}`));
-    rerender(<Harness data={FIRST} shown={false} />);
-    rerender(<Harness data={REPLACED} shown />);
-    expect(checkedRows()).toEqual([]);
-    expect(submit().textContent).toBe('Import 0 projects');
-  });
 });
 
 describe('ImportProjectsStep — older projects fold (1216)', () => {
@@ -565,22 +561,54 @@ describe('ImportProjectsStep — older projects fold (1216)', () => {
     expect(telemetry).toContainEqual({ event: 'projects_unchecked', fields: { n: 0 } });
   });
 
-  it('search finds older rows and shows them', () => {
-    const many: ImportableResponse = {
-      status: 'ready',
-      candidates: [row('recent', { preticked: true }),
-        ...Array.from({ length: 12 }, (_, i) => row(`old-${i}`, { last_activity: iso((40 + i) * DAY), preticked: false }))],
-      groups: [],
-    };
-    render(<ImportProjectsStep scan={scanOf({ importable: many })} onImported={vi.fn()} embedded />);
-    expect(screen.queryByTestId('import-check-/Users/x/old-7')).toBeNull();
-    fireEvent.change(screen.getByTestId('import-search-input'), { target: { value: 'old-7' } });
-    expect(check('import-check-/Users/x/old-7').checked).toBe(false);
-    expect(screen.queryByTestId('import-older-toggle')).toBeNull();
-  });
-
   it('a daemon without the field shows no fold: every real folder is in the list', () => {
     render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
     expect(screen.queryByTestId('import-older-toggle')).toBeNull();
+  });
+});
+
+describe('ImportProjectsStep — the agents\' own projects (2026-12-23)', () => {
+  const row = (name: string, over: Partial<ImportableResponse['candidates'][number]> = {}) => ({
+    source: 'claude-code', name, path: `/Users/x/${name}`, session_count: 8, last_activity: iso(400 * DAY),
+    already_imported: false, kind: 'folder', minor: false, is_git: true, by_agent: { 'claude-code': 8 },
+    group: 'claude-code', native: false, preticked: false, ...over,
+  });
+  const LIST: ImportableResponse = {
+    status: 'ready',
+    candidates: [
+      row('desk', { name: '氛围桌面', source: 'codex', group: 'codex', native: true, native_in: ['codex'], preticked: true }),
+      row('invoices'),
+      row('tiny', { group: 'other', minor: true, session_count: 1 }),
+      row('unlisted', { group: 'other', source: 'codex' }),
+      row('vault', { group: 'other', source: 'obsidian', by_agent: {}, session_count: 0 }),
+    ],
+    groups: [{ ...DATA.groups![0], preticked: false }],
+  };
+
+  it('own projects ticked under their names, conversation folders open and unticked, the rest in one fold', async () => {
+    render(<ImportProjectsStep scan={scanOf({ importable: LIST })} onImported={vi.fn()} />);
+    expect(check('import-check-/Users/x/desk').checked).toBe(true);
+    expect(screen.getByTestId('import-candidate-/Users/x/desk').textContent).toContain('氛围桌面');
+    // Not "older": nothing says it is.
+    expect(check('import-check-/Users/x/invoices').checked).toBe(false);
+    expect(screen.queryByTestId('import-older-toggle')).toBeNull();
+    const fold = screen.getByTestId('import-minor-toggle');
+    expect(fold.textContent).toBe('3 other folders');
+    expect(screen.queryByTestId('import-check-/Users/x/unlisted')).toBeNull();
+    fireEvent.click(fold);
+    for (const n of ['tiny', 'unlisted', 'vault']) expect(check(`import-check-/Users/x/${n}`).checked).toBe(false);
+    // The dialog still offers the groups; it no longer ticks them.
+    expect(check('import-group-check-grp_decks').checked).toBe(false);
+    expect(submit().textContent).toBe('Import 1 project');
+    await act(async () => { fireEvent.click(submit()); });
+    const post = apiMock.mock.calls.find(([u]) => u === '/api/v2/onboarding/import');
+    expect(JSON.parse(post?.[1]?.body)).toEqual({ folders: ['/Users/x/desk'], groups: [] });
+  });
+
+  it('a small folder ticked by the three-folder rule is in the open', () => {
+    const only = { ...LIST, candidates: [row('tiny', { minor: true, session_count: 1, preticked: true })], groups: [] };
+    render(<ImportProjectsStep scan={scanOf({ importable: only })} onImported={vi.fn()} />);
+    expect(check('import-check-/Users/x/tiny').checked).toBe(true);
+    expect(screen.queryByTestId('import-minor-toggle')).toBeNull();
   });
 });

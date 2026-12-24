@@ -163,3 +163,39 @@ class TestBrowseResponseShape:
         resp = client.get("/api/v2/platform/browse")
         names = [e["name"] for e in resp.json()["entries"]]
         assert names == sorted(names)
+
+
+def test_browse_runs_off_the_event_loop(client, monkeypatch):
+    """2026-12-24: listing a cloud drive can wait for the network or for the
+    macOS permission question; the daemon must keep answering meanwhile."""
+    import asyncio
+    from pathlib import Path
+
+    on_loop = []
+    real = Path.iterdir
+
+    def iterdir(self):
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(str(self))
+        except RuntimeError:
+            pass
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert client.get("/api/v2/platform/browse").status_code == 200
+    assert on_loop == []
+
+
+def test_a_folder_that_may_not_be_read_is_not_shown_as_empty(client, fake_home, monkeypatch):
+    from pathlib import Path
+    real = Path.iterdir
+    shut = fake_home / "Documents"
+
+    def iterdir(self):
+        if self == shut:
+            raise PermissionError(1, "Operation not permitted")
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    assert client.get("/api/v2/platform/browse", params={"path": str(shut)}).status_code == 403

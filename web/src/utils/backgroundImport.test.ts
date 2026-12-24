@@ -8,7 +8,7 @@ const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../config', () => ({ api: apiMock }));
 
 import {
-  dismissBackgroundImport, getBackgroundImport, IDLE_IMPORT, importIndicator, importReducer,
+  dismissBackgroundImport, getBackgroundImport, IDLE_IMPORT, importIndicator, importReducer, noteImportAnswer, notImported,
   resetBackgroundImportForTests, retryBackgroundImport, startBackgroundImport,
 } from './backgroundImport';
 
@@ -67,6 +67,37 @@ describe('importIndicator (what the sidebar shows)', () => {
   });
   it('failed: the notice, no spinner', () => {
     expect(importIndicator({ status: 'failed', request: REQ, finished: 1 })).toEqual({ spinner: false, failed: true });
+  });
+});
+
+describe('a project that did not come in is never silent (2026-12-24)', () => {
+  const skipped = (...reasons: string[]) => ({ created: [], skipped: reasons.map((reason, i) => ({ path: `/w/${i}`, reason })) });
+
+  it('counts what the user asked for and did not get', () => {
+    expect(notImported(skipped('denied', 'missing', 'invalid'))).toBe(3);
+    // These are in Orbital.
+    expect(notImported(skipped('already_imported', 'worktree_of_project'))).toBe(0);
+    expect(notImported(undefined)).toBe(0);
+  });
+
+  it('the answer leaves the notice with the count; Try again sends the same selection', async () => {
+    apiMock.mockResolvedValueOnce(skipped('denied', 'already_imported'));
+    await startBackgroundImport(REQ);
+    expect(getBackgroundImport()).toEqual({ status: 'failed', request: REQ, finished: 1, left: 1 });
+    expect(importIndicator(getBackgroundImport())).toEqual({ spinner: false, failed: true, left: 1 });
+    apiMock.mockResolvedValueOnce(skipped('already_imported'));
+    await retryBackgroundImport();
+    expect(apiMock.mock.calls[1][1].body).toBe(JSON.stringify(REQ));
+    expect(getBackgroundImport().status).toBe('idle');
+  });
+
+  it("the Import dialog's answer uses the same notice", () => {
+    noteImportAnswer(REQ, skipped('already_imported'));
+    expect(getBackgroundImport().status).toBe('idle');
+    noteImportAnswer(REQ, skipped('denied', 'denied'));
+    expect(getBackgroundImport()).toMatchObject({ status: 'failed', request: REQ, left: 2 });
+    // A full failure after it says nothing about a count.
+    expect(importReducer(getBackgroundImport(), { type: 'dismiss' }).status).toBe('idle');
   });
 });
 
