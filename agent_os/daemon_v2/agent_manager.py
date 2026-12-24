@@ -3686,7 +3686,12 @@ class AgentManager:
         back, places marked offered, the goals confirm card, asks the turn
         opened. A failed fork sends nothing to the session; the turn stays
         unrecorded for the next record, and this session records in-session
-        from now on. Never raises."""
+        from now on. Never raises.
+
+        ``record_fork.RECORD_VIA`` picks how the record reaches the files:
+        written in the agent's reply and applied here (one model call), or
+        edited by the agent with its file tools. A reply that holds no record
+        after one more ask goes to the tools, on a fork of its own."""
         from agent_os.agent import memory_editor
         from agent_os.daemon_v2 import record_fork
         store = self._record_store()
@@ -3700,10 +3705,9 @@ class AgentManager:
                 files, notes = await self._record_files_and_notes(
                     project_id, session_id, handle, changed, session=session, span=span,
                     fork=True, workspace=workspace, files_root=files_root, until=until)
-                text = build_worker_memory_record_text(
-                    changed, goals_missing=goals_draft, memory_dir=memory_dir,
-                    index_notes=notes, record_files=files,
-                    boundary=record_fork.boundary_line(span))
+                asked = dict(goals_missing=goals_draft, memory_dir=memory_dir,
+                             index_notes=notes, record_files=files,
+                             boundary=record_fork.boundary_line(span))
                 before = memory_editor.read_index(workspace)
                 logger.info("memory record of %s/%s (%s) on a fork: %s", project_id,
                             session_id, handle,
@@ -3712,9 +3716,24 @@ class AgentManager:
                 if not cut:
                     outcome = record_fork.ForkOutcome(False, "no turn end to cut the fork at")
                 else:
-                    outcome = await self._sub_agent_manager.run_record_fork(
-                        project_id, session_id, handle, text, workspace=workspace,
-                        store=store, cut=cut)
+                    outcome = None
+                    path, usage = "tools", {}
+                    if record_fork.RECORD_VIA == record_fork.RECORD_BY_REPLY:
+                        outcome, recorded = await self._record_in_reply(
+                            project_id, session_id, handle, changed, asked,
+                            workspace=workspace, store=store, cut=cut)
+                        path = "reply"
+                        record_fork.add_usage(usage, outcome.usage)
+                        if outcome.ok and not recorded:
+                            outcome, path = None, "reply, then tools"
+                    if outcome is None:
+                        outcome = await self._sub_agent_manager.run_record_fork(
+                            project_id, session_id, handle,
+                            build_worker_memory_record_text(changed, **asked),
+                            workspace=workspace, store=store, cut=cut)
+                        record_fork.add_usage(usage, getattr(outcome, "usage", None))
+                    logger.info("memory record of %s/%s (%s) by %s: %s", project_id,
+                                session_id, handle, path, record_fork.usage_text(usage))
                 if not getattr(outcome, "ok", False):
                     logger.warning(
                         "memory record on a fork of %s's session failed in %s/%s (%s); "
@@ -3737,6 +3756,37 @@ class AgentManager:
             return
         await self._after_fork_record(project_id, session_id, workspace,
                                       goals_draft=goals_draft)
+
+    async def _record_in_reply(self, project_id: str, session_id: str | None, handle: str,
+                               changed: list[str], asked: dict, *, workspace: str,
+                               store, cut: str):
+        """The record in one model call: a fork whose tools are refused
+        answers in the ``<orbit-record>`` form, and Orbital writes it into the
+        memory files. ``(the fork's outcome, whether the reply held a
+        record)``. A write that fails raises: the turn stays unrecorded and
+        the next record covers it (applying a record twice is harmless)."""
+        from agent_os.agent import record_reply
+        dead = record_reply.dead_index_lines(asked.get("index_notes"))
+        text = await asyncio.to_thread(record_reply.build_text, workspace, changed, **asked)
+        outcome = await self._sub_agent_manager.run_record_fork(
+            project_id, session_id, handle, text, workspace=workspace, store=store, cut=cut,
+            refuse_tools=True, again=record_reply.ask_again(workspace, dead_lines=dead))
+        if not outcome.ok:
+            return outcome, False
+        record = record_reply.parse(workspace, outcome.reply, dead_lines=dead)
+        if record is None:
+            logger.warning("memory record of %s/%s (%s): no record in the reply, asked twice; "
+                           "using the file tools for this one", project_id, session_id, handle)
+            return outcome, False
+        done = await asyncio.to_thread(
+            record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+        logger.info("memory record of %s/%s (%s): added %d, removed %d in %s", project_id,
+                    session_id, handle, done.added, done.removed,
+                    ", ".join(done.files) or "no file")
+        for note in done.notes:
+            logger.info("memory record of %s/%s (%s): skipped: %s", project_id, session_id,
+                        handle, note)
+        return outcome, True
 
     async def _after_fork_record(self, project_id: str, session_id: str | None,
                                  workspace: str, *, goals_draft: bool) -> None:

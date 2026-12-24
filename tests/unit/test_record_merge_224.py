@@ -32,7 +32,7 @@ from agent_os.agent.session import Session
 from agent_os.daemon_v2 import record_fork
 from agent_os.history.store import epoch_to_iso
 from tests.unit.test_record_fork_224 import (
-    HANDLE, PROJECT, SID, _marker, _rig, _write_transcript,
+    HANDLE, PROJECT, SID, _by_tools, _marker, _rig, _write_transcript,  # noqa: F401
 )
 
 T0 = time.time() - 3600

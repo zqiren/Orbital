@@ -1810,12 +1810,13 @@ class SubAgentManager:
 
     async def run_record_fork(self, project_id: str, session_id: str | None,
                               handle: str, text: str, *, workspace: str,
-                              store=None, cut: str | None = None):
+                              store=None, cut: str | None = None, **reply_form):
         """Spec 224: run the end-of-turn record ``text`` on a throwaway fork
         of this worker's session (cut at its last finished turn), never on
         the session itself. The worker's process and status are untouched:
         a message the user sends meanwhile runs at once. Returns a
-        ``record_fork.ForkOutcome``; never raises.
+        ``record_fork.ForkOutcome``; never raises. ``reply_form``:
+        ``run_fork``'s ``refuse_tools`` / ``again``.
 
         Orbital's MCP server is mounted with a token of the fork's own: the
         same tools as the worker's (cache), every call refused."""
@@ -1844,7 +1845,7 @@ class SubAgentManager:
         try:
             return await record_fork.run_fork(
                 transport, text, store=store, allow_write=allow, env=env,
-                dispatch_mcp=dispatch_mcp, cut=cut)
+                dispatch_mcp=dispatch_mcp, cut=cut, **reply_form)
         finally:
             if token is not None:
                 self._dispatch_tokens.pop(token, None)

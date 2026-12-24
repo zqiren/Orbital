@@ -698,6 +698,13 @@ class CodexTransport(AgentTransport):
                 self._record_fork["logged"] = True
                 logger.info("record fork %s first request: cached %s of input %s",
                             thread_id, last.get("cachedInputTokens"), last.get("inputTokens"))
+            if self._record_fork is not None:
+                total = self._record_fork.setdefault("usage", {})
+                cached = int(last.get("cachedInputTokens", 0) or 0)
+                for key, n in (("calls", 1), ("cache_read", cached),
+                               ("input", int(last.get("inputTokens", 0) or 0) - cached),
+                               ("output", int(last.get("outputTokens", 0) or 0))):
+                    total[key] = total.get(key, 0) + n
             acc = self._codex_last_usage.setdefault((thread_id, turn_id), {})
             for k, v in last.items():
                 if isinstance(v, int) and not isinstance(v, bool) and v > 0:
@@ -1645,12 +1652,15 @@ class CodexTransport(AgentTransport):
         return not self._ephemeral and self._record_fork is None
 
     def record_fork(self, *, fork_id: str, allow_write, dispatch_mcp: dict | None = None,
-                    cut: str | None = None) -> "CodexTransport":
+                    cut: str | None = None, refuse_tools: bool = False) -> "CodexTransport":
         """A transport forking this worker's thread at ``record_cut``: same
         argv (tools, MCP servers), model and effort as this one, so the fork's
         first request reads this thread's cache. ``fork_id`` is Orbital's
         ledger key; Codex names the fork itself. ``cut`` (default
-        ``record_cut``) is the turn taken when the record was scheduled."""
+        ``record_cut``) is the turn taken when the record was scheduled.
+        ``refuse_tools``: the record is written in the reply; every write is
+        refused. Codex asks nobody before a command its read-only sandbox
+        allows, so a read cannot be refused, only not asked for."""
         cut = cut or self.record_cut
         if not self._thread_id or not cut:
             raise RuntimeError("no finished turn to fork from")
@@ -1661,7 +1671,8 @@ class CodexTransport(AgentTransport):
             mode_spec=self._mode_spec,
             record_fork={"thread_id": self._thread_id, "last_turn_id": cut,
                          "model": self._effective_model or self._model,
-                         "allow_write": allow_write, "ledger_session_id": self._thread_id})
+                         "allow_write": (lambda _p: False) if refuse_tools else allow_write,
+                         "ledger_session_id": self._thread_id})
         fork._effort = self._effort
         fork.quota_key = getattr(self, "quota_key", "codex")
         fork.ledger_workspace = self.ledger_workspace
@@ -1683,6 +1694,11 @@ class CodexTransport(AgentTransport):
 
     #: The fork's reply text (for the log line), set by ``run_record_turn``.
     record_reply: str = ""
+
+    @property
+    def record_usage(self) -> dict:
+        """The fork's model calls and tokens so far (``record_fork.USAGE_KEYS``)."""
+        return dict((self._record_fork or {}).get("usage") or {})
 
     async def dispatch(self, message: str) -> None:
         """Fire-and-forget turn start; events flow via read_stream().
