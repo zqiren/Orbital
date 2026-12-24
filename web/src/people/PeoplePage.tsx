@@ -73,8 +73,8 @@ function PeopleList({ contacts, requests, onOpen }: {
   const t = useT();
   const { me } = usePeople();
   const [inviting, setInviting] = useState(false);
-  // Who asked to connect first, then by name.
-  const rank = { incoming: 0, connected: 1, outgoing: 2 };
+  // Who asked to connect first, then by name; who left, last.
+  const rank = { incoming: 0, connected: 1, outgoing: 2, disconnected: 3 };
   const sorted = [...contacts].sort((a, b) => rank[a.state] - rank[b.state] || a.name.localeCompare(b.name));
   return (
     <>
@@ -214,6 +214,7 @@ function ContactRow({ contact, open, need, onOpen }: {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const incoming = contact.state === 'incoming';
+  const gone = contact.state === 'disconnected';
   async function answer(yes: boolean) {
     setBusy(true);
     setFailed(false);
@@ -244,7 +245,13 @@ function ContactRow({ contact, open, need, onOpen }: {
       <PersonMark name={contact.name} size={28} />
       <span className="pp-name" title={contact.name}>{contact.name}</span>
       {contact.state === 'outgoing' && <span className="pp-note">{t('people.contact.outgoing')}</span>}
-      {incoming ? (
+      {gone && <span className="pp-note">{t('people.contact.disconnected')}</span>}
+      {gone ? (
+        <span className="pp-acts" onClick={(e) => e.stopPropagation()}>
+          {failed && <span className="pp-err" role="status">{t('people.act.failed')}</span>}
+          <button type="button" className="pp-btn" disabled={busy} data-testid="person-drop" onClick={() => void answer(false)}>{t('people.contact.remove')}</button>
+        </span>
+      ) : incoming ? (
         <span className="pp-acts" onClick={(e) => e.stopPropagation()}>
           {failed && <span className="pp-err" role="status">{t('people.act.failed')}</span>}
           <button type="button" className="pp-btn" disabled={busy} data-testid="person-decline" onClick={() => void answer(false)}>{t('people.act.decline')}</button>

@@ -19,7 +19,7 @@ import { parseAttachmentsBlock, type ParsedAttachment } from '../lib/attachment-
 import { stripTurnNote } from '../utils/askAnswer';
 import type { RequestMessage, RequestPoint } from './types';
 
-export type MessageKind = 'message' | 'outcome' | 'stuck' | 'result';
+export type MessageKind = 'message' | 'answer' | 'outcome' | 'stuck' | 'result';
 
 export interface PersonCall {
   /** A person's name: this call opens a new request. */
@@ -34,7 +34,7 @@ export interface PersonCall {
   due: string | null;
 }
 
-const KINDS: readonly string[] = ['message', 'outcome', 'stuck', 'result'];
+const KINDS: readonly string[] = ['message', 'answer', 'outcome', 'stuck', 'result'];
 const asKind = (v: unknown): MessageKind => (KINDS.includes(v as string) ? (v as MessageKind) : 'message');
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const strings = (v: unknown): string[] =>
@@ -107,6 +107,7 @@ export function personRow(meta: Record<string, unknown> | undefined): PersonRow 
 /** sources/framing.py KIND_WORDS, in the header's last place. */
 const KIND_BY_WORD: Record<string, MessageKind> = {
   'Proposed outcome': 'outcome', 'Agreed outcome': 'outcome', 'A person must settle this': 'stuck', 'Delivered result': 'result',
+  Answer: 'answer',
 };
 
 const HEADER_RE = /\n\[Task source: Person(?: · ([^\]\n]*))?\]/;
@@ -179,10 +180,11 @@ export const refused = (result: string | null) => /^\s*Error\b/.test(result ?? '
 /**
  * Whether a call with no answer in the chat did go out: a worker may end its
  * turn before the tool answers. The daemon's own list of messages decides; a
- * result waiting for Deliver is not in it yet, and is shown so I can read it.
+ * result (or an answer with files) waiting for Deliver is not in it yet, and is shown so I can read it.
  */
 export function wentOut(call: PersonCall, messages: readonly RequestMessage[] | null, state: string | undefined): boolean {
-  if (call.kind === 'result' && (state === 'ready' || state === 'delivered')) return true;
+  const drafted = call.kind === 'result' || (call.kind === 'answer' && call.files.length > 0);
+  if (drafted && (state === 'ready' || state === 'delivered')) return true;
   const plain = (x: string) => x.replace(/\s+/g, ' ').trim();
   return !!messages?.some((m) => m.side === 'me' && m.kind === call.kind && plain(m.text) === plain(call.message));
 }

@@ -160,7 +160,9 @@ async def _json(request: Request) -> dict:
 @router.post("/peer/connect")
 async def peer_connect(request: Request):
     from agent_os.people.wire import H_INVITE
-    peer_id, _replay = _peer(request)     # connecting twice changes nothing
+    peer_id, replay = _peer(request)
+    if replay:                            # an old "removed" must not cut a new connection
+        return {"state": _svc().store.contacts.get(peer_id, {}).get("state")}
     try:
         return _svc().peer_connect(peer_id, await _json(request), request.headers.get(H_INVITE))
     except PeopleError as e:

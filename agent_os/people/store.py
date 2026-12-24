@@ -26,6 +26,8 @@ CONTACTS_FILE = "people.json"
 REQUESTS_FILE = "people_requests.json"
 
 CONNECTED, INCOMING, OUTGOING = "connected", "incoming", "outgoing"
+#: They removed me. The row stays until I remove it or we connect again.
+DISCONNECTED = "disconnected"
 
 DEFAULT_SWITCHES = {"answer_without_me": True, "start_without_me": False,
                     "deliver_without_me": False, "send_without_confirm": False}

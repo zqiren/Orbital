@@ -4,7 +4,8 @@
 
 /** Spec 226 — the shapes of the People routes (§3.7), as the daemon sends them. */
 
-export type ContactState = 'connected' | 'incoming' | 'outgoing';
+/** `disconnected`: they removed me; the row is mine to remove. */
+export type ContactState = 'connected' | 'incoming' | 'outgoing' | 'disconnected';
 
 export interface ContactSwitches {
   answer_without_me: boolean;
@@ -40,12 +41,15 @@ export interface Invite {
   line: string;
   /** null when no rendezvous is reachable. */
   code: string | null;
+  /** The line's; the code has a shorter one of its own. */
   expires_at: string;
+  code_expires_at: string | null;
 }
 
 export type RequestState =
   | 'sent' | 'aligning' | 'agreed' | 'in_progress' | 'ready' | 'delivered'
-  | 'waiting' | 'declined' | 'closed';
+  /** `answered`: a question that needed no work, finished. */
+  | 'waiting' | 'declined' | 'closed' | 'answered';
 
 export interface RequestPoint {
   who: 'me' | 'them';

@@ -16,7 +16,7 @@ export type TFn = (key: StringKey, vars?: Record<string, string | number>) => st
  *  route for it is `accept`. */
 export type RequestButton = 'place' | 'accept' | 'go' | 'start' | 'deliver' | 'decline';
 
-const FINISHED: ReadonlySet<RequestState> = new Set(['delivered', 'declined', 'closed']);
+const FINISHED: ReadonlySet<RequestState> = new Set(['delivered', 'answered', 'declined', 'closed']);
 
 export const isFinished = (r: Pick<PersonRequest, 'state'>) => FINISHED.has(r.state);
 
@@ -46,7 +46,7 @@ export type Light = 'need' | 'work' | 'wait' | 'done' | 'off';
 
 export function lightOf(r: PersonRequest): Light {
   if (waitsOnMe(r)) return 'need';
-  if (r.state === 'delivered') return 'done';
+  if (r.state === 'delivered' || r.state === 'answered') return 'done';
   if (isFinished(r)) return 'off';
   if (r.state === 'aligning' || r.state === 'in_progress') return 'work';
   return 'wait';
@@ -59,6 +59,7 @@ const STATE_KEY: Record<RequestState, StringKey> = {
   in_progress: 'people.state.inProgress',
   ready: 'people.state.ready',
   delivered: 'people.state.delivered',
+  answered: 'people.state.answered',
   waiting: 'people.state.waitingThem',
   declined: 'people.state.declined',
   closed: 'people.state.closed',
@@ -91,8 +92,8 @@ export function dueInfo(r: PersonRequest, now: number, locale: string, t: TFn): 
   return { text: t('people.due.by', { when }), tone: soon ? 'soon' : 'plain' };
 }
 
-/** "today 18:00", "Tue 18:00", "Jan 6 09:00". */
-export function momentWords(at: Date, now: Date, locale: string, t: TFn): string {
+/** "today 18:00", "Tue 18:00", "Jan 6 09:00". `exact`: always with the hour. */
+export function momentWords(at: Date, now: Date, locale: string, t: TFn, exact = false): string {
   const lang = locale === 'zh' ? 'zh-CN' : 'en-US';
   const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((day(at) - day(now)) / 86_400_000);
@@ -102,7 +103,7 @@ export function momentWords(at: Date, now: Date, locale: string, t: TFn): string
   else if (days > 1 && days < 7) date = new Intl.DateTimeFormat(lang, { weekday: 'short' }).format(at);
   else date = new Intl.DateTimeFormat(lang, { month: 'short', day: 'numeric' }).format(at);
   // A day with no hour given is stored as its last minute.
-  if (at.getHours() === 23 && at.getMinutes() === 59) return date;
+  if (!exact && at.getHours() === 23 && at.getMinutes() === 59) return date;
   const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
   return `${date} ${time}`;
 }

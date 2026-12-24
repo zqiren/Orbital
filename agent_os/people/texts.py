@@ -17,7 +17,7 @@ _TOOL_WORDS = f"`{TOOL}` tool (Codex and Claude Code: of the `orbital` MCP serve
 #: The header's words for what came from the other side.
 KIND_WORDS = {"request": "New request", "message": "Message", "outcome": "Proposed outcome",
               "agreed": "Agreed outcome", "stuck": "A person must settle this",
-              "result": "Delivered result"}
+              "answer": "Answer", "result": "Delivered result"}
 
 
 def _how(me: str, them: str) -> str:
@@ -50,6 +50,10 @@ def receive_rules(me: str, them: str) -> str:
         f"{them}'s agent sent this request to {me}. You act for {me}: settle it with {them}'s "
         f"agent, then {me} sees the outcome and decides whether to start.\n\n"
         + _how(me, them) +
+        f"- A plain question that this project answers, with no work to start: send the whole answer "
+        f"with kind `answer`, and the request is finished. Files that belong to it go in `files`; "
+        f"{me} delivers those. Whatever commits {me} (work, a date, money, a promise) is never an "
+        f"`answer`: it goes through `outcome` or `stuck`.\n"
         f"- The outcome leads with what {me} is committing to.\n"
         f"- Until {me} presses Start you can read this project but not change it. Do not begin the "
         f"work. You will be told when {me} has pressed Start.\n\n"
@@ -131,10 +135,16 @@ def agreed_post(me: str, them: str) -> str:
             f"differs from what {me} asked.")
 
 
-def result_post(me: str, them: str) -> str:
+def answer_post(me: str, them: str) -> str:
+    return (f"{them}'s agent answered {me}'s question; the request is finished. Tell {me} the answer, "
+            f"with what this chat knows. A further question is a new request.")
+
+
+def result_post(me: str, them: str, *, agreed: bool = True) -> str:
     return (f"{them} delivered the result of {me}'s request. Read it, and any attached files, with "
-            f"what this chat knows. Tell {me} what arrived and whether it matches what was agreed.")
+            f"what this chat knows. Tell {me} what arrived and whether it matches what was "
+            f"{'agreed' if agreed else 'asked'}.")
 
 
-def result_note(me: str) -> str:
-    return f"The request is finished. The result also went to the chat {me} sent it from."
+def result_note(me: str, kind: str = "result") -> str:
+    return f"The request is finished. The {kind} also went to the chat {me} sent it from."

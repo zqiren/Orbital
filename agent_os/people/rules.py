@@ -15,8 +15,8 @@ from datetime import datetime, timedelta, timezone
 OUT, IN = "out", "in"
 SENT, ALIGNING, WAITING, AGREED = "sent", "aligning", "waiting", "agreed"
 IN_PROGRESS, READY, DELIVERED = "in_progress", "ready", "delivered"
-DECLINED, CLOSED = "declined", "closed"
-FINAL = frozenset({DELIVERED, DECLINED, CLOSED})
+DECLINED, CLOSED, ANSWERED = "declined", "closed", "answered"
+FINAL = frozenset({DELIVERED, DECLINED, CLOSED, ANSWERED})
 
 #: Agent-to-agent messages without an agreed outcome before only an agreement
 #: or ``stuck`` is accepted. After Start the count begins again.
@@ -102,6 +102,19 @@ def refresh(r: dict) -> None:
     r["waiting_on"] = [w for w in ("me", "them") if w in on]
 
 
+def drop_offers(r: dict) -> None:
+    """The request was a question: no proposed outcome stands any more."""
+    r["mine"] = r["theirs"] = r["outcome_md"] = None
+
+
+def mark_ready(r: dict) -> None:
+    """The recipient's agent has drafted what goes back: the finished work, or
+    before Start an answer with files. It waits for Deliver."""
+    r["ready"] = True
+    if not r["started"]:
+        drop_offers(r)
+
+
 def note_agent_message(r: dict, side: str, msg: dict) -> None:
     """Apply one agent message from ``side`` (``mine`` | ``theirs``). Its
     points already name people from this machine's side."""
@@ -119,6 +132,7 @@ def note_agent_message(r: dict, side: str, msg: dict) -> None:
         # Someone's person changed their mind: it is open again on both sides.
         r["mine"] = r["theirs"] = None
     if kind == "outcome" and not r["started"]:
+        r["ready"], r["draft"] = False, None     # work after all: a drafted answer is void
         r[side] = {"text": msg["text"], "due": msg.get("due"),
                    "asks": bool(msg.get("asks")), "accepted": False}
         r["outcome_md"], r["due"] = msg["text"], msg.get("due")
@@ -171,7 +185,7 @@ def actions(r: dict) -> list[str]:
         out.append("start")
     if receiving and r["ready"]:
         out.append("deliver")
-    if not r["started"]:
+    if not r["started"] and not r["ready"]:
         out.append("decline")
     return [*out, "close"]
 

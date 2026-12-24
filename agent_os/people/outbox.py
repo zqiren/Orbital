@@ -30,7 +30,7 @@ REFUSED = frozenset({400, 404, 409, 413, 422})
 class Outbox:
     def __init__(self, data_dir, post, *, sleep=asyncio.sleep):
         self.folder = os.path.join(str(data_dir), FOLDER)
-        self._post = post                      # async (contact_id, path, body) -> status
+        self._post = post                      # async (contact_id, path, body, to) -> status
         self._sleep = sleep
         self._tasks: dict[str, asyncio.Task] = {}
         self._wake: dict[str, asyncio.Event] = {}
@@ -47,13 +47,16 @@ class Outbox:
             names = [n for n in names if n.split(".")[1] == contact_id]
         return names
 
-    def add(self, contact_id: str, path: str, body: dict) -> asyncio.Future:
-        """Queue one message. The future answers True when it was taken."""
+    def add(self, contact_id: str, path: str, body: dict, *, to: dict | None = None) -> asyncio.Future:
+        """Queue one message. The future answers True when it was taken.
+        ``to`` is the address of someone who is no longer a contact here (the
+        word that I removed them): it must outlive the contact's own row."""
         os.makedirs(self.folder, mode=0o700, exist_ok=True)
         self._seq += 1
         name = f"{time.time_ns():020d}-{self._seq:04d}.{contact_id}.json"
         atomic_write_text(os.path.join(self.folder, name), json.dumps(
-            {"contact_id": contact_id, "path": path, "body": body, "at": time.time()},
+            {"contact_id": contact_id, "path": path, "body": body, "at": time.time(),
+             **({"to": to} if to else {})},
             ensure_ascii=False), encoding="utf-8")
         future = asyncio.get_running_loop().create_future()
         self._waiters[name] = future
@@ -105,7 +108,7 @@ class Outbox:
             wake = self._wake.setdefault(contact_id, asyncio.Event())
             wake.clear()
             try:
-                status = await self._post(contact_id, item["path"], item["body"])
+                status = await self._post(contact_id, item["path"], item["body"], item.get("to"))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — offline is the normal case
@@ -115,7 +118,8 @@ class Outbox:
                 self._done(name, True)
                 tries = 0
                 continue
-            if status in REFUSED or time.time() - item.get("at", 0) > KEEP_S:
+            # To someone I removed, "I do not know you" means they removed me too.
+            if status in REFUSED or (item.get("to") and status in (401, 403)) or time.time() - item.get("at", 0) > KEEP_S:
                 logger.warning("people outbox: message to %s dropped (status %s)", contact_id, status)
                 self._done(name, False)
                 continue

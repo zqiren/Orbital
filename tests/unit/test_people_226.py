@@ -57,7 +57,7 @@ async def test_wrong_expired_and_unreachable(pair, monkeypatch):
         await pair.b.join(line=inv["line"])
     pair.net.down.clear()
     now = wire.time.time()
-    monkeypatch.setattr(wire.time, "time", lambda: now + 601)
+    monkeypatch.setattr(wire.time, "time", lambda: now + 86_401)
     with pytest.raises(PeopleError, match="expired"):
         await pair.b.join(line=inv["line"])
     assert pair.a.overview()["contacts"] == [] == pair.b.overview()["contacts"]

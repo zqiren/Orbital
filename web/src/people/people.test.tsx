@@ -55,7 +55,45 @@ describe('PeoplePage', () => {
     expect(screen.getByTestId('invite-line').textContent).toMatch(/^orbital-invite:/);
     fireEvent.click(screen.getByTestId('invite-team'));
     await waitFor(() => expect(calls[1]).toEqual(['POST', '/api/v2/people/invites', { team: true }]));
-    await waitFor(() => expect(screen.queryByTestId('invite-code')).toBeNull());
+  });
+
+  it('the code and the line each show their own expiry; an expired code can be made again beside a line that still works', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'], now: new Date(2026, 11, 24, 14, 22) });
+    try {
+      page();
+      fireEvent.click(screen.getByTestId('people-invite'));
+      const code = await screen.findByTestId('invite-code');
+      const card = within(screen.getByTestId('invite-card'));
+      expect(card.getAllByText(/^Valid until/).map((e) => e.textContent)).toEqual(['Valid until today 14:32', 'Valid until tomorrow 14:22']);
+      act(() => { vi.advanceTimersByTime(11 * 60_000); });
+      expect(code).not.toBeInTheDocument();
+      expect(card.getByRole('status')).toHaveTextContent('Expired');
+      expect(screen.getByTestId('invite-line')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('invite-renew'));
+      expect(await screen.findByTestId('invite-code')).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('someone who removed me is last, and can only be removed', async () => {
+    page();
+    const row = screen.getAllByTestId('person-row').at(-1)!;
+    expect(row.dataset.state).toBe('disconnected');
+    expect(row).toHaveTextContent('Disconnected');
+    expect(within(row).getAllByRole('button')).toHaveLength(1);
+    fireEvent.click(within(row).getByTestId('person-drop'));
+    await waitFor(() => expect(calls).toEqual([['DELETE', '/api/v2/people/c_gone', {}]]));
+    await waitFor(() => expect(row).not.toBeInTheDocument());
+  });
+
+  it('their page keeps the past requests and offers only Remove', () => {
+    page('c_gone');
+    expect(screen.getByTestId('person-finished')).toBeInTheDocument();
+    expect(screen.queryByTestId('person-project-add')).toBeNull();
+    expect(screen.queryByTestId('person-answer_without_me')).toBeNull();
+    expect(screen.getByTestId('person-name')).toHaveAttribute('readonly');
+    expect(screen.getByTestId('person-remove')).toBeInTheDocument();
   });
 
   it('joins by code or line, says why it failed, and does not ask the daemon about nonsense', async () => {
@@ -145,6 +183,14 @@ describe('a request', () => {
     await waitFor(() => expect(calls).toEqual([['POST', '/api/v2/people/requests/place/place', { project_id: 'p_b' }]]));
     expect(onOpen).not.toHaveBeenCalled();
   });
+});
+
+it('an answered question is finished: no button, no outcome, a check', () => {
+  const r = fixture('answered');
+  render(<LocaleProvider><RequestHeader request={r} projects={PROJECTS} /><RequestRow request={r} projects={PROJECTS} show="state" onOpen={vi.fn()} /></LocaleProvider>);
+  for (const id of ['request-header', 'request-row']) expect(screen.getByTestId(id)).toHaveTextContent('Answered');
+  expect(screen.queryAllByRole('button')).toEqual([]);
+  expect(screen.getAllByTestId('request-light').map((e) => e.dataset.light)).toEqual(['done', 'done']);
 });
 
 it('what waits on me says To confirm, in the header and in a row', () => {

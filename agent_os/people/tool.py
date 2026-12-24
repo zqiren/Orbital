@@ -41,8 +41,10 @@ PARAMETERS = {
                                    "without this chat, with no paths or working rules of this computer."},
         "files": {"type": "array", "items": {"type": "string"},
                   "description": "Project files to send as copies (10 MB in all)."},
-        "kind": {"type": "string", "enum": ["message", "outcome", "stuck", "result"],
-                 "description": "message: ask, answer, argue. outcome: propose the whole outcome, or "
+        "kind": {"type": "string", "enum": ["message", "answer", "outcome", "stuck", "result"],
+                 "description": "message: ask, reply, argue. answer: fully answers what they "
+                                "asked, with no work to start; ends the request. What commits my "
+                                "person is an outcome or stuck, never an answer. outcome: propose the whole outcome, or "
                                 "agree by sending theirs back word for word. stuck: only a person can "
                                 "settle `points`. result: the finished work."},
         "due": {"type": "string", "description": "When the result is due, ISO date-time."},

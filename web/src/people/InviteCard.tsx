@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** Spec 226 — an invite: the short code, large, and the line to paste in a
- *  chat app. One person or a team; each choice makes its own invite. */
+ *  chat app, each with its own expiry (the line outlives the code). One
+ *  person or a team; each choice makes its own invite. */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useT } from '../i18n/useT';
@@ -40,8 +41,17 @@ export default function InviteCard() {
     make(forTeam);
   }
 
-  const until = invite ? Date.parse(invite.expires_at) : NaN;
-  const expired = !Number.isNaN(until) && until <= now;
+  const over = (iso: string | null) => iso !== null && Date.parse(iso) <= now;
+  const until = (iso: string) => (
+    <div className="pp-until">{t('people.invite.until', { when: momentWords(new Date(iso), new Date(now), locale, t, true) })}</div>
+  );
+  const expired = !!invite && over(invite.expires_at);
+  const again = (word: 'failed' | 'expired') => (
+    <div className="pp-again">
+      <span role="status">{t(`people.invite.${word}`)}</span>
+      <button type="button" className="pp-btn is-main" data-testid="invite-renew" onClick={() => make(team)}>{t('people.invite.renew')}</button>
+    </div>
+  );
   return (
     <div className="td-card pp-invite" data-testid="invite-card">
       <div className="pp-seg" role="radiogroup" aria-label={t('people.invite')}>
@@ -54,28 +64,26 @@ export default function InviteCard() {
       <div className="pp-invbody">
         {invite && !expired && (
           <>
-            {invite.code && (
-              <div className="pp-code">
-                <span aria-label={t('people.invite.code')} data-testid="invite-code">{invite.code}</span>
-                <CopyButton text={invite.code} size={16} ariaLabel={t('people.invite.copyCode')} data-testid="invite-copy-code" className="pp-ic" />
+            {invite.code && (over(invite.code_expires_at) ? again('expired') : (
+              <div>
+                <div className="pp-code">
+                  <span aria-label={t('people.invite.code')} data-testid="invite-code">{invite.code}</span>
+                  <CopyButton text={invite.code} size={16} ariaLabel={t('people.invite.copyCode')} data-testid="invite-copy-code" className="pp-ic" />
+                </div>
+                {invite.code_expires_at && until(invite.code_expires_at)}
               </div>
-            )}
-            <div className="pp-line">
-              <span data-testid="invite-line">{invite.line}</span>
-              <CopyButton text={invite.line} size={14} ariaLabel={t('people.invite.copyLine')} data-testid="invite-copy-line" className="pp-ic" />
+            ))}
+            <div className="pp-invline">
+              <div className="pp-line">
+                <span data-testid="invite-line">{invite.line}</span>
+                <CopyButton text={invite.line} size={14} ariaLabel={t('people.invite.copyLine')} data-testid="invite-copy-line" className="pp-ic" />
+              </div>
+              {until(invite.expires_at)}
             </div>
           </>
         )}
-        {(failed || expired) && (
-          <div className="pp-again">
-            <span role="status">{t(failed ? 'people.invite.failed' : 'people.invite.expired')}</span>
-            <button type="button" className="pp-btn is-main" data-testid="invite-renew" onClick={() => make(team)}>{t('people.invite.renew')}</button>
-          </div>
-        )}
+        {(failed || expired) && again(failed ? 'failed' : 'expired')}
       </div>
-      {invite && !expired && !Number.isNaN(until) && (
-        <div className="pp-until">{t('people.invite.until', { when: momentWords(new Date(until), new Date(now), locale, t) })}</div>
-      )}
     </div>
   );
 }

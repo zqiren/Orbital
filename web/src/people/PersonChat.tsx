@@ -27,7 +27,7 @@ import type { StringKey } from '../i18n/strings';
 import './people.css';
 
 const KIND_KEY: Partial<Record<MessageKind, StringKey>> = {
-  outcome: 'people.kind.outcome', stuck: 'people.kind.stuck', result: 'people.kind.result',
+  answer: 'people.kind.answer', outcome: 'people.kind.outcome', stuck: 'people.kind.stuck', result: 'people.kind.result',
 };
 
 function clock(ts: string): string {

@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 
 from agent_os.people import record, rules, texts, wire
 from agent_os.people.outbox import Outbox
-from agent_os.people.store import (CONNECTED, DEFAULT_SWITCHES, INCOMING, OUTGOING, PeopleStore,
-                                   now_iso)
+from agent_os.people.store import (CONNECTED, DEFAULT_SWITCHES, DISCONNECTED, INCOMING, OUTGOING,
+                                   PeopleStore, now_iso)
 from agent_os.relay import identity as identity_mod
 from agent_os.sources.framing import clean_line
 
@@ -30,12 +30,13 @@ logger = logging.getLogger(__name__)
 
 MESSAGES_PATH = "/api/v2/peer/messages"
 CONNECT_PATH = "/api/v2/peer/connect"
-CODE_TTL_S = 10 * 60
+CODE_TTL_S = 10 * 60          # typed at once, from a screen or a call
+LINE_TTL_S = 24 * 3600        # pasted into a chat app, read when they read it
 TEAM_TTL_S = 7 * 24 * 3600
 FILES_CAP = 10 * 1024 * 1024
 FILES_MAX = 20
 TEXT_CAP = 20_000        # what framing quotes whole
-AGENT_KINDS = ("message", "outcome", "stuck", "result")
+AGENT_KINDS = ("message", "outcome", "stuck", "answer", "result")
 CONTROLS = frozenset({"accept", "start", "ready", "decline", "close", "held"})
 _ID_RE = re.compile(r"^[a-z]{2,4}_[0-9a-f]{8,40}$")
 #: How long a tool call waits to say whether the message arrived.
@@ -202,8 +203,8 @@ class PeopleService:
         zone = self.host.zone()
         return f"https://{contact['id']}.{zone}" if zone else None
 
-    async def _post(self, contact_id: str, path: str, body: dict) -> int:
-        contact = self.store.contacts.get(contact_id)
+    async def _post(self, contact_id: str, path: str, body: dict, to: dict | None = None) -> int:
+        contact = to or self.store.contacts.get(contact_id)
         if contact is None:
             return 404
         status, _ = await self._call(contact, path, body)
@@ -244,12 +245,16 @@ class PeopleService:
         import hmac
         invite_id, _, proof = (value or "").partition(".")
         invite = self.store.invites.get(invite_id)
-        if invite is None or time.time() >= invite["exp"]:
+        if invite is None:
             return None
         if not invite["team"] and invite["used_by"] and joiner_id not in invite["used_by"]:
             return None
-        want = wire.invite_proof(invite["secret"], self.identity().id, joiner_id)
-        return invite if hmac.compare_digest(want, proof) else None
+        now, me = time.time(), self.identity().id
+        for part in (invite, invite.get("code") or {"exp": 0}):      # the line's secret, the code's
+            if now < part["exp"] and hmac.compare_digest(
+                    wire.invite_proof(part["secret"], me, joiner_id), proof):
+                return invite
+        return None
 
     def replayed(self, signature: str) -> bool:
         """The very same signed request a second time (a sender's own retry
@@ -286,23 +291,30 @@ class PeopleService:
                 "contacts": [self.public_contact(c) for c in self.store.contacts.values()]}
 
     async def invite(self, team: bool = False) -> dict:
+        """One invite, two ways in: the pasted line, and a short code with a
+        secret and an expiry of its own (what a cracked code opens is dead ten
+        minutes later). A one-person invite is used up by either."""
         now = time.time()
-        exp = now + (TEAM_TTL_S if team else CODE_TTL_S)
+        exp = now + (TEAM_TTL_S if team else LINE_TTL_S)
+        code_part = {"secret": secrets.token_urlsafe(24), "exp": now + CODE_TTL_S}
         inv = {"id": _new_id("inv"), "secret": secrets.token_urlsafe(24), "team": bool(team),
-               "exp": exp, "used_by": []}
+               "exp": exp, "used_by": [], "code": code_part}
         line = wire.encode_invite(self._card(), inv["id"], inv["secret"], exp)
         self.store.invites[inv["id"]] = inv
         self.store.save_contacts()
         code = wire.new_code()
-        name, blob = await asyncio.to_thread(wire.seal_invite, code, line)
+        name, blob = await asyncio.to_thread(wire.seal_invite, code, wire.encode_invite(
+            self._card(), inv["id"], code_part["secret"], code_part["exp"]))
         try:
             stored = await self.host.rendezvous_put(name, blob, CODE_TTL_S)
         except Exception as exc:  # noqa: BLE001 — the line still works
             logger.info("people: no short code (%s)", type(exc).__name__)
             stored = False
         from datetime import datetime, timezone
-        return {"line": line, "code": code if stored else None,
-                "expires_at": datetime.fromtimestamp(exp, timezone.utc).isoformat()}
+        def iso(at):
+            return datetime.fromtimestamp(at, timezone.utc).isoformat()
+        return {"line": line, "code": code if stored else None, "expires_at": iso(exp),
+                "code_expires_at": iso(code_part["exp"]) if stored else None}
 
     async def join(self, *, line: str | None = None, code: str | None = None) -> dict:
         try:
@@ -335,12 +347,16 @@ class PeopleService:
             raise PeopleError("invalid", 400)
         if status != 200:
             raise PeopleError("unreachable", 502)
+        self._unsay_goodbye(card["id"])
         c = self.store.put_contact(card, CONNECTED if answer.get("state") == CONNECTED else OUTGOING)
         self._changed()
         return self.public_contact(c)
 
     def peer_connect(self, peer_id: str, body: dict, invite: str | None) -> dict:
-        """``POST /peer/connect``: someone joins my invite, or accepted me."""
+        """``POST /peer/connect``: someone joins my invite, accepted me, or
+        removed me."""
+        if body.get("type") == "removed":
+            return {"state": self._removed_by(peer_id)}
         try:
             card = wire.read_card(body.get("card"))
         except wire.InviteError:
@@ -360,13 +376,14 @@ class PeopleService:
                 inv["used_by"].append(peer_id)
             # Both entered the other's invite: both have said yes.
             state = CONNECTED if state in (OUTGOING, CONNECTED) else INCOMING
+            self._unsay_goodbye(peer_id)
         self.store.put_contact(card, state)
         self._changed()
         return {"state": state}
 
     def accept_contact(self, contact_id: str) -> dict:
         c = self.contact(contact_id)
-        if c["state"] == OUTGOING:
+        if c["state"] in (OUTGOING, DISCONNECTED):
             raise PeopleError("not_now")
         if c["state"] == INCOMING:
             c["state"] = CONNECTED
@@ -376,16 +393,47 @@ class PeopleService:
         return self.public_contact(c)
 
     def remove_contact(self, contact_id: str) -> None:
-        self.contact(contact_id)
+        """Mine to do at any time. Their computer is told, so that it stops
+        writing to me; an invite I decline says nothing, as before."""
+        c = self.contact(contact_id)
+        self._cut_off(contact_id)
+        del self.store.contacts[contact_id]
+        self.store.save_contacts()
+        if c["state"] in (CONNECTED, OUTGOING):
+            self.outbox.add(contact_id, CONNECT_PATH, {"type": "removed"},
+                            to={"id": contact_id, "url": c.get("url")})
+        self._changed()
+
+    def _cut_off(self, contact_id: str) -> None:
+        """Nothing queued for them leaves, and nothing with them stays open."""
         self.outbox.drop(contact_id)
         for r in self.store.requests.values():
             if r["contact_id"] == contact_id and not r["final"]:
-                r["final"], r["pending"] = rules.CLOSED, []
+                r["final"], r["pending"], r["updated_at"] = rules.CLOSED, [], now_iso()
                 rules.refresh(r)
-        del self.store.contacts[contact_id]
-        self.store.save_contacts()
         self.store.save_requests()
+
+    def _removed_by(self, peer_id: str) -> str | None:
+        """They removed me. Shown in the People list and nowhere else: no
+        message, no notification, nothing to do."""
+        c = self.store.contacts.get(peer_id)
+        if c is None:
+            return None
+        self._cut_off(peer_id)
+        if c["state"] == INCOMING:          # they withdrew before I answered
+            del self.store.contacts[peer_id]
+        else:
+            c["state"] = DISCONNECTED
+        self.store.save_contacts()
         self._changed()
+        return DISCONNECTED
+
+    def _unsay_goodbye(self, contact_id: str) -> None:
+        """We connect again: a "removed" still waiting for their computer must
+        not cut the new connection. All that can be queued for someone who is
+        not a contact is that one."""
+        if contact_id not in self.store.contacts:
+            self.outbox.drop(contact_id)
 
     def edit_contact(self, contact_id: str, patch: dict) -> dict:
         c = self.contact(contact_id)
@@ -449,12 +497,23 @@ class PeopleService:
 
     # ── the tool ────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _not_connected(name: str) -> str:
+        return f"Error: {name} is not connected any more, so nothing can be sent to them. Tell the user."
+
+    def _is_connected(self, contact_id: str) -> bool:
+        return (self.store.contacts.get(contact_id) or {}).get("state") == CONNECTED
+
     def _find_person(self, to) -> dict:
         name = clean_line(to, 200)
         people = self.store.connected()
         exact = [c for c in people if name in (c["id"],) or c["name"].casefold() == name.casefold()]
         if len(exact) == 1:
             return exact[0]
+        gone = next((c for c in self.store.contacts.values() if c["state"] == DISCONNECTED
+                     and (name == c["id"] or c["name"].casefold() == name.casefold())), None)
+        if gone and not exact:
+            raise ToolError(self._not_connected(gone["name"]))
         near = exact or [c for c in people if name and (name.casefold() in c["name"].casefold()
                                                         or c["name"].casefold() in name.casefold())]
         listed = ", ".join(f"{c['name']} (id {c['id']})" if exact else c["name"]
@@ -526,10 +585,17 @@ class PeopleService:
         kind = p.kind = a.get("kind") or "message"
         if kind not in AGENT_KINDS:
             raise ToolError(f"Error: kind must be one of {', '.join(AGENT_KINDS)}.")
+        if not self._is_connected(r["contact_id"]):
+            raise ToolError(self._not_connected(them))
         if r["final"]:
-            raise ToolError(f"Error: this request is {r['state']}; nothing more can be sent in it.")
-        if r["contact_id"] not in self.store.contacts:
-            raise ToolError(f"Error: {them} is no longer connected.")
+            raise ToolError(f"Error: this request is {r['state']}; nothing more can be sent in it. "
+                            f"Anything new is a new request.")
+        if kind == "answer":
+            if r["direction"] != rules.IN:
+                raise ToolError(f"Error: this is {me}'s question. Only {them}'s side sends kind "
+                                f"`answer`; use `message`.")
+            if r["started"]:
+                raise ToolError("Error: the work has started; send what was made with kind `result`.")
         if kind == "result":
             if r["direction"] != rules.IN:
                 raise ToolError(f"Error: the work is {them}'s; only their side sends the result.")
@@ -555,9 +621,11 @@ class PeopleService:
                 raise ToolError("Error: `stuck` needs `points`: what must be settled, and by whom.")
             p.text = p.text or "These points need a person."
             return p
+        if kind == "answer":
+            return p
         if p.files and r["direction"] == rules.IN:
-            raise ToolError(f"Error: files from {me}'s project leave only with kind `result`, which "
-                            f"{me} delivers. Say it in the message instead.")
+            raise ToolError(f"Error: files from {me}'s project leave only with kind `result` (or "
+                            f"`answer`, when no work is needed), which {me} delivers. Say it in the message instead.")
         theirs = r["theirs"]
         copies = kind == "outcome" and theirs and rules.same_text(p.text, theirs["text"])
         if kind == "outcome":
@@ -585,9 +653,11 @@ class PeopleService:
         if p.contact is not None:
             return await self._send_new(p, project_id, session_id, agent)
         r = p.request
-        if p.kind == "result":
+        # An answer with files is a delivery: the person looks at it first.
+        if p.kind == "result" or (p.kind == "answer" and p.files):
             r["draft"] = {"text": p.text, "files": p.files, "at": now_iso()}
-            r["ready"] = True
+            r["held"] = False
+            rules.mark_ready(r)
             rules.note_agent_message(r, "mine", {"kind": "result"})
             self._save(r)
             self._control(r, "ready")
@@ -604,17 +674,22 @@ class PeopleService:
         asks = p.asks and (r["direction"] == rules.OUT or bool(contact["switches"].get("start_without_me")))
         m = self._message(p.kind, "mine", p.text, p.files, due=p.due, points=p.points, asks=asks)
         rules.note_agent_message(r, "mine", m)
+        if p.kind == "answer":
+            rules.drop_offers(r)
+            r["final"] = rules.ANSWERED
         r["messages"].append(m)
         r["held"] = False
         self._save(r)
         await self._record_message(r, m)
         flip = {"me": "them", "them": "me"}
-        sent = self.outbox.add(r["contact_id"], MESSAGES_PATH, {
+        sent = self._queue(r["contact_id"], {
             "v": 1, "id": m["id"], "request": r["id"], "kind": m["kind"], "text": m["text"],
             "due": m["due"], "asks": asks, "files": files, "at": m["at"],
             "points": [{"who": flip[x["who"]], "text": x["text"]} for x in p.points]})
         await self._after_change(r)
-        if p.kind == "stuck":
+        if p.kind == "answer":
+            nxt = "The question is answered and the request is finished. End your turn."
+        elif p.kind == "stuck":
             nxt = "It now waits for a person. End your turn."
         elif p.kind == "outcome" and rules.agreed(r):
             nxt = "Both sides agree on this outcome. End your turn; there is nothing more to send."
@@ -631,6 +706,8 @@ class PeopleService:
         r = rules.new_request(_new_id("req"), c, rules.OUT, p.title, now_iso())
         r.update(project_id=project_id, origin_session_id=session_id, notes=p.notes, due=p.due,
                  agent=await self.host.reading_agent(project_id, agent))
+        if not self._is_connected(c["id"]):       # removed me while the files were read
+            raise ToolError(self._not_connected(c["name"]))
         m = self._message("request", "mine", p.text, p.files, due=p.due)
         r["messages"].append(m)
         r["session_id"] = await self.host.new_session(project_id)
@@ -651,12 +728,12 @@ class PeopleService:
                                   "contact_id": c["id"], "contact_name": c["name"], "title": r["title"]})
             self._changed()
         await self._record_message(r, m)
-        sent = self.outbox.add(c["id"], MESSAGES_PATH, {
+        sent = self._queue(c["id"], {
             "v": 1, "id": m["id"], "request": r["id"], "kind": "request", "title": r["title"],
             "text": p.text, "due": p.due, "files": files, "at": m["at"]})
         return self._answer(r, arrived=await self._arrived(sent), next=(
-            f"The two agents settle the details in a chat of their own. The agreed outcome and the "
-            f"result arrive here. Tell the user it is sent, and go on."))
+            f"The two agents settle the details in a chat of their own. The answer, or the agreed "
+            f"outcome and the result, arrive here. Tell the user it is sent, and go on."))
 
     @staticmethod
     def _message(kind, side, text, files, *, by="agent", due=None, points=(), asks=False,
@@ -696,10 +773,17 @@ class PeopleService:
             out.append({"name": f["name"], "data": base64.b64encode(data).decode("ascii")})
         return out
 
+    def _queue(self, contact_id: str, body: dict) -> asyncio.Future:
+        """Send, unless the two were disconnected meanwhile."""
+        if self._is_connected(contact_id):
+            return self.outbox.add(contact_id, MESSAGES_PATH, body)
+        refused = asyncio.get_running_loop().create_future()
+        refused.set_result(False)
+        return refused
+
     def _control(self, r: dict, kind: str) -> None:
-        if r["contact_id"] in self.store.contacts:
-            self.outbox.add(r["contact_id"], MESSAGES_PATH, {
-                "v": 1, "id": _new_id("ctl"), "request": r["id"], "kind": kind, "at": now_iso()})
+        self._queue(r["contact_id"], {
+            "v": 1, "id": _new_id("ctl"), "request": r["id"], "kind": kind, "at": now_iso()})
 
     # ── buttons ─────────────────────────────────────────────────────────────
 
@@ -765,7 +849,7 @@ class PeopleService:
         r["messages"].append(m)
         r["final"] = rules.DELIVERED
         self._save(r)
-        self.outbox.add(r["contact_id"], MESSAGES_PATH, {
+        self._queue(r["contact_id"], {
             "v": 1, "id": m["id"], "request": r["id"], "kind": "result", "text": m["text"],
             "files": files, "at": m["at"]})
         await self._record_message(r, m)
@@ -810,7 +894,7 @@ class PeopleService:
             await self._peer_control(r, kind)
             return {"status": "ok"}
         if kind not in ("request", *AGENT_KINDS) or (kind == "request") != (r is None) or (
-                kind == "result" and r["direction"] != rules.OUT):
+                kind in ("result", "answer") and r["direction"] != rules.OUT):
             raise PeopleError("invalid", 400)
         try:
             due = rules.parse_due(body.get("due"))
@@ -842,6 +926,9 @@ class PeopleService:
             r["final"] = rules.DELIVERED
         elif kind != "request":
             rules.note_agent_message(r, "theirs", m)
+            if kind == "answer":
+                rules.drop_offers(r)
+                r["final"] = rules.ANSWERED
         r["pending"].append(mid)
         self._save(r)
         self._kick(rid)
@@ -861,8 +948,9 @@ class PeopleService:
             # Said now if the start overtook the agreement's own bookkeeping.
             await self._announce(r)
             r["started"], r["rounds"], r["steered"] = True, 0, False
-        elif kind == "ready" and theirs_works and r["started"]:
-            r["ready"] = True
+        elif kind == "ready" and theirs_works:
+            r["their_held"] = False
+            rules.mark_ready(r)
         elif kind == "decline" and not r["started"]:
             r["final"] = rules.DECLINED
         elif kind == "close":
@@ -952,8 +1040,8 @@ class PeopleService:
                 await self.host.run(pid, r["session_id"], text, meta, files=files, agent=r["agent"])
             self.host.name_session(pid, r["session_id"], f"{them}: {r['title']}")
             return True
-        if m["kind"] == "result":
-            await self.host.note(pid, r["session_id"], texts.incoming(r, m, texts.result_note(me)),
+        if m["kind"] in ("result", "answer"):
+            await self.host.note(pid, r["session_id"], texts.incoming(r, m, texts.result_note(me, m["kind"])),
                                  meta, files=files)
             r["posts"].append(m["id"])
             return True
@@ -1061,9 +1149,11 @@ class PeopleService:
                     else:
                         m = next(x for x in r["messages"] if x["id"] == what)
                         root = self.host.workspace(pid)
-                        await self.host.run(pid, sid, texts.incoming(r, m, texts.result_post(self.me, them)),
+                        text = (texts.answer_post(self.me, them) if m["kind"] == "answer"
+                                else texts.result_post(self.me, them, agreed=bool(r["outcome_md"])))
+                        await self.host.run(pid, sid, texts.incoming(r, m, text),
                                             {"person_message": {"request_id": r["id"], "contact_name": them,
-                                                                "kind": "result"}},
+                                                                "kind": m["kind"]}},
                                             files=[os.path.relpath(f["path"], root) for f in m["files"]])
             except asyncio.CancelledError:
                 raise
@@ -1083,10 +1173,11 @@ class PeopleService:
         if m["points"]:
             text += "\n" + "\n".join(f"- {self.me if p['who'] == 'me' else them}: {p['text']}"
                                      for p in m["points"])
-        if m["kind"] == "result":
-            head = "Delivered result: " + head
+        ends = {"result": "Delivered result: ", "answer": "Answer: "}.get(m["kind"])
+        if ends:
+            head = ends + head
         await self._record(r, head=head, text=text, due=m["due"], at=m["at"],
-                           files=[f["name"] for f in m["files"]], apart=m["kind"] == "result")
+                           files=[f["name"] for f in m["files"]], apart=bool(ends))
 
     async def _record(self, r: dict, *, head, text, due=None, at=None, files=(), apart=False) -> None:
         contact = self.store.contacts.get(r["contact_id"])

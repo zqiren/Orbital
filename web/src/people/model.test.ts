@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { translate } from '../i18n/useT';
 import { joinError, parseInvite, pressError } from './api';
 import { ApiError } from '../config';
-import { buttonsFor, dueInfo, lightOf, sortRequests, stateWord, waitsOnMe, type TFn } from './model';
+import { buttonsFor, dueInfo, lightOf, momentWords, sortRequests, stateWord, waitsOnMe, type TFn } from './model';
 import type { PersonRequest } from './types';
 
 const zh: TFn = (k, v) => translate('zh', k, v);
@@ -32,6 +32,7 @@ describe('buttonsFor: the daemon\'s actions, one main button', () => {
     ['my open points are answered in the session', { state: 'waiting', waiting_on: ['me'], points: [{ who: 'me', text: 'x' }], actions: ['decline', 'close'] }, ['decline']],
     ['the recipient delivers a finished one', { state: 'ready', waiting_on: ['me'], actions: ['deliver', 'close'] }, ['deliver']],
     ['a request in no project offers one', { project_id: null, session_id: null, state: 'sent', waiting_on: ['me'], actions: ['place', 'decline', 'close'] }, ['place', 'decline']],
+    ['an answered question', { state: 'answered', actions: [] }, []],
     ['a finished one', { state: 'delivered', actions: [] }, []],
   ];
   it.each(cases)('%s', (_name, over, want) => expect(buttonsFor(request(over))).toEqual(want));
@@ -43,6 +44,8 @@ describe('light and state', () => {
     expect(lightOf(request({ state: 'agreed', waiting_on: ['them'] }))).toBe('wait');
     expect(lightOf(request({ state: 'in_progress' }))).toBe('work');
     expect(lightOf(request({ state: 'delivered', waiting_on: ['me'] }))).toBe('done');
+    expect(lightOf(request({ state: 'answered' }))).toBe('done');
+    expect(waitsOnMe(request({ state: 'answered', waiting_on: ['me'], project_id: null }))).toBe(false);
     expect(lightOf(request({ state: 'closed' }))).toBe('off');
   });
   it('an unplaced request waits on me even when the daemon lists nobody', () => {
@@ -64,6 +67,15 @@ describe('dueInfo', () => {
     expect(due(at(25, 9, 5))?.text).toBe('明天 09:05 截止');
     expect(due(at(28, 18))?.text).toBe('周一 18:00 截止');
     expect(due(at(31, 18))?.text).toBe('12月31日 18:00 截止');
+  });
+  it('an invite that ends the next day reads as one, with its hour, in both languages', () => {
+    const en: TFn = (k, v) => translate('en', k, v);
+    const words = (t: TFn, l: string, d: number, h: number, m: number) =>
+      t('people.invite.until', { when: momentWords(new Date(2026, 11, d, h, m), new Date(now), l, t, true) });
+    expect(words(zh, 'zh', 25, 14, 22)).toBe('明天 14:22 前有效');
+    expect(words(en, 'en', 25, 14, 22)).toBe('Valid until tomorrow 14:22');
+    expect(words(zh, 'zh', 25, 23, 59)).toBe('明天 23:59 前有效');
+    expect(words(zh, 'zh', 31, 10, 0)).toBe('12月31日 10:00 前有效');
   });
   it('drops the hour of a whole-day date', () => expect(due(at(25, 23, 59))?.text).toBe('明天 截止'));
   it('marks soon and late by the clock, without a new read', () => {

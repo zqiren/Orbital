@@ -78,6 +78,8 @@
 .pp-person:hover { background: var(--wb-tint); }
 .pp-person:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: -2px; }
 .pp-name { flex: 1; min-width: 0; font-size: var(--text-body); line-height: var(--td-lh); font-weight: 500; color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* They removed me: there, but no longer in use. */
+.pp-person[data-state="disconnected"] > :is(.pp-av, .pp-name, .pp-note), .pp-me.is-gone > :is(.pp-av, .nm, .pp-note) { opacity: .55; }
 .pp-count { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
 
 .td-card.pp-invite { flex-direction: column; align-items: stretch; gap: 14px; margin: 0 0 14px; cursor: default; }
@@ -86,7 +88,8 @@
 .pp-seg button { height: 26px; padding: 0 14px; border-radius: 6px; font-size: var(--text-caption); color: var(--color-secondary); white-space: nowrap; }
 .pp-seg button[aria-checked="true"] { background: var(--color-segment-on); color: var(--color-segment-on-text); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
 /* As tall empty as full, so the card does not jump while an invite is made. */
-.pp-invbody { min-height: 84px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-width: 0; }
+.pp-invbody { min-height: 134px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-width: 0; }
+.pp-invline { min-width: 0; max-width: 100%; }
 .pp-code {
   display: flex; align-items: center; gap: 6px; padding-left: 34px;
   font-family: var(--font-mono); font-size: 30px; line-height: 40px; font-weight: 500; letter-spacing: .06em; color: var(--color-primary); user-select: all;

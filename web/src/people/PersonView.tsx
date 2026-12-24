@@ -5,7 +5,8 @@
 /**
  * Spec 226 — one person: the requests both ways (finished ones folded, as the
  * To-do page folds its done ones), then what they may reach and what may
- * happen without me. Every setting saves as it changes.
+ * happen without me. Every setting saves as it changes. Someone who removed me
+ * keeps only the past requests, and Remove.
  */
 
 import { useState } from 'react';
@@ -47,6 +48,7 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
 
   const save = async (patch: ContactPatch) => setFailed(!(await updateContact(contact.id, patch)));
   const own = projects.filter((p) => !p.is_scratch);
+  const gone = contact.state === 'disconnected';
   const allowed = own.filter((p) => contact.projects.includes(p.project_id));
   const rest = own.filter((p) => !contact.projects.includes(p.project_id));
   const landing = allowed.find((p) => p.project_id === contact.fixed_project);
@@ -80,7 +82,7 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
 
   return (
     <div data-testid="person-view" data-id={contact.id}>
-      <div className="pp-me">
+      <div className={`pp-me${gone ? ' is-gone' : ''}`}>
         <button type="button" className="pp-ic pp-back" aria-label={t('people.back')} title={t('people.back')} data-testid="person-back" onClick={onBack}>
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
@@ -88,6 +90,7 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
         <input
           className="nm"
           value={name}
+          readOnly={gone}
           aria-label={t('people.contact.name')}
           data-testid="person-name"
           onChange={(e) => setName(e.target.value)}
@@ -95,6 +98,7 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
         />
         {contact.state === 'outgoing' && <span className="pp-note">{t('people.contact.outgoing')}</span>}
+        {gone && <span className="pp-note">{t('people.contact.disconnected')}</span>}
       </div>
 
       {live.length > 0 && (
@@ -116,6 +120,7 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
         </>
       )}
 
+      {!gone && <>
       <section className="pp-sec">
         <div className="td-glabel">
           <span className="nm">{t('people.projects')}</span>
@@ -173,6 +178,8 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
           ))}
         </div>
       </section>
+
+      </>}
 
       <div className="pp-remove">
         {asking ? (

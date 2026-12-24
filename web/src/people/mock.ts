@@ -31,7 +31,7 @@ const OUTCOME = `**周一 18:00 前交海报初稿**，比原来说的周二早�
 
 /** What the daemon's `people/rules.py` offers in the fixture's states. */
 function actionsOf(r: Omit<PersonRequest, 'actions'>): PersonRequest['actions'] {
-  if (['delivered', 'declined', 'closed'].includes(r.state)) return [];
+  if (['delivered', 'answered', 'declined', 'closed'].includes(r.state)) return [];
   const mine = r.waiting_on.includes('me');
   const working = r.state === 'in_progress' || r.state === 'ready';
   return [
@@ -66,8 +66,10 @@ export function peopleFixture(projectIds: string[], now = Date.now()): PeopleAns
     req({ id: 'work', state: 'in_progress', direction: 'out', title: '一月排班表', outcome_md: OUTCOME, due: iso(now - 3 * HOUR), late: true }),
     req({ id: 'sent', state: 'sent', direction: 'out', title: '核对会员名单', exchanges: 0 }),
     req({ id: 'delivered', state: 'delivered', direction: 'out', title: '十二月总结', outcome_md: OUTCOME, due: iso(now - 90 * HOUR) }),
+    req({ id: 'answered', state: 'answered', direction: 'out', title: '横幅的源文件还在吗', exchanges: 1 }),
     req({ id: 'declined', state: 'declined', title: '周末加班安排' }),
     req({ id: 'closed', state: 'closed', direction: 'out', title: '旧海报归档' }),
+    req({ id: 'past', state: 'closed', contact_id: 'c_gone', contact_name: '许晴', title: '核对交接清单' }),
   ];
   const contacts = [
     contact({ id: 'c_in', name: '赵敏', state: 'incoming' }),
@@ -75,6 +77,7 @@ export function peopleFixture(projectIds: string[], now = Date.now()): PeopleAns
     contact({ id: 'c_xw', name: '小王', projects: [a, b].filter((x, i, l) => l.indexOf(x) === i), open: { from_me: 5, to_me: 3 } }),
     contact({ id: 'c_long', name: LONG, open: { from_me: 0, to_me: 2 } }),
     contact({ id: 'c_out', name: '陈师傅', state: 'outgoing' }),
+    contact({ id: 'c_gone', name: '许晴', state: 'disconnected', projects: [a] }),
     ...['周雯', '吴磊', 'Priya Raman', '郑浩', 'Tom', '孙悦', '钱进', '冯涛'].map((name, i) => contact({ id: `c_${i}`, name })),
   ];
   return { me: { name: '林达', reachable: false }, contacts, requests };
@@ -91,7 +94,7 @@ export function peopleBackend(db: ReturnType<typeof peopleFixture>) {
     if (p[0] === 'me') { db.me.name = String(body.name ?? '').trim() || 'linda'; return [200, { me: { ...db.me } }]; }
     if (p[0] === 'invites') {
       const team = body.team === true;
-      return [200, { line: `orbital-invite:${'bXktbWFjaGluZS1jYXJk'.repeat(9)}`, code: team ? null : 'K7QM-4XWD', expires_at: iso(Date.now() + (team ? 168 * HOUR : HOUR / 6)) }];
+      return [200, { line: `orbital-invite:${'bXktbWFjaGluZS1jYXJk'.repeat(9)}`, code: 'K7QM-4XWD', expires_at: iso(Date.now() + (team ? 168 : 24) * HOUR), code_expires_at: iso(Date.now() + HOUR / 6) }];
     }
     if (p[0] === 'join') {
       const text = String(body.line ?? body.code ?? '');

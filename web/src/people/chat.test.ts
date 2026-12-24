@@ -60,6 +60,7 @@ describe('theirs: the quoted row', () => {
     expect(personRow({ person_message: { request_id: 'r', contact_name: '小王', kind: 'start' } })).toEqual({ row: 'pressed', button: 'start' });
     expect(personRowFromText(framed('小王', 'x'))).toMatchObject({ row: 'message', name: '小王' });
     expect(personRowFromText(framed('小王', 'x').replace('New item', 'Agreed outcome'))).toMatchObject({ kind: 'outcome' });
+    expect(personRowFromText(framed('小王', 'x').replace('New item', 'Answer'))).toMatchObject({ kind: 'answer' });
     expect(personRowFromText(framed('小王', 'x').replace('Person', 'GitHub'))).toBeUndefined();
     expect(personRowFromText('[Task source: Person · 小王] typed by me')).toBeUndefined();
     expect(personRow({ other: 1 })).toBeUndefined();
@@ -112,5 +113,8 @@ it('a call with no answer in the chat counts as sent only when the daemon has it
   expect(wentOut(call, [{ ...m, side: 'them' }], 'aligning')).toBe(false);
   // The draft I read before Deliver is in no list yet.
   expect(wentOut(personCall('send_to_person', { message: 'x', kind: 'result' })!, [], 'ready')).toBe(true);
+  const answer = (files: string[]) => personCall('send_to_person', { message: 'x', kind: 'answer', files })!;
+  expect(wentOut(answer(['a.psd']), [], 'ready')).toBe(true);
+  expect(wentOut(answer([]), [], 'ready')).toBe(false);
   expect(refused('Error: too many messages')).toBe(true);
 });
