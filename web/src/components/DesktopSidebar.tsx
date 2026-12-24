@@ -32,7 +32,7 @@ import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { getProjectDotColor } from '../utils/projectStatus';
 import type { SessionFilter } from '../utils/sessionGroups';
-import { openNameWeight, sidebarCurrent } from '../utils/sidebarRows';
+import { projectNameWeight, sidebarCurrent } from '../utils/sidebarRows';
 import {
   readActiveOnly, readKind, readOpenProjects, writeActiveOnly, writeKind, writeOpenProjects,
 } from '../utils/sidebarState';
@@ -228,7 +228,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
             props.onOpenProject(id);
           }}
           className="side-name"
-          style={isOpen ? { fontWeight: openNameWeight(name) } : undefined}
+          style={{ fontWeight: projectNameWeight(name) }}
         >
           <span className="block truncate">{name}</span>
         </button>

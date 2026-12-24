@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionListEntry } from '../types';
 import type { Route } from '../route';
-import { openNameWeight, sidebarCurrent, sidebarRows, type SidebarRowsInput } from './sidebarRows';
+import { projectNameWeight, sidebarCurrent, sidebarRows, type SidebarRowsInput } from './sidebarRows';
 import type { SessionListNode } from './sessionGroups';
 
 const T = Date.UTC(2026, 11, 24);
@@ -118,10 +118,10 @@ describe('sidebarCurrent — the one highlighted row', () => {
   });
 });
 
-describe('openNameWeight — by the name’s script', () => {
+describe('projectNameWeight — by the name’s script', () => {
   it('Latin 600; Chinese, Japanese, Korean and mixed 500', () => {
-    expect(openNameWeight('Corner Shop')).toBe(600);
-    expect(openNameWeight('Café 2 — Ünïcode')).toBe(600);
-    for (const n of ['课程讲义', 'Q4 报告', 'カフェ', '한국어']) expect(openNameWeight(n)).toBe(500);
+    expect(projectNameWeight('Corner Shop')).toBe(600);
+    expect(projectNameWeight('Café 2 — Ünïcode')).toBe(600);
+    for (const n of ['课程讲义', 'Q4 报告', 'カフェ', '한국어']) expect(projectNameWeight(n)).toBe(500);
   });
 });

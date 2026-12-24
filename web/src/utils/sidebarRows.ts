@@ -5,7 +5,7 @@
 /**
  * The desktop sidebar's rules (2026-12-24): which of a project's
  * conversations show under it, which row carries the highlight, and how
- * heavy an open project's name is. Pure, so each rule is tested on its own.
+ * heavy a project's name is. Pure, so each rule is tested on its own.
  */
 
 import type { SessionListEntry } from '../types';
@@ -85,8 +85,9 @@ export function sidebarCurrent(route: Route, isOpen: (projectId: string) => bool
 
 const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 
-/** An open project's name: 600, or 500 where the name has CJK glyphs (they
- *  read a step heavier). By the name's script, not the app's language. */
-export function openNameWeight(name: string): 500 | 600 {
+/** A project's name, open or folded: 600, or 500 where the name has CJK
+ *  glyphs (they read a step heavier). By the name's script, not the app's
+ *  language. Conversations stay regular, so the two levels never look alike. */
+export function projectNameWeight(name: string): 500 | 600 {
   return CJK.test(name) ? 500 : 600;
 }

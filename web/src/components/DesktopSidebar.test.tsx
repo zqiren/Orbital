@@ -194,12 +194,17 @@ describe('DesktopSidebar — rows and marks', () => {
     expect(title('a3')).toBe(title('a1'));
   });
 
-  it('an open project’s name: 600, or 500 for a Chinese one; folded names carry no weight', () => {
+  it('a project’s name is 600, or 500 for a Chinese one, folded and open alike', () => {
     render(<Harness />);
-    fireEvent.click(id('sidebar-fold-p2'));
-    expect(id('sidebar-project-name-p1').style.fontWeight).toBe('600');
-    expect(id('sidebar-project-name-p2').style.fontWeight).toBe('500');
-    expect(id('sidebar-project-name-p3').style.fontWeight).toBe('');
+    const weight = (p: string) => id(`sidebar-project-name-${p}`).style.fontWeight;
+    const isOpen = (p: string) => id(`sidebar-fold-${p}`).getAttribute('aria-expanded');
+    for (const [p, w] of [['p1', '600'], ['p2', '500'], ['p3', '600'], ['qt', '600']]) {
+      const before = isOpen(p);
+      expect(weight(p)).toBe(w);
+      fireEvent.click(id(`sidebar-fold-${p}`));
+      expect(isOpen(p)).not.toBe(before);
+      expect(weight(p)).toBe(w);
+    }
   });
 
   it('folded, the corner shows the status first and else unread; open, its rows say it', () => {

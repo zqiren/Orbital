@@ -4,8 +4,9 @@
  *
  * The desktop sidebar (2026-12-24, the approved prototype's "weight + guide").
  * One grid for every row: a 16px mark slot 16px in, the text 10px after it.
- * An open project is told apart by its name's weight, 8px of space and one
- * thin guide line: no panel, tint or shadow. */
+ * A project's name is always the heavier weight, so it never reads as a
+ * conversation. An open project is told apart by its folder, 8px of space and
+ * one thin guide line: no panel, tint or shadow. */
 
 .side-col {
   width: var(--sidebar-w); flex: none; height: 100%; min-width: 0;
