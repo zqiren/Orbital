@@ -22,10 +22,9 @@ from agent_os.utils.text_io import read_text_lenient
 
 # What a pinned worker's first message carries of the project's memory, in
 # this order, and the most each file may weigh (tokens): about 6,000 in a
-# mature project. Its own numbers, not the built-in agent's budgets: a file
-# over its number folds (memory_entries.inject_view: the newest entry of each
-# section, then the newest overall; with more sections than fit, the view is
-# cut from the end of the file), and the rest is read on disk.
+# mature project. Its own numbers and its own selection, not the built-in
+# agent's (memory_entries.newest_view: pinned entries, then the newest, one
+# line each); the rest is read on disk.
 # INDEX.md is not in it: it stays a path in the system prompt.
 START_MEMORY_BUDGETS: dict[str, int] = {
     "state": 2000, "decisions": 2000, "lessons": 2000}
@@ -99,8 +98,8 @@ def user_files_lines(global_preferences_path: str, user_memory_path: str) -> lis
 
 def start_memory_block(workspace: str) -> str:
     """The project's memory for a pinned worker's first message, or "" when
-    no file has anything in it: each file through the built-in agent's own
-    injected view (``memory_entries.inject_view``). A pure function of the
+    no file has anything in it: each file's newest entries
+    (``memory_entries.newest_view``). A pure function of the
     file contents (no clock, no ids), because the text stays in the worker's
     prompt cache for the life of its thread. Reads only."""
     if not workspace:
@@ -110,12 +109,11 @@ def start_memory_block(workspace: str) -> str:
              "lessons": paths.lessons}
     parts = []
     for key, budget in START_MEMORY_BUDGETS.items():
-        view = memory_entries.inject_view(read_text_lenient(files[key]), key, budget)
-        view = (view or "").strip()
+        view = memory_entries.newest_view(
+            read_text_lenient(files[key]), key, budget, files[key])
         # A new project's file holds its format line and headings at most:
         # nothing recorded yet.
-        if any(ln.strip() and not ln.startswith("#")
-               for ln in memory_entries.strip_format_header(view).splitlines()):
+        if view:
             parts.append(f"[{files[key]}]\n{view}")
     if not parts:
         return ""
