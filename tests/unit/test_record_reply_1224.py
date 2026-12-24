@@ -477,3 +477,72 @@ async def test_what_follows_a_record_still_happens(tmp_path, monkeypatch):
     assert "DECISIONS_ARCHIVE.md" in _file(str(ws), I) and "- src/ — the app" in _file(str(ws), I)
     assert offered == [["src/"]]
     mgr._confirm_goals.assert_awaited_once_with(PROJECT, SID)
+
+
+# -- a state file past its budget ---------------------------------------------
+
+
+def _over_budget_state(ws):
+    """Sixty old topics with detail, one pinned and one touched yesterday."""
+    from datetime import date, timedelta
+    from agent_os.agent import memory_entries
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    out = ["# State", ""]
+    for n in range(60):
+        day = yesterday if n == 1 else f"2026-{1 + n // 28:02d}-{1 + n % 28:02d}"
+        tag = " tag:pinned" if n == 0 else ""
+        out += [f"## Topic {n}", f"- Topic {n} is merged",
+                f"  <!--mem id:s{n:07d} created:{day} touched:{day}{tag}-->",
+                f"  detail {n} " + "why " * 60, ""]
+    text = "\n".join(out)
+    with open(os.path.join(ws, "orbital", "PROJECT_STATE.md"), "w", encoding="utf-8") as fh:
+        fh.write(text)
+    assert memory_entries._state_tokens(text) > memory_entries.FILE_BUDGETS["state"]["hard"]
+    return text
+
+
+def test_a_record_on_an_over_budget_state_file_trims_it_by_last_touch(ws):
+    from agent_os.agent import memory_entries
+    before = _over_budget_state(ws)
+    done = _apply(ws, _form(
+        ("remove", S, "- Topic 30 is merged"),
+        ("add", S, "## Topic 30\n- Topic 30 is released\n  shipped to everyone\n\n"
+                   "## Now\n- The record is one call\n  measured today"),
+        # New detail under an old entry: that entry was touched now.
+        ("add", S, "## Topic 5\n- Topic 5 is merged\n  reopened by the user")))
+    assert done.files == [S]
+
+    live, archive = _file(ws, S), _file(ws, "orbital/PROJECT_STATE_ARCHIVE.md")
+    # The rule of the whole file, detail counted: under the soft budget, and
+    # what is left is a fixed point of that rule.
+    assert memory_entries._state_tokens(live) <= memory_entries.FILE_BUDGETS["state"]["soft"]
+    assert memory_entries.split_state_by_recency(live)[1] == []
+    kept, moved = _entries(live), _entries(archive)
+    # What the record wrote, the pinned entry and yesterday's stay whole.
+    for title, detail in (("Topic 30 is released", "  shipped to everyone"),
+                          ("The record is one call", "  measured today"),
+                          ("Topic 5 is merged", "  reopened by the user"),
+                          ("Topic 0 is merged", None), ("Topic 1 is merged", None)):
+        assert title in kept and (detail is None or detail in kept[title].content_lines)
+    # Oldest out first; nothing is lost but the one line the record removed.
+    old = [n for n in range(2, 60) if n not in (5, 30)]
+    left = [n for n in old if f"Topic {n} is merged" in moved]
+    assert left and left == old[:len(left)]
+    assert all((f"Topic {n} is merged" in kept) != (n in left) for n in old)
+    assert all(moved[f"Topic {n} is merged"].id == f"s{n:07d}"
+               and any(ln.startswith(f"  detail {n} ") for ln in
+                       moved[f"Topic {n} is merged"].content_lines) for n in left)
+    # The files as they were before the write are in the backup.
+    root = os.path.join(ws, "orbital", "backups")
+    [backup] = os.listdir(root)
+    with open(os.path.join(root, backup, "PROJECT_STATE.md"), encoding="utf-8") as fh:
+        assert fh.read() == before
+
+
+def test_a_failed_backup_or_archive_moves_nothing_and_keeps_the_record(ws, monkeypatch):
+    before = _over_budget_state(ws)
+    monkeypatch.setattr(memory_editor, "backup_live_files", lambda *a, **k: None)
+    _apply(ws, _form(("add", S, "## Now\n- Recorded anyway")))
+    kept = _entries(_file(ws, S))
+    assert set(_entries(before)) | {"Recorded anyway"} == set(kept)
+    assert _file(ws, "orbital/PROJECT_STATE_ARCHIVE.md") is None
