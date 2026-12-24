@@ -40,6 +40,11 @@ _LAYER1_FILES: tuple[tuple[str, str], ...] = (
     ("state", "PROJECT_STATE.md"),
 )
 
+# The run-start row naming the notes other agents keep (``agent_notes``). Kept
+# in the same snapshot under this name, before the four files; absent when
+# there are none. Not a file, so it has no drift line.
+_AGENT_NOTES = "agent notes"
+
 
 # Daemon event rows whose whole point is WHERE they sit in the conversation:
 # a sub-agent finished, or a sub-agent is blocked waiting on an answer. A chat
@@ -576,7 +581,8 @@ class ContextManager:
 
     def _install_adopted(self, rows: list[tuple[str, str]]) -> dict[str, _Layer1Snap]:
         by_name = {filename: row_text for filename, row_text in rows}
-        snapshot: dict[str, _Layer1Snap] = {}
+        snapshot: dict[str, _Layer1Snap] = {
+            _AGENT_NOTES: _Layer1Snap(_AGENT_NOTES, by_name.get(_AGENT_NOTES), "")}
         for key, filename in _LAYER1_FILES:
             content = self._workspace_files.read(key) if self._workspace_files is not None else None
             snapshot[key] = _Layer1Snap(filename, by_name.get(filename), _content_hash(content))
@@ -725,7 +731,12 @@ class ContextManager:
             # renders is what gets frozen.
             taking = self._layer1_snapshot is None
             if taking:
-                self._layer1_snapshot = {}
+                from agent_os.agent import agent_notes
+                self._layer1_snapshot = {_AGENT_NOTES: _Layer1Snap(
+                    _AGENT_NOTES, agent_notes.section(self._base_ctx.workspace) or None, "")}
+            notes = self._layer1_snapshot.get(_AGENT_NOTES)
+            if notes is not None and notes.row_text is not None:
+                layer_messages.append({"role": "system", "content": notes.row_text})
             for key, filename in _LAYER1_FILES:
                 content = self._workspace_files.read(key)
                 if content:

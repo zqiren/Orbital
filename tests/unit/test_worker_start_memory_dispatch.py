@@ -100,8 +100,9 @@ def test_the_block_is_the_built_in_agents_view_of_the_three_files(env):
     assert block.startswith(START_MEMORY_HEADER + "\n\n[")
     assert block.endswith("\n\n" + START_MEMORY_FOOTER)
     at = -1
-    for key, name in (("state", "PROJECT_STATE.md"), ("decisions", "DECISIONS.md"),
-                      ("lessons", "LESSONS.md")):
+    # Least often changed first.
+    for key, name in (("lessons", "LESSONS.md"), ("decisions", "DECISIONS.md"),
+                      ("state", "PROJECT_STATE.md")):
         path = os.path.join(env.ws, "orbital", name)
         view = memory_entries.inject_view(
             FILES[name], key, memory_entries.FILE_BUDGETS[key]["hard"]).strip()
