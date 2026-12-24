@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
 import type { SessionListEntry, WebSocketEvent } from '../types';
 import { SUB_AGENTS_RUNNING_EVENTS } from '../utils/projectStatus';
+import { noteSessionList } from './useFirstSend';
 import { useWebSocket } from './useWebSocket';
 
 // Per-project cache: avoids refetch when the user switches between projects
@@ -27,6 +28,7 @@ export async function fetchSessions(projectId: string): Promise<SessionListEntry
   // (sessions.filter) and blank the whole view.
   const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
   sessionsCache.set(projectId, data);
+  noteSessionList(data);
   return data;
 }
 

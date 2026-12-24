@@ -1581,6 +1581,7 @@ export const STRINGS = {
   "starter.here": { en: "What did I last work on here?", zh: "我上次在这里做了什么？" },
   "starter.hi": { en: "Ask every agent to say hi", zh: "让每个 Agent 打个招呼" },
   "starter.lastWeek": { en: "What was I working on last week?", zh: "我上周在做什么？" },
+  "starter.review": { en: "Ask {agent} to review my last change", zh: "让 {agent} 检查我最近一次的改动" },
   "statusLine.automations.one": { en: "1 automation", zh: "1 个自动任务" },
   "statusLine.automations.other": { en: "{n} automations", zh: "{n} 个自动任务" },
   "statusLine.queued": { en: "{n} queued", zh: "{n} 个排队中" },

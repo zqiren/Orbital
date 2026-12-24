@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback } from 'react';
+import { noteSent } from './useFirstSend';
 import { api } from '../config';
 import type { SubAgentTranscriptResult } from '../types';
 
@@ -164,7 +165,7 @@ export function useAgent() {
       // daemon links them after the send. An older daemon ignores it.
       todoId?: string,
     ) => {
-      return api<InjectResult>(
+      const result = await api<InjectResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/inject`,
         {
           method: 'POST',
@@ -183,6 +184,8 @@ export function useAgent() {
           }),
         },
       );
+      noteSent();
+      return result;
     },
     [],
   );

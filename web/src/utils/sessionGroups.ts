@@ -42,7 +42,7 @@ export type SessionListNode =
 /** Which automation a session belongs to, or null for a conversation.
  * `trigger_type` and `origin` come from the backend and survive a rename; the
  * name-prefix classifier covers rows from a backend that predates them. */
-function automationOf(s: SessionListEntry): { kind: AutomationKind; name: string | null } | null {
+export function automationOf(s: SessionListEntry): { kind: AutomationKind; name: string | null } | null {
   const label = classifySessionName(s.name, s.origin);
   if (s.origin === 'queue' || label.kind === 'queue') return { kind: 'queue', name: null };
   if (label.kind === 'schedule' || label.kind === 'file_watch') {

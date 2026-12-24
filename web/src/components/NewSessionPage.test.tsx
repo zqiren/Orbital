@@ -57,6 +57,7 @@ vi.mock('../lib/attachment-upload', async (importOriginal) => {
   return { ...actual, uploadFile: uploadMock };
 });
 
+import { __setFirstSend, noteSent } from '../hooks/useFirstSend';
 import NewSessionPage from './NewSessionPage';
 import { __resetWorkbenchFeed, refreshFeed } from '../hooks/useWorkbenchFeed';
 import { __resetSources } from './sources/sourcesStore';
@@ -1168,10 +1169,8 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     expect(section.textContent).not.toMatch(/unfinished|didn.t finish/i);
     fireEvent.click(row);
     expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'proj-a', sessionId: 'r1' });
-    // The starters show with a history too, between the composer and 最近.
-    const kids = [...section.parentElement!.children].map((el) => el.getAttribute('data-testid') ?? '');
-    expect(kids.indexOf('starters')).toBeGreaterThan(-1);
-    expect(kids.indexOf('workbench-recent')).toBeGreaterThan(kids.indexOf('starters'));
+    // Someone who has sent a message before never sees the starters.
+    expect(screen.queryByTestId('starters')).toBeNull();
   });
 
   it('with live cards, 最近 comes after them', async () => {
@@ -1198,7 +1197,9 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     expect(quick.querySelector('.wb-rproj.none')).not.toBeNull();
   });
 
-  it('the starters: say hi with two ready agents, and a click fills the composer with those words', async () => {
+  it('the starters: three until the first message, and a click fills the composer with those words', async () => {
+    localStorage.clear();
+    __setFirstSend('before');
     setApi({ 'GET /api/v2/workbench/feed': () => ({ rows: [], window_days: 14, recent: [] }) });
     await act(async () => { await refreshFeed(); });
     const only: Project[] = [{
@@ -1211,16 +1212,22 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     setReady(false);
     render(<NewSessionPage setRoute={vi.fn()} projects={only} agents={two} phone={false} />);
     const texts = () => [...screen.getByTestId('starters').querySelectorAll('button')].map((b) => b.textContent);
-    expect(texts()).toEqual(['What was I working on last week?']);
+    const LAST_WEEK = 'What was I working on last week?';
+    const HI = 'Ask every agent to say hi';
+    expect(texts()).toEqual([LAST_WEEK, HI, 'What did I last work on here?']);
     setReady(true);
-    expect(texts()).toEqual(['Ask every agent to say hi', 'What was I working on last week?']);
-    fireEvent.click(screen.getByTestId('starter.hi'));
+    expect(texts()).toEqual([LAST_WEEK, HI, 'Ask Codex to review my last change']);
+    // Directly under the composer.
+    expect(screen.getByTestId('starters').previousElementSibling!.contains(screen.getByTestId('wb-composer-input'))).toBe(true);
+    fireEvent.click(screen.getByTestId('starter.review'));
     const input = screen.getByTestId('wb-composer-input');
-    await waitFor(() => expect(input).toHaveValue('Ask every agent to say hi'));
+    await waitFor(() => expect(input).toHaveValue('Ask Codex to review my last change'));
     // Words of the user's own are never replaced by a stray click.
     expect(screen.getByTestId('starters').className).not.toContain('invisible');
     fireEvent.change(input, { target: { value: 'my own words' } });
     expect(screen.getByTestId('starters').className).toContain('invisible');
+    act(() => noteSent());
+    expect(screen.queryByTestId('starters')).toBeNull();
     act(() => __resetAgentAvailability());
   });
 });

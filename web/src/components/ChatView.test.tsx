@@ -388,6 +388,7 @@ vi.mock('./StreamingMessage', async (importOriginal) => {
 import { __resetFileHistoryStores } from '../hooks/useFileHistory';
 import { __resetConversationModels } from '../hooks/useConversationModels';
 import { setAgentAvailability } from '../hooks/useAgentAvailability';
+import { __setFirstSend, noteSent } from '../hooks/useFirstSend';
 import ChatView, {
   appendLiveReasoning,
   appendLiveStatus,
@@ -801,32 +802,37 @@ function renderChat(props: {
   });
 }
 
-describe('ChatView: starters in a project with no conversation open', () => {
+describe('ChatView: starters in a project before the first message', () => {
   const TWO = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
-  const chips = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="starters"] button'));
-  const texts = () => chips().map((c) => c.textContent);
+  // The session goes to Orbital here (no pin), so the first ready agent is named.
+  const THREE = ['What did I last work on here?', 'Ask every agent to say hi', 'Ask Claude Code to review my last change'];
+  const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="starters"] button'));
+  const texts = () => rows().map((c) => c.textContent);
 
   beforeEach(() => {
+    localStorage.removeItem('orbital:everSent');
+    __setFirstSend('before');
     setAgentAvailability(TWO.map((a) => ({ ...a, installed: true, ready: true })));
+    // A conversation imported from another agent is not a message sent here.
     sessionsListResponse = [
-      { session_id: 'old', session_uuid: 'old', status: 'idle', last_terminal_event: null },
+      { session_id: 'old', session_uuid: 'old', status: 'idle', last_terminal_event: null, origin: 'imported' },
     ];
   });
-  afterEach(() => { setAgentAvailability([]); sessionsListResponse = []; });
+  afterEach(() => { setAgentAvailability([]); sessionsListResponse = []; localStorage.removeItem('orbital:everSent'); __setFirstSend(); });
 
   it('an empty chat offers them, and a click FILLS the composer without sending', async () => {
     await renderChat({ sessionId: undefined, agents: TWO });
     await flushEffects();
-    expect(texts()).toEqual(['Ask every agent to say hi', 'What did I last work on here?']);
+    expect(texts()).toEqual(THREE);
 
     const postsBefore = apiWithTotalCalls.length;
-    await act(async () => { chips()[1].click(); });
+    await act(async () => { rows()[2].click(); });
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
-    expect(textarea.value).toBe('What did I last work on here?');
+    expect(textarea.value).toBe(THREE[2]);
     expect(apiWithTotalCalls.length).toBe(postsBefore);
   });
 
-  it('on the project page they are one row above the composer', async () => {
+  it('on the project page they sit right above the composer, and go with the first message', async () => {
     await act(async () => {
       root.render(
         <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={TWO}
@@ -834,11 +840,12 @@ describe('ChatView: starters in a project with no conversation open', () => {
       );
     });
     await flushEffects();
-    expect(texts()).toEqual(['Ask every agent to say hi', 'What did I last work on here?']);
+    expect(texts()).toEqual(THREE);
     const row = container.querySelector('[data-testid="starters"]')!;
     const box = container.querySelector('[data-testid="composer-box"]')!;
     expect(row.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(row.getAttribute('data-variant')).toBe('chips');
+    await act(async () => { noteSent(); });
+    expect(rows()).toEqual([]);
   });
 
   it('does not offer them in Quick Tasks (no "this folder" / "this project" there)', async () => {
@@ -855,7 +862,7 @@ describe('ChatView: starters in a project with no conversation open', () => {
     });
     await flushEffects();
     expect(container.textContent ?? '').toContain('No messages yet');
-    expect(chips()).toEqual([]);
+    expect(rows()).toEqual([]);
   });
 });
 

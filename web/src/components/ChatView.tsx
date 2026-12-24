@@ -9,7 +9,8 @@ import {
   ICON_STROKE_STRONG,
 } from './icons';
 import Starters from './Starters';
-import { startersFor } from '../utils/starters';
+import { starterText, startersFor } from '../utils/starters';
+import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import LeftOffCards from './LeftOffCards';
 import PrivateNotesCard from './PrivateNotesCard';
 import { sendTelemetry } from '../utils/telemetry';
@@ -1839,16 +1840,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     sessions: pinSessions,
     ...(canOpenSession ? { open: (sid: string) => openSessionRef.current?.(sid) } : {}),
   }), [projectId, pinSessions, canOpenSession]);
-  // What a project with no conversation open offers to ask: chips above the
-  // composer on its page, or the same in the middle of an empty chat.
-  const starters = useMemo(() => startersFor({
+  // What a project with no conversation open offers to ask, until the user's
+  // first message anywhere: above the composer on its page (the composer stays
+  // at the foot of the page when they go), or in the middle of an empty chat.
+  const firstRun = useBeforeFirstSend();
+  const starters = useMemo(() => (firstRun ? startersFor({
     place: 'project',
     recipient: pinnedTarget ?? null,
     managerReady,
-    agents: pinAgents.map((a) => a.slug),
+    agents: pinAgents,
     availability: agentAvailability,
-    hasHistory: pinSessions.some((s) => s.session_id !== sessionId),
-  }), [pinnedTarget, managerReady, pinAgents, agentAvailability, pinSessions, sessionId]);
+  }) : []), [firstRun, pinnedTarget, managerReady, pinAgents, agentAvailability]);
   /** Switch to the agent the button under a stopped reply names, and leave the
    *  caret in the composer: the next words go to it. */
   const continueWith = useCallback((slug: string, accountId?: string) => {
@@ -4628,7 +4630,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     });
   }
   // Words of the user's own in the box: a starter would replace them.
-  const starterBlocked = !!inputText.trim() && !starters.some((k) => t(k) === inputText);
+  const starterBlocked = !!inputText.trim() && !starters.some((s) => starterText(s, t) === inputText);
 
   // Spec 137: the built-ins keep the list from ever being empty, so the old
   // "no skills installed" hint is gone — a bare `/` lists `/automate` (keyed;
@@ -5527,7 +5529,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   onOpenSession?.(sid);
                 }}
                 fallback={!project?.is_scratch && (
-                  <Starters keys={starters} variant="chips" onPick={pickStarter} className="mt-6 justify-center" />
+                  <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} className="mt-6 w-full" />
                 )}
               />
             </div>
@@ -6162,9 +6164,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
-      {showLanding && !queueActive && (
+      {showLanding && !queueActive && starters.length > 0 && (
         <div className={`shrink-0 ${composerPad} pt-2`}>
-          <Starters keys={starters} variant="chips" onPick={pickStarter} hidden={starterBlocked} />
+          <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} />
         </div>
       )}
 

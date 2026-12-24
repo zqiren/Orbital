@@ -95,6 +95,7 @@ import WorkbenchPane from './workbench/WorkbenchPane';
 import { ownFeed } from './workbench/ownModel';
 import Starters from './Starters';
 import { startersFor } from '../utils/starters';
+import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import { useAgentAvailability } from '../hooks/useAgentAvailability';
 import { formatRelativeTime } from '../utils/relativeTime';
 import { buildRecent } from './workbench/recentModel';
@@ -246,12 +247,14 @@ export default function NewSessionPage({
     ),
     [feed, groups, projects, t],
   );
-  // The starters under the composer follow what its next send would be.
+  // The starters under the composer, until the user's first message, follow
+  // what its next send would be.
   const [next, setNext] = useState<ComposerNext | null>(null);
-  const starters = useMemo(() => (next ? startersFor({
+  const firstRun = useBeforeFirstSend();
+  const starters = useMemo(() => (firstRun && next ? startersFor({
     place: 'home', recipient: next.recipient, managerReady: !keyless,
-    agents: next.offered, availability,
-  }) : []), [next, keyless, availability]);
+    agents: agents.filter((a) => next.offered.includes(a.slug)), availability,
+  }) : []), [firstRun, next, keyless, agents, availability]);
 
   const handleSend = useCallback(
     async (
@@ -451,8 +454,7 @@ export default function NewSessionPage({
             onNext={setNext}
           />
           <Starters
-            keys={starters}
-            variant="rows"
+            starters={starters}
             hidden={next?.drafting}
             onPick={(text) => setPrefill((prev) => ({ text, n: (prev?.n ?? 0) + 1 }))}
             className="mt-[18px]"

@@ -66,6 +66,8 @@ import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut'
 import { useAppShortcut } from './hooks/usePanelShortcuts';
 import { restoreMaximized } from './hooks/usePanelState';
 import { persistActiveSession } from './hooks/useSession';
+import { fetchSessions } from './hooks/useSessions';
+import { checkFirstSend } from './hooks/useFirstSend';
 import { readSidebarFolded, writeSidebarFolded } from './utils/sidebarState';
 import { FOCUS_COMPOSER_EVENT } from './utils/focusComposer';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
@@ -536,6 +538,14 @@ export default function App() {
   }, [ws.connectionState, listProjects]);
   // ...and when another window or the phone changes it while connected.
   useProjectListSync(listProjects);
+
+  // First run or not (the starters): asked of every project's session list
+  // until the user is known to have sent a message, then never again.
+  const connected = ws.connectionState === 'connected';
+  const projectIdsKey = projects.map((p) => p.project_id).join('\n');
+  useEffect(() => {
+    if (connected && projectIdsKey) void checkFirstSend(projectIdsKey.split('\n'), fetchSessions);
+  }, [connected, projectIdsKey]);
 
   // Register/unregister WS listeners
   useEffect(() => {
