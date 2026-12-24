@@ -873,8 +873,9 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
                 result.pointer_paths.append(path)
         prepared, warnings = workspace_files.prepare(key, content, today=today)
         if key == "state":
-            # 1130 item 2: what the injected view hides moves to the archive
-            # by rule (archive written first, inside keep_state_at_budget).
+            # 1130 item 2: past its budget, what was touched longest ago
+            # moves to the archive by rule (archive written first, inside
+            # keep_state_at_budget).
             prepared, _moved, trim_warnings = _mem.keep_state_at_budget(
                 workspace_files.dir, prepared, today=today)
             warnings = [*warnings, *trim_warnings]

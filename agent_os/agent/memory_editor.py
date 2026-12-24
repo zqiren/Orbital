@@ -838,7 +838,7 @@ def _sizes(workspace_files) -> dict[str, tuple[int, int, int]]:
 def _folded(workspace_files) -> list[str]:
     """Entry files whose injected view folds (a section count line appears)."""
     out = []
-    for key in ("decisions", "lessons"):     # PROJECT_STATE never folds (1130 item 2)
+    for key in ("decisions", "lessons"):     # PROJECT_STATE is trimmed by rule (1130 item 2)
         raw = workspace_files.read(key)
         if not raw:
             continue
