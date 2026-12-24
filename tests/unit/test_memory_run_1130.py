@@ -178,7 +178,7 @@ def _over(wf, extra=0):
 
 def test_no_rerun_after_a_no_change_run_until_the_file_grew_ten_percent(wf):
     _over(wf)
-    long_ago = datetime.now(timezone.utc) - timedelta(hours=2)
+    long_ago = datetime.now(timezone.utc) - timedelta(hours=4)
     E.write_marker(wf.dir, editor_ran_at=long_ago, outcome="no_change")
     size = os.stat(_path(wf, "decisions")).st_size
     # changed, old enough, but grown by under 10%
@@ -193,7 +193,7 @@ def test_no_rerun_after_a_no_change_run_until_the_file_grew_ten_percent(wf):
 
 def test_an_edited_run_does_not_back_off(wf):
     _over(wf)
-    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=2),
+    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=4),
                    outcome="edited")
     _over(wf, extra=1)
     assert E.auto_run_due(wf.dir, over_keys=["decisions"]) is True
@@ -204,8 +204,8 @@ def test_the_floor_and_the_delta_gate_still_hold(wf):
     E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(minutes=5),
                    outcome="edited")
     _over(wf, extra=40)
-    assert E.auto_run_due(wf.dir, over_keys=["decisions"]) is False      # 30-minute floor
-    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=2),
+    assert E.auto_run_due(wf.dir, over_keys=["decisions"]) is False      # the interval
+    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=4),
                    outcome="edited")
     assert E.auto_run_due(wf.dir, over_keys=["decisions"]) is False      # no delta
 

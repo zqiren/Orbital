@@ -58,9 +58,10 @@ EDITOR_MAX_CALLS = 12
 # The whole pass (one turn) is bounded; a hung provider never holds the
 # single-flight slot for good.
 EDITOR_TOTAL_TIMEOUT_S = 900.0
-# Automatic (over-budget) runs are at most this often per project. An
-# explicit checkpoint_state request is not bound by it.
-EDITOR_AUTO_INTERVAL_S = 30 * 60
+# At most one automatic model run per project in this time, whichever trigger
+# asks (the built-in agent's over-budget one, a pinned chat's quiet period).
+# An explicit checkpoint_state request is not bound by it.
+EDITOR_AUTO_INTERVAL_S = 3 * 60 * 60
 
 BACKUP_DIRNAME = "backups"
 BACKUP_PREFIX = "memory-editor-"
@@ -356,6 +357,14 @@ def grown_since_no_change(orbital_dir: str, over_keys) -> bool:
     return False
 
 
+def model_run_due(orbital_dir: str, *, now: datetime | None = None) -> bool:
+    """False while the last model run is less than ``EDITOR_AUTO_INTERVAL_S``
+    old."""
+    last = _parse_iso(read_marker(orbital_dir).get(WATERMARK_KEY))
+    now = now or datetime.now(timezone.utc)
+    return last is None or (now - last).total_seconds() >= EDITOR_AUTO_INTERVAL_S
+
+
 def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=()) -> bool:
     """Gate for the AUTOMATIC over-budget trigger (cheap: stats + one JSON).
 
@@ -368,11 +377,8 @@ def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=())
     """
     if not has_delta(orbital_dir):
         return False
-    last = _parse_iso(read_marker(orbital_dir).get(WATERMARK_KEY))
-    if last is not None:
-        now = now or datetime.now(timezone.utc)
-        if (now - last).total_seconds() < EDITOR_AUTO_INTERVAL_S:
-            return False
+    if not model_run_due(orbital_dir, now=now):
+        return False
     return grown_since_no_change(orbital_dir, over_keys)
 
 

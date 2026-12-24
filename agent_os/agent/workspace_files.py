@@ -584,6 +584,7 @@ async def run_session_end_routine(
     run_turn=None,
     trigger: str = "over_budget",
     on_pass_done=None,
+    index_buys_a_run: bool = True,
 ) -> str:
     """One memory-tidy pass: the Memory session's turn (spec 124 §3.7)
     between the deterministic prepass and postpass, then the size floor.
@@ -596,13 +597,18 @@ async def run_session_end_routine(
     - ``"restored"`` — an entry left a live file without reaching its
       archive and was put back from the backup;
     - ``"no_change"`` — the turn ran and changed nothing;
-    - ``"skipped"`` — the turn did not run (no runner, or the Memory
-      session was busy with a user turn); the files stay dirty;
+    - ``"skipped"`` — the turn did not run (the Memory session was busy
+      with a user turn); the files stay dirty;
+    - ``"trimmed"`` — no model run was due or possible, and the rules (the
+      PROJECT_STATE trim, the INDEX floor) changed something;
     - ``"backstop_only"`` — the turn failed (model error, timeout); only
       the floor ran;
     - ``"no_delta"`` — no live file changed since the last pass;
     - ``"not_needed"`` — nothing is over its soft budget and the pass was not
       explicitly requested;
+    - ``"no_model"`` — a file is over budget and there is no model to run;
+    - ``"too_soon"`` — a file is over budget, but the project's last model
+      run is less than ``EDITOR_AUTO_INTERVAL_S`` old;
     - ``"in_flight"`` — another pass on this project is running;
     - ``"skipped_idempotent"`` — this session already completed its pass.
 
@@ -614,6 +620,10 @@ async def run_session_end_routine(
     when given, receives the pass's ``EditorResult`` once the pass has run
     (never for the gates above that skip it) — the agent manager uses it to
     leave the one "Memory tidied" row in the triggering session.
+
+    ``run_turn=None`` is a project with no key for a model: only the rules
+    run. ``index_buys_a_run=False`` (a pinned chat's pass): INDEX being over
+    budget, or missing lines, does not start a model run.
     """
     from agent_os.agent import memory_editor
 
@@ -636,15 +646,27 @@ async def run_session_end_routine(
     ]
     # Spec 221 §4.4: unlisted top-level entries never offered are a reason
     # too — only when a Memory turn can run to look at them.
-    unlisted = memory_editor.catchup_places(workspace_files.workspace) if run_turn is not None else []
-    if not over and not force and not unlisted:
-        return "not_needed"
-    if not force and not memory_editor.grown_since_no_change(workspace_files.dir, over):
+    unlisted = (memory_editor.catchup_places(workspace_files.workspace)
+                if run_turn is not None and index_buys_a_run else [])
+    reasons = [k for k in over if index_buys_a_run or k != "index"]
+    no_run = None                      # why no model run starts now
+    if not (reasons or force or unlisted):
+        no_run = "not_needed"
+    elif run_turn is None:
+        no_run = "no_model"
+    elif not force and not memory_editor.grown_since_no_change(workspace_files.dir, reasons):
         # 1130 item 3c: the last run changed nothing and the file has not
         # grown by a real amount since; another run would re-read the same.
         logger.info("memory pass: last run changed nothing and %s grew <10%% since; skipping",
                     ", ".join(over))
-        return "no_delta"
+        no_run = "no_delta"
+    elif not force and not memory_editor.model_run_due(workspace_files.dir):
+        logger.info("memory pass: %s over budget, but the last model run is under %d minutes old; "
+                    "no model run (project=%s)", ", ".join(over),
+                    memory_editor.EDITOR_AUTO_INTERVAL_S // 60, project_id)
+        no_run = "too_soon"
+    if no_run is not None:
+        return _run_rules_only(workspace_files, over, project_id=project_id) or no_run
 
     if not memory_editor.claim(workspace_files.workspace):
         logger.info("memory pass: a pass is already running for %s", project_id or workspace_files.workspace)
@@ -653,11 +675,8 @@ async def run_session_end_routine(
         started = datetime.now(timezone.utc)
         logger.info(
             "memory pass: starting (project=%s over_budget=%s forced=%s unlisted=%d trigger=%s runner=%s)",
-            project_id, over, force, len(unlisted), trigger, "memory session" if run_turn else "none",
+            project_id, over, force, len(unlisted), trigger, "memory session",
         )
-        if run_turn is None:
-            async def run_turn(_task_text):   # noqa: E306 — no Memory session here
-                return None
         result = await memory_editor.run_pass(
             workspace_files, run_turn, list_sessions=list_sessions, project_id=project_id,
             over_keys=over, forced=force, trigger=trigger, unlisted=unlisted,
@@ -683,6 +702,33 @@ async def run_session_end_routine(
     if not bypass_idempotency:
         _completed_session_ends.add(session_uuid)
     return result.outcome if result.ok else "backstop_only"
+
+
+def _run_rules_only(workspace_files: WorkspaceFileManager, over: list[str], *,
+                    project_id: str = "") -> str | None:
+    """What a pass does without a model: the prepass (which trims
+    PROJECT_STATE) and the INDEX floor, when one of them has work. Returns
+    ``"trimmed"`` when a live file changed, ``"in_flight"`` when another pass
+    holds the project, else None. The cleanup marker is not written: it
+    belongs to model runs."""
+    from agent_os.agent import memory_editor
+    if "index" not in over and not _mem.state_trim_due(workspace_files.read("state")):
+        return None
+    if not memory_editor.claim(workspace_files.workspace):
+        return "in_flight"
+    try:
+        before = {k: workspace_files.read(k) for k in _DELTA_KEYS}
+        if memory_editor.backup_live_files(workspace_files.dir) is None:
+            return None
+        prepass(workspace_files)
+        _apply_hard_caps(workspace_files)
+        changed = [k for k in _DELTA_KEYS if workspace_files.read(k) != before[k]]
+    finally:
+        memory_editor.release(workspace_files.workspace)
+    if not changed:
+        return None
+    logger.info("memory pass: rules only, no model run (project=%s changed=%s)", project_id, changed)
+    return "trimmed"
 
 
 # ---------------------------------------------------------------------------

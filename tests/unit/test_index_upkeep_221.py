@@ -738,6 +738,8 @@ async def test_unlisted_entries_make_the_pass_due_and_are_named_once(tmp_path, m
     assert await _pass(wf, turn) == "no_change"
     assert "area00/, area01/" in turn.tasks[0]
     # The rest wait for a later pass (a live file changed since).
+    from datetime import datetime, timedelta, timezone
+    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=4))
     wf.write("state", "# Project State\n- now: y\n")
     await _pass(wf, turn)
     assert "area02/" in turn.tasks[1] and "area00/" not in turn.tasks[1]
@@ -800,7 +802,7 @@ async def test_a_run_start_schedules_the_catch_up_under_the_existing_gates(tmp_p
     wf.write("state", "# Project State\n- now: changed\n")
     assert lp._maybe_schedule_index_catchup() is False
     # Old enough and changed since: due.
-    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=2))
+    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=4))
     wf.write("state", "# Project State\n- now: changed again\n")
     assert lp._maybe_schedule_index_catchup() is True
     await lp.drain_refresh()

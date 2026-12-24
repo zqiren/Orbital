@@ -154,7 +154,8 @@ def test_auto_run_due_needs_a_change_and_an_old_enough_watermark(wf):
     assert not E.auto_run_due(wf.dir, now=now)                   # no change
     wf.write("state", STATE + "- one more\n")
     assert not E.auto_run_due(wf.dir, now=now)                   # changed, but too soon
-    assert E.auto_run_due(wf.dir, now=now + timedelta(hours=1))  # changed, and old enough
+    assert not E.auto_run_due(wf.dir, now=now + timedelta(hours=2, minutes=54))
+    assert E.auto_run_due(wf.dir, now=now + timedelta(hours=3))  # changed, and old enough
 
 
 def test_prepass_normalises_and_stamps_unstamped_entries_only(tmp_path):

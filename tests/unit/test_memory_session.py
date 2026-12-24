@@ -345,10 +345,10 @@ async def test_routine_runs_the_memory_turn_and_advances_the_watermark(wf):
 
 
 @pytest.mark.asyncio
-async def test_routine_without_a_runner_skips_and_leaves_the_files_dirty(wf):
+async def test_routine_without_a_runner_starts_no_model_and_leaves_the_files_dirty(wf):
     _over_budget(wf)
     out = await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True)
-    assert out == "skipped"
+    assert out == "no_model"
     assert "editor_last_run" not in E.read_marker(wf.dir)
 
 
@@ -371,6 +371,11 @@ async def test_routine_gates_not_needed_forced_in_flight(wf):
                                          run_turn=run_turn) == "not_needed"
     assert await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True,
                                          run_turn=run_turn, force=True) == "no_change"
+    # the run above was long ago
+    marker = E.read_marker(wf.dir)
+    marker[E.WATERMARK_KEY] = "2026-01-01T00:00:00+00:00"
+    with open(E._marker_path(wf.dir), "w", encoding="utf-8") as f:
+        json.dump(marker, f)
     _over_budget(wf)
     E.claim(wf.workspace)
     assert await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True,

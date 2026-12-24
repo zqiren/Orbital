@@ -1309,6 +1309,12 @@ def split_state_to_view(
     return cur, moved
 
 
+def state_trim_due(text: str | None) -> bool:
+    """True when ``keep_state_at_budget`` would move something out of
+    PROJECT_STATE as it is on disk."""
+    return bool(split_state_to_view(text, FILE_BUDGETS["state"]["hard"])[1])
+
+
 def _has_state_trim_backup(orbital_dir: str) -> bool:
     """A backup made before an earlier rule-based move is still on disk."""
     from agent_os.agent import memory_editor as _editor

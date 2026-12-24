@@ -270,7 +270,8 @@ async def test_state_over_budget_no_longer_buys_a_model_run(tmp_path):
         calls.append(text)
     out = await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True,
                                         run_turn=run_turn, trigger="over_budget")
-    assert out == "not_needed" and calls == []
+    assert out == "trimmed" and calls == []        # the rule did it, on the spot
+    assert not M.state_trim_due(wf.read("state"))
     # nor does the hygiene flag ask the agent about it
     assert M.soft_flag(big, "state") is None
 
