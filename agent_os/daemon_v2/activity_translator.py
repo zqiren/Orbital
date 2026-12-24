@@ -76,21 +76,40 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# The session search (list_sessions) has its own capsule: how many
-# conversations were found and which. A 500-character cut of the tool's JSON
-# holds neither, so its preview is a digest instead: the same keys, only the
-# fields the capsule draws. At most this many rows, names cut to this length.
+# The session tools have their own capsule: how many conversations
+# list_sessions found and which, and which one read_session opened. A
+# 500-character cut of the tool's JSON does not hold that, so its preview is a
+# digest instead: the same keys, only the fields the capsule draws. At most this many rows, names cut to this length.
 _SESSION_DIGEST_ROWS = 20
 _SESSION_DIGEST_NAME = 80
 
 
-def _session_list_digest(content: str) -> str | None:
-    """``list_sessions``'s result as the capsule reads it, still that tool's
-    own shape (``{"sessions": [{session_id, name, last_activity_at}],
-    "matched" | "total_available"}``), or None for any other text. Judged by
+def _digest_text(value) -> str:
+    text = str(value or "")
+    return text if len(text) <= _SESSION_DIGEST_NAME else text[:_SESSION_DIGEST_NAME - 1] + "…"
+
+
+def _digest_row(row: dict) -> dict:
+    out = {"session_id": row["session_id"],
+           "name": _digest_text(row.get("name") or row.get("first_message"))}
+    for field in ("last_activity_at", "project_id", "agent"):
+        if row.get(field) is not None:
+            out[field] = row[field]
+    if row.get("project") is not None:
+        out["project"] = _digest_text(row["project"])
+    return out
+
+
+def _session_digest(content: str) -> str | None:
+    """A session tool's result as the capsule reads it, still that tool's own
+    shape, or None for any other text: ``list_sessions``'s ``{"sessions":
+    [{session_id, name, last_activity_at, project_id, project, agent}],
+    "matched" | "total_available"}``, ``read_session``'s ``{session_uuid,
+    session_id, name, project_id, project, agent}``. Judged by
     the result itself: a result event does not always name its tool. An ACP
     agent may hand on the MCP envelope around it."""
-    if '"sessions"' not in content and '\\"sessions\\"' not in content:
+    if not any(key in content for key in ('"sessions"', '\\"sessions\\"',
+                                          '"session_uuid"', '\\"session_uuid\\"')):
         return None
     try:
         data = json.loads(content)
@@ -100,6 +119,10 @@ def _session_list_digest(content: str) -> str | None:
                 if isinstance(part, dict) and isinstance(part.get("text"), str)))
     except (ValueError, RecursionError):
         return None
+    if (isinstance(data, dict) and data.get("session_uuid") and data.get("session_id")
+            and isinstance(data.get("messages"), list)):
+        return json.dumps({"session_uuid": data["session_uuid"], **_digest_row(data)},
+                          ensure_ascii=False, separators=(",", ":"))
     if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
         return None
     total_key = next((k for k in ("matched", "total_available")
@@ -110,10 +133,7 @@ def _session_list_digest(content: str) -> str | None:
     for row in data["sessions"][:_SESSION_DIGEST_ROWS]:
         if not isinstance(row, dict) or not row.get("session_id"):
             continue
-        name = row.get("name") or row.get("first_message") or ""
-        rows.append({"session_id": row["session_id"],
-                     "name": str(name)[:_SESSION_DIGEST_NAME],
-                     "last_activity_at": row.get("last_activity_at")})
+        rows.append(_digest_row(row))
     return json.dumps({"sessions": rows, total_key: data[total_key]},
                       ensure_ascii=False, separators=(",", ":"))
 
@@ -132,7 +152,7 @@ def _result_preview(content) -> dict:
     lines = content.split("\n")
     if len(content) <= _RESULT_CHAR_BOUND and len(lines) <= _RESULT_LINE_BOUND:
         return {"result_preview": content}
-    digest = _session_list_digest(content)
+    digest = _session_digest(content)
     if digest is not None:
         return {
             "result_preview": digest,

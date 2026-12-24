@@ -92,8 +92,8 @@ def test_no_dispatch_note_names_the_switch_and_bans_the_workarounds():
 # ---------------------------------------------------------------------------
 # 2026-12-03: the seat-holder also gets the manager's two session tools,
 # list_sessions and read_session, on the same endpoint and under the same
-# gate as dispatch: same parameters, same output, scoped to its project, its
-# own session excluded by default.
+# gate as dispatch: same parameters, same output, its own session excluded by
+# default. 2026-12-24: over every project, not only its own.
 # ---------------------------------------------------------------------------
 
 import json  # noqa: E402
@@ -138,7 +138,12 @@ def two_projects(tmp_path):
     }
     am = MagicMock()
     am.list_sessions.side_effect = lambda pid: [dict(r) for r in listed.get(pid, [])]
-    store = {"p1": {"workspace": str(ws1)}, "p2": {"workspace": str(ws2)}}
+    store = {"p1": {"project_id": "p1", "name": "One", "workspace": str(ws1), "safe_mode": False},
+             "p2": {"project_id": "p2", "name": "Two", "workspace": str(ws2), "safe_mode": False}}
+    from agent_os.daemon_v2.agent_manager import AgentManager
+    am._memory_session_keys = set()
+    am.session_search_scope.side_effect = (
+        lambda pid, sid: AgentManager.session_search_scope(am, pid, sid))
     # The trigger tool's store and scheduler: the agent manager's own, as
     # for the manager's registry (agent_manager registers TriggerTool with them).
     am._project_store = _Store(store)
@@ -156,6 +161,9 @@ class _Store:
         import copy
         project = self.projects.get(pid)
         return copy.deepcopy(project) if project is not None else None
+
+    def list_projects(self):
+        return list(self.projects.values())
 
     def update_project(self, pid, updates):
         self.projects[pid].update(updates)
@@ -206,8 +214,8 @@ async def seat_server(monkeypatch, two_projects):
 
 
 def _manager_tools(am, ws1):
-    return session_tools(list_sessions=lambda: am.list_sessions("p1"),
-                         workspace=str(ws1), current_session_id="s1")
+    return session_tools(scope=lambda: am.session_search_scope("p1", "s1"),
+                         current_session_id="s1")
 
 
 @pytest.mark.asyncio
@@ -244,15 +252,14 @@ async def test_list_sessions_with_grep_returns_the_managers_result(seat_server):
     list_tool, _read = _manager_tools(am, ws1)
     assert text == list_tool.execute(grep="华东").content
     result = json.loads(text)
-    # Own session excluded, other project never listed.
-    assert [s["session_uuid"] for s in result["sessions"]] == ["older"]
-    assert result["sessions"][0]["match_count"] == 2
-    assert "foreign" not in text
-    am.list_sessions.assert_called_with("p1")
+    # Own session excluded; the other project's is found, and says whose it is.
+    assert [(s["session_uuid"], s["project"], s["project_id"]) for s in result["sessions"]] == [
+        ("foreign", "Two", "p2"), ("older", "One", "p1")]
+    assert result["sessions"][1]["match_count"] == 2
 
 
 @pytest.mark.asyncio
-async def test_read_session_returns_the_managers_result_and_stays_in_the_project(seat_server):
+async def test_read_session_returns_the_managers_result_in_any_project(seat_server):
     client, _sam, am, ws1 = seat_server
     args = {"session_uuid": "older", "grep": "华东"}
     out = await _rpc(client, "tools/call", {"name": "read_session", "arguments": args},
@@ -261,8 +268,41 @@ async def test_read_session_returns_the_managers_result_and_stays_in_the_project
     assert out["result"]["content"][0]["text"] == read_tool.execute(**args).content
     assert json.loads(out["result"]["content"][0]["text"])["total_matches"] == 2
     foreign = await _rpc(client, "tools/call", {"name": "read_session", "arguments": {
-        "session_uuid": "foreign"}}, "tok-seat")
-    assert "not available" in foreign["result"]["content"][0]["text"]
+        "session_uuid": "foreign", "project_id": "p2"}}, "tok-seat")
+    read = json.loads(foreign["result"]["content"][0]["text"])
+    assert (read["project"], read["messages"][0]["content"]) == ("Two", "another project's 华东 secret")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,args", [
+    ("list_sessions", {"grep": "华东"}), ("list_sessions", {"project": "Two"}),
+    ("read_session", {"session_uuid": "foreign", "project_id": "p2"})])
+@pytest.mark.parametrize("refused", ["below the seat", "a dispatched turn", "a record fork"])
+async def test_a_refused_caller_reaches_no_project_at_all(seat_server, name, args, refused):
+    client, sam, am, _ws1 = seat_server
+    token = "tok-seat"
+    if refused == "below the seat":
+        token = "tok-below"
+    elif refused == "a dispatched turn":
+        sam._lifecycle_observer.initiator_of.return_value = "worker:codex"
+    else:
+        sam.dispatch_context = lambda _t: DispatchContext(
+            "p1", "s1", "claude-code", agents=("codex",), record_fork=True)
+    out = await _rpc(client, "tools/call", {"name": name, "arguments": args}, token)
+    assert out["result"]["isError"] is True
+    assert "secret" not in out["result"]["content"][0]["text"]
+    am.list_sessions.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_safe_mode_project_keeps_the_seat_holder_inside_it(seat_server):
+    client, sam, am, _ws1 = seat_server
+    am._project_store.projects["p1"]["safe_mode"] = True
+    out = await _rpc(client, "tools/call", {"name": "list_sessions",
+                                             "arguments": {"grep": "华东"}}, "tok-seat")
+    result = json.loads(out["result"]["content"][0]["text"])
+    assert [s["session_uuid"] for s in result["sessions"]] == ["older"]
+    assert "Safe mode" in result["scope"]
 
 
 @pytest.mark.asyncio
@@ -271,7 +311,7 @@ async def test_include_self_reaches_the_callers_own_session(seat_server):
     out = await _rpc(client, "tools/call", {"name": "list_sessions", "arguments": {
         "grep": "华东", "include_self": True}}, "tok-seat")
     result = json.loads(out["result"]["content"][0]["text"])
-    assert [s["session_uuid"] for s in result["sessions"]] == ["s1", "older"]
+    assert [s["session_uuid"] for s in result["sessions"]] == ["foreign", "s1", "older"]
 
 
 @pytest.mark.asyncio

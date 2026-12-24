@@ -131,6 +131,7 @@ def test_tool_use_event_carries_the_tool_call_id():
 def _listing(n, key="total_available", total=None):
     return json.dumps({"sessions": [
         {"session_id": f"s{i}", "session_uuid": f"x_{i}", "name": None if i else f"名字{i} " + "n" * 200,
+         "project": "Shop", "project_id": "p1", "agent": "codex",
          "origin": "chat", "status": "idle", "last_activity_at": "2026-12-19T10:00:00Z",
          "first_message": f"first {i}"} for i in range(n)],
         key: n if total is None else total, "returned": n}, ensure_ascii=False)
@@ -144,11 +145,21 @@ def test_a_cut_session_list_is_a_digest_of_the_same_shape(key):
     assert digest[key] == 240
     assert len(digest["sessions"]) == 20
     assert digest["sessions"][1] == {
-        "session_id": "s1", "name": "first 1", "last_activity_at": "2026-12-19T10:00:00Z"}
+        "session_id": "s1", "name": "first 1", "last_activity_at": "2026-12-19T10:00:00Z",
+        "project_id": "p1", "project": "Shop", "agent": "codex"}
     assert digest["sessions"][0]["name"].startswith("名字0")
     assert len(digest["sessions"][0]["name"]) == 80
+    assert digest["sessions"][0]["name"].endswith("…")
     assert event["result_total_chars"] == len(full)
-    assert len(json.dumps(event).encode("utf-8")) < 4096
+    assert len(json.dumps(event).encode("utf-8")) < 6144
+
+
+def test_a_cut_read_says_which_conversation_was_read():
+    head = {"session_uuid": "x_1", "session_id": "s1", "name": "Gift wrapping",
+            "project": "Shop", "project_id": "p1", "agent": "codex"}
+    full = json.dumps({**head, "messages": [{"role": "user", "content": "w" * 900}],
+                       "total_matches": 1, "returned": 1, "offset": 0})
+    assert json.loads(_emit(_tool_row(full))["result_preview"]) == head
 
 
 def test_the_mcp_envelope_around_a_session_list_is_opened():

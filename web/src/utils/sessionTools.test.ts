@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from 'vitest';
-import { parseSessionSearch, sessionToolCall } from './sessionTools';
+import { parseSessionRead, parseSessionSearch, sessionToolCall } from './sessionTools';
 import { transformChatHistory, type DisplayItem } from './chatTransform';
 import type { ChatMessage } from '../types';
 
@@ -24,6 +24,8 @@ describe('sessionToolCall', () => {
     expect(sessionToolCall('mcp__orbital__read_session', { session_uuid: 'x_1', limit: 20 }))
       .toEqual({ kind: 'read', uuid: 'x_1' });
     expect(sessionToolCall('orbital.read_session', undefined)).toEqual({ kind: 'read' });
+    expect(sessionToolCall('read_session', { session_uuid: 'x_1', project_id: 'p2' }))
+      .toEqual({ kind: 'read', uuid: 'x_1', project_id: 'p2' });
   });
 
   it('finds the arguments inside an ACP agent\'s envelope', () => {
@@ -55,6 +57,18 @@ describe('parseSessionSearch', () => {
   it('the MCP envelope an ACP agent may hand on', () => {
     const text = JSON.stringify({ sessions: [ROW], total_available: 1 });
     expect(parseSessionSearch(JSON.stringify({ content: [{ type: 'text', text }] }))!.total).toBe(1);
+  });
+
+  it('a match of any project says whose it is; so does a read', () => {
+    const whose = { project: 'Trail Notes', project_id: 'p2', agent: 'codex' };
+    expect(parseSessionSearch(JSON.stringify({ sessions: [{ ...ROW, ...whose }], matched: 1 }))!.sessions[0])
+      .toEqual({ session_id: 's1', name: 'Add gift wrapping', last_activity_at: ROW.last_activity_at, ...whose });
+    const read = JSON.stringify({ session_uuid: 'x_1', session_id: 's1', name: 'Add gift wrapping', ...whose, messages: [] });
+    expect(parseSessionRead(read)).toEqual({ session_id: 's1', name: 'Add gift wrapping', last_activity_at: null, ...whose });
+    expect(parseSessionRead(JSON.stringify({ content: [{ type: 'text', text: read }] }))!.project_id).toBe('p2');
+    // Results from before the search covered every project.
+    expect(parseSessionRead('{"session_uuid":"x_1","messages":[],"total_matches":0}')).toBeNull();
+    expect(parseSessionRead('Error: session is not available')).toBeNull();
   });
 
   it.each([null, '', 'Error: grep must be a non-empty string', '<persisted-output>\nOut',

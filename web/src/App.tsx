@@ -77,6 +77,7 @@ import { useT } from './i18n/useT';
 import { api, isRemotePhone } from './config';
 import PhoneOffer from './components/PhoneOffer';
 import ComputerAway from './components/ComputerAway';
+import { AllProjectsContext, type AllProjects } from './components/allProjectsContext';
 import { readNotificationTarget, withoutNotificationTarget } from './phone/phonePush';
 import {
   SUB_AGENTS_RUNNING_EVENTS,
@@ -502,6 +503,14 @@ export default function App() {
     [projects, t],
   );
 
+  // For a chat that names a conversation of another project (its search line).
+  const openSessionRef = useRef(handleOpenSession);
+  useLayoutEffect(() => { openSessionRef.current = handleOpenSession; });
+  const allProjects = useMemo<AllProjects>(() => ({
+    projects,
+    openSession: (projectId, sessionId) => openSessionRef.current(projectId, sessionId),
+  }), [projects]);
+
   const handleApprovalResolved = useCallback((event: WebSocketEvent) => {
     const e = event as ApprovalResolvedEvent;
     setPendingApprovals((prev) => {
@@ -923,6 +932,7 @@ export default function App() {
   };
 
   return (
+    <AllProjectsContext.Provider value={allProjects}>
     <div className="flex h-dvh overflow-hidden">
       <UpdatePill connectionState={connectionState} />
       {/* ⌘K / Ctrl+K or the sidebar's search icon: projects and sessions. */}
@@ -1177,5 +1187,6 @@ export default function App() {
         />
       )}
     </div>
+    </AllProjectsContext.Provider>
   );
 }

@@ -358,7 +358,7 @@ def build_recap(messages: list[dict], handle: str, *, fresh: bool,
 
 SOURCE_LOGS_HEADER = (
     "Previous session logs — read only when you need earlier details:\n")
-# The same block for a worker that can search the project's other sessions
+# The same block for a worker that can search the user's other conversations
 # on this turn (``format_source_logs(session_search=…)``): "Previous session
 # logs" alone reads as "logs of earlier sessions" and sent workers grepping
 # this chat's JSONL for other conversations. The logs are this chat's; the

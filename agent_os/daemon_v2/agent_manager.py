@@ -517,6 +517,62 @@ class AgentManager:
         is_scratch = bool(project and project.get("is_scratch"))
         return {"mode": "all" if is_scratch else "off", "selected_project_ids": []}
 
+    def session_search_scope(self, project_id: str, session_id: str | None):
+        """What ``list_sessions`` / ``read_session`` cover for one chat: every
+        project of this installation and the chats outside any. Asked on every
+        call, by the manager's own tools and by the seat-holding worker's
+        (``DispatchServer``): the one place that decides it, so a chat that
+        must see less is narrowed here and nowhere else.
+
+        Less than everything:
+
+        - the project's Memory session: it writes one project's memory;
+        - a Safe mode project: its agent stays inside the project;
+        - a chat outside any project whose access chip was set to fewer
+          projects.
+
+        Never in it: Memory sessions and fanout worker threads (each project's
+        ``list_sessions`` leaves them out).
+        """
+        from agent_os.agent.tools.sessions_tool import NO_PROJECT, SearchProject, SearchScope
+
+        def entry(project: dict) -> SearchProject | None:
+            pid, workspace = project.get("project_id"), project.get("workspace")
+            if not pid or not isinstance(workspace, str) or not workspace:
+                return None
+            name = (NO_PROJECT if project.get("is_scratch")
+                    else project.get("name") or project.get("agent_name") or pid)
+            return SearchProject(
+                project_id=pid, name=str(name), workspace=workspace,
+                list_sessions=lambda: self.list_sessions(pid),
+                open_imported=lambda sid: self.materialize_imported_session(pid, sid))
+
+        store = self._project_store
+        own = (store.get_project(project_id) if store is not None else None) or {}
+        own = {**own, "project_id": project_id}
+        limited = None
+        keep = None   # None: every project; else the ids besides the chat's own
+        key = make_session_key(project_id, session_id)
+        if key in getattr(self, "_memory_session_keys", ()):
+            limited, keep = "Only this project's sessions are covered here.", set()
+        elif own.get("is_scratch"):
+            access = self.get_session_scope(project_id, session_id)
+            if access.get("mode") != "all":
+                keep = (set(access.get("selected_project_ids") or [])
+                        if access.get("mode") == "selected" else set())
+                limited = ("Only the projects the user gave this chat access to are "
+                           "covered; they can change that with the access button "
+                           "above the chat.")
+        elif safe_mode_enabled(own):
+            limited, keep = ("Only this project's sessions are covered: Safe mode is "
+                             "on in this project."), set()
+        others = [] if keep == set() or store is None else [
+            p for p in store.list_projects()
+            if p.get("project_id") != project_id
+            and (keep is None or p.get("project_id") in keep)]
+        projects = tuple(e for e in map(entry, [own, *others]) if e is not None)
+        return SearchScope(projects=projects, current_id=project_id, limited=limited)
+
     def set_session_scope(self, project_id: str, session_id: str | None,
                           mode: str, selected_project_ids: list[str]) -> dict:
         """Persist (in-memory) a session's scope and re-sync its sandbox portals.
@@ -2272,8 +2328,7 @@ class AgentManager:
             # The seat-holding worker gets the same two over the dispatch MCP
             # endpoint (dispatch_tools), built by the same factory.
             for tool in session_tools(
-                list_sessions=lambda: self.list_sessions(project_id),
-                workspace=config.workspace,
+                scope=lambda: self.session_search_scope(project_id, session_id),
                 current_session_id=session_id,
             ):
                 registry.register(tool)
@@ -7017,7 +7072,9 @@ class AgentManager:
         # lifetime also imports the folder's Codex automations.
         self._lazy_sync_imports(project_id)
         sessions = []
-        for (pid, sid), handle in self._handles.items():
+        # A copy: callers run this off the event loop, which starts and evicts
+        # sessions meanwhile.
+        for (pid, sid), handle in list(self._handles.items()):
             if pid != project_id:
                 continue
             # Inline get_run_status to avoid double dict lookup. A stopped

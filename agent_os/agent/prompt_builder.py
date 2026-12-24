@@ -167,8 +167,8 @@ _SEP = "\n\n---\n\n"
 _SESSION_SEARCH_BULLET = (
     "- Earlier conversations: when you need something from one that these files do\n"
     "  not answer (a past decision, something the user said before, earlier work on\n"
-    "  the same topic), search the project's other sessions with `list_sessions` and\n"
-    "  a `grep` term, then open the match with `read_session`.\n"
+    "  the same topic), search the user's other conversations, in any project, with\n"
+    "  `list_sessions` and a `grep` term, then open the match with `read_session`.\n"
 )
 
 

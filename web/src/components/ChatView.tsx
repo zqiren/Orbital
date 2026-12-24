@@ -1835,9 +1835,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   openSessionRef.current = onOpenSession;
   const canOpenSession = onOpenSession !== undefined;
   const sessionLookup = useMemo<SessionLookup>(() => ({
+    projectId,
     sessions: pinSessions,
     ...(canOpenSession ? { open: (sid: string) => openSessionRef.current?.(sid) } : {}),
-  }), [pinSessions, canOpenSession]);
+  }), [projectId, pinSessions, canOpenSession]);
   // What a project with no conversation open offers to ask: chips above the
   // composer on its page, or the same in the middle of an empty chat.
   const starters = useMemo(() => startersFor({
