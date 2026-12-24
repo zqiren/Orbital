@@ -1423,6 +1423,12 @@ def open_window(port: int, held: bool = False):
             absolute paths. Nothing is uploaded and there is no size cap."""
             return pick_files_in(window)
 
+        def request_notifications(self):
+            """The user just sent a message: macOS asks, once ever, whether
+            Orbital may show notifications (agent_os/desktop/notify.py)."""
+            from agent_os.desktop import notify
+            notify.request_permission()
+
         def set_titlebar_theme(self, theme):
             """The page's theme ("light" / "dark"), reported by
             ``win_titlebar.THEME_WATCH_JS``: the native Windows title bar
@@ -1647,6 +1653,14 @@ def open_window(port: int, held: bool = False):
         activate=_bring_to_front)
     window.events.loaded += reveal.on_loaded
     open_project.register_window(reveal)
+
+    def _open_notified(project_id, session_id):
+        reveal.open_session(project_id, session_id)
+        if sys.platform == "win32":
+            notify.windows_to_front(window)
+
+    from agent_os.desktop import notify
+    notify.start(window, _open_notified, on_main=_run_on_main_thread)
     window.events.closing += _on_closing
     window.events.loaded += _on_loaded
     # Also on `loaded` — that is the first moment the WKWebView is the
