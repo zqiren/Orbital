@@ -4862,6 +4862,7 @@ class AgentManager:
         task = handle.task if handle is not None else None
         ended = "not_started"
         if task is not None:
+            ended = ""
             try:
                 await task
             except asyncio.CancelledError:
@@ -4879,7 +4880,9 @@ class AgentManager:
             input_tokens=int(stats.get("input_tokens") or 0),
             cached_tokens=int(stats.get("cached_tokens") or 0),
             output_tokens=int(stats.get("output_tokens") or 0),
-            ended=str(stats.get("ended") or ended),
+            # What happened to the task itself wins: a cancelled or crashed
+            # run leaves the exit path of its last whole iteration.
+            ended=str(ended or stats.get("ended") or ""),
             provider=str(getattr(provider, "provider", "") or getattr(config, "provider", "") or ""),
             model=str(getattr(provider, "model", "") or getattr(config, "model", "") or ""),
         )

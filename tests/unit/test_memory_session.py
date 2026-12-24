@@ -345,10 +345,10 @@ async def test_routine_runs_the_memory_turn_and_advances_the_watermark(wf):
 
 
 @pytest.mark.asyncio
-async def test_routine_without_a_runner_skips_and_leaves_the_files_dirty(wf):
+async def test_routine_without_a_runner_starts_no_model_and_leaves_the_files_dirty(wf):
     _over_budget(wf)
     out = await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True)
-    assert out == "skipped"
+    assert out == "no_model"
     assert "editor_last_run" not in E.read_marker(wf.dir)
 
 
@@ -371,6 +371,11 @@ async def test_routine_gates_not_needed_forced_in_flight(wf):
                                          run_turn=run_turn) == "not_needed"
     assert await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True,
                                          run_turn=run_turn, force=True) == "no_change"
+    # the run above was long ago
+    marker = E.read_marker(wf.dir)
+    marker[E.WATERMARK_KEY] = "2026-01-01T00:00:00+00:00"
+    with open(E._marker_path(wf.dir), "w", encoding="utf-8") as f:
+        json.dump(marker, f)
     _over_budget(wf)
     E.claim(wf.workspace)
     assert await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True,
@@ -823,6 +828,30 @@ async def test_run_memory_turn_appends_the_task_runs_one_turn_and_reports(tmp_pa
     # a turn already running in the Memory session (the user is typing) → None
     mgr._handles[make_session_key("p1", mem.session_uuid)].task = MagicMock(done=MagicMock(return_value=False))
     assert await mgr.run_memory_turn("p1", "again", trigger="over_budget") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how, ended", [("crash", "error"), ("cancel", "cancelled")])
+async def test_run_memory_turn_reports_a_crashed_or_cancelled_task_as_such(tmp_path, how, ended):
+    """The loop's stats then still name the last whole iteration."""
+    from agent_os.daemon_v2.agent_manager import ProjectHandle, make_session_key
+    mgr = _manager(tmp_path)
+    mgr._abuild_agent_config_from_project = AsyncMock(return_value=MagicMock())
+
+    async def body():
+        if how == "crash":
+            raise RuntimeError("boom")
+        raise asyncio.CancelledError()
+
+    async def fake_start(project_id, config, **kw):
+        loop = MagicMock()
+        loop.last_run_stats = {"llm_calls": 2, "ended": "tool_continue"}
+        mgr._handles[make_session_key(project_id, kw["session"].session_uuid)] = ProjectHandle(
+            session=kw["session"], loop=loop, provider=MagicMock(), registry=MagicMock(),
+            context_manager=MagicMock(), interceptor=MagicMock(), task=asyncio.create_task(body()))
+    mgr.start_agent = fake_start
+    result = await mgr.run_memory_turn("p1", "Tidy.", trigger="over_budget")
+    assert result.ended == ended and result.ended in E.FAILED_TURN_ENDS
 
 
 @pytest.mark.asyncio

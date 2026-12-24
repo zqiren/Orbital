@@ -257,12 +257,12 @@ class TestManagerReady:
 
 
 # ---------------------------------------------------------------------------
-# B7 — pinned consolidation skips on a keyless project
+# B7 — pinned consolidation runs no model on a keyless project
 # ---------------------------------------------------------------------------
 
 
 class TestPinnedConsolidationKeyless:
-    async def test_pass_skips_with_one_info_line(self, tmp_path, caplog):
+    async def test_pass_builds_no_provider_and_says_so_once(self, tmp_path, caplog):
         from agent_os.daemon_v2.pinned_consolidation import (
             PinnedConsolidationCoordinator,
         )
@@ -274,7 +274,7 @@ class TestPinnedConsolidationKeyless:
         built = []
         orig = am._build_llm_providers
         am._build_llm_providers = lambda cfg: built.append(cfg) or orig(cfg)
-        am.get_session = lambda *_a, **_k: object()  # a session exists
+        am.run_memory_turn = None    # calling it would raise
 
         coord = PinnedConsolidationCoordinator(am, deps["project_store"])
         with caplog.at_level(logging.INFO,

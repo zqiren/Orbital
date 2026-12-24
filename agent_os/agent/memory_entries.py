@@ -26,9 +26,9 @@ The spine of the bounded-memory model. One place that:
     it comes back (``conserve_ids`` at the write path, ``restore_missing``
     after a pass) — spec 070's "absence never means removal".
 
-Nothing here archives by age. Archiving is a judgement ("superseded or
-finished") and belongs to the Memory session; the daemon only keeps the
-shape, the ids and the budget of what is injected.
+In DECISIONS and LESSONS archiving is a judgement ("superseded or finished")
+and belongs to the Memory session. PROJECT_STATE is trimmed by rule: past its
+budget, what was touched longest ago moves to its archive.
 
 Token accounting uses ``token_utils.estimate_text_tokens`` — the one
 estimator shared with the context window and compaction: ASCII ``len / 4``,
@@ -49,7 +49,7 @@ import tempfile
 import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 from agent_os.agent import state_blocks, user_flags
 from agent_os.agent.token_utils import estimate_text_tokens
@@ -1185,7 +1185,7 @@ def _fold_view(
     key: str, hard_budget: int,
 ) -> tuple[str, set[int]]:
     """The level-3 view, and the start lines of the blocks whose bullet line
-    it shows (``state_entries_outside_view`` moves the others out)."""
+    it shows."""
     filename = f"orbital/{MEMORY_FILENAME[key]}"
     # Sections: (heading line index or None, [blocks]) in file order; the
     # preamble (lines before the first heading / block) is kept verbatim.
@@ -1212,8 +1212,7 @@ def _fold_view(
     for _h, members in sections:
         # Each section keeps its newest unpinned entry, whatever is pinned
         # there (1202): a pin used to stand in for it, so in a section (or a
-        # whole file) of pinned entries the line just recorded was folded
-        # out, and the PROJECT_STATE rule then moved it to the archive.
+        # whole file) of pinned entries the line just recorded was folded out.
         newest = sorted(
             (b for b in members if not _is_pinned(b)),
             key=lambda b: _recency_key(b, b.start), reverse=True,
@@ -1260,12 +1259,13 @@ def _fold_view(
 
 
 # ---------------------------------------------------------------------------
-# 1130 item 2: PROJECT_STATE kept at its budget by rule (no model)
+# PROJECT_STATE kept at its budget by rule, no model (1130 item 2): the least
+# recently touched entries leave first, whatever their ``## `` section
 # ---------------------------------------------------------------------------
 
 # The files a model cleanup run (the Memory session) is started for when they
-# are over their soft budget. PROJECT_STATE is not one: the daemon keeps it at
-# what the prompt shows (``keep_state_at_budget``).
+# are over their soft budget. PROJECT_STATE is not one: the daemon trims it by
+# rule (``keep_state_at_budget``).
 MODEL_TIDY_KEYS = ("decisions", "lessons", "index")
 
 # "More than a handful": a single rule-based move of more entries than this
@@ -1273,40 +1273,96 @@ MODEL_TIDY_KEYS = ("decisions", "lessons", "index")
 STATE_TRIM_BACKUP_OVER = 5
 # Written into the backup folder a rule-based move made, next to the copies.
 STATE_TRIM_RECORD = "state-trim.json"
-_STATE_TRIM_MAX_ROUNDS = 8
+# Entries written or touched this recently never leave PROJECT_STATE by rule.
+# Dates carry no time of day, so "the last day" is today and yesterday.
+STATE_KEEP_DAYS = 1
 
 
-def split_state_to_view(
-    text: str | None, hard_budget: int, keep_ids=(),
+def _oldest_first(blocks: list[state_blocks.Block]) -> list[state_blocks.Block]:
+    return sorted(blocks, key=lambda b: _recency_key(b, b.start))
+
+
+def _without_blocks(text: str, gone: list[state_blocks.Block]) -> str:
+    """``text`` without the ``gone`` blocks (parsed from this very text), the
+    ``## ``-or-deeper headings that held nothing else, and the blank runs
+    left behind. A heading that was already empty stays."""
+    if not gone:
+        return text
+    lines = text.split("\n")
+    out: set[int] = set()
+    for b in gone:
+        out.update(range(b.start, b.end + 1))
+    moved_lines = frozenset(out)
+    levels = [state_blocks.heading_level(ln) for ln in lines]
+    for h in range(len(lines) - 1, -1, -1):
+        if levels[h] < 2 or h in moved_lines:
+            continue
+        end = next((i for i in range(h + 1, len(lines))
+                    if 0 < levels[i] <= levels[h] and i not in moved_lines), len(lines))
+        body = range(h + 1, end)
+        if any(i in moved_lines for i in body) and all(
+                i in out or _is_blank(lines[i]) for i in body):
+            out.add(h)
+    return "\n".join(_collapse_blank_runs([ln for i, ln in enumerate(lines) if i not in out]))
+
+
+def _move_oldest(text: str, movable: list[state_blocks.Block], fits) -> tuple[str, list[state_blocks.Block]]:
+    """Take the fewest blocks off the front of ``movable`` (oldest first) so
+    that ``fits(rest)``; all of them when that is not enough."""
+    if not movable:
+        return text, []
+    lo, hi = 1, len(movable)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if fits(_without_blocks(text, movable[:mid])):
+            hi = mid
+        else:
+            lo = mid + 1
+    return _without_blocks(text, movable[:lo]), movable[:lo]
+
+
+def _state_tokens(text: str) -> float:
+    """What PROJECT_STATE costs with everything in it that the prompt could
+    show: bullets, indented detail, headings, the format header."""
+    return est_tokens(user_flags.strip_mem_comments(text))
+
+
+def split_state_by_recency(
+    text: str | None, *, today: str | None = None, keep_recent: bool = True,
 ) -> tuple[str, list[state_blocks.Block]]:
-    """Pure. ``(text holding only the entries the injected view shows, the
-    entries that left)``. The view (``_inject`` at ``hard_budget``) already
-    keeps pinned entries and each section's newest one; a moved block leaves
-    whole (bullet, mem comment, detail) and blank runs it leaves behind
-    collapse. Repeated until the view shows every bullet line (removing the
-    view's count lines and loose blank lines can let another round fold), so
-    the result is a fixed point: calling it again moves nothing.
+    """Pure. ``(text after the trim, the entries that left, oldest first)``.
 
-    ``keep_ids`` (1202): entries that stay even when the view hides them:
-    the ones the write being processed added."""
-    keep = frozenset(keep_ids)
-    cur = text or ""
-    moved: list[state_blocks.Block] = []
-    for _ in range(_STATE_TRIM_MAX_ROUNDS):
-        _view, shown = _inject(cur, "state", hard_budget)
-        if shown is None:
-            break
-        lines, blocks = state_blocks.parse(cur)
-        hidden = [b for b in blocks
-                  if b.start not in shown and not _is_pinned(b) and not (b.id and b.id in keep)]
-        if not hidden:
-            break
-        gone: set[int] = set()
-        for b in hidden:
-            gone.update(range(b.start, b.end + 1))
-        cur = "\n".join(_collapse_blank_runs([ln for i, ln in enumerate(lines) if i not in gone]))
-        moved.extend(hidden)
-    return cur, moved
+    Nothing leaves while the file, indented detail included, is within the
+    hard budget (what the prompt shows). Past it, the least recently touched
+    entries leave until the file is within the soft one, so the next trim is
+    not the next write. Always kept: ``tag:pinned``, entries touched in the
+    last day (``STATE_KEEP_DAYS``) or not stamped yet, and the newest entry.
+    Calling it again on the result moves nothing."""
+    text = text or ""
+    budgets = FILE_BUDGETS["state"]
+    if est_tokens(text) <= budgets["hard"] or _state_tokens(text) <= budgets["hard"]:
+        return text, []
+    since = (date.fromisoformat(today or _today()) - timedelta(days=STATE_KEEP_DAYS)).isoformat()
+
+    def stays(b: state_blocks.Block) -> bool:
+        if _is_pinned(b):
+            return True
+        touched = b.fields.get("touched") or b.created
+        return keep_recent and (not touched or touched >= since)
+
+    ordered = _oldest_first(state_blocks.parse(text)[1])
+    movable = [b for b in ordered[:-1] if not stays(b)]
+    return _move_oldest(text, movable, lambda rest: _state_tokens(rest) <= budgets["soft"])
+
+
+def state_trim_due(text: str | None) -> bool:
+    """True when the prepass has work on an over-budget PROJECT_STATE: an
+    entry the trim would move, or one no write path has stamped with a date
+    yet (it could never grow old)."""
+    if not text or _state_tokens(text) <= FILE_BUDGETS["state"]["hard"]:
+        return False
+    return (any(not b.id for b in state_blocks.parse(text)[1])
+            or bool(split_state_by_recency(text)[1]))
 
 
 def _has_state_trim_backup(orbital_dir: str) -> bool:
@@ -1324,11 +1380,13 @@ def _has_state_trim_backup(orbital_dir: str) -> bool:
     )
 
 
-def _backup_before_state_trim(orbital_dir: str, *, moving: int, reason: str) -> bool:
-    """Copy the live files into the rolling backup and mark the folder as a
-    rule-based move's. False when the copy failed (the caller moves nothing)."""
+def _backup_before_state_trim(orbital_dir: str, *, moving: int, reason: str,
+                              backup_dir: str | None = None) -> bool:
+    """Copy the live files into the rolling backup (or use the one the running
+    pass made, ``backup_dir``) and mark the folder as a rule-based move's.
+    False when the copy failed (the caller moves nothing)."""
     from agent_os.agent import memory_editor as _editor
-    dest = _editor.backup_live_files(orbital_dir)
+    dest = backup_dir or _editor.backup_live_files(orbital_dir)
     if dest is None:
         return not any(
             os.path.isfile(os.path.join(orbital_dir, MEMORY_FILENAME[k])) for k in MEMORY_FILENAME
@@ -1341,11 +1399,61 @@ def _backup_before_state_trim(orbital_dir: str, *, moving: int, reason: str) -> 
     return True
 
 
+def _section_name(lines: list[str], start: int) -> str:
+    """The ``## `` heading (and the deeper ones under it) line ``start`` sits
+    under, as ``A / B``; "" outside any section."""
+    names: list[str] = []
+    level = 99
+    for i in range(start - 1, -1, -1):
+        found = state_blocks.heading_level(lines[i])
+        if 2 <= found < level:
+            names.append(state_blocks.heading_text(lines[i]))
+            level = found
+        if found and level <= 2:
+            break
+    return " / ".join(reversed([n for n in names if n]))
+
+
+def archive_trimmed(
+    orbital_dir: str, key: str, text: str, moved: list[state_blocks.Block], *,
+    today: str | None = None,
+) -> None:
+    """Append ``moved`` (blocks of ``text``) to ``key``'s archive under one
+    ``## [trimmed DATE]``, in file order, each group below a ``### `` line
+    with the section it was in. One atomic write; raises ``OSError`` when it
+    cannot be made.
+
+    1202: an archive that exists but cannot be read raises too (it is not "no
+    archive"), and an entry the archive already holds word for word (a
+    retried or stale write moved it before) is not appended again."""
+    filename = ARCHIVE_FILENAME[ARCHIVE_OF[key]]
+    path = os.path.join(orbital_dir, filename)
+    existing = _read_archive(path)
+    held = archive_ids(existing)
+    fresh = [b for b in moved if not (b.id and b.id in held and b.raw in (existing or ""))]
+    if not fresh:
+        return
+    lines = text.split("\n")
+    out: list[str] = []
+    section = ""
+    for b in sorted(fresh, key=lambda b: b.start):
+        name = _section_name(lines, b.start)
+        if name != section:
+            out += ["", f"### {name or '(no section)'}"]
+            section = name
+        out.append(b.raw)
+    archive = append_archive_section(
+        existing, filename, f"## [trimmed {today or _today()}]", "\n".join(out))
+    os.makedirs(orbital_dir, exist_ok=True)
+    _atomic_write(path, archive)
+
+
 def keep_state_at_budget(
-    orbital_dir: str, text: str, *, today: str | None = None, added_ids=(),
+    orbital_dir: str, text: str, *, today: str | None = None, backup_dir: str | None = None,
 ) -> tuple[str, list[str], list[str]]:
-    """Move every PROJECT_STATE entry the injected view does not show to
-    PROJECT_STATE_ARCHIVE.md under ``## [trimmed DATE]`` (1130 item 2).
+    """Trim an over-budget PROJECT_STATE (``split_state_by_recency``) into
+    PROJECT_STATE_ARCHIVE.md under ``## [trimmed DATE]``, each entry below
+    the name of the section it was in.
 
     Returns ``(live text, moved ids, warnings)``. Order: backup (before the
     first such move in the project, or a move of more than
@@ -1354,24 +1462,9 @@ def keep_state_at_budget(
     before the archive is written returns ``text`` unchanged: an entry never
     leaves the live file without reaching the archive.
 
-    ``added_ids`` (1202): the entries the write being processed added. That
-    write never moves them, so what an agent just recorded stays live even
-    when pinned entries fill the budget. The one exception is a bulk write
-    whose own new bullet lines are more than the whole budget (a file
-    written from scratch): it is trimmed like any other, and the note then
-    does not call what moved "older"."""
-    hard = FILE_BUDGETS["state"]["hard"]
-    added = frozenset(added_ids)
-    if added:
-        cost = sum(est_tokens(b.content_lines[0]) + 0.25
-                   for b in state_blocks.parse(text)[1] if b.id in added and b.content_lines)
-        if cost > hard:
-            keep: frozenset = frozenset()
-        else:
-            keep = added
-    else:
-        keep = added
-    kept, moved = split_state_to_view(text, hard, keep)
+    1202: what the write being processed records is never moved by it (a new
+    entry is stamped with today's date)."""
+    kept, moved = split_state_by_recency(text, today=today)
     if not moved:
         return text, [], []
     reason = ""
@@ -1379,26 +1472,13 @@ def keep_state_at_budget(
         reason = "first"
     elif len(moved) > STATE_TRIM_BACKUP_OVER:
         reason = "large"
-    if reason and not _backup_before_state_trim(orbital_dir, moving=len(moved), reason=reason):
+    if reason and not _backup_before_state_trim(
+            orbital_dir, moving=len(moved), reason=reason, backup_dir=backup_dir):
         logger.warning("state trim: backup failed; leaving PROJECT_STATE.md as written")
         return text, [], []
     filename = ARCHIVE_FILENAME[ARCHIVE_OF["state"]]
-    path = os.path.join(orbital_dir, filename)
     try:
-        # 1202: an archive that exists but cannot be read raises here (it is
-        # not "no archive"), and an entry the archive already holds word for
-        # word (a retried or stale write moved it before) is not appended
-        # again; it still leaves the live file.
-        existing = _read_archive(path)
-        held = archive_ids(existing)
-        fresh = [b for b in moved if not (b.id and b.id in held and b.raw in (existing or ""))]
-        if fresh:
-            archive = append_archive_section(
-                existing, filename, f"## [trimmed {today or _today()}]",
-                "\n".join(b.raw for b in fresh),
-            )
-            os.makedirs(orbital_dir, exist_ok=True)
-            _atomic_write(path, archive)
+        archive_trimmed(orbital_dir, "state", text, moved, today=today)
     except OSError as e:
         logger.warning("state trim: could not write %s (%s); moving nothing", filename, e)
         return text, [], []
@@ -1407,10 +1487,9 @@ def keep_state_at_budget(
                 len(moved), "y" if len(moved) == 1 else "ies", filename, reason or "none",
                 ",".join(ids))
     shown_ids = ", ".join(f"id:{i}" for i in ids[:8]) + (", …" if len(ids) > 8 else "")
-    older = "" if any(b.id in added for b in moved) else "older "
     warnings = [
-        f"{len(moved)} {older}PROJECT_STATE entr{'y' if len(moved) == 1 else 'ies'} moved to "
-        f"{filename} ({shown_ids}): PROJECT_STATE.md keeps what the prompt shows. "
+        f"{len(moved)} older PROJECT_STATE entr{'y' if len(moved) == 1 else 'ies'} moved to "
+        f"{filename} ({shown_ids}): PROJECT_STATE.md keeps what was touched last. "
         "Re-read it before the next edit; grep the archive by id."
     ]
     return kept, ids, warnings
@@ -1465,19 +1544,17 @@ def over_hard_budget(content: str | None, key: str) -> bool:
 
 def state_stuck_over_budget(content: str | None) -> bool:
     """True when PROJECT_STATE is past its hard budget and the rule
-    (``keep_state_at_budget``) has nothing it may move: what is left is
-    pinned, each section's newest entry, one entry larger than the budget,
-    or text that is not a list entry. The injected view then shows only
-    part of the file. False while the rule can still move something (the
-    next write through the tools, or the prepass, trims it) and for detail
-    the view folds (detail is never counted)."""
+    (``keep_state_at_budget``) will have nothing it may move: what is left is
+    pinned, the newest entry, or text that is not a list entry. The injected
+    view then shows only part of the file. False while the rule can still
+    move something, now or once what was written in the last day is older,
+    and for detail the view folds."""
     hard = FILE_BUDGETS["state"]["hard"]
     if not content or est_tokens(content) <= hard:
         return False                      # cheap: the whole file fits
-    kept, moved = split_state_to_view(content, hard)
-    if moved:
+    if split_state_by_recency(content, keep_recent=False)[1]:
         return False
-    return _inject(kept, "state", hard)[1] is not None
+    return _inject(content, "state", hard)[1] is not None
 
 
 def _state_stuck_flag(content: str) -> str | None:
@@ -1491,7 +1568,7 @@ def _state_stuck_flag(content: str) -> str | None:
     return (
         f"{DISPLAY_NAME['state']} memory {toks/1000:.1f}k tok is past its hard cap ({hard}) "
         "and nothing more can move to the archive on its own: what is left is pinned, "
-        "the newest entry of its section, or text that is not a list entry. The prompt "
+        "the newest entry, or text that is not a list entry. The prompt "
         "shows only part of the file (read orbital/PROJECT_STATE.md for the rest). "
         "When you next record state, shorten or merge those lines, or turn prose into "
         "list entries; pinned entries stay until the user unpins them."
@@ -2803,13 +2880,9 @@ def process_on_write(workspace: str, resolved_path: str, content: str, *, today:
         for eid in archived:
             warnings.append(f"id:{eid} moved to {ARCHIVE_FILENAME[ARCHIVE_OF[key]]}.")
     if key == "state":
-        # 1130 item 2: the daemon keeps PROJECT_STATE at what the prompt
-        # shows; what the view hides moves to the archive (archive first).
-        # 1202: never an entry this very write added (it is not "older").
-        had = {b.id for b in state_blocks.parse(prev or "")[1] if b.id}
-        added = {b.id for b in state_blocks.parse(merged)[1] if b.id and b.id not in had}
-        merged, trimmed, trim_warnings = keep_state_at_budget(
-            orbital_dir, merged, today=today, added_ids=added)
+        # 1130 item 2: the daemon keeps PROJECT_STATE at its budget; what was
+        # touched longest ago moves to the archive (archive first).
+        merged, trimmed, trim_warnings = keep_state_at_budget(orbital_dir, merged, today=today)
         warnings.extend(trim_warnings)
         restored = [r for r in restored if r not in set(trimmed)]
     if seen is not None:

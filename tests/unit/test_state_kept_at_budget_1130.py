@@ -4,16 +4,15 @@
 
 """1130 item 2: PROJECT_STATE is kept at its budget by the daemon, no model.
 
-A file's budget measures only what is injected. After a write to
-PROJECT_STATE.md through the write path, and in the tidy prepass, every
-entry whose bullet line the injected view (at the hard budget) does not show
-moves intact (bullet, mem comment, detail) to PROJECT_STATE_ARCHIVE.md under
-``## [trimmed DATE]``: archive first, then the live file. Pinned entries and
-each section's newest entry stay (the view keeps them). The file on disk then
-holds exactly what the agent is shown. Before the first such move in a
-project, and before any single move of more than a handful of entries, the
-live files are copied into the rolling backup. PROJECT_STATE no longer buys
-a model cleanup run for being over budget.
+After a write to PROJECT_STATE.md through the write path, and in the tidy
+prepass: when the file, indented detail included, is past its hard budget, the
+least recently touched entries move intact (bullet, mem comment, detail) to
+PROJECT_STATE_ARCHIVE.md under ``## [trimmed DATE]``, whatever ``## `` section
+they are in, until the file is within its soft budget. Archive first, then the
+live file. Pinned entries and entries touched in the last day stay. Before the
+first such move in a project, and before any single move of more than a handful
+of entries, the live files are copied into the rolling backup. PROJECT_STATE
+never buys a model cleanup run.
 """
 
 from __future__ import annotations
@@ -109,11 +108,9 @@ def test_a_write_over_budget_leaves_exactly_what_the_view_shows(tmp_path):
     block = [b for b in state_blocks.parse(big)[1] if b.id == one][0]
     assert block.raw in archive                       # bullet + mem comment + detail
     assert f"- id:{one} · trimmed {TODAY}" in archive
-    # each section kept at least one entry; the kept ones are the newest
-    for name in ("品牌资产", "增长", "Next steps"):
-        assert f"## {name}" in merged
-    sec = merged.split("## 增长")[1].split("## Next steps")[0]
-    assert "- 第" in sec
+    # the kept ones are the most recently touched of the whole file
+    touched = {b.id: b.fields["touched"] for b in state_blocks.parse(big)[1]}
+    assert min(touched[i] for i in live_ids) >= max(touched[i] for i in moved)
     # the agent is told, so its next exact-match edit is against the new file
     assert any("PROJECT_STATE_ARCHIVE.md" in w and "moved" in w for w in warnings)
 
@@ -132,25 +129,89 @@ def test_the_move_is_idempotent_and_conserves_every_id(tmp_path):
     assert wf.read("state_archive") == archive_once
     assert not any("moved" in w for w in warnings)
     # and the pure step on its own
-    kept, moved = M.split_state_to_view(merged, HARD)
+    kept, moved = M.split_state_by_recency(merged, today=TODAY)
     assert kept == merged and moved == []
 
 
-def test_pinned_entries_and_each_sections_newest_stay(tmp_path):
+def _topics(n: int = 100, detail_words: int = 60, start="2026-08-01") -> str:
+    """What agents really write: every topic under its own heading, a short
+    bullet and a long indented detail; one entry a day, oldest first."""
+    from datetime import date, timedelta
+    parts = [M.FORMAT_HEADERS["state"], "# PROJECT_STATE", ""]
+    first = date.fromisoformat(start)
+    for i in range(n):
+        day = (first + timedelta(days=i)).isoformat()
+        parts += [f"## Topic {i}", _entry(f"t{i:03d}", f"topic {i} is merged", day,
+                                          detail="why " * detail_words), ""]
+    return "\n".join(parts)
+
+
+def _full_tokens(text: str) -> float:
+    return M.est_tokens(M.user_flags.strip_mem_comments(text))
+
+
+def test_one_entry_per_section_with_long_detail_reaches_the_budget(tmp_path):
     wf = _ws(tmp_path)
-    big = _big_state()
-    # an old pinned entry, and a tiny section whose only entry is old
-    big = big.replace(
-        "## 增长\n",
-        "## 增长\n" + _entry("pin001", "长期规则：所有对外消息都由用户本人发送。" * 3, "2026-01-01",
-                             tag="pinned", detail="置顶细节") + "\n",
-    )
-    big += "\n## 旧板块\n" + _entry("lone01", "唯一一条旧状态", "2026-01-02") + "\n"
+    big = _topics()                                      # the last one is touched 2026-11-08
     _write_state_raw(wf, big)
-    merged, _ = M.process_on_write(str(tmp_path), wf._file_path("state"), big, today=TODAY)
-    assert "id:pin001" in merged and "置顶细节" in merged
-    assert "id:lone01" in merged
-    assert "pin001" not in M.archive_ids(wf.read("state_archive"))
+    assert _full_tokens(big) > 3 * HARD
+    WF.prepass(wf, today=TODAY)
+    live, archive = wf.read("state"), wf.read("state_archive")
+    assert _full_tokens(live) <= M.FILE_BUDGETS["state"]["soft"]
+    # the prompt shows the whole file, detail included
+    assert M.inject_view(live, "state", HARD).count("\n  why") == len(_ids(live))
+    # the newest stay, the rest are archived whole, each under its section's name
+    kept = sorted(_ids(live))
+    assert kept and kept == [f"t{i:03d}" for i in range(100 - len(kept), 100)]
+    for b in state_blocks.parse(big)[1]:
+        if b.id not in kept:
+            assert f"### Topic {int(b.id[1:])}\n{b.raw}\n" in archive
+    # no heading is left without its entry
+    assert [ln for ln in live.split("\n") if ln.startswith("## ")] == [f"## Topic {int(i[1:])}" for i in kept]
+    assert "# PROJECT_STATE\n" in live
+    # and a second run moves nothing
+    assert WF.prepass(wf, today=TODAY).touched == []
+    assert wf.read("state_archive") == archive
+
+
+def test_long_detail_alone_puts_the_file_over_budget(tmp_path):
+    wf = _ws(tmp_path)
+    text = _topics(n=8, detail_words=400)
+    assert not M.over_soft_budget(text, "state")         # the bullets are tiny
+    _write_state_raw(wf, text)
+    WF.prepass(wf, today=TODAY)
+    assert 0 < len(_ids(wf.read("state"))) < 8
+
+
+def test_pinned_and_last_day_entries_stay_however_big(tmp_path):
+    wf = _ws(tmp_path)
+    big = _topics().replace("id:t001 created:2026-08-02 touched:2026-08-02",
+                            "id:t001 created:2026-08-02 touched:2026-08-02 tag:pinned")
+    big += "\n".join(
+        f"## Fresh {day}\n" + _entry(f"f{n}", f"written {day}", day, detail="new " * 3000) + "\n"
+        for n, day in enumerate(("2026-11-28", "2026-11-29", TODAY)))
+    _write_state_raw(wf, big)
+    WF.prepass(wf, today=TODAY)
+    assert _ids(wf.read("state")) == {"t001", "f1", "f2"}
+    assert "## Topic 1\n" in wf.read("state")
+
+
+def test_the_newest_entry_stays_even_when_old_and_too_big(tmp_path):
+    wf = _ws(tmp_path)
+    _write_state_raw(wf, _topics(n=3, detail_words=5000))
+    WF.prepass(wf, today=TODAY)
+    assert _ids(wf.read("state")) == {"t002"}
+
+
+def test_a_section_keeps_its_heading_while_anything_is_left_in_it():
+    text = "\n".join([
+        "## Work", "### Done", _entry("a", "old", "2026-01-01"), "### Open", _entry("b", "new", "2026-02-01"),
+        "", "## Notes", _entry("c", "older", "2026-01-01"), "", "a paragraph", "", "## Empty before", ""])
+    by_id = {b.id: b for b in state_blocks.parse(text)[1]}
+    out = M._without_blocks(text, [by_id["a"], by_id["c"]])
+    heads = [ln for ln in out.split("\n") if ln.startswith("#")]
+    assert heads == ["## Work", "### Open", "## Notes", "## Empty before"]
+    assert M._section_name(text.split("\n"), by_id["a"].start) == "Work / Done"
 
 
 def test_archive_is_written_before_the_live_file_and_a_failed_archive_moves_nothing(tmp_path, monkeypatch):
@@ -270,7 +331,8 @@ async def test_state_over_budget_no_longer_buys_a_model_run(tmp_path):
         calls.append(text)
     out = await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True,
                                         run_turn=run_turn, trigger="over_budget")
-    assert out == "not_needed" and calls == []
+    assert out == "trimmed" and calls == []        # the rule did it, on the spot
+    assert not M.state_trim_due(wf.read("state"))
     # nor does the hygiene flag ask the agent about it
     assert M.soft_flag(big, "state") is None
 

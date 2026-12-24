@@ -228,7 +228,8 @@ def test_crlf_content_is_written_with_plain_newlines_and_keeps_its_ids(wf):
 
 
 def test_crlf_content_carries_no_cr_into_the_archive(wf):
-    content = "\r\n".join(["## Now"] + [f"- C{i} {EN} {i}" for i in range(300)]) + "\r\n"
+    content = "\r\n".join(["## Now"] + [
+        f"- C{i} {EN} {i}\r\n  <!--mem id:c{i:04d} created:2026-06-01 touched:2026-06-01-->" for i in range(300)]) + "\r\n"
     merged, _ = M.process_on_write(wf.workspace, wf._file_path("state"), content, today=TODAY)
     assert "\r" not in merged
     with open(wf._file_path("state_archive"), "rb") as f:

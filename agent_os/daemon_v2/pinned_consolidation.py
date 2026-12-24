@@ -23,15 +23,19 @@ triggers that keep Layer-1 tidy for pinned exchanges:
 
 Per-completion passes were rejected by design (every pinned message is a
 dispatch — that would be one LLM pass per exchange). The pass itself is
-``run_session_end_routine`` — the memory editor followed by the size floor
-(spec 089) — run as a single-flight detached task with a dirty flag: a
-trigger landing during a running pass coalesces into exactly one re-run.
-Pinned workers write memory files directly, so this is where what they
-appended gets tidied; the editor only runs when a file is over its budget,
-and it is single-flight per PROJECT, so it never overlaps a manager pass.
+``run_session_end_routine``, run as a single-flight detached task with a
+dirty flag: a trigger landing during a running pass coalesces into exactly
+one re-run. Pinned workers write memory files directly, so this is where
+what they appended gets tidied. It is single-flight per PROJECT, so it never
+overlaps a manager pass.
 
-The editor reads the sessions active since its own last successful run
-through read-only tools, so this coordinator no longer windows a transcript.
+The model step is the same one the management agent's pass uses: a turn of
+the project's Memory session, on Orbital's own key, never on the pinned
+worker (that would spend the user's subscription). It starts only when
+DECISIONS or LESSONS is over its soft budget and the project's last model run
+is old enough (``memory_editor.EDITOR_AUTO_INTERVAL_S``). A project with no
+key gets the rules only. A pass with nothing to do reads the four files and
+returns; it builds no provider and loads no session.
 """
 
 from __future__ import annotations
@@ -158,17 +162,6 @@ class PinnedConsolidationCoordinator:
             self._dirty.discard(key)
             self.trigger(key[0], key[1], reason=f"{reason}+dirty")
 
-    def _resolve_session(self, project_id: str, session_id: str | None):
-        """Live handle session if hydrated, else the on-disk JSONL."""
-        session = self._agent_manager.get_session(
-            project_id, session_id=session_id)
-        if session is not None:
-            return session
-        if session_id is None:
-            return None
-        return self._agent_manager._load_session_from_disk(
-            project_id, session_id)
-
     async def _run_pass(self, key: tuple[str, str | None],
                         reason: str) -> None:
         from agent_os.agent.workspace_files import (
@@ -186,52 +179,35 @@ class PinnedConsolidationCoordinator:
                 "for Quick Tasks", reason, project_id, session_id,
             )
             return
+        workspace = project.get("workspace") if isinstance(project, dict) else None
+        if not workspace:
+            logger.info("pinned consolidation (%s) skipped for %s/%s: no such project",
+                        reason, project_id, session_id)
+            return
+
+        async def run_turn(task_text: str):
+            return await self._agent_manager.run_memory_turn(
+                project_id, task_text, trigger="over_budget")
+
         # Keyless project (the user skipped Orbital's own key and talks to
-        # workers directly): there is no provider to run the memory editor
-        # with. Skip quietly — building one would raise missing_api_key on
-        # every pinned quiet period.
+        # workers directly): no model to run, the rules still do.
         ready = getattr(self._agent_manager, "manager_ready", None)
-        if callable(ready) and ready(project_id) is False:
-            logger.info(
-                "pinned consolidation (%s) skipped for %s/%s: no "
-                "management-agent key configured", reason, project_id,
-                session_id,
-            )
-            return
-        session = self._resolve_session(project_id, session_id)
-        if session is None:
-            logger.info(
-                "pinned consolidation (%s): no session for %s/%s — nothing "
-                "to consolidate", reason, project_id, session_id,
-            )
-            return
-
-        # Off the loop (spec 171 A2). The pass is single-flight per session
-        # (``_running``); what can change during the await is the session
-        # being hydrated by a user message, so read the live copy again.
-        config = await asyncio.to_thread(
-            self._agent_manager._build_agent_config_from_project, project_id)
-        live = self._agent_manager.get_session(project_id, session_id=session_id)
-        if live is not None:
-            session = live
-        provider, _fallbacks, utility_provider, _info = (
-            self._agent_manager._build_llm_providers(config)
-        )
-        workspace_files = WorkspaceFileManager(config.workspace)
-
+        keyless = callable(ready) and ready(project_id) is False
         logger.info(
-            "pinned consolidation pass starting for %s/%s (trigger=%s)",
+            "pinned consolidation pass starting for %s/%s (trigger=%s%s)",
             project_id, session_id, reason,
+            ", rules only: no management-agent key configured" if keyless else "",
         )
         outcome = await run_session_end_routine(
-            session=session,
-            provider=provider,
-            workspace_files=workspace_files,
-            utility_provider=utility_provider,
-            session_uuid=session.session_uuid,
+            session=None,
+            provider=None,
+            workspace_files=WorkspaceFileManager(workspace),
+            session_uuid=session_id or "",
             bypass_idempotency=True,
             project_id=project_id,
             list_sessions=lambda: self._agent_manager.list_sessions(project_id),
+            run_turn=None if keyless else run_turn,
+            index_buys_a_run=False,
         )
         logger.info(
             "pinned consolidation pass done for %s/%s: %s",

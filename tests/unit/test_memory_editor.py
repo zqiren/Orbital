@@ -125,6 +125,72 @@ def test_backup_never_prunes_other_backups(wf):
     assert os.path.isdir(other)
 
 
+def _backup_names(wf):
+    root = os.path.join(wf.dir, "backups")
+    return sorted(os.listdir(root)) if os.path.isdir(root) else []
+
+
+@pytest.mark.asyncio
+async def test_passes_that_change_nothing_leave_the_five_backups_alone(wf):
+    WF.prepass(wf, today=TODAY)                       # already in shape
+    for i in range(5):
+        E.backup_live_files(wf.dir, now=datetime(2026, 9, 1 + i, tzinfo=timezone.utc))
+    five = _backup_names(wf)
+
+    async def quiet(task_text):
+        # while the run works the copy is there
+        assert len(_backup_names(wf)) == 6
+        return _turn()
+
+    async def boom(task_text):
+        raise RuntimeError("provider 500")
+
+    async def busy(task_text):
+        return None
+    for run_turn, outcome in ((quiet, "no_change"), (boom, "failed"), (busy, "skipped")):
+        result = await E.run_pass(wf, run_turn, today=TODAY)
+        assert result.outcome == outcome and result.backup_dir is None
+        assert _backup_names(wf) == five
+    # a cancelled pass closes its backup too
+    task = asyncio.ensure_future(E.run_pass(wf, lambda _t: asyncio.sleep(30), today=TODAY))
+    await asyncio.sleep(0.05)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert _backup_names(wf) == five
+
+    async def edits(task_text):
+        _archive_block(wf, "decisions", _decision("PenguinHarness → watchlist", "penguin").rstrip("\n"))
+        return _turn()
+    before = wf.read("decisions")
+    result = await E.run_pass(wf, edits, today=TODAY)
+    now = _backup_names(wf)
+    assert result.backup_dir and now == five[1:] + [os.path.basename(result.backup_dir)]
+    with open(os.path.join(result.backup_dir, "DECISIONS.md"), encoding="utf-8") as f:
+        assert f.read() == before
+
+
+@pytest.mark.asyncio
+async def test_the_first_unneeded_backup_leaves_no_backups_folder(wf):
+    WF.prepass(wf, today=TODAY)
+
+    async def quiet(task_text):
+        return _turn()
+    await E.run_pass(wf, quiet, today=TODAY)
+    assert not os.path.isdir(os.path.join(wf.dir, "backups"))
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_trims_state_makes_one_backup_not_two(wf):
+    old = "\n".join(_bullet(f"finished thing {i} " + "word " * 40, f"o{i:03d}", "2026-08-01") for i in range(80))
+    with open(wf._file_path("state"), "w", encoding="utf-8") as f:
+        f.write("## Now\n" + old + "\n")
+    assert await run_session_end_routine(None, None, wf, session_uuid="s", bypass_idempotency=True) == "trimmed"
+    assert len(_backup_names(wf)) == 1
+    with open(os.path.join(wf.dir, "backups", _backup_names(wf)[0], "PROJECT_STATE.md"), encoding="utf-8") as f:
+        assert old in f.read()                        # from before the move
+
+
 def test_watermark_falls_back_to_the_old_marker_mtime(wf):
     with open(os.path.join(wf.dir, ".memory_cleanup.json"), "w") as f:
         json.dump({"state": 1, "decisions": 2, "lessons": 3, "index": 4}, f)
@@ -154,7 +220,8 @@ def test_auto_run_due_needs_a_change_and_an_old_enough_watermark(wf):
     assert not E.auto_run_due(wf.dir, now=now)                   # no change
     wf.write("state", STATE + "- one more\n")
     assert not E.auto_run_due(wf.dir, now=now)                   # changed, but too soon
-    assert E.auto_run_due(wf.dir, now=now + timedelta(hours=1))  # changed, and old enough
+    assert not E.auto_run_due(wf.dir, now=now + timedelta(hours=2, minutes=54))
+    assert E.auto_run_due(wf.dir, now=now + timedelta(hours=3))  # changed, and old enough
 
 
 def test_prepass_normalises_and_stamps_unstamped_entries_only(tmp_path):

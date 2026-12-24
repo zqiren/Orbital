@@ -17,7 +17,8 @@ tables, and bounds the turn (``EDITOR_MAX_CALLS`` tool calls).
 
 What stays deterministic, in order (``run_pass``):
 
-1. ``backup_live_files`` — the four live files into a rolling backup (last 5);
+1. ``backup_live_files`` — the four live files into a rolling backup (last 5;
+   ``close_backup`` drops the copy again when the pass changed nothing);
 2. ``workspace_files.prepass`` — normalise, stamp, contents tables, INDEX
    archive lines;
 3. the task message (``build_task_message``) appended to the Memory session
@@ -58,9 +59,13 @@ EDITOR_MAX_CALLS = 12
 # The whole pass (one turn) is bounded; a hung provider never holds the
 # single-flight slot for good.
 EDITOR_TOTAL_TIMEOUT_S = 900.0
-# Automatic (over-budget) runs are at most this often per project. An
-# explicit checkpoint_state request is not bound by it.
-EDITOR_AUTO_INTERVAL_S = 30 * 60
+# At most one automatic model run per project in this time, whichever trigger
+# asks (the built-in agent's over-budget one, a pinned chat's quiet period).
+# An explicit checkpoint_state request is not bound by it.
+EDITOR_AUTO_INTERVAL_S = 3 * 60 * 60
+# After a model run that failed (a model error, a refusal at the usage limit,
+# a timeout), the next automatic try waits this long.
+EDITOR_RETRY_AFTER_FAILURE_S = 60 * 60
 
 BACKUP_DIRNAME = "backups"
 BACKUP_PREFIX = "memory-editor-"
@@ -239,6 +244,10 @@ OUTCOME_KEY = "editor_last_outcome"
 NO_CHANGE_GROWTH = 0.10
 
 
+# When the last model run failed (UTC ISO); a run that works drops it.
+FAILED_AT_KEY = "editor_last_failure"
+
+
 def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
                  outcome: str | None = None) -> None:
     """Record post-pass mtimes (the no-delta gate), sizes, the watermark and
@@ -259,8 +268,9 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
     else:
         if previous:
             data[WATERMARK_KEY] = previous
-        if stored.get(OUTCOME_KEY):
-            data[OUTCOME_KEY] = stored[OUTCOME_KEY]
+        for key in (OUTCOME_KEY, FAILED_AT_KEY):
+            if stored.get(key):
+                data[key] = stored[key]
     if isinstance(stored.get(INDEX_OFFERED_KEY), list):
         data[INDEX_OFFERED_KEY] = stored[INDEX_OFFERED_KEY]
     if INDEX_OFFERED_RESET_KEY in stored:
@@ -273,6 +283,27 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
         os.replace(tmp, _marker_path(orbital_dir))
     except OSError as e:
         logger.warning("memory pass: could not write the cleanup marker (%s)", e)
+
+
+def record_failure(orbital_dir: str, *, failed_at: datetime) -> None:
+    """The model run failed: remember when, and replace the last outcome so
+    the 10%-growth wait of an earlier "nothing to change" does not hold the
+    retry. Every other key stays: the files were not tidied. Never raises."""
+    try:
+        path = _marker_path(orbital_dir)
+        data = read_marker(orbital_dir)
+        keep_mtime = os.stat(path) if data and WATERMARK_KEY not in data else None
+        data[FAILED_AT_KEY] = failed_at.astimezone(timezone.utc).isoformat()
+        data[OUTCOME_KEY] = "failed"
+        os.makedirs(orbital_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        if keep_mtime is not None:       # that mtime is the last pass to ``watermark``
+            os.utime(path, ns=(keep_mtime.st_atime_ns, keep_mtime.st_mtime_ns))
+    except Exception as e:  # noqa: BLE001 — bookkeeping never fails a pass
+        logger.warning("memory pass: could not record the failed run (%s)", e)
 
 
 # Spec 221: the places (folders ``name/`` or files) INDEX upkeep has offered
@@ -292,8 +323,10 @@ INDEX_OFFERED_RESET_VALUE = 224
 
 
 def _records_a_pass(stored: dict) -> bool:
-    """The marker says something about a pass (any key but the offered list)."""
-    return bool(set(stored) - {INDEX_OFFERED_KEY, INDEX_OFFERED_RESET_KEY})
+    """The marker says something about a finished pass (any key but the
+    offered list and a failed run)."""
+    return bool(set(stored) - {INDEX_OFFERED_KEY, INDEX_OFFERED_RESET_KEY,
+                               FAILED_AT_KEY, OUTCOME_KEY})
 
 
 def _offered_from(stored: dict) -> list[str]:
@@ -356,6 +389,19 @@ def grown_since_no_change(orbital_dir: str, over_keys) -> bool:
     return False
 
 
+def model_run_due(orbital_dir: str, *, now: datetime | None = None) -> bool:
+    """False while the last model run is less than ``EDITOR_AUTO_INTERVAL_S``
+    old, or the last failed one less than ``EDITOR_RETRY_AFTER_FAILURE_S``."""
+    stored = read_marker(orbital_dir)
+    now = now or datetime.now(timezone.utc)
+    for key, wait in ((WATERMARK_KEY, EDITOR_AUTO_INTERVAL_S),
+                      (FAILED_AT_KEY, EDITOR_RETRY_AFTER_FAILURE_S)):
+        at = _parse_iso(stored.get(key))
+        if at is not None and (now - at).total_seconds() < wait:
+            return False
+    return True
+
+
 def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=()) -> bool:
     """Gate for the AUTOMATIC over-budget trigger (cheap: stats + one JSON).
 
@@ -368,11 +414,8 @@ def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=())
     """
     if not has_delta(orbital_dir):
         return False
-    last = _parse_iso(read_marker(orbital_dir).get(WATERMARK_KEY))
-    if last is not None:
-        now = now or datetime.now(timezone.utc)
-        if (now - last).total_seconds() < EDITOR_AUTO_INTERVAL_S:
-            return False
+    if not model_run_due(orbital_dir, now=now):
+        return False
     return grown_since_no_change(orbital_dir, over_keys)
 
 
@@ -380,12 +423,17 @@ def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=())
 # Rolling backup
 # ---------------------------------------------------------------------------
 
-def backup_live_files(orbital_dir: str, *, now: datetime | None = None) -> str | None:
+def backup_live_files(orbital_dir: str, *, now: datetime | None = None,
+                      prune: bool = True) -> str | None:
     """Copy the four live files into ``orbital/backups/memory-editor-<ts>/``.
 
     Keeps the newest ``BACKUP_KEEP`` backups (only this pass's own dirs are
     ever pruned). Returns the directory, or None when there was nothing to
     back up or the copy failed — in which case the caller must not edit.
+
+    ``prune=False``: the caller does not know yet whether it will change
+    anything; it ends with ``close_backup``, and older backups are only
+    pruned then.
     """
     now = now or datetime.now(timezone.utc)
     root = os.path.join(orbital_dir, BACKUP_DIRNAME)
@@ -404,6 +452,44 @@ def backup_live_files(orbital_dir: str, *, now: datetime | None = None) -> str |
     except OSError as e:
         logger.warning("memory pass: backup failed (%s); not editing", e)
         return None
+    if prune:
+        _prune_backups(root)
+    return dest
+
+
+def close_backup(orbital_dir: str, backup_dir: str | None) -> str | None:
+    """End a pass that opened ``backup_dir`` with ``prune=False``. When every
+    live file is still byte for byte its copy, the copy is removed, so a pass
+    that changed nothing never pushes a useful backup out; otherwise it is
+    kept and the oldest ones go. Returns the directory when it was kept."""
+    if backup_dir is None:
+        return None
+    try:
+        unchanged = all(
+            _bytes_or_none(path) == _bytes_or_none(os.path.join(backup_dir, os.path.basename(path)))
+            for path in _layer1_paths(orbital_dir).values())
+    except OSError:
+        unchanged = False                # cannot tell: keep it
+    if unchanged:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        try:
+            os.rmdir(os.path.dirname(backup_dir))     # only when it held nothing else
+        except OSError:
+            pass
+        return None
+    _prune_backups(os.path.dirname(backup_dir))
+    return backup_dir
+
+
+def _bytes_or_none(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def _prune_backups(root: str) -> None:
     try:
         mine = sorted(
             d for d in os.listdir(root)
@@ -413,7 +499,6 @@ def backup_live_files(orbital_dir: str, *, now: datetime | None = None) -> str |
             shutil.rmtree(os.path.join(root, old), ignore_errors=True)
     except OSError:
         pass
-    return dest
 
 
 # ---------------------------------------------------------------------------
@@ -746,6 +831,17 @@ class TurnResult:
         }
 
 
+# The loop's exit paths that mean the run did not get to do its work: the
+# model could not answer, the run was cut off, or it stopped to wait for a
+# person nobody will be. Any other path (a final answer, the tool cap, a loop
+# guard) is a run that happened.
+FAILED_TURN_ENDS = frozenset({
+    "llm_error", "internal_error", "context_overflow", "empty_response",
+    "budget_blocked", "cancel", "cancelled", "stopped", "error", "not_started",
+    "approval_pause", "paused", "credential_request",
+})
+
+
 @dataclass
 class EditorResult:
     ok: bool                            # the turn ran (or was declined) without error
@@ -785,7 +881,7 @@ def _sizes(workspace_files) -> dict[str, tuple[int, int, int]]:
 def _folded(workspace_files) -> list[str]:
     """Entry files whose injected view folds (a section count line appears)."""
     out = []
-    for key in ("decisions", "lessons"):     # PROJECT_STATE never folds (1130 item 2)
+    for key in ("decisions", "lessons"):     # PROJECT_STATE is trimmed by rule (1130 item 2)
         raw = workspace_files.read(key)
         if not raw:
             continue
@@ -802,7 +898,7 @@ async def run_pass(
     unlisted=(),
 ) -> EditorResult:
     """One pass: backup → prepass → task message → one Memory turn →
-    conservation → outcome. Never raises for model/tool trouble — that comes
+    conservation → outcome → size floor. Never raises for model/tool trouble — that comes
     back as ``ok=False``.
 
     ``run_turn(task_text)`` is supplied by the agent manager: it appends the
@@ -811,14 +907,35 @@ async def run_pass(
     """
     from agent_os.agent import workspace_files as _wf
 
-    now = now or datetime.now(timezone.utc)
-    today = today or datetime.now().date().isoformat()
     orbital_dir = workspace_files.dir
-
-    backup_dir = backup_live_files(orbital_dir, now=now)
+    backup_dir = backup_live_files(orbital_dir, now=now, prune=False)
     if backup_dir is None and any(workspace_files.exists(k) for k in LIVE_KEYS):
         return EditorResult(ok=False, outcome="failed", error="backup failed")
-    pre = _wf.prepass(workspace_files, today=today)
+    try:
+        result = await _run_pass(
+            workspace_files, run_turn, list_sessions=list_sessions, project_id=project_id,
+            today=today or datetime.now().date().isoformat(), over_keys=over_keys, forced=forced,
+            trigger=trigger, unlisted=unlisted, backup_dir=backup_dir)
+        # The size floor never moves an entry (spec 124 §3.5): it trims INDEX
+        # and logs what is still past its hard cap. The over-budget trigger
+        # stays armed: the next change to a memory file is a delta again.
+        _wf._apply_hard_caps(workspace_files)
+    finally:
+        kept = close_backup(orbital_dir, backup_dir)
+    result.backup_dir = kept
+    _write_run_record(kept, result, trigger=trigger)
+    return result
+
+
+async def _run_pass(
+    workspace_files, run_turn, *, list_sessions, project_id: str, today: str,
+    over_keys, forced: bool, trigger: str, unlisted, backup_dir: str | None,
+) -> EditorResult:
+    """``run_pass`` between its backup and its size floor."""
+    from agent_os.agent import workspace_files as _wf
+
+    orbital_dir = workspace_files.dir
+    pre = _wf.prepass(workspace_files, today=today, backup_dir=backup_dir)
 
     snapshot = {k: workspace_files.read(k) or "" for k in LIVE_KEYS}
     since = watermark(orbital_dir)
@@ -831,7 +948,8 @@ async def run_pass(
         sessions=sessions, today=today, tool_cap=EDITOR_MAX_CALLS, unlisted=unlisted,
     )
 
-    result = EditorResult(ok=True, outcome="no_change", backup_dir=backup_dir)
+    result = EditorResult(ok=True, outcome="no_change")
+    turn_started = time.monotonic()
     try:
         turn = await asyncio.wait_for(run_turn(task_text), timeout=EDITOR_TOTAL_TIMEOUT_S)
     except asyncio.CancelledError:
@@ -845,9 +963,16 @@ async def run_pass(
         logger.warning("memory session: the turn failed (%s)", e)
         result.ok, result.outcome, result.error = False, "failed", str(e)
         turn = None
+    if turn is not None and turn.ended in FAILED_TURN_ENDS:
+        # The loop swallows a model error and a cancellation (the timeout
+        # above cancels it) and still reports a turn.
+        timed_out = time.monotonic() - turn_started >= EDITOR_TOTAL_TIMEOUT_S
+        result.ok, result.outcome = False, "failed"
+        result.error = "turn timed out" if timed_out else f"the turn ended early ({turn.ended})"
+        logger.warning("memory session: %s", result.error)
     result.turn = turn
     result.calls = turn.llm_calls if turn else 0
-    if turn is not None and unlisted:
+    if turn is not None and result.ok and unlisted:
         mark_offered(orbital_dir, unlisted)      # spec 221: the task named them
 
     # Post-pass, whatever happened in the turn: INDEX keeps its archive
@@ -895,7 +1020,6 @@ async def run_pass(
         logger.info("memory pass: %s (project=%s trigger=%s written=%s restored=%s error=%s)",
                     result.outcome, project_id, trigger, result.written, result.restored,
                     result.error)
-    _write_run_record(backup_dir, result, trigger=trigger)
     return result
 
 

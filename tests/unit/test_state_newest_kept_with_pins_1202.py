@@ -4,15 +4,16 @@
 
 """1202: state can still be recorded when pinned entries fill the budget.
 
-The rule that keeps PROJECT_STATE at its budget (1130 item 2) never moves a
-section's newest entry. The folded view broke that when the section already
+The rule that keeps PROJECT_STATE at its budget (1130 item 2) used to follow
+the folded view, which broke when the section already
 showed a pinned entry: the newest unpinned entry was not kept, so in a
 project whose pinned entries alone pass the budget every entry the agent
 recorded was moved to the archive in the same write, and the tool note
 called it "older". Now:
 
-- the newest unpinned entry of each section is kept whatever is pinned there;
-- an entry the write itself added is never moved by that write;
+- the view shows the newest unpinned entry of each section whatever is
+  pinned there;
+- an entry recorded today or yesterday is never moved by the rule;
 - the note only ever names entries that were in the file before the write;
 - the file then stays past its hard cap, and the stuck-over-budget flag
   (``state_stuck_over_budget``) is what tells the agent.
@@ -140,45 +141,41 @@ def _pins_and_a_mixed_section() -> str:
     return "## Rules\n" + "\n".join(_pinned(90)) + "\n\n## Mixed\n" + "\n".join(mixed) + "\n"
 
 
-def test_the_newest_unpinned_entry_of_a_section_with_a_pin_is_shown_and_kept(tmp_path):
+def test_the_view_shows_the_newest_unpinned_entry_of_a_section_with_a_pin():
     text = M.ensure_format_header(_pins_and_a_mixed_section(), "state")
-    view = M.inject_view(text, "state", HARD)
-    assert M.split_state_to_view(text, HARD)[1], "the older mixed facts can move"
-    kept, moved = M.split_state_to_view(text, HARD)
-    assert "m00004" in _blocks(kept)                                 # touched last: the section's newest
-    assert "m00004" not in {b.id for b in moved}
-    assert "mixpin" in _blocks(kept)
-    assert kept.count("tag:pinned") == 91
-    # fixed point
-    assert M.split_state_to_view(kept, HARD)[1] == []
-    assert view is not None
+    _view, shown = M._inject(text, "state", HARD)
+    newest = _blocks(text)["m00004"]
+    assert newest.start in shown
 
 
-def test_the_prepass_keeps_that_entry_too(tmp_path):
+def test_past_the_budget_only_pinned_and_last_day_entries_stay_beside_the_pins(tmp_path):
     wf = _ws(tmp_path)
-    _seed(wf, _pins_and_a_mixed_section())
+    live = _seed(wf, _pins_and_a_mixed_section())
+    yesterday = _entry("written yesterday", "y00001", day="2026-12-01")
+    _seed(wf, live.rstrip("\n") + "\n" + yesterday + "\n")
     prepass(wf, today=TODAY)
-    assert "m00004" in _blocks(wf.read("state"))
-    assert "m00004" not in M.archive_ids(wf.read("state_archive"))
+    kept = _blocks(wf.read("state"))
+    assert "y00001" in kept and "mixpin" in kept
+    assert sum(b.fields.get("tag") == "pinned" for b in kept.values()) == 91
+    assert M.archive_ids(wf.read("state_archive")) == {f"m{i:05d}" for i in range(5)}
 
 
 # ---------------------------------------------------------------------------
 # the ordinary case is as it was
 # ---------------------------------------------------------------------------
 
-def test_a_bulk_write_bigger_than_the_budget_is_still_trimmed_and_not_called_older(tmp_path):
-    """A file written from scratch whose new lines alone pass the budget is
-    kept at the budget as before; what moved was written by this write, so
-    the note does not say "older"."""
+def test_a_bulk_write_bigger_than_the_budget_stays_until_it_is_older_than_a_day(tmp_path):
     wf = _ws(tmp_path)
     bulk = "## Now\n" + "\n".join(f"- fresh fact {i}: " + EN.format(i=i) for i in range(300)) + "\n"
-    result = WriteTool(str(tmp_path)).execute(path="orbital/PROJECT_STATE.md", content=bulk)
-    after = wf.read("state")
-    archive = wf.read("state_archive") or ""
-    assert M.archive_ids(archive)
+    path = wf._file_path("state")
+    for day, moves in ((TODAY, False), ("2026-12-03", False), ("2026-12-04", True)):
+        merged, warnings = M.process_on_write(str(tmp_path), path, wf.read("state") or bulk, today=day)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(merged)
+        assert any("older PROJECT_STATE entries moved to" in w for w in warnings) is moves, day
+    after, archive = wf.read("state"), wf.read("state_archive")
     assert "not shown" not in M.inject_view(after, "state", HARD)
     assert all(f"fresh fact {i}:" in after + archive for i in range(300))
-    assert "PROJECT_STATE entries moved to" in result.content and "older PROJECT_STATE" not in result.content
 
 
 def test_without_pins_a_new_entry_stays_and_older_ones_move(tmp_path):

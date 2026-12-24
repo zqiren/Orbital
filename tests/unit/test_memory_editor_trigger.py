@@ -189,7 +189,7 @@ async def test_over_budget_waits_for_a_change_and_an_old_enough_watermark(tmp_pa
     assert lp._schedule_over_budget_edit(["decisions"]) is False     # nothing changed
     wf.write("decisions", _big_state() + "- new fact\n")
     assert lp._schedule_over_budget_edit(["decisions"]) is False     # changed, ran a minute ago
-    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=2))
+    E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=4))
     wf.write("decisions", _big_state() + "- newer fact\n")
     assert lp._schedule_over_budget_edit(["decisions"]) is True
     await lp.drain_refresh()
