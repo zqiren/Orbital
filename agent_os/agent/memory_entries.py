@@ -1259,6 +1259,121 @@ def _fold_view(
 
 
 # ---------------------------------------------------------------------------
+# A pinned worker's start block: the newest entries, one line each
+# ---------------------------------------------------------------------------
+
+# Whatever the headlines weigh, this many of the newest entries are shown:
+# over-long headlines are cut to make room, down to the floor (tokens).
+_NEWEST_SHOWN = 10
+_HEADLINE_FLOOR = 60
+
+_LEFT_OUT = {      # (one, several, why to open the file)
+    "state": ("state entry is", "state entries are", "earlier state"),
+    "decisions": ("decision is", "decisions are", "an earlier decision"),
+    "lessons": ("lesson is", "lessons are", "an earlier lesson"),
+}
+
+
+def _cut_line(line: str, cap: float) -> str:
+    """``line`` within ``cap`` tokens, ending in an ellipsis when cut."""
+    if est_tokens(line) <= cap:
+        return line
+    used = est_tokens("…")
+    for i, ch in enumerate(line):
+        used += est_tokens(ch)
+        if used > cap:
+            return line[:i].rstrip() + "…"
+    return line
+
+
+def newest_view(content: str | None, key: str, budget: int, path: str) -> str:
+    """An entry file for a pinned worker's start block, within ``budget``
+    tokens; "" when it holds no entry.
+
+    Pinned entries, then the most recently touched (a tie goes to the one
+    later in the file) until the next one does not fit: headline lines only,
+    in file order under their headings. PROJECT_STATE also shows the indented
+    detail of the newest entries it has room left for. When entries were left
+    out, a last line says how many and names ``path``. Unlike ``inject_view``
+    no section is owed an entry: with a section per entry or two, that rule
+    alone fills the budget. Pure: the same content gives the same bytes.
+    """
+    if key not in ENTRY_KEYS:
+        return ""
+    # Legacy shapes (heading entries, loose prose) become entries first.
+    text = strip_format_header(normalise(content, key).text)
+    lines, blocks = state_blocks.parse(text)
+    blocks = [b for b in blocks if b.content_lines]
+    if not blocks:
+        # Prose with no bullet or section anywhere: normalise leaves it alone.
+        text = _COMMENT_RE.sub("", text).strip()
+        if all(not ln.strip() or state_blocks.heading_level(ln) for ln in text.split("\n")):
+            return ""
+        return _head_within(text, budget)
+
+    # The headings each entry sits under, outermost first (line numbers).
+    under: dict[int, list[int]] = {}
+    starts = {b.start for b in blocks}
+    open_headings: list[int] = []
+    inside = {i for b in blocks for i in range(b.start + 1, b.end + 1)}
+    for i, ln in enumerate(lines):
+        level = 0 if i in inside else state_blocks.heading_level(ln)
+        if level:
+            open_headings = [h for h in open_headings
+                             if state_blocks.heading_level(lines[h]) < level] + [i]
+        elif i in starts:
+            under[i] = open_headings
+
+    newest = sorted(blocks, reverse=True, key=lambda b: (
+        b.fields.get("touched") or b.fields.get("created") or "9999-99-99", b.start))
+    pinned = [b for b in newest if _is_pinned(b)]
+    ranked = pinned + [b for b in newest if not _is_pinned(b)]
+
+    def _pick(order: list[state_blocks.Block], cap: float, room: float) -> tuple[dict[int, str], float, int]:
+        """The lines shown (by line number), their weight, entries taken."""
+        shown: dict[int, str] = {}
+        used, taken = 0.0, 0
+        for b in order:
+            add = {h: _cut_line(_strip_inline_comment(lines[h]), cap)
+                   for h in under[b.start] if h not in shown}
+            add[b.start] = _cut_line(b.content_lines[0], cap)
+            cost = sum(est_tokens(ln) + 0.25 for ln in add.values())   # + newline
+            if used + cost > room:
+                break
+            shown.update(add)
+            used += cost
+            taken += 1
+        return shown, used, taken
+
+    def _left_out(n: int) -> str:
+        one, several, why = _LEFT_OUT[key]
+        return (f"{n} older {one if n == 1 else several} in {path}; "
+                f"read it when the task may depend on {why}.")
+
+    room: float = budget
+    shown, used, taken = _pick(ranked, budget, room)
+    if taken < len(ranked):
+        room = budget - est_tokens(_left_out(len(ranked)))
+        must = pinned + [b for b in newest if not _is_pinned(b)][:_NEWEST_SHOWN]
+        cap = max(budget // 8, _HEADLINE_FLOOR)
+        while cap > _HEADLINE_FLOOR and _pick(must, cap, room)[2] < len(must):
+            cap -= 1
+        shown, used, taken = _pick(ranked, cap, room)
+
+    if key == "state":
+        for b in newest:
+            detail = b.content_lines[1:]
+            cost = sum(est_tokens(ln) + 0.25 for ln in detail)
+            if detail and b.start in shown and used + cost <= room:
+                shown[b.start] = "\n".join([shown[b.start], *detail])
+                used += cost
+    out = [shown[i] for i in sorted(shown)]
+    if taken < len(ranked):
+        out.append(_left_out(len(ranked) - taken))
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
 # PROJECT_STATE kept at its budget by rule, no model (1130 item 2): the least
 # recently touched entries leave first, whatever their ``## `` section
 # ---------------------------------------------------------------------------

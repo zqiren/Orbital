@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """A pinned worker's first message carries the project's state, decisions and
-lessons, once, through the built-in agent's own injected view. It is part of
+lessons, once: pinned entries and the newest ones, a line each. It is part of
 the worker thread's cached prefix, so it is never sent again: not when the
 files change, not after a daemon restart.
 """
@@ -94,20 +94,15 @@ async def _send(mgr, adapter, message, handle="codex", **kw):
 # --- the text -----------------------------------------------------------------
 
 
-def test_the_block_is_the_built_in_agents_view_of_the_three_files(env):
+def test_the_block_holds_the_three_files_in_order(env):
     _write(env.ws, {"INDEX.md": "- secret-map — not sent\n"})
-    block = start_memory_block(env.ws)
-    assert block.startswith(START_MEMORY_HEADER + "\n\n[")
-    assert block.endswith("\n\n" + START_MEMORY_FOOTER)
-    at = -1
-    for key, name in (("state", "PROJECT_STATE.md"), ("decisions", "DECISIONS.md"),
-                      ("lessons", "LESSONS.md")):
-        path = os.path.join(env.ws, "orbital", name)
-        view = memory_entries.inject_view(
-            FILES[name], key, START_MEMORY_BUDGETS[key]).strip()
-        assert block.index(f"[{path}]\n{view}") > at
-        at = block.index(f"[{path}]")
-    assert "secret-map" not in block
+    path = lambda name: os.path.join(env.ws, "orbital", name)  # noqa: E731
+    assert start_memory_block(env.ws) == "\n\n".join([
+        START_MEMORY_HEADER,
+        f"[{path('PROJECT_STATE.md')}]\n# State\n- Shipping the kite app.",
+        f"[{path('DECISIONS.md')}]\n# Decisions\n- Kites are blue.",
+        f"[{path('LESSONS.md')}]\n# Lessons\n- Never fly in a storm.",
+        START_MEMORY_FOOTER])
 
 
 def test_identical_files_give_byte_identical_text(env):
@@ -118,7 +113,6 @@ def test_identical_files_give_byte_identical_text(env):
 
 
 def test_a_mature_project_sends_about_6000_tokens(env):
-    # One section a file: the fold keeps the newest entries.
     assert START_MEMORY_BUDGETS == {"state": 2000, "decisions": 2000, "lessons": 2000}
     names = {"PROJECT_STATE.md": "Fact", "DECISIONS.md": "Choice", "LESSONS.md": "Lesson"}
     _write(env.ws, {name: "## Area\n" + "".join(
@@ -131,15 +125,120 @@ def test_a_mature_project_sends_about_6000_tokens(env):
     for name, word in names.items():
         shown = [i for i in range(200) if f"- {word} {i:03d}:" in block]
         assert len(shown) > 20 and shown == list(range(200 - len(shown), 200))
-        assert f"[{200 - len(shown)} more entries in this section not shown — read orbital/{name}" in block
+        path = os.path.join(env.ws, "orbital", name)
+        assert f"\n{200 - len(shown)} older " in block and f" in {path}; read it when" in block
 
 
-def test_a_lower_budget_folds_the_same_way(env, monkeypatch):
-    text = "# Lessons\n\n" + "".join(
-        f"- Lesson {i} about kites.\n  detail {i} " + "word " * 60 + "\n" for i in range(40))
-    _write(env.ws, {"LESSONS.md": text})
-    monkeypatch.setitem(START_MEMORY_BUDGETS, "lessons", 900)
-    assert memory_entries.inject_view(text, "lessons", 900).strip() in start_memory_block(env.ws)
+# --- which entries ------------------------------------------------------------
+
+PATH = "/ws/orbital/FILE.md"
+
+
+def _entry(text, day=None, *detail, tag="", created="2026-01-01"):
+    touched = f" touched:{day}" if day else ""
+    return "\n".join([f"- {text}", f"  <!--mem id:x1 created:{created}{touched}{tag}-->",
+                      *(f"  {d}" for d in detail)]) + "\n"
+
+
+def _view(text, key="decisions", budget=2000):
+    view = memory_entries.newest_view(text, key, budget, PATH)
+    assert memory_entries.est_tokens(view) <= budget
+    assert "<!--" not in view
+    return view
+
+
+def _bullets(view):
+    return [ln for ln in view.split("\n") if ln.startswith("- ")]
+
+
+@pytest.mark.parametrize("key", ["state", "decisions", "lessons"])
+def test_the_newest_entries_win_over_one_per_section(key):
+    # Newest at the end of the file, a section each: the shape that used to
+    # show only the top of the file.
+    text = memory_entries.ensure_format_header("# Title\n\n" + "".join(
+        f"## Topic {i}\n" + _entry(f"Entry {i} " + "word " * 40,
+                                   f"2026-{1 + i // 28:02d}-{1 + i % 28:02d}") + "\n"
+        for i in range(120)), key)
+    view = _view(text, key)
+    n = len(_bullets(view))
+    assert n > 20
+    lines = view.split("\n")
+    assert lines[0] == "# Title"
+    assert [ln.split(" word")[0] for ln in lines[1:-1]] == [
+        x for i in range(120 - n, 120) for x in (f"## Topic {i}", f"- Entry {i}")]
+    noun = {"state": "state entries", "decisions": "decisions", "lessons": "lessons"}[key]
+    assert lines[-1].startswith(f"{120 - n} older {noun} are in {PATH}; read it when the task may")
+
+
+def test_touched_then_created_then_the_later_line():
+    filler = " word" * 40
+    text = (_entry("untouched, created late" + filler, created="2026-05-02")
+            + _entry("same day, first" + filler, "2026-05-01")
+            + _entry("same day, second" + filler, "2026-05-01")
+            + _entry("touched long ago" + filler, "2026-02-01", created="2026-02-01"))
+    # Room for two of the four, then for three.
+    assert [b.split(" word")[0] for b in _bullets(_view(text, budget=160))] == [
+        "- untouched, created late", "- same day, second"]
+    three = _view(text, budget=210)
+    assert [b.split(" word")[0] for b in _bullets(three)] == [
+        "- untouched, created late", "- same day, first", "- same day, second"]
+    assert three.endswith(f"\n1 older decision is in {PATH}; read it when the task "
+                          "may depend on an earlier decision.")
+
+
+def test_a_pinned_entry_is_always_shown_in_its_place():
+    text = "## Old\n" + _entry("The pinned rule", "2020-01-01", tag=" tag:pinned") + "## New\n" + "".join(
+        _entry(f"Entry {i} " + "word " * 40, "2026-06-01") for i in range(100))
+    view = _view(text)
+    assert view.startswith("## Old\n- The pinned rule\n## New\n- Entry ")
+    assert "- Entry 99 " in view
+
+
+def test_only_headings_with_a_shown_entry_and_all_levels_of_them():
+    text = "# T\n\n## Empty\n\n## A\n\n### A1\n" + _entry("one", "2026-01-01") + "\n## B\n" + _entry("two", "2026-01-02")
+    assert _view(text) == "# T\n## A\n### A1\n- one\n## B\n- two"
+
+
+def test_over_long_headlines_are_cut_and_the_ten_newest_still_show():
+    for word in ("word ", "字"):
+        view = _view("".join(
+            f"## S{i}\n" + _entry(f"Entry {i} " + word * 4000, f"2026-01-{i + 1:02d}")
+            for i in range(28)))
+        shown = _bullets(view)
+        assert [b.split(" ")[2] for b in shown[-10:]] == [str(i) for i in range(18, 28)]
+        assert all(b.endswith("…") for b in shown)
+
+
+def test_one_long_headline_with_room_for_it_is_left_whole():
+    text = _entry("long " + "word " * 900, "2026-01-01") + _entry("short", "2026-01-02")
+    assert "…" not in _view(text)
+
+
+def test_more_pinned_text_than_room_stays_within_budget():
+    view = _view("".join(_entry(f"P{i} " + "word " * 300, "2026-01-01", tag=" tag:pinned")
+                         for i in range(100)))
+    assert _bullets(view)[-1].startswith("- P99 ")
+
+
+def test_decisions_and_lessons_never_show_detail():
+    for key in ("decisions", "lessons"):
+        assert _view(_entry("Blue", "2026-01-01", "because the sky is"), key) == "- Blue"
+
+
+def test_state_detail_fills_the_room_left_newest_first():
+    text = "".join(_entry(f"Fact {i}", f"2026-01-0{i}", f"detail {i} " + "word " * 100)
+                   for i in (3, 1, 2))
+    assert [i for i in (1, 2, 3) if f"  detail {i} " in _view(text, "state")] == [1, 2, 3]
+    view = _view(text, "state", budget=300)
+    assert [ln.split(" word")[0] for ln in view.split("\n")] == [
+        "- Fact 3", "  detail 3", "- Fact 1", "- Fact 2", "  detail 2"]
+
+
+def test_old_shapes_still_count_as_entries():
+    assert _view("## 1. Use blue\nbecause the sky is\n") == "- Use blue"
+    assert _view("## Now\nShipping kites.\n", "state") == "## Now\n- Shipping kites."
+    assert _view("Just a paragraph.\n", "state") == "Just a paragraph."
+    assert _view("") == _view(None) == ""
 
 
 @pytest.mark.parametrize("files", [
