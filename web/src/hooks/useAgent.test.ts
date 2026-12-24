@@ -121,3 +121,20 @@ describe('useAgent injectMessage pinned flag (spec 074)', () => {
     expect(lastBody()).toEqual({ content: 'hello', nonce: 'n2' });
   });
 });
+
+describe('a sent message lets the desktop app ask about notifications', () => {
+  it('asks after the send, and not after one that failed', async () => {
+    const ask = vi.fn(async () => {});
+    window.pywebview = { api: { pick_folder: async () => null, request_notifications: ask } };
+    try {
+      const { result } = renderHook(() => useAgent());
+      apiMock.mockRejectedValueOnce(new Error('no key'));
+      await expect(result.current.injectMessage('p1', 'hi')).rejects.toThrow('no key');
+      expect(ask).not.toHaveBeenCalled();
+      await result.current.injectMessage('p1', 'hi');
+      expect(ask).toHaveBeenCalledTimes(1);
+    } finally {
+      delete window.pywebview;
+    }
+  });
+});

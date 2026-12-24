@@ -4,6 +4,7 @@
 
 import { useCallback } from 'react';
 import { api } from '../config';
+import { askToNotify } from '../lib/systemNotify';
 import type { SubAgentTranscriptResult } from '../types';
 
 interface ActionResult {
@@ -164,7 +165,7 @@ export function useAgent() {
       // daemon links them after the send. An older daemon ignores it.
       todoId?: string,
     ) => {
-      return api<InjectResult>(
+      const result = await api<InjectResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/inject`,
         {
           method: 'POST',
@@ -183,6 +184,8 @@ export function useAgent() {
           }),
         },
       );
+      askToNotify();
+      return result;
     },
     [],
   );
