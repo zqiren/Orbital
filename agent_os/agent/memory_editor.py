@@ -17,7 +17,8 @@ tables, and bounds the turn (``EDITOR_MAX_CALLS`` tool calls).
 
 What stays deterministic, in order (``run_pass``):
 
-1. ``backup_live_files`` — the four live files into a rolling backup (last 5);
+1. ``backup_live_files`` — the four live files into a rolling backup (last 5;
+   ``close_backup`` drops the copy again when the pass changed nothing);
 2. ``workspace_files.prepass`` — normalise, stamp, contents tables, INDEX
    archive lines;
 3. the task message (``build_task_message``) appended to the Memory session
@@ -422,12 +423,17 @@ def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=())
 # Rolling backup
 # ---------------------------------------------------------------------------
 
-def backup_live_files(orbital_dir: str, *, now: datetime | None = None) -> str | None:
+def backup_live_files(orbital_dir: str, *, now: datetime | None = None,
+                      prune: bool = True) -> str | None:
     """Copy the four live files into ``orbital/backups/memory-editor-<ts>/``.
 
     Keeps the newest ``BACKUP_KEEP`` backups (only this pass's own dirs are
     ever pruned). Returns the directory, or None when there was nothing to
     back up or the copy failed — in which case the caller must not edit.
+
+    ``prune=False``: the caller does not know yet whether it will change
+    anything; it ends with ``close_backup``, and older backups are only
+    pruned then.
     """
     now = now or datetime.now(timezone.utc)
     root = os.path.join(orbital_dir, BACKUP_DIRNAME)
@@ -446,6 +452,44 @@ def backup_live_files(orbital_dir: str, *, now: datetime | None = None) -> str |
     except OSError as e:
         logger.warning("memory pass: backup failed (%s); not editing", e)
         return None
+    if prune:
+        _prune_backups(root)
+    return dest
+
+
+def close_backup(orbital_dir: str, backup_dir: str | None) -> str | None:
+    """End a pass that opened ``backup_dir`` with ``prune=False``. When every
+    live file is still byte for byte its copy, the copy is removed, so a pass
+    that changed nothing never pushes a useful backup out; otherwise it is
+    kept and the oldest ones go. Returns the directory when it was kept."""
+    if backup_dir is None:
+        return None
+    try:
+        unchanged = all(
+            _bytes_or_none(path) == _bytes_or_none(os.path.join(backup_dir, os.path.basename(path)))
+            for path in _layer1_paths(orbital_dir).values())
+    except OSError:
+        unchanged = False                # cannot tell: keep it
+    if unchanged:
+        shutil.rmtree(backup_dir, ignore_errors=True)
+        try:
+            os.rmdir(os.path.dirname(backup_dir))     # only when it held nothing else
+        except OSError:
+            pass
+        return None
+    _prune_backups(os.path.dirname(backup_dir))
+    return backup_dir
+
+
+def _bytes_or_none(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def _prune_backups(root: str) -> None:
     try:
         mine = sorted(
             d for d in os.listdir(root)
@@ -455,7 +499,6 @@ def backup_live_files(orbital_dir: str, *, now: datetime | None = None) -> str |
             shutil.rmtree(os.path.join(root, old), ignore_errors=True)
     except OSError:
         pass
-    return dest
 
 
 # ---------------------------------------------------------------------------
@@ -855,7 +898,7 @@ async def run_pass(
     unlisted=(),
 ) -> EditorResult:
     """One pass: backup → prepass → task message → one Memory turn →
-    conservation → outcome. Never raises for model/tool trouble — that comes
+    conservation → outcome → size floor. Never raises for model/tool trouble — that comes
     back as ``ok=False``.
 
     ``run_turn(task_text)`` is supplied by the agent manager: it appends the
@@ -864,14 +907,35 @@ async def run_pass(
     """
     from agent_os.agent import workspace_files as _wf
 
-    now = now or datetime.now(timezone.utc)
-    today = today or datetime.now().date().isoformat()
     orbital_dir = workspace_files.dir
-
-    backup_dir = backup_live_files(orbital_dir, now=now)
+    backup_dir = backup_live_files(orbital_dir, now=now, prune=False)
     if backup_dir is None and any(workspace_files.exists(k) for k in LIVE_KEYS):
         return EditorResult(ok=False, outcome="failed", error="backup failed")
-    pre = _wf.prepass(workspace_files, today=today)
+    try:
+        result = await _run_pass(
+            workspace_files, run_turn, list_sessions=list_sessions, project_id=project_id,
+            today=today or datetime.now().date().isoformat(), over_keys=over_keys, forced=forced,
+            trigger=trigger, unlisted=unlisted, backup_dir=backup_dir)
+        # The size floor never moves an entry (spec 124 §3.5): it trims INDEX
+        # and logs what is still past its hard cap. The over-budget trigger
+        # stays armed: the next change to a memory file is a delta again.
+        _wf._apply_hard_caps(workspace_files)
+    finally:
+        kept = close_backup(orbital_dir, backup_dir)
+    result.backup_dir = kept
+    _write_run_record(kept, result, trigger=trigger)
+    return result
+
+
+async def _run_pass(
+    workspace_files, run_turn, *, list_sessions, project_id: str, today: str,
+    over_keys, forced: bool, trigger: str, unlisted, backup_dir: str | None,
+) -> EditorResult:
+    """``run_pass`` between its backup and its size floor."""
+    from agent_os.agent import workspace_files as _wf
+
+    orbital_dir = workspace_files.dir
+    pre = _wf.prepass(workspace_files, today=today, backup_dir=backup_dir)
 
     snapshot = {k: workspace_files.read(k) or "" for k in LIVE_KEYS}
     since = watermark(orbital_dir)
@@ -884,7 +948,7 @@ async def run_pass(
         sessions=sessions, today=today, tool_cap=EDITOR_MAX_CALLS, unlisted=unlisted,
     )
 
-    result = EditorResult(ok=True, outcome="no_change", backup_dir=backup_dir)
+    result = EditorResult(ok=True, outcome="no_change")
     turn_started = time.monotonic()
     try:
         turn = await asyncio.wait_for(run_turn(task_text), timeout=EDITOR_TOTAL_TIMEOUT_S)
@@ -956,7 +1020,6 @@ async def run_pass(
         logger.info("memory pass: %s (project=%s trigger=%s written=%s restored=%s error=%s)",
                     result.outcome, project_id, trigger, result.written, result.restored,
                     result.error)
-    _write_run_record(backup_dir, result, trigger=trigger)
     return result
 
 

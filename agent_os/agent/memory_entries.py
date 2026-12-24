@@ -1380,11 +1380,13 @@ def _has_state_trim_backup(orbital_dir: str) -> bool:
     )
 
 
-def _backup_before_state_trim(orbital_dir: str, *, moving: int, reason: str) -> bool:
-    """Copy the live files into the rolling backup and mark the folder as a
-    rule-based move's. False when the copy failed (the caller moves nothing)."""
+def _backup_before_state_trim(orbital_dir: str, *, moving: int, reason: str,
+                              backup_dir: str | None = None) -> bool:
+    """Copy the live files into the rolling backup (or use the one the running
+    pass made, ``backup_dir``) and mark the folder as a rule-based move's.
+    False when the copy failed (the caller moves nothing)."""
     from agent_os.agent import memory_editor as _editor
-    dest = _editor.backup_live_files(orbital_dir)
+    dest = backup_dir or _editor.backup_live_files(orbital_dir)
     if dest is None:
         return not any(
             os.path.isfile(os.path.join(orbital_dir, MEMORY_FILENAME[k])) for k in MEMORY_FILENAME
@@ -1447,7 +1449,7 @@ def archive_trimmed(
 
 
 def keep_state_at_budget(
-    orbital_dir: str, text: str, *, today: str | None = None,
+    orbital_dir: str, text: str, *, today: str | None = None, backup_dir: str | None = None,
 ) -> tuple[str, list[str], list[str]]:
     """Trim an over-budget PROJECT_STATE (``split_state_by_recency``) into
     PROJECT_STATE_ARCHIVE.md under ``## [trimmed DATE]``, each entry below
@@ -1470,7 +1472,8 @@ def keep_state_at_budget(
         reason = "first"
     elif len(moved) > STATE_TRIM_BACKUP_OVER:
         reason = "large"
-    if reason and not _backup_before_state_trim(orbital_dir, moving=len(moved), reason=reason):
+    if reason and not _backup_before_state_trim(
+            orbital_dir, moving=len(moved), reason=reason, backup_dir=backup_dir):
         logger.warning("state trim: backup failed; leaving PROJECT_STATE.md as written")
         return text, [], []
     filename = ARCHIVE_FILENAME[ARCHIVE_OF["state"]]

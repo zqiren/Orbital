@@ -682,10 +682,6 @@ async def run_session_end_routine(
             workspace_files, run_turn, list_sessions=list_sessions, project_id=project_id,
             over_keys=over, forced=force, trigger=trigger, unlisted=unlisted,
         )
-        # The size floor never moves an entry (spec 124 §3.5): it only logs
-        # what is still past its hard cap. The existing over-budget trigger
-        # stays armed: the next change to a memory file is a delta again.
-        _apply_hard_caps(workspace_files)
         if on_pass_done is not None:
             try:
                 on_pass_done(result)
@@ -719,14 +715,17 @@ def _run_rules_only(workspace_files: WorkspaceFileManager, over: list[str], *,
         return None
     if not memory_editor.claim(workspace_files.workspace):
         return "in_flight"
+    backup_dir = None
     try:
         before = {k: workspace_files.read(k) for k in _DELTA_KEYS}
-        if memory_editor.backup_live_files(workspace_files.dir) is None:
+        backup_dir = memory_editor.backup_live_files(workspace_files.dir, prune=False)
+        if backup_dir is None:
             return None
-        prepass(workspace_files)
+        prepass(workspace_files, backup_dir=backup_dir)
         _apply_hard_caps(workspace_files)
         changed = [k for k in _DELTA_KEYS if workspace_files.read(k) != before[k]]
     finally:
+        memory_editor.close_backup(workspace_files.dir, backup_dir)
         memory_editor.release(workspace_files.workspace)
     if not changed:
         return None
@@ -852,7 +851,8 @@ class PrepassResult:
     warnings: dict[str, list[str]] = field(default_factory=dict)
 
 
-def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None) -> PrepassResult:
+def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None,
+            backup_dir: str | None = None) -> PrepassResult:
     """The deterministic step before a tidy pass (spec 124 §3.7): normalise
     (N1–N5, legacy pointers folded into the archive), stamp ids, give every
     existing archive its contents table, refresh the INDEX archive lines.
@@ -860,6 +860,7 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
     Idempotent: a conforming project is left byte-identical. Returns what
     was rewritten and the paths the folded pointers named (the Memory
     session's task message lists them; nothing else consumes them yet).
+    ``backup_dir``: the backup the running pass already made.
     """
     today = today or date.today().isoformat()
     result = PrepassResult()
@@ -877,7 +878,7 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
             # moves to the archive by rule (archive written first, inside
             # keep_state_at_budget).
             prepared, _moved, trim_warnings = _mem.keep_state_at_budget(
-                workspace_files.dir, prepared, today=today)
+                workspace_files.dir, prepared, today=today, backup_dir=backup_dir)
             warnings = [*warnings, *trim_warnings]
         if prepared != content:
             workspace_files.write(key, prepared)
