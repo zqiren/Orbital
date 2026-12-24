@@ -81,14 +81,17 @@ class StaleOkView:
 # Code: "Failed to authenticate. API Error: 401 … authentication_error …
 # OAuth token has expired", "OAuth session expired", "… could not be
 # refreshed", "Invalid API key · Please run /login". Matched against error
-# text only, never against a successful turn's output.
+# text only, never against a successful turn's output. ACP agents answer
+# "Authentication required[: what to run]"; that phrase also turns up in prose
+# about other people's endpoints, so it must open its line.
 _AUTH_FAILURE_RE = re.compile(
     r"failed to authenticate"
     r"|authentication_error"
     r"|oauth (?:session|token) (?:has )?expired"
     r"|could not be refreshed"
-    r"|please run /login",
-    re.IGNORECASE,
+    r"|please run /login"
+    r"|^\s*(?:error:\s*)*authentication required\s*(?:[:.(]|$)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
@@ -485,6 +488,13 @@ class SetupEngine:
         # (see ``note_auth_failure``). In-memory: a restart forgets it, and
         # the next failing dispatch records it again.
         self._auth_failures: set[str] = set()
+        # The agent's own words for the record above, when it gave any.
+        self._auth_failure_details: dict[str, str] = {}
+        # What an agent whose manifest names a ``session_check`` last said
+        # about its sign-in, on the handshake's process: slug -> (binary
+        # identity, signed in, its words). Only an explicit answer is kept,
+        # so a timeout leaves the previous one standing.
+        self._sign_in_answers: dict[str, tuple[tuple, bool, str | None]] = {}
         # Slugs whose last turn its vendor refused with a reason the
         # manifest declares (``runtime.refusal_patterns``), with the
         # vendor's words: {"reason", "detail"} (see ``note_refusal``).
@@ -746,7 +756,8 @@ class SetupEngine:
     # ------------------------------------------------------------------
 
     def note_auth_failure(self, slug: str, text: str | None,
-                          account: str = "home") -> bool:
+                          account: str = "home", *,
+                          detail: str | None = None) -> bool:
         """Record that ``slug``'s dispatch failed with an authentication
         error, when ``text`` says so. Returns whether it was recorded.
 
@@ -754,6 +765,11 @@ class SetupEngine:
         expired token still probes as signed in; the failed dispatch is the
         only evidence, and no network call is added to the probe. Drops the
         cached sweep so the card turns on its next read.
+
+        ``detail``: the agent's own words, for the card. An agent that can be
+        asked about its sign-in (``session_check``) is asked at once, on a
+        thread: its "signed out" replaces this record, so a later sign-in in
+        a terminal is seen by the next check.
         """
         if not is_auth_failure_text(text):
             return False
@@ -768,10 +784,40 @@ class SetupEngine:
             return True
         if slug not in self._auth_failures:
             self._auth_failures.add(slug)
+            if detail:
+                self._auth_failure_details[slug] = detail[: self._REFUSAL_DETAIL_CHARS]
             self._patch_auth_record(slug)
             logger.info("%s: dispatch failed with an authentication error; "
                         "marking its sign-in as expired", slug)
+            if self._session_check_cred(self._registry.get(slug)) is not None:
+                threading.Thread(target=self._confirm_auth_failure, args=(slug,),
+                                 name=f"sign-in-check-{slug}", daemon=True).start()
         return True
+
+    def _confirm_auth_failure(self, slug: str) -> None:
+        try:
+            self.refresh_agent(slug, cause="auth_failed")
+        except Exception:  # noqa: BLE001 — the record stands on its own
+            logger.warning("sign-in check failed for %s", slug, exc_info=True)
+
+    def refuses_offline_now(self, slug: str) -> bool:
+        """Whether ``slug`` is an agent that says "Authentication required"
+        when it cannot reach its vendor (``session_check_host``: Copilot), and
+        it cannot right now: its refusal then says nothing about the sign-in.
+        Opens a connection; never call it on the event loop."""
+        from agent_os.agents.handshake import host_reachable
+        cred = self._session_check_cred(self._registry.get(slug))
+        host = cred.session_check_host if cred is not None else ""
+        return bool(host) and not host_reachable(host)
+
+    def forget_auth_failures(self) -> None:
+        """The user's "Check again" (POST …/refresh): they may have signed in
+        from a terminal, which most probes cannot see. The next refused start
+        or turn records it again. Called before the refresh re-runs the
+        sweep, so nothing is patched here."""
+        self._auth_failures.clear()
+        self._auth_failure_details.clear()
+        self._account_failures.clear()
 
     def clear_auth_failure(self, slug: str, account: str = "home") -> None:
         """Forget the expired-sign-in record: a turn succeeded, a login was
@@ -782,8 +828,12 @@ class SetupEngine:
                 self._patch_auth_record(slug)
             return
         if slug in self._auth_failures:
-            self._auth_failures.discard(slug)
+            self._drop_auth_failure(slug)
             self._patch_auth_record(slug)
+
+    def _drop_auth_failure(self, slug: str) -> None:
+        self._auth_failures.discard(slug)
+        self._auth_failure_details.pop(slug, None)
 
     def _refusal_for(self, slug: str, installed: bool, creds_ok: bool) -> dict | None:
         """The refused-turn record as the status carries it: only on an
@@ -817,6 +867,8 @@ class SetupEngine:
                         getattr(status, "installed", False)
                         and getattr(status, "credentials_configured", False)
                         and slug in self._auth_failures)
+                    status.sign_in_detail = self._sign_in_detail(
+                        slug, creds_ok=bool(getattr(status, "credentials_configured", False)))
                     status.refusal = self._refusal_for(
                         slug, getattr(status, "installed", False),
                         getattr(status, "credentials_configured", False))
@@ -947,6 +999,14 @@ class SetupEngine:
         # Dependencies
         deps_met, missing_deps = self.check_dependencies(manifest)
 
+        # ACP agents: does the binary actually speak the protocol? Before the
+        # credentials: the same process answers for the sign-in of an agent
+        # that declares a ``session_check``.
+        if handshake_wait is None:
+            handshake_wait = getattr(self._sweep_local, "handshake_wait", None)
+        handshake = (self._handshake_for(manifest, binary, wait=handshake_wait)
+                     if installed else None)
+
         # Credentials. A CLI that is not installed is not probed: the bare
         # command can only fail, and it logged an "auth probe failed" WARNING
         # per absent agent on every sweep (1018 bench item 9).
@@ -961,7 +1021,7 @@ class SetupEngine:
         if manifest.slug in self._auth_failures and installed and not creds_ok:
             # Discarded, not ``clear_auth_failure``: this status is the one
             # being built, so there is no cached entry to patch.
-            self._auth_failures.discard(manifest.slug)
+            self._drop_auth_failure(manifest.slug)
         auth_expired = installed and creds_ok and manifest.slug in self._auth_failures
         # A refused turn: kept across re-probes (the probe cannot see it). A
         # probe that says signed out drops it, as above: the next sign-in may
@@ -978,12 +1038,6 @@ class SetupEngine:
             account_facts = self.account_facts(
                 manifest.slug, home_signed_in=creds_ok,
                 home_expired=manifest.slug in self._auth_failures)
-
-        # ACP agents: does the binary actually speak the protocol?
-        if handshake_wait is None:
-            handshake_wait = getattr(self._sweep_local, "handshake_wait", None)
-        handshake = (self._handshake_for(manifest, binary, wait=handshake_wait)
-                     if installed else None)
 
         # Build setup actions
         actions = self._build_actions(manifest, installed, missing_deps, missing_creds,
@@ -1018,6 +1072,8 @@ class SetupEngine:
             handshake=handshake,
             refusal=refusal,
             accounts=account_facts,
+            sign_in_detail=(self._sign_in_detail(manifest.slug, creds_ok=creds_ok)
+                            if installed else None),
         )
 
     def _version_for(self, slug: str, binary: str, cmd: str,
@@ -1162,10 +1218,28 @@ class SetupEngine:
             return None
         import concurrent.futures
 
-        future = self._handshake_future(manifest, binary)
+        asks = self._session_check_cred(manifest) is not None
+        if asks and not getattr(self._sweep_local, "in_sweep", False):
+            # A single-agent check follows a change (a login) or decides a
+            # dispatch: an answer already on its way may predate that, so let
+            # it finish and ask again.
+            with self._handshake_lock:
+                earlier = self._handshake_futures.get(
+                    self._binary_identity(manifest.slug, binary))
+            if earlier is not None:
+                concurrent.futures.wait([earlier], timeout=wait)
+            future = self._handshake_future(manifest, binary, ask_again=True)
+        else:
+            future = self._handshake_future(manifest, binary)
         try:
             return dict(future.result(timeout=wait))
         except concurrent.futures.TimeoutError:
+            with self._handshake_lock:
+                known = self._handshakes.get(self._binary_identity(manifest.slug, binary))
+            if known is not None:
+                # Only the sign-in is being asked again; that answer is
+                # patched in when it lands.
+                return dict(known)
             # Still running: unknown never blocks, and the verdict is patched
             # into the cached sweep when it lands (_run_handshake_inner).
             return {"state": "unknown", "detail": None, "pending": True,
@@ -1177,7 +1251,9 @@ class SetupEngine:
 
     def _start_handshakes(self) -> None:
         """Start the handshake of every installed ACP agent whose verdict is
-        not cached, so the sweep only waits for the slowest of them."""
+        not cached, so the sweep only waits for the slowest of them. An agent
+        with a ``session_check`` is asked again on every sweep: a sign-in
+        lapses without its binary changing."""
         for manifest in self._registry.list_all():
             runtime = getattr(manifest, "runtime", None)
             if getattr(runtime, "transport", "") != "acp-sdk":
@@ -1187,17 +1263,22 @@ class SetupEngine:
             except Exception:  # noqa: BLE001 — the per-agent check reports it
                 continue
             if binary is not None:
-                self._handshake_future(manifest, binary)
+                self._handshake_future(
+                    manifest, binary,
+                    ask_again=self._session_check_cred(manifest) is not None)
 
-    def _handshake_future(self, manifest: AgentManifest, binary: str):
+    def _handshake_future(self, manifest: AgentManifest, binary: str, *,
+                          ask_again: bool = False):
         """The (single-flight) handshake for this binary identity, already
-        resolved when the verdict is cached."""
+        resolved when the verdict is cached (unless ``ask_again``)."""
         import concurrent.futures
 
         identity = self._binary_identity(manifest.slug, binary)
         with self._handshake_lock:
             cached = self._handshakes.get(identity)
-            if cached is not None:
+            running = self._handshake_futures.get(identity)
+            if cached is not None and not ask_again and (
+                    running is None or self._session_check_cred(manifest) is None):
                 done: concurrent.futures.Future = concurrent.futures.Future()
                 done.set_result(dict(cached))
                 return done
@@ -1230,9 +1311,28 @@ class SetupEngine:
             env = self.get_adapter_config(manifest.slug, "").get("env")
         except ValueError:
             pass
+        from agent_os.agents import handshake as _handshake
+        cred = self._session_check_cred(manifest)
+        ask = cred is not None and (
+            not cred.session_check_host or _handshake.host_reachable(cred.session_check_host))
         result = acp_handshake([binary] + list(manifest.runtime.args or []),
                                env=env, cwd=self._data_dir if os.path.isdir(
-                                   self._data_dir) else None)
+                                   self._data_dir) else None,
+                               **({"session_check": cred.session_check} if ask else {}))
+        signed_in = result.pop("signed_in", None)
+        words = result.pop("signed_in_detail", None)
+        if cred is not None:
+            with self._handshake_lock:
+                known = self._handshakes.get(identity)
+            if known is not None and known.get("state") == "ok" and result["state"] != "ok":
+                # This binary has answered before and was only asked again for
+                # its sign-in: one bad start is not "can't connect".
+                result = dict(known)
+            if signed_in is not None:
+                self._sign_in_answers[manifest.slug] = (identity, signed_in, words)
+                if signed_in is False:
+                    logger.info("%s: the agent says it is signed out (%s)",
+                                manifest.slug, words)
         if result["state"] == "failed":
             logger.warning("ACP handshake failed for %s (%s): %s",
                            manifest.slug, binary, result.get("detail"))
@@ -1241,7 +1341,7 @@ class SetupEngine:
             # until the binary changes.
             with self._handshake_lock:
                 self._handshakes[identity] = dict(result)
-        if result["state"] != "unknown":
+        if result["state"] != "unknown" or signed_in is not None:
             # A sweep may already have reported this agent pending ("unknown",
             # which reads ready) while the handshake ran. Nothing expires by
             # age any more (spec 200), so the verdict is written into the
@@ -1261,11 +1361,18 @@ class SetupEngine:
 
     def _with_landed_handshakes(self, results):
         """``results`` with every pending handshake whose verdict has landed
-        since it was read replaced by that verdict; the same list when there
-        is none. Called under ``_cache_lock`` (spec 136: a "failed" verdict
-        must never stay hidden behind "unknown", which reads ready)."""
+        since it was read replaced by that verdict, and every sign-in brought
+        to the agent's own latest answer (``session_check``); the same list
+        when nothing changed. Called under ``_cache_lock`` (spec 136: a
+        "failed" verdict must never stay hidden behind "unknown", which reads
+        ready)."""
         out = None
         for index, status in enumerate(results):
+            answered = self._with_sign_in_answer(status)
+            if answered is not status:
+                if out is None:
+                    out = list(results)
+                out[index] = status = answered
             handshake = getattr(status, "handshake", None)
             if not (isinstance(handshake, dict) and handshake.get("pending")):
                 continue
@@ -1283,6 +1390,66 @@ class SetupEngine:
             status.handshake = dict(verdict)
             out[index] = status
         return results if out is None else out
+
+    @staticmethod
+    def _session_check_cred(manifest):
+        """The credential whose sign-in the agent itself can be asked about
+        (``session_check``), or None."""
+        if getattr(getattr(manifest, "runtime", None), "transport", "") != "acp-sdk":
+            return None
+        creds = getattr(getattr(manifest, "setup", None), "credentials", None)
+        for cred in creds if isinstance(creds, list) else ():
+            if cred.type == "oauth_cli" and cred.required and getattr(cred, "session_check", ""):
+                return cred
+        return None
+
+    def _sign_in_answer(self, slug: str, binary: str | None) -> tuple[bool | None, str | None]:
+        """What this binary last said about its sign-in, and its words."""
+        kept = self._sign_in_answers.get(slug)
+        if kept is None or not binary or kept[0] != self._binary_identity(slug, binary):
+            return None, None
+        return kept[1], kept[2]
+
+    def _sign_in_detail(self, slug: str, *, creds_ok: bool) -> str | None:
+        if creds_ok:
+            return self._auth_failure_details.get(slug)
+        kept = self._sign_in_answers.get(slug)
+        return kept[2] if kept is not None and kept[1] is False else None
+
+    def _with_sign_in_answer(self, status):
+        """``status`` as its agent's latest answer about the sign-in has it,
+        or the same object when that changes nothing."""
+        slug = getattr(status, "slug", None)
+        if slug not in self._sign_in_answers or getattr(status, "installed", None) is not True:
+            return status
+        manifest = self._registry.get(slug)
+        cred = self._session_check_cred(manifest)
+        signed_in, _words = self._sign_in_answer(slug, status.binary_path)
+        if cred is None or signed_in is None:
+            return status
+        # The CLI's own status command still has its say.
+        refused = signed_in is False or (
+            bool(cred.check_command) and self._auth_verdicts.get((slug, cred.key)) is False)
+        missing = [k for k in status.missing_credentials if k != cred.key]
+        if refused:
+            missing.append(cred.key)
+        if (cred.key in status.missing_credentials) == refused and (
+                status.credential_state is None):
+            return status
+        if refused:
+            self._drop_auth_failure(slug)
+            self._refusals.pop(slug, None)
+        status = copy.copy(status)
+        status.missing_credentials = missing
+        status.credentials_configured = not missing
+        status.credential_state = None
+        status.auth_expired = not missing and slug in self._auth_failures
+        status.refusal = self._refusal_for(slug, True, not missing)
+        status.sign_in_detail = self._sign_in_detail(slug, creds_ok=not missing)
+        status.setup_actions = self._build_actions(
+            manifest, True, status.missing_dependencies, missing,
+            update_needed=status.update_needed)
+        return status
 
     def _binary_identity(self, slug: str, binary: str) -> tuple:
         try:
@@ -1490,6 +1657,11 @@ class SetupEngine:
         with self._single_recheck_lock():
             generation = self._cache_generation
             started = time.monotonic()
+            if cause == "change":
+                # A login, a new key, another binary: the last answer about
+                # the sign-in predates it. (A re-check keeps it: a timeout
+                # then leaves the status as it was.)
+                self._sign_in_answers.pop(slug, None)
             status = self.check_agent(slug)
             self._record_file_mark(slug)
             logger.info("agent re-check (%s): %s in %.2fs", cause, slug,
@@ -2138,6 +2310,13 @@ class SetupEngine:
                 continue
             # oauth_cli: check via CLI command
             if cred.type == "oauth_cli":
+                # The agent's own answer (``session_check``), when it gave one.
+                signed_in = (self._sign_in_answer(manifest.slug, resolved_binary)[0]
+                             if cred is self._session_check_cred(manifest) else None)
+                if not cred.check_command and signed_in is not None:
+                    if signed_in is False:
+                        missing.append(cred.key)
+                    continue
                 if not cred.check_command:
                     # The CLI owns the login but offers no status probe
                     # (MiniMax Code). Orbital can neither confirm nor deny
@@ -2157,12 +2336,19 @@ class SetupEngine:
                     # answer; with none, the sign-in is unknown — never a
                     # Login button for a CLI that simply did not answer.
                     verdict = self._auth_verdicts.get(remembered)
-                    if verdict is None:
+                    if verdict is None and signed_in is None:
                         state = state or "unknown"
                         continue
                 else:
                     self._auth_verdicts[remembered] = verdict
-                if not verdict:
+                if signed_in is False:
+                    # Cursor's status command says yes to a lapsed sign-in;
+                    # the agent itself refused, and that is what a dispatch
+                    # would meet. Telemetry gets the refusal, not the "yes".
+                    self._last_auth_probe[manifest.slug] = {
+                        "exit_code": None, "error_class": None,
+                        "stderr_category": "not_logged_in", "duration_ms": None}
+                if verdict is False or signed_in is False:
                     missing.append(cred.key)
                 continue
             # The agent's own store wins over anything Orbital injects

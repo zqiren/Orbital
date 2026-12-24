@@ -29,6 +29,13 @@ setup:
       check_command: "agent status --format json"
       check_field: "isAuthenticated"
       check_value: "true"
+      # `agent status` answers true whenever tokens are stored, expired or
+      # not. The ACP server is the one that knows: signed out (or expired) it
+      # refuses every session call with -32000, session/list included, from a
+      # local look at the token (no network, so offline changes nothing).
+      # Seen 2026-12-24 (2026.07.09) on a lapsed sign-in. session/load is not
+      # used here: signed in, it may create the session it does not find.
+      session_check: "session/list"
       setup_command: "agent login"
       setup_label: "Log in to Cursor"
   # The official installer currently creates both names. `agent` is the

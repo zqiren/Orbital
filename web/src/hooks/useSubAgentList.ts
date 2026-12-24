@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../config';
+import { useWebSocket } from './useWebSocket';
 import type { NotReady } from '../utils/agentIssue';
 
 /** The fields of GET /api/v2/settings/sub-agents the wizard's Agents step
@@ -64,5 +65,13 @@ export function useSubAgentList() {
       });
     return () => { cancelled = true; };
   }, []);
+  // The daemon's answers keep arriving after the first list (an agent's own
+  // "signed out" lands a few seconds into the first launch): follow them.
+  const ws = useWebSocket();
+  useEffect(() => {
+    const onUpdated = () => { void reload(); };
+    ws.on('sub_agents.updated', onUpdated);
+    return () => { ws.off('sub_agents.updated', onUpdated); };
+  }, [ws, reload]);
   return { entries, error, reload };
 }

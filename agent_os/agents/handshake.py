@@ -29,6 +29,8 @@ import json
 import logging
 import os
 import queue
+import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -39,6 +41,49 @@ logger = logging.getLogger(__name__)
 
 HANDSHAKE_TIMEOUT_S = 20.0
 _DETAIL_CHARS = 400
+
+# A session no agent has: ``session/load`` of it answers "not found" when the
+# sign-in is good and is refused before the lookup when it is not. Nothing is
+# opened, stored or billed.
+_NO_SUCH_SESSION = "00000000-0000-4000-8000-000000000000"
+# "Not found" / "invalid params": the agent got past its sign-in gate.
+_LOOKED_FOR_IT = (-32002, -32602)
+
+
+def is_auth_required(error) -> bool:
+    """ACP's explicit "you are signed out": code -32000 AND its words. Agents
+    use the code alone for other server errors."""
+    return (isinstance(error, dict) and error.get("code") == -32000
+            and "authentication required" in str(error.get("message") or "").lower())
+
+
+def _signed_in_of(message: dict) -> bool | None:
+    """What a ``session_check`` answer says. None: nothing about the sign-in
+    (unsupported method, an overload, any other error)."""
+    error = message.get("error")
+    if error is None:
+        return True
+    if is_auth_required(error):
+        return False
+    if isinstance(error, dict) and error.get("code") in _LOOKED_FOR_IT:
+        return True
+    return None
+
+
+def host_reachable(host: str, timeout: float = 2.0) -> bool:
+    """Whether ``host`` itself answers now: a TLS handshake on 443, no
+    request. A bare connect is not enough: a system-wide proxy (Clash in TUN
+    mode) accepts it locally with the network down. The certificate is not
+    judged, since nothing is sent and nothing it says is used."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, 443), timeout=timeout) as raw:
+            with context.wrap_socket(raw, server_hostname=host):
+                return True
+    except (OSError, ValueError):
+        return False
 
 
 def _tail(text: str) -> str:
@@ -52,7 +97,8 @@ def acp_handshake(argv: list[str], *, env: dict[str, str] | None = None,
                   cwd: str | None = None,
                   timeout: float = HANDSHAKE_TIMEOUT_S,
                   session_cwd: str | None = None,
-                  session_settle_s: float = 0.0) -> dict:
+                  session_settle_s: float = 0.0,
+                  session_check: str | None = None) -> dict:
     """Spawn ``argv``, send ACP ``initialize``, report what happened.
 
     Returns ``{"state": "ok"|"failed"|"unknown", "detail": str|None,
@@ -66,6 +112,11 @@ def acp_handshake(argv: list[str], *, env: dict[str, str] | None = None,
     options are the ones reported: dsh registers the user's provider routes
     asynchronously after boot, so a session opened at once may list only
     its default model.
+
+    ``session_check`` (``session/list`` or ``session/load``, the manifest's
+    opt-in) asks one more thing of the same process: is it signed in? Adds
+    ``signed_in`` (True / False / None = no answer about it) and
+    ``signed_in_detail`` (the refusal's words). Never changes ``state``.
     """
     result = {"state": "unknown", "detail": None,
               "agent_name": None, "agent_version": None}
@@ -112,40 +163,50 @@ def acp_handshake(argv: list[str], *, env: dict[str, str] | None = None,
 
     deadline = time.monotonic() + timeout
 
-    def _await(request_id: int, what: str) -> dict | None:
-        """The response to ``request_id``, or None with ``result`` updated."""
+    def _reply(request_id: int) -> dict | None:
+        """The message answering ``request_id``; {} when the process ended
+        first, None when the time ran out."""
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                result["detail"] = f"No answer to ACP {what} within {timeout:.0f} s."
                 return None
             try:
                 line = lines.get(timeout=remaining)
             except queue.Empty:
                 continue
             if line is None:
-                try:
-                    code = proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    code = None
-                stderr = b"".join(stderr_chunks).decode("utf-8", "replace")
-                result.update(state="failed", detail=_tail(stderr) or (
-                    f"{os.path.basename(argv[0])} exited"
-                    + (f" with code {code}" if code is not None else "")
-                    + " before answering."))
-                return None
+                return {}
             try:
                 message = json.loads(line)
             except ValueError:
                 continue  # a banner line; ACP frames are one JSON object per line
             if not isinstance(message, dict) or message.get("id") != request_id:
                 continue
-            if "error" in message:
-                error = message.get("error") or {}
-                result.update(state="failed", detail=_tail(
-                    str(error.get("message") or error)))
-                return None
-            return message.get("result") or {}
+            return message
+
+    def _await(request_id: int, what: str) -> dict | None:
+        """The result of ``request_id``, or None with ``result`` updated."""
+        message = _reply(request_id)
+        if message is None:
+            result["detail"] = f"No answer to ACP {what} within {timeout:.0f} s."
+            return None
+        if not message:
+            try:
+                code = proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                code = None
+            stderr = b"".join(stderr_chunks).decode("utf-8", "replace")
+            result.update(state="failed", detail=_tail(stderr) or (
+                f"{os.path.basename(argv[0])} exited"
+                + (f" with code {code}" if code is not None else "")
+                + " before answering."))
+            return None
+        if "error" in message:
+            error = message.get("error") or {}
+            result.update(state="failed", detail=_tail(
+                str(error.get("message") or error)))
+            return None
+        return message.get("result") or {}
 
     try:
         _send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -157,6 +218,17 @@ def acp_handshake(argv: list[str], *, env: dict[str, str] | None = None,
             info = initialized.get("agentInfo") or {}
             result.update(state="ok", agent_name=info.get("name"),
                           agent_version=info.get("version"))
+            if session_check:
+                params: dict = {"cwd": os.path.abspath(cwd or os.getcwd())}
+                if session_check == "session/load":
+                    params.update(sessionId=_NO_SUCH_SESSION, mcpServers=[])
+                _send({"jsonrpc": "2.0", "id": 9, "method": session_check,
+                       "params": params})
+                answer = _reply(9)
+                signed_in = _signed_in_of(answer) if answer else None
+                result["signed_in"] = signed_in
+                result["signed_in_detail"] = (
+                    _tail(str(answer["error"]["message"])) if signed_in is False else None)
             if session_cwd:
                 _send({"jsonrpc": "2.0", "id": 2, "method": "session/new",
                        "params": {"cwd": session_cwd, "mcpServers": []}})

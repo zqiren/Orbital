@@ -107,6 +107,17 @@ class ManifestCredential:
     # login runner keeps the child's stdin open and, on a progress line
     # containing this text (case-insensitive), asks the card for the value.
     setup_input_prompt: str = ""
+    # ACP agents, opt-in: a request the agent refuses with "Authentication
+    # required" when signed out and that creates nothing — ``session/list``,
+    # or ``session/load`` of a session that does not exist. Asked on the
+    # readiness handshake's own process (agents/handshake.py). Only that
+    # explicit refusal reads as signed out; every other answer leaves the
+    # status alone. Opt in only an agent seen answering both ways, whose
+    # sign-in is not optional.
+    session_check: str = ""
+    # An agent that also refuses while OFFLINE (it validates its token over
+    # the network): the host it needs. Unreachable, the question is not asked.
+    session_check_host: str = ""
 
 
 @dataclass
@@ -415,6 +426,8 @@ class ManifestLoader:
                 check_missing_value=cred.get("check_missing_value", ""),
                 agent_store=dict(cred.get("agent_store") or {}),
                 setup_input_prompt=cred.get("setup_input_prompt", ""),
+                session_check=cred.get("session_check", ""),
+                session_check_host=cred.get("session_check_host", ""),
             ))
         setup = ManifestSetup(
             dependencies=dependencies,

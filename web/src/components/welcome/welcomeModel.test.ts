@@ -22,6 +22,13 @@ describe('agent state', () => {
     expect(agentStateOf(agent({ credentials_configured: false, supports_login: false }))).toBe('key');
   });
 
+  it('signed out of an account Orbital cannot sign in to names that, not a missing key', () => {
+    const e = { supports_login: false, ready: false };
+    expect(agentStateOf(agent({ ...e, credentials_configured: false, not_ready: { reason: 'signed_out' } }))).toBe('off');
+    expect(agentStateOf(agent({ ...e, auth_expired: true, not_ready: { reason: 'auth_expired' } }))).toBe('off');
+    expect(agentStateOf(agent({ ...e, credentials_configured: false, not_ready: { reason: 'key_missing' } }))).toBe('key');
+  });
+
   it("the daemon's ready wins: signed in but blocked is off, not ready", () => {
     expect(agentStateOf(agent({ ready: false }))).toBe('off');
     expect(agentStateOf(agent({ ready: true }))).toBe('ready');

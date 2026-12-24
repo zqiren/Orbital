@@ -2602,9 +2602,16 @@ class SubAgentManager:
                 if (resume_record or {}).get("fork"):
                     fork_start_error = e
                 else:
-                    self._note_start_failure(project_id, handle, "spawn", exc=e,
-                                             binary=config_dict.get("command"),
-                                             started=started)
+                    signed_out = await self._note_start_auth_failure(handle, account, e)
+                    self._note_start_failure(
+                        project_id, handle,
+                        "not_authenticated" if signed_out else "spawn", exc=e,
+                        binary=config_dict.get("command"), started=started)
+                    if signed_out:
+                        # The pre-dispatch gate's sentence, plus the agent's
+                        # own words (they often name the command to run).
+                        return (f"Error: '{handle}' is installed but not signed in — "
+                                f"open Settings → Sub-agents ({e})")
                     return f"Error: adapter start failed: {e}"
             else:
                 if sk not in self._adapters:
@@ -4086,6 +4093,29 @@ class SubAgentManager:
     # sign-in (1018 bench item 9), and the read budget for that check.
     _AUTH_CHECK_CAUSES = ("error", "stream_ended", "consumer_exception")
     _AUTH_TAIL_BYTES = 64 * 1024
+
+    async def _note_start_auth_failure(self, handle: str, account: str,
+                                       exc: Exception) -> bool:
+        """A session that never opened is evidence too: when the agent
+        refused the start for its sign-in, tell the setup engine, exactly as
+        a turn that failed on it does. Any other start failure says nothing
+        about the sign-in. Returns whether it was one; never raises."""
+        from agent_os.agents.setup_engine import is_auth_failure_text
+        text = str(exc)
+        if not is_auth_failure_text(text):
+            return False
+        try:
+            offline = getattr(self._setup_engine, "refuses_offline_now", None)
+            if callable(offline) and await asyncio.to_thread(offline, handle) is True:
+                return False
+            note = getattr(self._setup_engine, "note_auth_failure", None)
+            if callable(note):
+                note(handle, text, detail=text,
+                     **({"account": account} if account != "home" else {}))
+        except Exception:
+            logger.warning("auth outcome tracking failed for %s", handle,
+                           exc_info=True)
+        return True
 
     def _track_auth_outcome(self, key: tuple, cause: str | None,
                             refusal: dict | None = None) -> None:
