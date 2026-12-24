@@ -104,8 +104,7 @@ def test_the_block_is_the_built_in_agents_view_of_the_three_files(env):
                       ("lessons", "LESSONS.md")):
         path = os.path.join(env.ws, "orbital", name)
         view = memory_entries.inject_view(
-            FILES[name], key, memory_entries.FILE_BUDGETS[key]["hard"]).strip()
-        assert START_MEMORY_BUDGETS[key] == memory_entries.FILE_BUDGETS[key]["hard"]
+            FILES[name], key, START_MEMORY_BUDGETS[key]).strip()
         assert block.index(f"[{path}]\n{view}") > at
         at = block.index(f"[{path}]")
     assert "secret-map" not in block
@@ -116,6 +115,23 @@ def test_identical_files_give_byte_identical_text(env):
     _write(env.ws, FILES)
     os.utime(os.path.join(env.ws, "orbital", "LESSONS.md"), (1, 1))
     assert start_memory_block(env.ws).encode() == first.encode()
+
+
+def test_a_mature_project_sends_about_6000_tokens(env):
+    # One section a file: the fold keeps the newest entries.
+    assert START_MEMORY_BUDGETS == {"state": 2000, "decisions": 2000, "lessons": 2000}
+    names = {"PROJECT_STATE.md": "Fact", "DECISIONS.md": "Choice", "LESSONS.md": "Lesson"}
+    _write(env.ws, {name: "## Area\n" + "".join(
+        f"- {word} {i:03d}: " + "word " * 40
+        + f"\n  <!--mem id:{word[0].lower()}{i:07d} created:2026-01-01 "
+          f"touched:2026-{1 + i // 28:02d}-{1 + i % 28:02d}-->\n"
+        for i in range(200)) for name, word in names.items()})
+    block = start_memory_block(env.ws)
+    assert 5000 < memory_entries.est_tokens(block) < 6200
+    for name, word in names.items():
+        shown = [i for i in range(200) if f"- {word} {i:03d}:" in block]
+        assert len(shown) > 20 and shown == list(range(200 - len(shown), 200))
+        assert f"[{200 - len(shown)} more entries in this section not shown — read orbital/{name}" in block
 
 
 def test_a_lower_budget_folds_the_same_way(env, monkeypatch):

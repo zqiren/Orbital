@@ -21,13 +21,14 @@ from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
 # What a pinned worker's first message carries of the project's memory, in
-# this order, and the most each file may weigh (tokens). Starts at the
-# built-in agent's own budgets; lower a number here to send workers less.
+# this order, and the most each file may weigh (tokens): about 6,000 in a
+# mature project. Its own numbers, not the built-in agent's budgets: a file
+# over its number folds (memory_entries.inject_view: the newest entry of each
+# section, then the newest overall; with more sections than fit, the view is
+# cut from the end of the file), and the rest is read on disk.
 # INDEX.md is not in it: it stays a path in the system prompt.
 START_MEMORY_BUDGETS: dict[str, int] = {
-    key: memory_entries.FILE_BUDGETS[key]["hard"]
-    for key in ("state", "decisions", "lessons")
-}
+    "state": 2000, "decisions": 2000, "lessons": 2000}
 
 START_MEMORY_HEADER = (
     "Project memory (from Orbital): this project's recorded state, decisions "
