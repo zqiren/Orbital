@@ -562,40 +562,105 @@ class TestConsolidationCoordinator:
         assert len(c.pass_log) == 2  # exactly one re-run
         gate.set()
 
-    @pytest.mark.asyncio
-    async def test_pass_runs_the_memory_editor_with_the_projects_sessions(self):
-        """Spec 089: the pass is the memory editor (single flight per
-        project). It no longer windows the transcript — the editor reads the
-        sessions active since its own last run — so it is handed the
-        project's session lister instead of a message index."""
+    # -- the pass itself, against real memory files ------------------------
+
+    def _project(self, tmp_path, *, keyed=True, decisions=0, lessons=0, index=0, state=0):
+        """A project on disk with the given numbers of over-long entries, and
+        the coordinator of a daemon whose Memory turn only counts its calls."""
+        from agent_os.agent import memory_editor as E
+        from agent_os.agent.workspace_files import WorkspaceFileManager
+
+        E._RUNNING.clear()
+        wf = WorkspaceFileManager(str(tmp_path))
+        wf.ensure_dir()
+
+        def entry(i):
+            return (f"- fact {i} " + "word " * 80 + f"\n  <!--mem id:e{i:04d} "
+                    f"created:2026-09-{1 + i % 28:02d} touched:2026-09-{1 + i % 28:02d}-->")
+        for key, n in (("decisions", decisions), ("lessons", lessons), ("state", state)):
+            with open(wf._file_path(key), "w", encoding="utf-8") as f:
+                f.write("## Topic\n" + "\n".join(entry(i) for i in range(n or 1)) + "\n")
+        with open(wf._file_path("index"), "w", encoding="utf-8") as f:
+            f.write("# INDEX\n" + "\n".join(f"- dir{i}/ — " + "word " * 20 for i in range(index or 1)) + "\n")
+
         agent_manager = MagicMock()
-        session = MagicMock()
-        session.session_uuid = "chat_x_cafebabe"
-        agent_manager.get_session.return_value = session
+        agent_manager.manager_ready.return_value = keyed
         agent_manager.list_sessions.return_value = [{"session_uuid": "chat_x_cafebabe"}]
-        cfg = MagicMock()
-        cfg.workspace = "/tmp/ws074"
-        agent_manager._build_agent_config_from_project.return_value = cfg
-        agent_manager._build_llm_providers.return_value = (
-            MagicMock(), [], MagicMock(), {})
+        turns = []
 
-        c = PinnedConsolidationCoordinator(agent_manager, MagicMock())
-        calls = []
+        async def run_memory_turn(project_id, task_text, **kwargs):
+            turns.append(task_text)
+            return E.TurnResult(mode="disk", llm_calls=1, ended="text_complete")
+        agent_manager.run_memory_turn = run_memory_turn
+        store = MagicMock()
+        store.get_project.return_value = {"project_id": "proj", "workspace": str(tmp_path)}
+        return PinnedConsolidationCoordinator(agent_manager, store), agent_manager, wf, turns
 
-        async def _fake_routine(**kwargs):
-            calls.append(kwargs)
-            return "edited"
+    @staticmethod
+    def _touch(wf, key, text="\n- one more line\n"):
+        with open(wf._file_path(key), "a", encoding="utf-8") as f:
+            f.write(text)
 
-        with patch(
-            "agent_os.agent.workspace_files.run_session_end_routine",
-            new=_fake_routine,
-        ), patch("agent_os.agent.workspace_files.WorkspaceFileManager"):
-            await c._run_pass(("proj", SID), "retarget")
+    @pytest.mark.asyncio
+    async def test_a_pinned_pass_runs_the_model_step_when_a_file_is_over_budget(self, tmp_path):
+        c, am, _wf, turns = self._project(tmp_path, decisions=120)
+        await c._run_pass(("proj", SID), "quiescence")
+        assert len(turns) == 1 and "DECISIONS.md is over" in turns[0]
+        # it runs on Orbital's own Memory session, and loads nothing else for it
+        am._build_llm_providers.assert_not_called()
+        am._load_session_from_disk.assert_not_called()
 
-        assert calls[0]["bypass_idempotency"] is True
-        assert "since_index" not in calls[0] and "pinned_exchange" not in calls[0]
-        assert calls[0]["list_sessions"]() == [{"session_uuid": "chat_x_cafebabe"}]
-        agent_manager.list_sessions.assert_called_with("proj")
+    @pytest.mark.asyncio
+    async def test_one_model_run_per_project_in_the_interval(self, tmp_path):
+        from datetime import datetime, timedelta, timezone
+        from agent_os.agent import memory_editor as E
+        assert E.EDITOR_AUTO_INTERVAL_S == 3 * 60 * 60
+        c, _am, wf, turns = self._project(tmp_path, decisions=120, lessons=120)
+        await c._run_pass(("proj", SID), "quiescence")
+        assert len(turns) == 1
+        # a second quiet period, from another chat of the project; the files grew a lot
+        grow = "\n".join(f"- later fact {i} " + "word " * 80 for i in range(200)) + "\n"
+        self._touch(wf, "decisions", grow)
+        await c._run_pass(("proj", "other_chat"), "unpin")
+        assert len(turns) == 1
+        # three hours later it may run again
+        E.write_marker(wf.dir, editor_ran_at=datetime.now(timezone.utc) - timedelta(hours=3, minutes=1),
+                       outcome="edited")
+        self._touch(wf, "decisions", grow.replace("later", "newest"))
+        await c._run_pass(("proj", SID), "quiescence")
+        assert len(turns) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_pass_with_nothing_to_do_starts_no_model_and_touches_nothing(self, tmp_path):
+        c, _am, wf, turns = self._project(tmp_path)
+        before = {k: open(wf._file_path(k), "rb").read() for k in ("state", "decisions", "lessons", "index")}
+        await c._run_pass(("proj", SID), "quiescence")
+        assert turns == []
+        assert before == {k: open(wf._file_path(k), "rb").read() for k in before}
+        assert not os.path.isdir(os.path.join(wf.dir, "backups"))
+
+    @pytest.mark.asyncio
+    async def test_index_alone_never_buys_a_pinned_model_run(self, tmp_path):
+        from agent_os.agent import memory_entries as M
+        (tmp_path / "unlisted_folder").mkdir()
+        (tmp_path / "unlisted_folder" / "a.txt").write_text("x")
+        c, _am, wf, turns = self._project(tmp_path, index=100)
+        await c._run_pass(("proj", SID), "quiescence")
+        assert turns == []
+        # its size floor is a rule and still applies
+        assert not M.over_soft_budget(wf.read("index"), "index")
+
+    @pytest.mark.asyncio
+    async def test_a_keyless_project_gets_the_rules_only(self, tmp_path):
+        from agent_os.agent import memory_entries as M
+        c, am, wf, turns = self._project(tmp_path, keyed=False, decisions=120, state=120)
+        before = {b.id for b in M.state_blocks.parse(wf.read("state"))[1]}
+        await c._run_pass(("proj", SID), "quiescence")
+        assert turns == []
+        am._build_llm_providers.assert_not_called()
+        live = {b.id for b in M.state_blocks.parse(wf.read("state"))[1]}
+        assert live < before
+        assert before == live | M.archive_ids(wf.read("state_archive"))
 
 
 # ---------------------------------------------------------------------------

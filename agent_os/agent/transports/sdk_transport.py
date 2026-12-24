@@ -528,14 +528,16 @@ class SDKTransport(AgentTransport):
 
     def record_fork(self, *, fork_id: str, allow_write: Callable[[str], bool],
                     dispatch_mcp: dict | None = None,
-                    cut: str | None = None) -> "SDKTransport":
+                    cut: str | None = None, refuse_tools: bool = False) -> "SDKTransport":
         """A transport that forks this worker's session at ``record_cut``
         (the end of its last finished turn) under the id ``fork_id``. Same
         system prompt, model, effort, mode and MCP servers as this one (the
         fork's first call reads this session's cache); ``dispatch_mcp``
         replaces Orbital's own server entry (a token that refuses calls).
         ``cut`` (default ``record_cut``) is the turn end taken when the
-        record was scheduled, so a turn finished since then stays out."""
+        record was scheduled, so a turn finished since then stays out.
+        ``refuse_tools``: the record is written in the reply, so every tool
+        call is refused (the tools stay listed: the cache depends on it)."""
         cut = cut or self.record_cut
         if not self._session_id or not cut:
             raise RuntimeError("no finished turn to fork from")
@@ -548,7 +550,8 @@ class SDKTransport(AgentTransport):
             permission_mode=self.permission_mode or self._mode_pick,
             mode_spec=self._mode_spec, orbital_dir=self._orbital_dir,
             record_fork={"session_id": fork_id, "allow_write": allow_write,
-                         "ledger_session_id": self._session_id},
+                         "ledger_session_id": self._session_id,
+                         "refuse_tools": refuse_tools},
         )
         fork.quota_key = self.quota_key
         fork.ledger_workspace = self.ledger_workspace
@@ -581,6 +584,21 @@ class SDKTransport(AgentTransport):
     #: The fork's reply text (for the log line), set by ``run_record_turn``.
     record_reply: str = ""
 
+    @property
+    def record_usage(self) -> dict:
+        """The fork's model calls and tokens so far (``record_fork.USAGE_KEYS``)."""
+        fork = self._record_fork or {}
+        return {**(fork.get("usage") or {}), "calls": len(fork.get("requests") or ())}
+
+    def _count_record_usage(self, usage: dict) -> None:
+        """One turn's totals, from its result (a message's own output count
+        is partial)."""
+        total = self._record_fork.setdefault("usage", {})
+        for key, name in (("cache_read", "cache_read_input_tokens"),
+                          ("cache_write", "cache_creation_input_tokens"),
+                          ("input", "input_tokens"), ("output", "output_tokens")):
+            total[key] = total.get(key, 0) + int(usage.get(name, 0) or 0)
+
     async def _record_fork_hook(self, input_data, tool_use_id, context):
         """PreToolUse on a record fork: reads run, the edit tools run on a
         memory file, everything else is refused without asking (a hidden
@@ -588,7 +606,10 @@ class SDKTransport(AgentTransport):
         name = (input_data or {}).get("tool_name") or ""
         tool_input = (input_data or {}).get("tool_input") or {}
         allow_write = (self._record_fork or {}).get("allow_write")
-        if name in self._RECORD_READ_TOOLS:
+        if (self._record_fork or {}).get("refuse_tools"):
+            from agent_os.agent.record_reply import TOOLS_CLOSED
+            decision, why = "deny", TOOLS_CLOSED
+        elif name in self._RECORD_READ_TOOLS:
             decision, why = "allow", "reading is allowed"
         elif name in self._RECORD_WRITE_TOOLS:
             path = tool_input.get("file_path") or tool_input.get("notebook_path")
@@ -1766,6 +1787,10 @@ class SDKTransport(AgentTransport):
                 self._last_request_tokens = sum(int(msg_usage.get(k, 0) or 0) for k in (
                     "input_tokens", "cache_read_input_tokens",
                     "cache_creation_input_tokens", "output_tokens"))
+                if self._record_fork is not None:
+                    # One id per request, however many messages carry it.
+                    self._record_fork.setdefault("requests", set()).add(
+                        getattr(msg, "message_id", None) or entry_uuid)
                 if self._record_fork is not None and not self._record_fork.get("logged"):
                     # Spec 224: the fork's first call, the one the parent's
                     # cache should serve; the fork's file is deleted after.
@@ -2106,6 +2131,8 @@ class SDKTransport(AgentTransport):
             if not isinstance(usage, dict):
                 return  # no usage on this result; nothing to capture
             self._note_reported_context(msg)
+            if self._record_fork is not None:
+                self._count_record_usage(usage)
             # Lazy import: budget.normalize -> providers.types pulls the agent
             # package __init__; a module-level import here risks a cycle and is
             # paid only once per turn-final result.

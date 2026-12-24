@@ -303,31 +303,25 @@ async def test_two_fires_of_one_trigger_start_one_run():
 # --------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_consolidation_pass_builds_off_the_loop_and_reads_the_live_session(tmp_path):
+async def test_consolidation_pass_builds_no_config_and_loads_no_session(tmp_path):
+    """The Memory turn builds what it needs (off the loop, in
+    ``run_memory_turn``); a pass that starts none builds nothing at all."""
     from agent_os.daemon_v2.pinned_consolidation import PinnedConsolidationCoordinator
 
-    seen: list[int] = []
-    disk_copy, live_copy = MagicMock(name="disk"), MagicMock(name="live")
     am = MagicMock()
     am.manager_ready = MagicMock(return_value=True)
-    state = {"live": None}
-    am.get_session = MagicMock(side_effect=lambda *_a, **_k: state["live"])
-    am._load_session_from_disk = MagicMock(return_value=disk_copy)
-
-    def build(pid):
-        seen.append(threading.get_ident())
-        state["live"] = live_copy   # a user message hydrated it meanwhile
-        return AgentConfig(workspace=str(tmp_path), model="m", api_key="k")
-
-    am._build_agent_config_from_project = MagicMock(side_effect=build)
-    am._build_llm_providers = MagicMock(return_value=(MagicMock(), [], MagicMock(), None))
-    coord = PinnedConsolidationCoordinator(am, MagicMock())
+    store = MagicMock()
+    store.get_project.return_value = {"project_id": "proj_1", "workspace": str(tmp_path)}
+    coord = PinnedConsolidationCoordinator(am, store)
     with patch("agent_os.agent.workspace_files.run_session_end_routine",
                new_callable=AsyncMock, return_value="ok") as routine:
         await coord._run_pass(("proj_1", "sess_1"), "test")
 
-    _assert_off_loop(seen)
-    assert routine.await_args.kwargs["session"] is live_copy
+    assert routine.await_args.kwargs["run_turn"] is not None
+    am._build_agent_config_from_project.assert_not_called()
+    am._build_llm_providers.assert_not_called()
+    am.get_session.assert_not_called()
+    am._load_session_from_disk.assert_not_called()
 
 
 # --------------------------------------------------------------------------

@@ -295,7 +295,6 @@ async def test_pinned_consolidation_skips_scratch(tmp_path):
             "project_id": "p1", "workspace": str(tmp_path), "is_scratch": scratch})
         coord = PinnedConsolidationCoordinator(mgr, store)
         with patch("agent_os.agent.workspace_files.run_session_end_routine",
-                   new=AsyncMock(return_value="no_delta")):
+                   new=AsyncMock(return_value="no_delta")) as routine:
             await coord._run_pass(("p1", "s1"), "unpin")
-        # scratch returns before even looking the session up
-        assert mgr.get_session.called is (not scratch), scratch
+        assert routine.called is (not scratch), scratch

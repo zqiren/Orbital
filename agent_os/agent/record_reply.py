@@ -1,0 +1,656 @@
+# Orbital — An operating system for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""The end-of-turn record written in the agent's reply: one model call.
+
+A pinned agent's record runs on a throwaway fork of its session
+(``daemon_v2/record_fork.py``). With file tools it takes about four model
+calls, each rereading the whole conversation. Here the agent gives the
+record in its reply, in one small form, and Orbital puts it in the files.
+The agent still decides and writes every word.
+
+The form is the one the Orbit plugin uses (``core/record_reply.py`` there)::
+
+    <orbit-record>
+    <add path="orbital/PROJECT_STATE.md">
+    ## A heading
+    - a line that is true now
+    </add>
+    <remove path="orbital/PROJECT_STATE.md">
+    - a line that is no longer true, word for word
+    </remove>
+    </orbit-record>
+
+- ``add`` puts lines at the end of the section it names (a new one at the
+  end of the file when there is none). An entry the file already has is not
+  added twice, so applying a record again changes nothing.
+- ``remove`` takes out the entry whose first line has these words, with its
+  detail and hidden lines; else the detail line with these words, alone.
+  PROJECT_STATE.md only, plus the INDEX.md lines the
+  message itself named as pointing at a missing path. A decision or lesson is
+  replaced with ``supersedes:``.
+- The goals file takes ``add`` only while it is missing or blank.
+
+``build_text`` is the message, ``parse`` reads the reply, ``apply`` writes it
+through ``memory_entries.process_on_write``, the rules every memory write
+goes through (ids, hidden lines, archives, supersedes, budget).
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+from dataclasses import dataclass, field
+
+from agent_os.agent import memory_entries, state_blocks
+from agent_os.agent import loop as _loop
+from agent_os.agent import record_files as _record_files
+from agent_os.agent.project_paths import ProjectPaths
+from agent_os.utils.text_io import read_text_lenient_raising
+
+logger = logging.getLogger(__name__)
+
+STATE = "orbital/PROJECT_STATE.md"
+DECISIONS = "orbital/DECISIONS.md"
+LESSONS = "orbital/LESSONS.md"
+INDEX = "orbital/INDEX.md"
+GOALS = _loop._GOALS_REL
+FILES = (STATE, DECISIONS, LESSONS, INDEX, GOALS)
+
+#: The message names at most this many headings per file (the newest last).
+MAX_HEADINGS = 40
+
+#: PROJECT_STATE in the message: the app's injected view with twice its room.
+#: At the injected budget the view hides the entries' detail lines, and an
+#: agent that cannot see them can neither correct one nor keep it when it
+#: rewords the entry (measured 2026-12-24).
+STATE_TOKENS = 2 * memory_entries.FILE_BUDGETS["state"]["hard"]
+
+#: The newest entries quoted from DECISIONS / LESSONS. What earlier records of
+#: this session wrote is on their deleted forks, so without these lines a
+#: decision that replaces one of them could not name it (``supersedes:``).
+NEWEST_ENTRIES = {"decisions": 6, "lessons": 3}
+
+_WRAPPER_RE = re.compile(r"<orbit-record\s*>(.*?)</orbit-record\s*>", re.S | re.I)
+_WRAPPER_OPEN_RE = re.compile(r"<orbit-record\b", re.I)
+_BLOCK_RE = re.compile(
+    r"<(add|remove)\s+path\s*=\s*[\"']([^\"'\n]+)[\"']\s*>(.*?)</\1\s*>", re.S | re.I)
+_BLOCK_OPEN_RE = re.compile(r"<(?:add|remove)\b[^>\n]*>?", re.I)
+_HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
+_BULLET_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+_SUPERSEDES_RE = memory_entries._SUPERSEDES_RE
+
+
+# ---------------------------------------------------------------------------
+# The message
+# ---------------------------------------------------------------------------
+
+# The entry rules without "To revise the goals file, replace its paragraph":
+# the form only writes a goals file that is missing.
+_RULES = _loop.MEMORY_SHAPE_RULES[:_loop.MEMORY_SHAPE_RULES.index("To revise")].rstrip() + "\n"
+
+_STATE_SLOT = "\x00state\x00"
+_HEADINGS_SLOT = "\x00headings\x00"
+
+_TEXT = (
+    "[Orbital memory] Your last turn is ending. Decide whether anything durable\n"
+    "happened in it. {files}\n"
+    "{boundary}"
+    "{index}"
+    "{dead}"
+    "{goals}"
+    "Your tools are closed in this step: do not call any. Write the record in your\n"
+    "reply; Orbital writes it into the files.\n"
+    "If something durable happened, bring orbital/PROJECT_STATE.md to what is true\n"
+    "after your work, so the next session starts from it: add the lines that are\n"
+    "true now and remove every line below that no longer is. To change a line,\n"
+    "remove it and add the new one. An entry leaves with its indented lines: give\n"
+    "again the ones that still hold. To take out one indented line, remove that\n"
+    "line alone; to add one, repeat its entry's first line with the new line under\n"
+    "it. One fact per line, no dated history. Add an\n"
+    "entry to orbital/DECISIONS.md or orbital/LESSONS.md only if this turn settled a\n"
+    "decision or taught a non-obvious lesson.\n"
+    + memory_entries.INDEX_LINE_RULE.replace("{", "{{").replace("}", "}}")
+    + _RULES.replace("{", "{{").replace("}", "}}") +
+    "Reply with only this form, one block per file and change:\n"
+    "<orbit-record>\n"
+    "<add path=\"orbital/PROJECT_STATE.md\">\n"
+    "## <the heading the lines belong under>\n"
+    "- <a line that is true now>\n"
+    "</add>\n"
+    "<remove path=\"orbital/PROJECT_STATE.md\">\n"
+    "- <a line that is no longer true, word for word>\n"
+    "</remove>\n"
+    "<add path=\"orbital/DECISIONS.md\">\n"
+    "## <heading>\n"
+    "- <the decision>\n"
+    "</add>\n"
+    "</orbit-record>\n"
+    "DECISIONS.md, LESSONS.md and INDEX.md take add blocks; remove is for\n"
+    "PROJECT_STATE.md. Write only what you already know.\n"
+    "If nothing durable happened, reply exactly: nothing to record\n"
+    "{headings}"
+    "--- orbital/PROJECT_STATE.md now ---\n"
+    "{state}"
+)
+
+_DEAD_LINES = (
+    "For such an INDEX line, a remove block with the line takes it out, and an add\n"
+    "block puts in the fixed one.\n"
+)
+
+#: Asked once more, in the same fork, when the reply held no record and did
+#: not say there was none.
+AGAIN = (
+    "[Orbital memory] There was no record in your reply. Your tools are closed in this\n"
+    "step. Give the record in your reply, in the <orbit-record> form above, or reply\n"
+    "exactly: nothing to record"
+)
+
+#: What a refused tool call is told.
+TOOLS_CLOSED = ("Your tools are closed in this step. Write the record in your reply, "
+                "in the <orbit-record> form.")
+
+
+def _read(path: str) -> str | None:
+    """None only when the file does not exist; any other trouble raises, so a
+    file that cannot be read is never taken for an empty one."""
+    try:
+        return read_text_lenient_raising(path)
+    except FileNotFoundError:
+        return None
+
+
+def _headings(text: str | None) -> list[str]:
+    out: list[str] = []
+    for line in (text or "").split("\n"):
+        m = _HEADING_RE.match(line)
+        if m and len(m.group(1)) > 1 and line.strip() not in out:
+            out.append(line.strip())
+    return out[-MAX_HEADINGS:]
+
+
+def _newest(text: str | None, key: str) -> list[str]:
+    """The first lines of the newest entries, in file order."""
+    blocks = [b for b in state_blocks.parse(text or "")[1] if b.content_lines]
+    ranked = sorted(blocks, key=lambda b: memory_entries._recency_key(b, b.start), reverse=True)
+    return [b.content_lines[0] for b in
+            sorted(ranked[:NEWEST_ENTRIES[key]], key=lambda b: b.start)]
+
+
+def dead_index_lines(index_notes) -> list[str]:
+    """The INDEX lines the message names as pointing at a missing path."""
+    return [line for line, _missing in (getattr(index_notes, "dead", None) or [])]
+
+
+def build_text(workspace: str, changed_files: list[str], *, goals_missing: bool = False,
+               memory_dir: str | None = None, index_notes=None, record_files=None,
+               boundary: str | None = None) -> str:
+    """The record message, answered in the reply. The arguments are those of
+    ``loop.build_worker_memory_record_text``; ``workspace`` is where the
+    memory files are. PROJECT_STATE goes in as the app's injected view (a
+    ``remove`` needs the stale line word for word); of the other files only
+    their headings, so an entry lands in the section it belongs to, and the
+    newest decisions and lessons."""
+    paths = ProjectPaths(workspace)
+    files = record_files or _record_files.RecordFiles.from_tools(changed_files)
+    goals = ""
+    if goals_missing:
+        goals = _loop._GOALS_DRAFT_TEXT.replace(
+            "First, draft " + GOALS, "First, draft " + GOALS + " (in an add block)")
+    dead = dead_index_lines(index_notes)
+    text = _TEXT.format(
+        files=_record_files.files_line(files, "turn") or "Files this turn changed: none",
+        boundary=_loop._BOUNDARY_SLOT, index=_loop._INDEX_SLOT,
+        dead=_DEAD_LINES if dead else "", goals=goals,
+        headings=_HEADINGS_SLOT, state=_STATE_SLOT)
+    index_path = INDEX
+    base = ""
+    if memory_dir:
+        # Session worktree: the same rewrite as the tool path's text.
+        base = memory_dir.rstrip("/\\").replace("\\", "/") + "/"
+        text = re.sub(r"(?<![\w/])orbital/", lambda _m: base, text)
+        index_path = base + "INDEX.md"
+    heads = []
+    for rel, path, key in ((DECISIONS, paths.decisions, "decisions"),
+                           (LESSONS, paths.lessons, "lessons"), (INDEX, paths.index, None)):
+        held = _read(path)
+        found = _headings(held)
+        shown = base + os.path.basename(rel) if base else rel
+        newest = _newest(held, key) if key else []
+        if newest:
+            heads.append(f"--- newest entries in {shown} (first lines) ---\n"
+                         + "\n".join(newest) + "\n")
+        if found:
+            heads.append(f"--- headings in {shown} ---\n" + "\n".join(found) + "\n")
+    state = memory_entries.inject_view(
+        _read(paths.project_state), "state", STATE_TOKENS)
+    state = memory_entries.strip_format_header(state).strip("\n") if state else ""
+    # Slots last: what they carry is the user's and the files' own text.
+    fills = {
+        _loop._BOUNDARY_SLOT: boundary.rstrip("\n") + "\n" if boundary else "",
+        _loop._INDEX_SLOT: _loop.render_index_notes(index_notes, index_path),
+        _HEADINGS_SLOT: "".join(heads),
+        _STATE_SLOT: state or "(nothing recorded yet)",
+    }
+    return re.sub("|".join(re.escape(k) for k in fills), lambda m: fills[m.group(0)], text)
+
+
+# ---------------------------------------------------------------------------
+# Reading the reply
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Block:
+    verb: str                 # "add" | "remove"
+    rel: str                  # one of FILES
+    lines: list[str]
+
+
+@dataclass
+class Record:
+    """A reply that answered the ask: the blocks to apply (none for "nothing
+    to record") and what was skipped, with why."""
+    blocks: list[Block] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+
+def _says_nothing(reply: str) -> bool:
+    def plain(s: str) -> str:
+        return " ".join(s.strip().strip(".!。`*\"'").lower().split())
+    lines = [ln for ln in reply.splitlines() if ln.strip()]
+    return bool(lines) and plain(lines[-1]) == "nothing to record"
+
+
+def _target(workspace: str, path: str) -> str | None:
+    """The form's name for ``path`` (relative, absolute under the project's
+    folder, or a bare memory file name); None for any other file."""
+    p = path.strip().replace("\\", "/")
+    if os.path.isabs(path.strip()):
+        real = os.path.normcase(os.path.realpath(path.strip()))
+        for rel in FILES:
+            if os.path.normcase(os.path.realpath(
+                    os.path.join(workspace, *rel.split("/")))) == real:
+                return rel
+        return None
+    while p.startswith("./"):
+        p = p[2:]
+    if p in FILES:
+        return p
+    for rel in (STATE, DECISIONS, LESSONS, INDEX):
+        if p == os.path.basename(rel):
+            return rel
+    return None
+
+
+def _clean(content: str) -> list[str]:
+    """The block's lines: common indentation, the machine comments and blank
+    edges removed."""
+    lines = [ln.rstrip() for ln in content.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    lines = [ln for ln in lines if not re.match(r"\s*<!--\s*(?:mem|format)\b", ln)]
+    lines = [ln.replace("\t", "  ") if ln[:1] == "\t" else ln for ln in lines]
+    pad = min((len(ln) - len(ln.lstrip(" ")) for ln in lines if ln.strip()), default=0)
+    lines = [ln[pad:] for ln in lines]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return lines
+
+
+def parse(workspace: str, reply: str | None, *, dead_lines=()) -> Record | None:
+    """The record in ``reply``, or None when it holds none: no form, a form
+    that was cut off, or one with no usable block, and no "nothing to
+    record". Blocks that cannot be applied are skipped and named."""
+    if not isinstance(reply, str) or not reply.strip():
+        return None
+    wrapped = _WRAPPER_RE.findall(reply)
+    if wrapped:
+        body = wrapped[-1]
+    elif _WRAPPER_OPEN_RE.search(reply):
+        return None                       # cut off before its end: not whole
+    else:
+        body = reply
+    record = Record()
+    found = _BLOCK_RE.findall(body)
+    for tag in _BLOCK_OPEN_RE.findall(_BLOCK_RE.sub("", body)):
+        if wrapped or found:
+            record.skipped.append(f"{tag.strip()}: the block has no path or no end")
+    for verb, path, content in found:
+        verb, lines, rel = verb.lower(), _clean(content), _target(workspace, path)
+        what = f"{verb} {path.strip()}"
+        if rel is None:
+            record.skipped.append(f"{what}: not a memory file")
+        elif _BLOCK_OPEN_RE.search(content):
+            record.skipped.append(f"{what}: another block starts inside it")
+        elif not lines:
+            record.skipped.append(f"{what}: empty")
+        elif verb == "remove" and rel == INDEX and dead_lines:
+            named = {_line_key(d) for d in dead_lines}
+            ok = [ln for ln in lines if _line_key(ln) in named]
+            if ok:
+                record.blocks.append(Block(verb, rel, ok))
+            if len(ok) < len(lines):
+                record.skipped.append(f"{what}: a line the message did not name as dead")
+        elif verb == "remove" and rel != STATE:
+            record.skipped.append(f"{what}: only PROJECT_STATE.md lines can be removed")
+        else:
+            record.blocks.append(Block(verb, rel, lines))
+    if record.blocks:
+        return record
+    if _says_nothing(reply):
+        return record
+    if wrapped and not found and not record.skipped and not body.strip():
+        return record                     # an empty form: nothing to record
+    return None
+
+
+def ask_again(workspace: str, *, dead_lines=()):
+    """``again(reply)`` for ``record_fork.run_fork``: the one follow-up
+    message, or None when ``reply`` answered."""
+    def again(reply: str) -> str | None:
+        return AGAIN if parse(workspace, reply, dead_lines=dead_lines) is None else None
+    return again
+
+
+# ---------------------------------------------------------------------------
+# Writing it
+# ---------------------------------------------------------------------------
+
+
+def _line_key(line: str) -> str:
+    """A line compared the way the app compares an entry's first line: list
+    marker, bold, tags' brackets and spacing aside."""
+    text = " ".join(_BULLET_RE.sub("", line.strip(), count=1).replace("**", "").split())
+    return state_blocks.match_key(text)
+
+
+def _block_key(b: state_blocks.Block) -> str:
+    return _line_key(b.content_lines[0]) if b.content_lines else ""
+
+
+def _remove(text: str, gone: list[str]) -> tuple[str, int, list[str]]:
+    """``text`` without the entries (or plain lines) ``gone`` names by their
+    first line, and without the detail lines it names on their own. ``(text,
+    how many, the lines that matched nothing)``."""
+    # An indented line is its entry's detail and leaves with it.
+    wanted = {_line_key(g): g for g in gone
+              if g.strip() and g[:1] != " " and not _HEADING_RE.match(g)}
+    lines, blocks = state_blocks.parse(text)
+    drop: set[int] = set()
+    hit: set[str] = set()
+    count = 0
+    inside: set[int] = set()
+    for b in blocks:
+        span = range(b.start, b.end + 1)
+        inside.update(span)
+        if _block_key(b) in wanted:
+            hit.add(_block_key(b))
+            drop.update(span)
+            count += 1
+    for i, ln in enumerate(lines):
+        if i not in inside and ln.strip() and not _HEADING_RE.match(ln) \
+                and not ln.lstrip().startswith("<!--") and _line_key(ln) in wanted:
+            hit.add(_line_key(ln))
+            drop.add(i)
+            count += 1
+    unmet = set(wanted) - hit
+    for b in blocks:
+        # A name no entry has: one detail line, with what is nested under it.
+        i = b.start + 1
+        while i <= b.end:
+            key = _line_key(lines[i])
+            if i in drop or key not in unmet or lines[i].lstrip().startswith("<!--"):
+                i += 1
+                continue
+            hit.add(key)
+            count += 1
+            depth = len(lines[i]) - len(lines[i].lstrip())
+            drop.add(i)
+            i += 1
+            while i <= b.end and len(lines[i]) - len(lines[i].lstrip()) > depth:
+                drop.add(i)
+                i += 1
+    missed = [g for k, g in wanted.items() if k not in hit]
+    if not drop:
+        return text, 0, missed
+    return "\n".join(ln for i, ln in enumerate(lines) if i not in drop), count, missed
+
+
+def _remove_index_lines(text: str, gone: list[str]) -> tuple[str, int]:
+    """INDEX is a map of lines, not entries: a line leaves alone, whatever is
+    nested under it."""
+    wanted = {_line_key(g) for g in gone if g.strip()}
+    lines = text.split("\n")
+    kept = [ln for ln in lines if not (ln.strip() and _line_key(ln) in wanted)]
+    return "\n".join(kept), len(lines) - len(kept)
+
+
+def _heading(line: str) -> tuple[int, str] | None:
+    m = _HEADING_RE.match(line)
+    return (len(m.group(1)), " ".join(m.group(2).lower().split())) if m else None
+
+
+def _empty_headings(text: str) -> set[tuple[int, str]]:
+    """Headings with nothing under them before the next one of their level or
+    higher."""
+    lines = text.split("\n")
+    out = set()
+    for i, ln in enumerate(lines):
+        h = _heading(ln)
+        if h is None:
+            continue
+        for nxt in lines[i + 1:]:
+            other = _heading(nxt)
+            if other is not None and other[0] <= h[0]:
+                out.add(h)
+                break
+            if nxt.strip() and other is None:
+                break
+        else:
+            out.add(h)
+    return out
+
+
+def _drop_headings(text: str, gone: set[tuple[int, str]]) -> str:
+    out: list[str] = []
+    for ln in text.split("\n"):
+        if _heading(ln) in gone:
+            while out and not out[-1].strip():
+                out.pop()
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+def _groups(lines: list[str]) -> list[tuple[str | None, list[str]]]:
+    """The added lines as ``(heading or None, the lines under it)``; a
+    heading with nothing under it is left out."""
+    out: list[tuple[str | None, list[str]]] = [(None, [])]
+    for ln in lines:
+        if _HEADING_RE.match(ln):
+            out.append((ln.strip(), []))
+        else:
+            out[-1][1].append(ln)
+    groups = []
+    for head, body in out:
+        while body and not body[0].strip():
+            body.pop(0)
+        while body and not body[-1].strip():
+            body.pop()
+        if body:
+            groups.append((head, body))
+    return groups
+
+
+def _section_end(lines: list[str], head: str) -> int | None:
+    """Where a line goes to be the last one directly under ``head`` (before
+    the next heading of any level), or None when the file lacks it."""
+    want = _heading(head)
+    at = [(i, h) for i, ln in enumerate(lines) if (h := _heading(ln)) is not None]
+    pos = next((i for i, h in at if h == want), None)
+    if pos is None:
+        pos = next((i for i, h in at if h[1] == want[1]), None)
+    if pos is None:
+        return None
+    end = next((i for i, _h in at if i > pos), len(lines))
+    while end > pos + 1 and not lines[end - 1].strip():
+        end -= 1
+    return end
+
+
+def _new_lines(text: str, rel: str, body: list[str]) -> tuple[str, list[str], int]:
+    """What of ``body`` is not in the file yet: ``(text, lines to insert,
+    entries)``. An entry the file already has is skipped; detail it did not
+    have goes under the one there, which is why ``text`` may change."""
+    out: list[str] = []
+    count = 0
+    lines, incoming = state_blocks.parse("\n".join(body))
+    starts = {b.start: b for b in incoming}
+    index_paths = {part for _l, part in memory_entries._index_lines(text)} if rel == INDEX else set()
+    i = 0
+    while i < len(lines):
+        b = starts.get(i)
+        if b is None:
+            ln = lines[i]
+            i += 1
+            if ln.strip() and _line_key(ln) in {_line_key(x) for x in text.split("\n") if x.strip()}:
+                continue
+            count += 1 if ln.strip() else 0
+            out.append(ln)
+            continue
+        i = b.end + 1
+        if rel == INDEX and memory_entries._index_path_part(b.content_lines[0]) in index_paths:
+            continue                      # that place has its line
+        cur, have = state_blocks.parse(text)
+        same = next((h for h in have if _block_key(h) == _block_key(b)), None)
+        if same is None:
+            out.extend(b.content_lines)
+            count += 1
+            continue
+        known = {_line_key(ln) for ln in same.content_lines}
+        extra = []
+        for ln in b.content_lines[1:]:
+            m = _SUPERSEDES_RE.match(ln)
+            if m and not any(_block_key(h) == _line_key(m.group("quote"))
+                             for h in have if h is not same):
+                continue                  # what it names already left
+            if _line_key(ln) not in known:
+                extra.append(ln)
+        if extra:
+            cur[same.end + 1:same.end + 1] = extra
+            text = "\n".join(cur)
+            count += 1
+    return text, out, count
+
+
+def _add(text: str, rel: str, lines: list[str]) -> tuple[str, int]:
+    added = 0
+    for head, body in _groups(lines):
+        text, new, n = _new_lines(text, rel, body)
+        added += n
+        if not any(ln.strip() for ln in new):
+            continue
+        cur = text.split("\n") if text else []
+        at = _section_end(cur, head) if head is not None else None
+        if at is not None:
+            cur[at:at] = new
+        else:
+            while cur and not cur[-1].strip():
+                cur.pop()
+            if head is not None:
+                cur += ([""] if cur else []) + [head]
+            cur += new
+        text = "\n".join(cur)
+    return (text if text.endswith("\n") or not text else text + "\n"), added
+
+
+@dataclass
+class Applied:
+    added: int = 0
+    removed: int = 0
+    files: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def _changed_text(rel: str, before: str | None, blocks: list[Block], done: Applied) -> str | None:
+    text = before or ""
+    if rel == GOALS:
+        if text.strip():
+            done.notes.append("the goals file exists already; its add block was skipped")
+            return before
+        lines = "\n\n".join("\n".join(b.lines) for b in blocks)
+        done.added += 1
+        return lines + "\n"
+    empty_before = _empty_headings(text)
+    removed = 0
+    for b in blocks:                      # removes first: a reworded line's
+        if b.verb == "remove":            # section is known, a moved one is free
+            if rel == INDEX:
+                text, n = _remove_index_lines(text, b.lines)
+                missed = []
+            else:
+                text, n, missed = _remove(text, b.lines)
+            removed += n
+            done.notes.extend(f'{os.path.basename(rel)} has no line "{m.strip()[:120]}" to remove'
+                              for m in missed)
+    for b in blocks:
+        if b.verb == "add":
+            text, n = _add(text, rel, b.lines)
+            done.added += n
+    done.removed += removed
+    if removed:
+        text = _drop_headings(text, _empty_headings(text) - empty_before)
+    return text
+
+
+def _write(workspace: str, rel: str, text: str, attrib: dict) -> bool:
+    """One file through the app's write rules and into the version history.
+    False when the rules left it as it was."""
+    from agent_os.history import recording
+    path = os.path.join(workspace, *rel.split("/"))
+    before = _read(path)
+    token = None
+    if rel == STATE:
+        # Only the lines the form named are missing from ``text``: nothing is
+        # an entry the writer lost by not having seen it.
+        token = memory_entries.bind_seen_state_ids(
+            {b.id for b in state_blocks.parse(before or "")[1] if b.id})
+    try:
+        text, warnings = memory_entries.process_on_write(workspace, path, text)
+    finally:
+        if token is not None:
+            memory_entries.unbind_seen_state_ids(token)
+    for w in warnings:
+        logger.info("memory record (%s): %s", os.path.basename(rel), w[:500])
+    if text == before:
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with recording(path, attrib):
+        memory_entries._atomic_write(path, text)
+    return True
+
+
+def apply(workspace: str, record: Record, *, session_id: str | None = None,
+          agent: str = "orbital") -> Applied:
+    """Write ``record`` into the project's memory files as they are on disk
+    now. ``session_id`` / ``agent``: the author in the version history. Each
+    file is one atomic write; an ``OSError`` stops it, and applying the same
+    record again completes it."""
+    from agent_os.history import tool_attrib
+    done = Applied(notes=list(record.skipped))
+    attrib = tool_attrib(session_id, agent)
+    for rel in FILES:
+        blocks = [b for b in record.blocks if b.rel == rel]
+        if not blocks:
+            continue
+        before = _read(os.path.join(workspace, *rel.split("/")))
+        text = _changed_text(rel, before, blocks, done)
+        if text is None or text.rstrip("\n") == (before or "").rstrip("\n"):
+            continue
+        if _write(workspace, rel, text, attrib):
+            done.files.append(rel)
+    return done

@@ -29,13 +29,21 @@ import re
 import shutil
 import tempfile
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
 logger = logging.getLogger(__name__)
 
 FILE_NAME = "record_forks.json"
+
+#: How the record gets from the fork into the memory files. ``reply``: the
+#: agent writes it in its reply and Orbital applies it, one model call
+#: (``agent/record_reply.py``). ``tools``: the agent edits the files itself,
+#: about four calls. The switch back is this one line.
+RECORD_BY_REPLY = "reply"
+RECORD_BY_TOOLS = "tools"
+RECORD_VIA = RECORD_BY_REPLY
 
 #: How long one fork's record turn may run before it counts as failed.
 FORK_TURN_TIMEOUT_S = 600.0
@@ -345,15 +353,40 @@ def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
 class ForkOutcome:
     ok: bool
     detail: str = ""
+    #: The agent's last reply on the fork.
+    reply: str = ""
+    #: The fork's model calls and tokens (``USAGE_KEYS``).
+    usage: dict = field(default_factory=dict)
+
+
+USAGE_KEYS = ("calls", "cache_read", "cache_write", "input", "output")
+
+
+def add_usage(total: dict, more: dict | None) -> dict:
+    """``more`` added into ``total`` (a fork's running count, or two forks)."""
+    for key in USAGE_KEYS:
+        total[key] = total.get(key, 0) + int((more or {}).get(key, 0) or 0)
+    return total
+
+
+def usage_text(usage: dict) -> str:
+    return (f"{usage.get('calls', 0)} call(s), cache read {usage.get('cache_read', 0)}, "
+            f"cache write {usage.get('cache_write', 0)}, input {usage.get('input', 0)}, "
+            f"output {usage.get('output', 0)}")
 
 
 async def run_fork(parent, text: str, *, store: RecordStore | None,
                    allow_write: Callable[[str], bool], env: dict | None = None,
                    dispatch_mcp: dict | None = None, cut: str | None = None,
-                   timeout: float = FORK_TURN_TIMEOUT_S) -> ForkOutcome:
+                   timeout: float = FORK_TURN_TIMEOUT_S, refuse_tools: bool = False,
+                   again: Callable[[str], str | None] | None = None) -> ForkOutcome:
     """Fork ``parent`` (a live worker transport whose ``can_fork_record`` is
     True) at its last finished turn, run ``text`` there as one turn, then
     stop and delete the fork. Never raises: the outcome says what happened.
+
+    ``refuse_tools``: the fork answers in its reply, every tool call is
+    refused. ``again(reply)`` may return one follow-up message, sent once on
+    the same fork; the outcome carries the last reply.
 
     The fork is listed in ``store`` before anything of it exists on disk
     (its id is chosen here) and unlisted only once it is deleted."""
@@ -365,7 +398,8 @@ async def run_fork(parent, text: str, *, store: RecordStore | None,
         if not spec:
             return ForkOutcome(False, "the worker's start arguments are unknown")
         fork = parent.record_fork(fork_id=fork_id, allow_write=allow_write,
-                                  dispatch_mcp=dispatch_mcp, cut=cut)
+                                  dispatch_mcp=dispatch_mcp, cut=cut,
+                                  **({"refuse_tools": True} if refuse_tools else {}))
         entry = fork.record_fork_entry()
         if store is not None:
             store.add_fork(fork_id, entry)
@@ -379,12 +413,19 @@ async def run_fork(parent, text: str, *, store: RecordStore | None,
             # A Codex fork knows its own file only once it is open (none for
             # an ephemeral one).
             store.add_fork(fork_id, fork.record_fork_entry())
-        cause = await asyncio.wait_for(fork.run_record_turn(text), timeout)
-        reply = " ".join(str(getattr(fork, "record_reply", "") or "").split())
-        logger.info("record fork %s ended %s: %s", fork_id, cause, reply[:200])
-        if cause != "success":
-            return ForkOutcome(False, f"the fork's turn ended {cause}")
-        return ForkOutcome(True, "")
+        asked_again = False
+        while True:
+            cause = await asyncio.wait_for(fork.run_record_turn(text), timeout)
+            reply = str(getattr(fork, "record_reply", "") or "")
+            usage = add_usage({}, getattr(fork, "record_usage", None))
+            logger.info("record fork %s ended %s (%s so far): %s", fork_id, cause,
+                        usage_text(usage), " ".join(reply.split())[:200])
+            if cause != "success":
+                return ForkOutcome(False, f"the fork's turn ended {cause}", reply, usage)
+            more = again(reply) if again is not None and not asked_again else None
+            if not more:
+                return ForkOutcome(True, "", reply, usage)
+            asked_again, text = True, more
     except asyncio.TimeoutError:
         return ForkOutcome(False, "the fork's turn timed out")
     except asyncio.CancelledError:

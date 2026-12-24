@@ -41,8 +41,6 @@ EN = "Competitor scan finished and the report was written to the reports folder 
 ZH = "竞品动态扫描已跑完，报告已写入目录，等待负责人审阅并给出下一步意见"
 
 UNTRIMMABLE = {
-    "one_entry_per_section": "\n".join(
-        f"## Section {i}\n- only entry of section {i} {EN}\n" for i in range(300)),
     "prose_no_bullets": "\n\n".join(f"Paragraph {i}. {EN}." for i in range(400)),
     "all_pinned": "## Now\n" + "\n".join(
         f"- P{i} {EN}\n  <!--mem id:p{i:04d} created:2026-01-01 touched:2026-01-01 tag:pinned-->"
@@ -61,8 +59,9 @@ def _ids(text: str | None) -> set[str]:
     return {b.id for b in state_blocks.parse(text or "")[1] if b.id}
 
 
-def _trimmable(n: int = 120, prefix: str = "old") -> str:
-    return "\n".join(["## Now"] + [f"- {prefix}{i} {ZH}" for i in range(n)])
+def _trimmable(n: int = 120, prefix: str = "old", day: str = "2026-06-01") -> str:
+    return "\n".join(["## Now"] + [
+        f"- {prefix}{i} {ZH}\n  <!--mem id:{prefix}{i:04d} created:{day} touched:{day}-->" for i in range(n)])
 
 
 def _write_tool(tmp_path, content: str):
@@ -95,7 +94,7 @@ def test_untrimmable_state_past_the_hard_cap_tells_the_agent(tmp_path, shape):
     live = wf.read("state")
     # the rule had nothing to move and the prompt shows only part of the file
     assert not wf.read("state_archive")
-    assert M.split_state_to_view(live, HARD)[1] == []
+    assert M.split_state_by_recency(live)[1] == []
     assert M.over_hard_budget(live, "state")
     flag = M.soft_flag(live, "state")
     assert flag, "PROJECT_STATE is past its hard cap, cannot be trimmed, and the agent is told nothing"
@@ -141,7 +140,7 @@ def _seed_archive(tmp_path) -> tuple[WorkspaceFileManager, str, bytes]:
 def test_trim_with_an_unreadable_archive_moves_nothing_and_keeps_the_archive(tmp_path, monkeypatch):
     wf, path, before = _seed_archive(tmp_path)
     live = wf.read("state")
-    more = live + "\n" + "\n".join(f"- more{i} {ZH}" for i in range(60))
+    more = live + "\n" + _trimmable(60, "more").split("\n", 1)[1]
     _deny_reads_of(monkeypatch, path)
     result = _write_tool(tmp_path, more)
     monkeypatch.undo()
@@ -157,7 +156,7 @@ def test_trim_with_an_unreadable_archive_moves_nothing_and_keeps_the_archive(tmp
 
 def test_keep_state_at_budget_returns_the_text_unchanged_when_the_archive_is_unreadable(tmp_path, monkeypatch):
     wf, path, before = _seed_archive(tmp_path)
-    text = wf.read("state") + "\n" + "\n".join(f"- more{i} {ZH}" for i in range(60))
+    text = wf.read("state") + "\n" + _trimmable(60, "more").split("\n", 1)[1]
     _deny_reads_of(monkeypatch, path)
     kept, moved, warnings = M.keep_state_at_budget(wf.dir, text, today=TODAY)
     monkeypatch.undo()
@@ -172,12 +171,12 @@ def test_a_missing_archive_is_still_created(tmp_path):
     archive = wf.read("state_archive")
     assert archive.startswith("# PROJECT_STATE_ARCHIVE.md")
     assert f"## [trimmed {TODAY}]" in archive and "- old0 " in archive
-    assert "- old0 " not in kept and moved == []          # unstamped text: no ids to report
+    assert "- old0 " not in kept and "old0000" in moved
 
 
 def test_the_prepass_keeps_an_unreadable_archive(tmp_path, monkeypatch):
     wf, path, before = _seed_archive(tmp_path)
-    grown = wf.read("state") + "\n" + "\n".join(f"- more{i} {ZH}" for i in range(60))
+    grown = wf.read("state") + "\n" + _trimmable(60, "more").split("\n", 1)[1]
     with open(wf._file_path("state"), "w", encoding="utf-8") as f:
         f.write(grown)
     _deny_reads_of(monkeypatch, path)
