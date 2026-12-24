@@ -77,7 +77,7 @@ export default function WorktreeToggle({ options, on, onChange, disabled = false
       className={`${on ? COMPOSER_DD_ON : COMPOSER_DD} max-w-[200px]`}
     >
       <GitBranchPlus size={15} aria-hidden="true" className="shrink-0" />
-      <span data-testid="composer-folder-label" className="min-w-0 truncate whitespace-nowrap @max-[440px]/composer:hidden">
+      <span data-testid="composer-folder-label" className="min-w-0 truncate whitespace-nowrap @max-[600px]/composer:hidden">
         {label}
       </span>
     </button>
@@ -104,7 +104,7 @@ export function BranchMark({ worktree, compact = false }: { worktree: SessionWor
     >
       <GitBranch size={compact ? 12 : 15} aria-hidden="true" className="shrink-0" />
       {!compact && (
-        <span className="min-w-0 max-w-[180px] truncate whitespace-nowrap @max-[440px]/composer:hidden">{name}</span>
+        <span className="min-w-0 max-w-[180px] truncate whitespace-nowrap @max-[600px]/composer:hidden">{name}</span>
       )}
     </span>
   );

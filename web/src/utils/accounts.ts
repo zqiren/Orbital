@@ -193,6 +193,9 @@ export function limitSwitch(args: {
   /** The account the limit row is about (its `_meta.account_id`, absent =
    *  `home`). Given, the button shows only while the session is still on it. */
   limitedAccount?: string;
+  /** The reply failed for another reason than a limit: go straight to the
+   *  next agent (another account of the same agent would not help). */
+  failed?: boolean;
   now: number;
 }): { slug: string; account: AvailableAccount | null } | null {
   const { slugs, current, availability, sessionAccounts, now, limitedAccount } = args;
@@ -200,8 +203,8 @@ export function limitSwitch(args: {
   const cur = shownAccount(info, sessionAccounts);
   if (cur && limitedAccount !== undefined && cur.id !== limitedAccount) return null;
   const curQuota = cur ? cur.quota ?? undefined : info?.quota;
-  if (summarizeQuota(curQuota, now).kind !== 'limited') return null;
-  if (cur) {
+  if (!args.failed && summarizeQuota(curQuota, now).kind !== 'limited') return null;
+  if (cur && !args.failed) {
     const next = nextFreeAccount(accountsOf(info), cur.id, now);
     if (next) return { slug: current, account: next };
   }

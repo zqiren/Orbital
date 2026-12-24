@@ -4745,6 +4745,12 @@ async def available_agents():
                 for a in s.setup_actions
             ],
         }
+        # Whether this agent can hand work to the others, as its last start
+        # at the top of a conversation showed; absent while not known.
+        can_dispatch = (_sub_agent_manager.seat_can_dispatch(s.slug)
+                        if _sub_agent_manager is not None else None)
+        if isinstance(can_dispatch, bool):
+            entry["can_dispatch"] = can_dispatch
         result.append(entry)
 
     return _with_quota(result)

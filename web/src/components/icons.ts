@@ -110,6 +110,7 @@ export const Loader2 = line(L.Loader2);
 export const LogOut = line(L.LogOut);
 export const Maximize2 = line(L.Maximize2);
 export const MessageSquare = line(L.MessageSquare);
+export const MessageSquarePlus = line(L.MessageSquarePlus);
 export const MessageSquareQuote = line(L.MessageSquareQuote);
 export const Mic = line(L.Mic);
 export const Minimize2 = line(L.Minimize2);

@@ -90,10 +90,11 @@ import {
   type AgentBlocked, type SendChoice, type SendDeps,
 } from './workbench/sendTask';
 import TaskCard from './workbench/TaskCard';
-import WorkbenchComposer from './workbench/WorkbenchComposer';
+import WorkbenchComposer, { type ComposerNext } from './workbench/WorkbenchComposer';
 import WorkbenchPane from './workbench/WorkbenchPane';
 import { ownFeed } from './workbench/ownModel';
-import type { StringKey } from '../i18n/strings';
+import Starters from './Starters';
+import { startersFor } from '../utils/starters';
 import { useAgentAvailability } from '../hooks/useAgentAvailability';
 import { formatRelativeTime } from '../utils/relativeTime';
 import { buildRecent } from './workbench/recentModel';
@@ -101,9 +102,6 @@ import AgentGlyph from './welcome/AgentGlyph';
 import AgentErrorNotice from './AgentErrorNotice';
 import { chatReadingWidth } from '../utils/readingWidth';
 import './workbench/workbench.css';
-
-/** The example prompts a page with nothing yet offers (the chat's own three). */
-const EXAMPLES: StringKey[] = ['chat.empty.example.explore', 'chat.empty.example.plan', 'chat.empty.example.automate'];
 
 /** Without a key, these agents can answer the one-off routing question. */
 const ROUTER_AGENTS = ['claude-code', 'codex'];
@@ -248,8 +246,12 @@ export default function NewSessionPage({
     ),
     [feed, groups, projects, t],
   );
-  const showExamples = feed.loaded && recent.length === 0 && items.length === 0
-    && !projects.some((p) => !p.is_scratch);
+  // The starters under the composer follow what its next send would be.
+  const [next, setNext] = useState<ComposerNext | null>(null);
+  const starters = useMemo(() => (next ? startersFor({
+    place: 'home', recipient: next.recipient, managerReady: !keyless,
+    agents: next.offered, availability,
+  }) : []), [next, keyless, availability]);
 
   const handleSend = useCallback(
     async (
@@ -446,21 +448,15 @@ export default function NewSessionPage({
             managerModel={managerModel}
             onSend={handleSend}
             prefill={prefill}
+            onNext={setNext}
           />
-          {showExamples && (
-            <div className="wb-examples" role="group" aria-label={t('chat.empty.examples')} data-testid="workbench-examples">
-              {EXAMPLES.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className="wb-example"
-                  onClick={() => setPrefill((prev) => ({ text: t(key), n: (prev?.n ?? 0) + 1 }))}
-                >
-                  {t(key)}
-                </button>
-              ))}
-            </div>
-          )}
+          <Starters
+            keys={starters}
+            variant="rows"
+            hidden={next?.drafting}
+            onPick={(text) => setPrefill((prev) => ({ text, n: (prev?.n ?? 0) + 1 }))}
+            className="mt-[18px]"
+          />
           {/* The head of the task list: the summary line. */}
           <div className="wb-bar" data-testid="workbench-bar">
             <span className="wb-summary" data-testid={summary ? 'workbench-summary' : undefined}>{summary}</span>

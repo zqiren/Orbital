@@ -452,11 +452,6 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
 .wb-phone .wb-rproj { flex-basis: 30%; }
 .wb-rproj.none { color: var(--color-muted); }
 
-/* Example prompts (nothing yet): quiet chips under the composer; a click fills it. */
-.wb-examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-.wb-example { padding: 6px 12px; border-radius: 999px; background: var(--color-soft-button); color: var(--color-secondary); font-size: var(--text-caption); line-height: var(--text-caption--line-height); transition: background .12s, color .12s; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.wb-example:hover { background: var(--color-soft-button-hover); color: var(--color-primary); }
-
 /* Phone: the app header above home takes the wash's top colour, so the
  * header and the page read as one surface. */
 .wb-wash-top { background-color: #DFE9FD; }

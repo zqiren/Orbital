@@ -125,7 +125,8 @@ class TestAvailableQuota:
             return CODEX_READ_RESULT
 
         live._request = fake_request
-        manager = SimpleNamespace(live_transports=lambda: iter([live]))
+        manager = SimpleNamespace(live_transports=lambda: iter([live]),
+                                  seat_can_dispatch=lambda slug: None)
         route_env.monkeypatch.setattr(agents_v2, "_sub_agent_manager", manager)
         route_env.monkeypatch.setattr(agents_v2, "_setup_engine", _FakeEngine([
             _status("codex")]))

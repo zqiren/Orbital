@@ -76,6 +76,48 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# The session search (list_sessions) has its own capsule: how many
+# conversations were found and which. A 500-character cut of the tool's JSON
+# holds neither, so its preview is a digest instead: the same keys, only the
+# fields the capsule draws. At most this many rows, names cut to this length.
+_SESSION_DIGEST_ROWS = 20
+_SESSION_DIGEST_NAME = 80
+
+
+def _session_list_digest(content: str) -> str | None:
+    """``list_sessions``'s result as the capsule reads it, still that tool's
+    own shape (``{"sessions": [{session_id, name, last_activity_at}],
+    "matched" | "total_available"}``), or None for any other text. Judged by
+    the result itself: a result event does not always name its tool. An ACP
+    agent may hand on the MCP envelope around it."""
+    if '"sessions"' not in content and '\\"sessions\\"' not in content:
+        return None
+    try:
+        data = json.loads(content)
+        if isinstance(data, dict) and isinstance(data.get("content"), list):
+            data = json.loads("".join(
+                part["text"] for part in data["content"]
+                if isinstance(part, dict) and isinstance(part.get("text"), str)))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("sessions"), list):
+        return None
+    total_key = next((k for k in ("matched", "total_available")
+                      if isinstance(data.get(k), int)), None)
+    if total_key is None:
+        return None
+    rows = []
+    for row in data["sessions"][:_SESSION_DIGEST_ROWS]:
+        if not isinstance(row, dict) or not row.get("session_id"):
+            continue
+        name = row.get("name") or row.get("first_message") or ""
+        rows.append({"session_id": row["session_id"],
+                     "name": str(name)[:_SESSION_DIGEST_NAME],
+                     "last_activity_at": row.get("last_activity_at")})
+    return json.dumps({"sessions": rows, total_key: data[total_key]},
+                      ensure_ascii=False, separators=(",", ":"))
+
+
 def _result_preview(content) -> dict:
     """The live-event slice of a tool result: exactly what the capsule shows.
 
@@ -90,6 +132,13 @@ def _result_preview(content) -> dict:
     lines = content.split("\n")
     if len(content) <= _RESULT_CHAR_BOUND and len(lines) <= _RESULT_LINE_BOUND:
         return {"result_preview": content}
+    digest = _session_list_digest(content)
+    if digest is not None:
+        return {
+            "result_preview": digest,
+            "result_total_chars": len(content.encode("utf-16-le", "surrogatepass")) // 2,
+            "result_total_lines": len(lines),
+        }
     first_lines = "\n".join(lines[:_RESULT_LINE_BOUND])
     char_bound_fires = len(content) > _RESULT_CHAR_BOUND
     line_bound_fires = len(lines) > _RESULT_LINE_BOUND

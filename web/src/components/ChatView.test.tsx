@@ -801,30 +801,44 @@ function renderChat(props: {
   });
 }
 
-describe('ChatView: example prompts in a project\'s empty chat', () => {
-  function chips() {
-    return Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[data-testid="chat-empty-examples"] button'),
-    );
-  }
+describe('ChatView: starters in a project with no conversation open', () => {
+  const TWO = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+  const chips = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="starters"] button'));
+  const texts = () => chips().map((c) => c.textContent);
 
-  it('offers the examples, and a click FILLS the composer without sending', async () => {
-    await renderChat({ sessionId: undefined });
+  beforeEach(() => {
+    setAgentAvailability(TWO.map((a) => ({ ...a, installed: true, ready: true })));
+    sessionsListResponse = [
+      { session_id: 'old', session_uuid: 'old', status: 'idle', last_terminal_event: null },
+    ];
+  });
+  afterEach(() => { setAgentAvailability([]); sessionsListResponse = []; });
+
+  it('an empty chat offers them, and a click FILLS the composer without sending', async () => {
+    await renderChat({ sessionId: undefined, agents: TWO });
     await flushEffects();
-
-    expect(chips().map((c) => c.textContent)).toEqual([
-      "Look through this folder and tell me what's here",
-      'Every morning at 9, summarize what changed',
-      'Draft a plan for this project and save it as plan.md',
-    ]);
+    expect(texts()).toEqual(['Ask every agent to say hi', 'What did I last work on here?']);
 
     const postsBefore = apiWithTotalCalls.length;
     await act(async () => { chips()[1].click(); });
-
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
-    expect(textarea.value).toBe('Every morning at 9, summarize what changed');
-    // Nothing was sent — the user reads, edits and sends it themselves.
+    expect(textarea.value).toBe('What did I last work on here?');
     expect(apiWithTotalCalls.length).toBe(postsBefore);
+  });
+
+  it('on the project page they are one row above the composer', async () => {
+    await act(async () => {
+      root.render(
+        <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={TWO}
+          sessionId={undefined} landing={<div data-testid="tree" />} />,
+      );
+    });
+    await flushEffects();
+    expect(texts()).toEqual(['Ask every agent to say hi', 'What did I last work on here?']);
+    const row = container.querySelector('[data-testid="starters"]')!;
+    const box = container.querySelector('[data-testid="composer-box"]')!;
+    expect(row.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.getAttribute('data-variant')).toBe('chips');
   });
 
   it('does not offer them in Quick Tasks (no "this folder" / "this project" there)', async () => {
@@ -7542,6 +7556,73 @@ describe('Batch 1124: the usage-limit switch button with dispatch cards', () => 
     expect(switches).toHaveLength(1);
     expect(limitRows[0].contains(switches[0])).toBe(true);
     expect(switches[0].getAttribute('data-slug')).toBe('pi');
+  });
+});
+
+describe('Continue with another agent under a reply that failed', () => {
+  const TWO = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+  const failed = (ts: string) => {
+    const content = '[Sub-agent] claude-code stopped with error: process exited. Transcript: /t/c.jsonl';
+    return { role: 'system', source: 'management', content, timestamp: ts,
+      _meta: { event: 'sub_agent_terminal', kind: 'error', display_content: content } };
+  };
+  const user = (content: string, ts: string) => ({ role: 'user', content, source: 'user', target: 'claude-code', timestamp: ts });
+  const show = async (rows: object[], pinned: string | null) => {
+    setAgentAvailability(TWO.map((a) => ({ ...a, installed: true, ready: true })));
+    sessionsListResponse = [
+      { session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null, pinned_target: pinned },
+    ];
+    chatInitialResponse = { data: rows as never, total: rows.length };
+    await renderChat({ sessionId: 's1', agents: TWO });
+    await flushEffects();
+    return container.querySelector<HTMLButtonElement>('[data-testid="continue-with"]');
+  };
+  afterEach(() => { setAgentAvailability([]); });
+
+  it('offers the next ready agent, and a click pins it and sends nothing', async () => {
+    const btn = await show([user('go', '2026-12-24T10:00:00Z'), failed('2026-12-24T10:00:03Z')], 'claude-code');
+    expect(btn?.textContent).toBe('Continue with Codex');
+    await act(async () => { btn!.click(); });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="pin-mark"]')?.getAttribute('data-agent-handle')).toBe('codex');
+    expect(document.activeElement).toBe(container.querySelector('textarea'));
+    expect(container.querySelector('[data-testid="continue-with"]')).toBeNull();
+  });
+
+  it('is gone once the conversation went on, or when it talks to someone else', async () => {
+    expect(await show([user('go', '2026-12-24T10:00:00Z'), failed('2026-12-24T10:00:03Z'), user('again', '2026-12-24T10:01:00Z')], 'claude-code')).toBeNull();
+    expect(await show([user('go', '2026-12-24T10:00:00Z'), failed('2026-12-24T10:00:03Z')], null)).toBeNull();
+  });
+});
+
+describe('Conversation searches in a capsule', () => {
+  const run = (stream: object[]) => ([
+    { role: 'user', content: 'find it', source: 'user', target: 'codex', timestamp: '2026-12-24T10:00:00Z' },
+    { role: 'assistant', source: 'sub_agent', sub_agent_handle: 'codex', content: 'Here.', timestamp: '2026-12-24T10:00:01Z', sub_agent_stream: stream },
+  ]);
+  const tool = (name: string, id: string, args: object, result?: string) => ({
+    kind: 'tool', name, tool_call_id: id, arguments: args, timestamp: '2026-12-24T10:00:01Z', duration_seconds: 1,
+    ...(result === undefined ? {} : { result_preview: result }),
+  });
+  const show = async (stream: object[]) => {
+    const rows = run(stream);
+    chatInitialResponse = { data: rows as never, total: rows.length };
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    return container.querySelector('[data-testid="agent_run"]')!;
+  };
+
+  it('a capsule of searches is their lines alone', async () => {
+    const cap = await show([tool('orbital.list_sessions', 'a', { grep: 'gift' }, '{"sessions":[],"matched":0}'), tool('orbital.read_session', 'b', { session_uuid: 'x' }, '{}')]);
+    expect(cap.textContent).toBe('Searched conversationsgift0 foundRead a conversation');
+    expect(cap.textContent).not.toContain('list_sessions');
+  });
+
+  it('beside other work, the breakdown leaves them out and their lines stay on show', async () => {
+    const cap = await show([tool('Bash', 'c', { command: 'ls' }, 'x'), tool('orbital.list_sessions', 'a', {}, '{"sessions":[],"total_available":0}')]);
+    expect(cap.querySelector('button')!.textContent).toContain('Bash');
+    expect(cap.querySelector('button')!.textContent).not.toContain('sessions');
+    expect(cap.querySelectorAll('[data-testid="session-tool-list"]')).toHaveLength(1);
   });
 });
 

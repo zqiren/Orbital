@@ -52,7 +52,7 @@ describe('WorktreeToggle', () => {
     expect(toggle().getAttribute('aria-haspopup')).toBeNull();
     expect(toggle().textContent).toBe('Worktree');
     expect(toggle().getAttribute('aria-label')).toBe('Worktree');
-    expect(screen.getByTestId('composer-folder-label').className).toContain('@max-[440px]/composer:hidden');
+    expect(screen.getByTestId('composer-folder-label').className).toContain('@max-[600px]/composer:hidden');
   });
 
   it('flips on click, and reads pressed with the accent look when on', () => {

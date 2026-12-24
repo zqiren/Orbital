@@ -1168,7 +1168,10 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     expect(section.textContent).not.toMatch(/unfinished|didn.t finish/i);
     fireEvent.click(row);
     expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'proj-a', sessionId: 'r1' });
-    expect(screen.queryByTestId('workbench-examples')).toBeNull();
+    // The starters show with a history too, between the composer and 最近.
+    const kids = [...section.parentElement!.children].map((el) => el.getAttribute('data-testid') ?? '');
+    expect(kids.indexOf('starters')).toBeGreaterThan(-1);
+    expect(kids.indexOf('workbench-recent')).toBeGreaterThan(kids.indexOf('starters'));
   });
 
   it('with live cards, 最近 comes after them', async () => {
@@ -1195,15 +1198,29 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     expect(quick.querySelector('.wb-rproj.none')).not.toBeNull();
   });
 
-  it('no project of their own and no history: the example prompts fill the composer, nothing is sent', async () => {
+  it('the starters: say hi with two ready agents, and a click fills the composer with those words', async () => {
     setApi({ 'GET /api/v2/workbench/feed': () => ({ rows: [], window_days: 14, recent: [] }) });
     await act(async () => { await refreshFeed(); });
-    const only: Project[] = [{ project_id: 'proj-q', name: 'Quick Tasks', workspace: '/ws/q', is_scratch: true } as Project];
-    render(<NewSessionPage setRoute={vi.fn()} projects={only} agents={AGENTS} phone={false} />);
-    const examples = screen.getByTestId('workbench-examples');
-    expect(examples.querySelectorAll('button')).toHaveLength(3);
-    expect(screen.queryByTestId('workbench-recent')).toBeNull();
-    fireEvent.click(within(examples).getByText("Look through this folder and tell me what's here"));
-    await waitFor(() => expect(screen.getByTestId('wb-composer-input')).toHaveValue("Look through this folder and tell me what's here"));
+    const only: Project[] = [{
+      project_id: 'proj-q', name: 'Quick Tasks', workspace: '/ws/q', is_scratch: true,
+      manager_ready: false, effective_pinned_target: 'claude-code',
+    } as Project];
+    const two = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+    const setReady = (codex: boolean) => act(() => setAgentAvailability(
+      two.map((a) => ({ ...a, installed: true, ready: a.slug !== 'codex' || codex }))));
+    setReady(false);
+    render(<NewSessionPage setRoute={vi.fn()} projects={only} agents={two} phone={false} />);
+    const texts = () => [...screen.getByTestId('starters').querySelectorAll('button')].map((b) => b.textContent);
+    expect(texts()).toEqual(['What was I working on last week?']);
+    setReady(true);
+    expect(texts()).toEqual(['Ask every agent to say hi', 'What was I working on last week?']);
+    fireEvent.click(screen.getByTestId('starter.hi'));
+    const input = screen.getByTestId('wb-composer-input');
+    await waitFor(() => expect(input).toHaveValue('Ask every agent to say hi'));
+    // Words of the user's own are never replaced by a stray click.
+    expect(screen.getByTestId('starters').className).not.toContain('invisible');
+    fireEvent.change(input, { target: { value: 'my own words' } });
+    expect(screen.getByTestId('starters').className).toContain('invisible');
+    act(() => __resetAgentAvailability());
   });
 });
