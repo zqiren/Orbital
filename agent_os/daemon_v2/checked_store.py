@@ -42,6 +42,9 @@ no reply yet or one older than the window:
     entries are not strings, keeps ``{}`` and so drops the flags; every
     project's checked times load as before.
 
+Moved sessions: a move to another project keeps the session's key, so its
+checked time and flag move with it (``carry``).
+
 App state, not a project asset: it is not under the user's ``orbital/``. A
 v0.20.0 daemon never reads this file (downgrade-safe); its own per-device
 localStorage map is left in place by the new client.
@@ -232,6 +235,27 @@ class CheckedStore:
             data[project_id] = entries
             self._save(data)
             return changed or unmarked
+
+    def carry(self, from_project: str, to_project: str, key: str) -> None:
+        """A session moved to another project (its key does not change): its
+        checked time and marked-unread flag move with it. The destination may
+        hold a time from an earlier stay; the later one is kept, as in
+        ``mark``. Never seeds the destination."""
+        with self._lock:
+            data = self._load()
+            checked = data.get(from_project, {}).pop(key, None)
+            entries = data.get(to_project)
+            if checked is not None and entries is not None:
+                prev_at = _parse(entries.get(key))
+                if prev_at is None or _parse(checked) > prev_at:
+                    entries[key] = checked
+            source = self._marked.get(from_project, set())
+            if key in source:
+                source.discard(key)
+                self._marked.setdefault(to_project, set()).add(key)
+            else:
+                self._marked.get(to_project, set()).discard(key)
+            self._save(data)
 
     def annotate(self, project_id: str, rows: list[dict]) -> list[dict]:
         """Add ``checked_reply_at`` and ``marked_unread`` to each row

@@ -3216,7 +3216,8 @@ async def move_session(project_id: str, session_id: str, req: MoveSessionRequest
     """Spec 180: move a session (its transcript, its sub-agent transcripts,
     its images) to another project. The session keeps its id; a running task
     is stopped and restarts in the new project; no file the agent made is
-    touched in either project. The old log is kept under
+    touched in either project. Its read state (checked reply, marked unread)
+    goes with it. The old log is kept under
     ``orbital/sessions/.moved/``.
 
     - 404 ``Project not found`` / ``Session not found``
@@ -3233,6 +3234,12 @@ async def move_session(project_id: str, session_id: str, req: MoveSessionRequest
     if _project_store is not None and _project_store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
     await _materialize_if_imported(project_id, session_id)
+    # Both projects get their checked entry BEFORE the move: a destination
+    # seeded after it would count the moved session's reply as read.
+    from agent_os.api.routes import workbench as workbench_routes
+    for pid in (project_id, req.to_project_id):
+        if _project_store is not None and _project_store.get_project(pid) is not None:
+            await workbench_routes.seed_checked(pid)
     try:
         result = await _agent_manager.move_session(
             project_id, session_id, to_project_id=req.to_project_id)
@@ -3243,6 +3250,8 @@ async def move_session(project_id: str, session_id: str, req: MoveSessionRequest
     except FileLockError:
         raise HTTPException(
             status_code=503, detail="Chat session is busy — please retry")
+    await workbench_routes.carry_checked(
+        project_id, result["project_id"], result["session_id"])
     _broadcast_workbench_changed(project_id)
     _broadcast_workbench_changed(req.to_project_id)
     return result

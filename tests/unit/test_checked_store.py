@@ -217,3 +217,32 @@ def test_the_old_loader_reads_a_file_with_marks(tmp_path):
            for pid, entries in raw.items() if isinstance(pid, str) and isinstance(entries, dict)}
     assert old["p"] == {"a": RECENT}
     assert old["marked_unread"] == {}
+
+
+def test_carry_moves_the_checked_time_and_the_flag(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.seed_if_absent("q", [])
+    st.mark_unread("p", "a")
+    st.carry("p", "q", "a")
+    fresh = _store(tmp_path)  # as written to disk
+    assert (fresh.project("p"), fresh.project("q")) == ({}, {"a": RECENT})
+    assert (fresh.marked("p"), fresh.marked("q")) == (set(), {"a"})
+
+
+def test_carry_keeps_the_later_time_and_the_source_flag(tmp_path):
+    """The destination may hold an entry from an earlier stay."""
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.seed_if_absent("q", [{"session_id": "a", "last_reply_at": LATER}])
+    st.mark_unread("q", "a")
+    st.carry("p", "q", "a")
+    assert st.project("q") == {"a": LATER}
+    assert st.marked("q") == set()
+
+
+def test_carry_never_seeds_the_destination(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.carry("p", "q", "a")
+    assert st.project("q") is None

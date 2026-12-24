@@ -786,6 +786,25 @@ async def _project_sessions(project_id: str) -> list[dict]:
     return annotate_checked(project_id, sessions)
 
 
+async def seed_checked(project_id: str) -> None:
+    """Give a project its checked entry now if it has none, from its current
+    sessions, instead of on its first read."""
+    if _checked_store is not None and _checked_store.project(project_id) is None:
+        await _project_sessions(project_id)
+
+
+async def carry_checked(from_project: str, to_project: str, key: str) -> None:
+    """Spec 180: a moved session keeps its read state. The move is already
+    done, so a store failure is logged, never raised into the route."""
+    if _checked_store is None:
+        return
+    try:
+        await asyncio.to_thread(_checked_store.carry, from_project, to_project, key)
+    except Exception:
+        logger.warning("checked store: could not carry %s from %s to %s",
+                       key, from_project, to_project, exc_info=True)
+
+
 RECENT_DEFAULT = 10
 RECENT_MAX = 50
 
@@ -1042,10 +1061,9 @@ async def post_checked(req: CheckedRequest):
         raise HTTPException(status_code=503, detail="Checked state not available")
     if req.reply_at is not None and _parse_ts(req.reply_at) is None:
         raise HTTPException(status_code=400, detail="reply_at must be an ISO-8601 time")
-    if _checked_store.project(req.project_id) is None:
-        # Seed first: a write to an unseeded project must not turn its whole
-        # history into unchecked replies.
-        await _project_sessions(req.project_id)
+    # Seed first: a write to an unseeded project must not turn its whole
+    # history into unchecked replies.
+    await seed_checked(req.project_id)
     changed = await asyncio.to_thread(
         _checked_store.mark, req.project_id, req.session_id, req.reply_at)
     if changed:
