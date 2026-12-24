@@ -217,3 +217,112 @@ def test_the_old_loader_reads_a_file_with_marks(tmp_path):
            for pid, entries in raw.items() if isinstance(pid, str) and isinstance(entries, dict)}
     assert old["p"] == {"a": RECENT}
     assert old["marked_unread"] == {}
+
+
+# -- Reading: where the user stopped in an unread reply (spec 228 step 1) ----
+
+def _reading(reply_at=LATER, stop_at=LATER, block=3):
+    return {"reply_at": reply_at, "stop_at": stop_at, "block": block}
+
+
+def test_reading_round_trips_and_is_annotated(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    assert st.set_reading("p", "a", LATER, RECENT, 3) is True
+    assert st.set_reading("p", "a", LATER, RECENT, 3) is False  # nothing changed
+    rows = _store(tmp_path).annotate("p", [{"session_id": "a", "last_reply_at": LATER},
+                                           {"session_id": "b", "last_reply_at": LATER}])
+    assert rows[0]["reading"] == _reading(stop_at=RECENT)
+    assert rows[0]["checked_reply_at"] == RECENT  # still unread
+    assert rows[1]["reading"] is None
+
+
+def test_mark_clears_the_reading_and_the_file_is_the_old_shape_again(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [])
+    st.set_reading("p", "a", LATER, LATER, 0)
+    assert st.mark("p", "a", LATER) is True
+    assert json.loads((tmp_path / "checked.json").read_text()) == {"p": {"a": LATER}}
+
+
+def test_a_late_reading_never_undoes_a_check_from_another_device(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [])
+    st.mark("p", "a", LATER)
+    assert st.set_reading("p", "a", LATER, LATER, 2) is False
+    assert st.set_reading("p", "a", RECENT, RECENT, 2) is False
+    assert st.annotate("p", [{"session_id": "a"}])[0]["reading"] is None
+
+
+def test_a_session_marked_unread_by_hand_keeps_a_reading(tmp_path):
+    """Its reply is already checked, but it is unread again on purpose."""
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [])
+    st.mark("p", "a", LATER)
+    st.mark_unread("p", "a")
+    assert st.set_reading("p", "a", LATER, LATER, 2) is True
+    st.mark("p", "a", LATER)
+    assert st.annotate("p", [{"session_id": "a"}])[0]["reading"] is None
+
+
+def test_marking_unread_again_starts_over(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [])
+    st.set_reading("p", "a", LATER, LATER, 2)
+    assert st.mark_unread("p", "a") is True
+    assert st.annotate("p", [{"session_id": "a"}])[0]["reading"] is None
+
+
+def test_the_window_drops_a_reading(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [])
+    assert st.set_reading("p", "a", OLD, OLD, 1) is False
+    (tmp_path / "checked.json").write_text(json.dumps(
+        {"p": {}, "reading": {"p": {"a": _reading(OLD, OLD), "b": _reading()}}}))
+    st = _store(tmp_path)
+    rows = st.annotate("p", [{"session_id": "a"}, {"session_id": "b"}])
+    assert [r["reading"] for r in rows] == [None, _reading()]
+    st.mark("p", "c", LATER)
+    assert json.loads((tmp_path / "checked.json").read_text())["reading"] == {"p": {"b": _reading()}}
+
+
+@pytest.mark.parametrize("args", [("x", LATER, 0), (LATER, "x", 0), (LATER, LATER, -1)])
+def test_set_reading_rejects_bad_values(tmp_path, args):
+    with pytest.raises(ValueError):
+        _store(tmp_path).set_reading("p", "a", *args)
+
+
+@pytest.mark.parametrize("bad", [[], {"p": []}, {"p": {"a": 1}}, {"p": {"a": {"reply_at": 1}}},
+                                 {"p": {"a": {**_reading(), "block": "3"}}}])
+def test_a_malformed_reading_is_ignored(tmp_path, bad):
+    (tmp_path / "checked.json").write_text(json.dumps({"p": {"a": RECENT}, "reading": bad}))
+    st = _store(tmp_path)
+    assert st.project("p") == {"a": RECENT}
+    assert st.project("reading") is None
+    assert st.annotate("p", [{"session_id": "a"}])[0]["reading"] is None
+
+
+def test_v0_29_0_opens_and_rewrites_a_file_with_readings(tmp_path):
+    """Downgrade, against the real v0.29.0 module: only the reading position
+    is lost; every checked time and marked-unread flag survives its rewrite,
+    and this store opens what it leaves behind."""
+    from tests.unit.fixtures.checked_store_v0_29_0 import CheckedStore as OldStore
+
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.seed_if_absent("q", [{"session_id": "z", "last_reply_at": LATER}])
+    st.mark_unread("q", "z")
+    st.set_reading("p", "a", LATER, LATER, 4)
+
+    old = OldStore.in_dir(str(tmp_path), now_fn=lambda: NOW)
+    rows = old.annotate("p", [{"session_id": "a", "last_reply_at": LATER}])
+    assert rows[0]["checked_reply_at"] == RECENT  # unread there too: a full dot
+    assert old.marked("q") == {"z"}
+    old.mark("p", "b", LATER)  # it rewrites the file
+
+    back = _store(tmp_path)
+    assert back.project("p") == {"a": RECENT, "b": LATER}
+    assert back.project("q") == {"z": LATER}
+    assert back.marked("q") == {"z"}
+    assert back.project("reading") is None
+    assert back.annotate("p", [{"session_id": "a"}])[0]["reading"] is None

@@ -1848,11 +1848,19 @@ async def _materialize_if_imported(project_id: str, session_id: str | None) -> N
         return
     await _ensure_seeded(project_id)
     try:
-        await asyncio.to_thread(
+        outcome = await asyncio.to_thread(
             _agent_manager.materialize_imported_session, project_id, session_id)
     except Exception:
         logger.warning("session import: could not materialize %s/%s",
                        project_id, session_id, exc_info=True)
+        return
+    if outcome == "materialized":
+        # Its replies were read where they were written: they only now get a
+        # row here, which must not light up as new (spec 228; opening the
+        # session used to clear it).
+        from agent_os.api.routes import workbench as workbench_routes
+        await workbench_routes.mark_read(
+            project_id, await workbench_routes.latest_reply(project_id, session_id))
 
 
 def _skill_inline_body(project_id: str, project: dict, session_id: str | None,
@@ -1915,6 +1923,19 @@ async def _link_todo(project_id: str, session_id: str, todo_id: str) -> None:
 
 @router.post("/agents/{project_id}/inject")
 async def inject_message(project_id: str, req: InjectRequest):
+    """Send a message. One the user typed (it carries a ``nonce``) also marks
+    the session read up to what was there before it (spec 228), whichever
+    client sent it. A script's send carries none and clears nothing."""
+    if not req.nonce:
+        return await _inject_message(project_id, req)
+    from agent_os.api.routes import workbench as workbench_routes
+    seen = await workbench_routes.latest_reply(project_id, req.session_id)
+    body = await _inject_message(project_id, req)
+    await workbench_routes.mark_read(project_id, seen)
+    return body
+
+
+async def _inject_message(project_id: str, req: InjectRequest):
     # Spec 225: a to-do handed to an agent. The send goes through exactly as
     # any other; the link is written after it, into the session it reached.
     if req.todo_id and req.session_id:

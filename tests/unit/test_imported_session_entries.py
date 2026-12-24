@@ -241,6 +241,32 @@ def test_chat_get_on_a_virtual_id_materializes_and_returns_rows(env):
                                        f"{CLAUDE_SID}.jsonl"))
 
 
+def test_opening_an_import_for_the_first_time_leaves_nothing_unread(env, tmp_path, monkeypatch):
+    """Spec 228: opening a session no longer clears its mark, and an import's
+    replies get their first row by being opened. They are history."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agent_os.api.routes import agents_v2, workbench
+    from agent_os.daemon_v2.checked_store import CheckedStore
+
+    store = CheckedStore.in_dir(str(tmp_path / "data"))
+    monkeypatch.setattr(agents_v2, "_project_store", env["store"])
+    monkeypatch.setattr(agents_v2, "_agent_manager", env["mgr"])
+    monkeypatch.setattr(workbench, "_agent_manager", env["mgr"])
+    monkeypatch.setattr(workbench, "_checked_store", store)
+    monkeypatch.setattr(workbench, "_ws_manager", None)
+    store.seed_if_absent(env["pid"], env["mgr"].list_sessions(env["pid"]))
+    app = FastAPI()
+    app.include_router(agents_v2.router)
+    r = TestClient(app).get(f"/api/v2/agents/{env['pid']}/chat",
+                            params={"limit": 50, "session_id": CLAUDE_SID})
+    assert r.status_code == 200 and r.json()
+    row = _by_id(env["mgr"].list_sessions(env["pid"]))[CLAUDE_SID]
+    assert row["last_reply_at"]
+    assert store.project(env["pid"])[CLAUDE_SID] == row["last_reply_at"]
+
+
 def test_inject_into_a_virtual_id_materializes_before_persisting(env):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
