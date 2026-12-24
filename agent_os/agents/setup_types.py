@@ -71,6 +71,9 @@ class AgentSetupStatus:
     # None — every agent without an added account — keeps today's reading
     # of ``credentials_configured`` / ``auth_expired`` alone.
     accounts: list | None = None
+    # The agent's own words when it refused for its sign-in ("Authentication
+    # required: Run `mcode login` and try again."); None when it gave none.
+    sign_in_detail: str | None = None
 
 
 def accounts_of(status) -> list | None:
@@ -134,6 +137,11 @@ def status_ready(status) -> bool:
     )
 
 
+def _sign_in_detail(status) -> str | None:
+    detail = getattr(status, "sign_in_detail", None)
+    return detail if isinstance(detail, str) and detail else None
+
+
 def not_ready(status) -> dict | None:
     """Why the agent is not ready, as ``{"reason", "detail"}``; None when
     ``status_ready``. The first blocking issue wins, in the order that
@@ -142,7 +150,8 @@ def not_ready(status) -> dict | None:
 
     not_installed · update_needed · missing_dependency (detail: the names) ·
     signed_out / key_missing (told apart by the setup action the engine
-    built) · auth_expired · handshake_failed (detail: the agent's words) ·
+    built) · auth_expired (either sign-in reason's detail: the agent's words
+    when it refused) · handshake_failed (detail: the agent's words) ·
     the manifest's refusal reason, e.g. region_unavailable (detail: the
     vendor's words) · not_ready (none of these, yet not ready).
     """
@@ -163,9 +172,10 @@ def not_ready(status) -> dict | None:
     if not multi and not getattr(status, "credentials_configured", True):
         actions = getattr(status, "setup_actions", None) or []
         signed_out = any(getattr(a, "action", None) == "run_cli_auth" for a in actions)
-        return {"reason": "signed_out" if signed_out else "key_missing", "detail": None}
+        return {"reason": "signed_out" if signed_out else "key_missing",
+                "detail": _sign_in_detail(status) if signed_out else None}
     if not multi and sign_in_expired(status):
-        return {"reason": "auth_expired", "detail": None}
+        return {"reason": "auth_expired", "detail": _sign_in_detail(status)}
     if handshake_failed(status):
         detail = (getattr(status, "handshake", None) or {}).get("detail")
         return {"reason": "handshake_failed",

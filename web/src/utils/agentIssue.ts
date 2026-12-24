@@ -33,11 +33,17 @@ export function issueLabelKey(reason: string | null | undefined): StringKey {
   return (reason && LABEL[reason]) || 'agentIssue.unavailable';
 }
 
+/** Signed out of an account (not a missing key). */
+export function isSignInReason(reason: string | null | undefined): boolean {
+  return reason === 'signed_out' || reason === 'auth_expired';
+}
+
 /** Reasons a fresh check can change: a refused turn, a failed handshake, a
- *  reason the UI does not know. Offered "Check again". */
+ *  sign-in done in a terminal, a reason the UI does not know. Offered "Check
+ *  again". */
 export function issueRechecks(reason: string | null | undefined): boolean {
   return !reason || !(reason in LABEL) || reason === 'region_unavailable'
-    || reason === 'handshake_failed';
+    || reason === 'handshake_failed' || isSignInReason(reason);
 }
 
 /** The daemon's `not_ready` when it is a usable object, else null. */

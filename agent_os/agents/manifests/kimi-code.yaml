@@ -68,6 +68,11 @@ setup:
       required: true
       check_command: "kimi provider list --json"
       check_field: "providers.managed:kimi-code.type"
+      # The line above reads the config file; this asks the ACP server, which
+      # looks for the stored token (local, no network). 2026-12-24: signed
+      # out -32000, signed in -32602 "Unknown sessionId". session/list
+      # answers either way, so it says nothing.
+      session_check: "session/load"
       check_value: "kimi"
       setup_command: "kimi login"
       setup_label: "Log in to Kimi"

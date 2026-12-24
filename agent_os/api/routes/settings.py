@@ -1837,6 +1837,10 @@ async def refresh_sub_agent_status():
     # The next turn re-learns it if not.
     if hasattr(_setup_engine, "forget_refusals"):
         _setup_engine.forget_refusals()
+    # Likewise a sign-in seen to have expired: the user may have signed in
+    # from a terminal, which no probe of most agents can see.
+    if hasattr(_setup_engine, "forget_auth_failures"):
+        _setup_engine.forget_auth_failures()
     # Spec 136 B.3: version answers are cached by binary identity; a CLI
     # rewritten in place with the same mtime and size is caught here.
     if hasattr(_setup_engine, "forget_versions"):

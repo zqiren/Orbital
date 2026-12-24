@@ -238,7 +238,12 @@ def agent_state(entry: dict) -> str | None:
     if (signed_in if ready is None else bool(ready)) and not entry.get("auth_expired"):
         return "ready"
     if not signed_in:
-        return "key" if entry.get("supports_login") is False else "out"
+        if entry.get("supports_login") is not False:
+            return "out"
+        # Signed out of an account Orbital has no sign-in for is not a
+        # missing key.
+        reason = (entry.get("not_ready") or {}).get("reason")
+        return "out" if reason in ("signed_out", "auth_expired") else "key"
     return "off"
 
 

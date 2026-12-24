@@ -8,6 +8,7 @@
  */
 
 import { isSignedIn, type SubAgentListEntry } from '../../hooks/useSubAgentList';
+import { isSignInReason } from '../../utils/agentIssue';
 import {
   buildImportRequest, defaultFolderTick, defaultGroupTick, folderKey, groupFolder, groupKey, rowKeys,
   withAdded, withLateRowsUnchecked, withTicksChange,
@@ -18,7 +19,8 @@ import {
  *  nothing blocking it); out = installed, signed out, has a login; key =
  *  installed, takes a key instead (its key lives in Settings); off = signed
  *  in but something else blocks it (its vendor refused a turn, its version
- *  floor, a failed handshake, a dependency): the tile names it
+ *  floor, a failed handshake, a dependency), or signed out of an account
+ *  Orbital has no sign-in for: the tile names it
  *  (`not_ready`) and offers the fix when there is one. */
 export type AgentState = 'ready' | 'out' | 'key' | 'off';
 
@@ -30,7 +32,12 @@ export function isReady(e: SubAgentListEntry): boolean {
 
 export function agentStateOf(e: SubAgentListEntry): AgentState {
   if (isReady(e)) return 'ready';
-  if (!isSignedIn(e)) return e.supports_login === false ? 'key' : 'out';
+  if (!isSignedIn(e)) {
+    if (e.supports_login !== false) return 'out';
+    // No sign-in Orbital can open. A signed-out account is not a missing
+    // key: the tile says so, in the daemon's reason and the agent's words.
+    return isSignInReason(e.not_ready?.reason) ? 'off' : 'key';
+  }
   return 'off';
 }
 

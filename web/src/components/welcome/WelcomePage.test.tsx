@@ -601,6 +601,34 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
     expect(calls('/api/v2/settings/sub-agents/refresh', 'POST').length).toBe(1);
   });
 
+  it('an agent the daemon finds signed out a moment later stops showing ready, no reload', async () => {
+    let agents: Agent[] = [{ ...OUT, auth_expired: false, ready: true }, MISSING];
+    mockApi({});
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => (
+      path === '/api/v2/settings/sub-agents' ? agents : base(path, o)));
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-codex')).toBeTruthy());
+    agents = [{ ...OUT, auth_expired: false, credentials_configured: false, ready: false,
+      not_ready: { reason: 'signed_out', detail: 'Authentication required' } }, MISSING];
+    emit('sub_agents.updated', { reason: 'status' });
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-login-codex')).toBeTruthy());
+    expect(screen.queryByTestId('welcome-agent-ready-codex')).toBeNull();
+  });
+
+  it('signed out with no login here: says so, with the agent\'s words and Check again', async () => {
+    mockApi({ agents: [{
+      slug: 'minimax-code', name: 'MiniMax Code', installed: true, credentials_configured: false,
+      supports_login: false, ready: false,
+      not_ready: { reason: 'signed_out', detail: 'Authentication required: Run `mcode login` and try again.' },
+    }] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(issue('minimax-code').textContent).toBe('Signed out'));
+    expect(screen.getByTestId('welcome-agent-issue-detail-minimax-code')).toBeTruthy();
+    expect(screen.getByTestId('welcome-agent-recheck-minimax-code')).toBeTruthy();
+    expect(screen.queryByTestId('welcome-agent-key-minimax-code')).toBeNull();
+  });
+
   it('every not-ready reason has a label, never a blank row', async () => {
     const reasons = ['update_needed', 'handshake_failed', 'missing_dependency', 'some_new_vendor_reason'];
     const agents: Agent[] = reasons.map((reason, i) => ({

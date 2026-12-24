@@ -475,13 +475,16 @@ class TestCopilotCliManifest:
         assert m.runtime.approval_patterns == []
         assert m.runtime.activity_patterns == []
 
-    def test_oauth_credential_has_no_probe(self):
+    def test_oauth_credential_is_asked_over_acp(self):
         m = self._load()
         (cred,) = m.setup.credentials
         assert cred.type == "oauth_cli"
         assert cred.required is True
         assert cred.check_command == ""
-        assert cred.setup_command == ""
+        # 1224: no status command exists, so the ACP server is asked, and a
+        # signed-out Copilot offers Login.
+        assert cred.session_check == "session/load"
+        assert cred.setup_command == "copilot login"
 
     def test_install_and_detection(self):
         m = self._load()

@@ -161,6 +161,9 @@ def test_agent_states_follow_the_welcome_band():
     assert setup.agent_state(_entry("a", "A")) == "ready"
     assert setup.agent_state(_entry("a", "A", ready=False, creds=False)) == "out"
     assert setup.agent_state(_entry("a", "A", ready=False, creds=False, login=False)) == "key"
+    signed_out = {**_entry("a", "A", ready=False, creds=False, login=False),
+                  "not_ready": {"reason": "signed_out", "detail": None}}
+    assert setup.agent_state(signed_out) == "out"
     assert setup.agent_state(_entry("a", "A", ready=False)) == "off"
     assert setup.agent_state(_entry("a", "A", installed=False)) is None
 

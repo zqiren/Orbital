@@ -31,7 +31,8 @@
 # Auth probe: none exists (no `login status`; ~/.copilot/config.json holds no
 #   account when gh's sign-in is used). The credential therefore has no
 #   check_command, which SetupEngine reports as "unknown" ("Verify sign-in in
-#   GitHub Copilot CLI") rather than claiming a login it cannot see.
+#   GitHub Copilot CLI") rather than claiming a login it cannot see, until
+#   the ACP server answers for itself (``session_check`` below).
 # Sessions land in the user's own ~/.copilot/session-state, like a terminal
 #   run's; ACP offers no session/delete.
 # Headless fallback: `copilot -p --output-format json` — not used, ACP is the
@@ -74,6 +75,16 @@ setup:
       label: "GitHub account with Copilot (sign in once with `copilot login`; a GitHub CLI sign-in also counts)"
       type: oauth_cli
       required: true
+      # 2026-12-24 (1.0.129): session/load of a session that does not exist
+      # answers -32000 "Authentication required" signed out and -32002 signed
+      # in (a gh sign-in counts). session/list answers either way. OFFLINE it
+      # also says "Authentication required" with a token present, so it is
+      # only asked while GitHub can be reached.
+      session_check: "session/load"
+      session_check_host: "api.github.com"
+      # Opens the browser itself on a desktop (`copilot login --help`).
+      setup_command: "copilot login"
+      setup_label: "Log in to GitHub Copilot"
   auto_detect:
     windows:
       - "%APPDATA%\\npm\\copilot.cmd"

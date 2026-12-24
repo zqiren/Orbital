@@ -31,6 +31,14 @@ describe('rowStateOf — one signal per row', () => {
     expect(rowStateOf(entry({ auth_expired: true }))).toEqual({ kind: 'action', action: 'signin' });
   });
 
+  it('signed out of an account Orbital has no login for: the reason, no button', () => {
+    const e = { supports_login: false, ready: false };
+    expect(rowStateOf(entry({ ...e, credentials_configured: false, not_ready: { reason: 'signed_out' } })))
+      .toEqual({ kind: 'issue', labelKey: 'agentIssue.signedOut' });
+    expect(rowStateOf(entry({ ...e, auth_expired: true, credential_state: 'unknown', not_ready: { reason: 'auth_expired' } })))
+      .toEqual({ kind: 'issue', labelKey: 'agentIssue.authExpired' });
+  });
+
   it('codex (API-key flow) signed out: Sign in', () => {
     expect(rowStateOf(entry({ slug: 'codex', supports_login: false, credentials_configured: false })))
       .toEqual({ kind: 'action', action: 'signin' });

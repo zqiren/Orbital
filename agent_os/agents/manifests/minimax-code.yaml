@@ -34,7 +34,8 @@
 #   answers state "unsupported". The credential therefore has no
 #   check_command, which SetupEngine reports as the "unknown" credential
 #   state ("Verify sign-in in MiniMax Code") rather than claiming a login it
-#   cannot see. No setup_command either: the Log in button would run the
+#   cannot see. Since 2026-12-24 the ACP server itself is asked instead
+#   (``session_check`` below). No setup_command either: the Log in button would run the
 #   cn-region flow for everyone, and the card hides it in this state anyway.
 # Headless fallback: `mcode exec --output-format stream-json` with
 #   --session/--continue and --permission smart|full|off — not used, ACP is
@@ -77,6 +78,12 @@ setup:
       label: "MiniMax account (sign in once with `mcode login`, or `mcode login --region global` outside mainland China)"
       type: oauth_cli
       required: true
+      # 2026-12-24: session/load of a session that does not exist answers
+      # -32000 "Authentication required: Run `mcode login`…" signed out and
+      # -32002 "Resource not found" signed in. Its behaviour offline is not
+      # known, so it is only asked while MiniMax can be reached.
+      session_check: "session/load"
+      session_check_host: "agent.minimaxi.com"
   # The MiniMax Code desktop app holds no CLI Orbital can spawn (the app ships only `mcode-tools`, a connector helper),
   # so it is a companion, not a desktop_apps source: when it is installed and
   # the CLI is not, the card says the app was found and leads with the CLI
