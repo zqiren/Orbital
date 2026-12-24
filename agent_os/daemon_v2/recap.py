@@ -147,6 +147,23 @@ def _marker_held_context(row: dict) -> bool:
     return match is not None and is_worker_command(match.group(1))
 
 
+def had_direct_message(messages: list[dict], handle: str) -> bool:
+    """Did the user already send this worker an ordinary message in this
+    chat? Read from the dispatch markers, so it holds after a daemon restart.
+    A command sent alone does not count (it carried nothing), nor does a
+    dispatch by Orbital, a queue item or an automation. Markers written before
+    ``initiator`` was stored count when they are wake-suppressed."""
+    for row in messages:
+        if not _is_dispatch_marker(row, handle) or _marker_held_context(row):
+            continue
+        meta = row["_meta"]
+        initiator = meta.get("initiator")
+        if initiator == "user_pinned" or (
+                initiator is None and meta.get("suppress_wake") is True):
+            return True
+    return False
+
+
 def recap_scope(messages: list[dict], handle: str, *, fresh: bool) -> list[dict]:
     """Rows this worker has not been shown: after its last dispatch marker
     (a command sent alone does not count: nothing was shown with it), or the
