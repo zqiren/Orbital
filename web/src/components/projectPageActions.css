@@ -1,0 +1,18 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * On the project page's own margin (36px) and its name's line; the gear's
+ * glyph ends where the page's view icons under it do. */
+
+.project-actions {
+  position: absolute; right: 42px; top: calc(13px + var(--sheet-pad-top));
+  display: flex; align-items: center; gap: 4px;
+}
+.project-actions .is-text {
+  height: 28px; padding: 0 8px; border-radius: var(--r-small); white-space: nowrap;
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary);
+  transition: background-color .15s, color .15s;
+}
+.project-actions .is-text:hover { background: var(--color-card-hover); color: var(--color-primary); }
+[data-testid="chat-tab-conversation"]:has(.project-actions) .cx-name { padding-right: calc(var(--project-actions-w, 0px) + 22px); }

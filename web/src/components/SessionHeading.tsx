@@ -4,6 +4,7 @@
 
 import { useMemo, type ReactNode } from 'react';
 import type { StringKey } from '../i18n/strings';
+import { ChevronRight, Folder } from './icons';
 import { useT } from '../i18n/useT';
 import { classifySessionName, type SessionKind } from '../lib/sessionLabel';
 import type { SessionListEntry } from '../types';
@@ -25,15 +26,18 @@ interface SessionHeadingProps {
   pendingName?: string | null;
   /** Spec 225: beside the title (the session's document pill). */
   aside?: ReactNode;
+  /** The breadcrumb's project part, before the title: it opens the project's
+   *  page. Absent for a session with no project. */
+  project?: { name: string; onOpen: () => void };
+  /** At the far right (the panel button, a paused budget). */
+  actions?: ReactNode;
 }
 
 /**
- * The top of the chat beside the project column (spec 137 follow-up). The
- * column starts with the project name; without this the conversation ran
- * straight under the top edge with nothing on that row, so the right area
- * had no anchor. Same position as PageHeading, so the chat and a page
- * (Tasks, Settings) share one top line and switching does not jump; a step
- * smaller than the project name, since a session sits inside the project.
+ * The top of the chat (desktop): "project › session" (2026-12-24; the
+ * session column that named the project is gone). Same position as
+ * PageHeading, so the chat and a page (Tasks, Settings) share one top line
+ * and switching does not jump.
  *
  * The title is the session's name as the list shows it (the same cleaning
  * as SessionListItem). Above it, small, the things a row carries as a chip:
@@ -47,7 +51,7 @@ interface SessionHeadingProps {
  *
  * The phone keeps its project header and never mounts this.
  */
-export default function SessionHeading({ session, pendingName, aside }: SessionHeadingProps) {
+export default function SessionHeading({ session, pendingName, aside, project, actions }: SessionHeadingProps) {
   const t = useT();
   const name = session?.name;
   const origin = session?.origin;
@@ -88,13 +92,32 @@ export default function SessionHeading({ session, pendingName, aside }: SessionH
         </p>
       )}
       <div className="flex min-w-0 items-center gap-2">
+        {project && (
+          // Folder and name, then the title. The title gives way first: the
+          // project shrinks only past 40% of the line.
+          <nav className="-ml-2 flex max-w-[40%] shrink-0 items-center gap-1" aria-label={t('settingsToolbar.breadcrumb')}>
+            <button
+              type="button"
+              data-testid="session-heading-project"
+              onClick={project.onOpen}
+              title={project.name}
+              className="flex h-7 min-w-0 items-center gap-1.5 rounded-[var(--r-small)] px-2 text-body text-secondary transition-colors hover:bg-card-hover hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+            >
+              <Folder size={14} aria-hidden="true" className="shrink-0" />
+              <span className="min-w-0 truncate">{project.name}</span>
+            </button>
+            <ChevronRight size={12} aria-hidden="true" className="shrink-0 text-muted" />
+          </nav>
+        )}
         <h1
           className="min-w-0 text-title font-semibold text-primary truncate"
           data-testid="session-heading-title"
+          title={title}
         >
           {title}
         </h1>
         {aside}
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-2">{actions}</div>}
       </div>
     </div>
   );

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** Spec 197 — the usage-limit row: the value, the vendor's sentence behind
- *  hover/tap, and one logo button that switches the conversation. */
+ *  hover/tap, and one button that switches the conversation. */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
@@ -57,12 +57,12 @@ describe('UsageLimitRow', () => {
     expect(screen.getByTestId('usage-limit-value').textContent).toBe('Usage limit');
   });
 
-  it('the one button is the next agent, logo only, and switches on click', () => {
+  it('the one button names the next agent and switches on click', () => {
     const onSwitch = vi.fn();
     render(<UsageLimitRow {...base} onSwitch={onSwitch} />);
     const btn = screen.getByTestId('usage-limit-switch');
-    expect(btn.getAttribute('aria-label')).toBe('Switch to Claude Code');
-    expect(btn.textContent).toBe('');
+    expect(btn.textContent).toBe('Continue with Claude Code');
+    expect(btn.querySelector('[data-agent=\"claude-code\"]')).not.toBeNull();
     fireEvent.click(btn);
     expect(onSwitch).toHaveBeenCalledWith('claude-code');
   });
@@ -72,9 +72,8 @@ describe('UsageLimitRow', () => {
     expect(screen.queryByTestId('usage-limit-switch')).toBeNull();
   });
 
-  // Spec 212: the same agent's next free account first — its logo and a
-  // short account name, the tooltip naming the account.
-  it("the same agent's next account: logo + short name, switches to that account", () => {
+  // Spec 212: the same agent's next free account first, by name.
+  it("the same agent's next account: names it, switches to that account", () => {
     const onSwitch = vi.fn();
     render(<UsageLimitRow
       {...base}
@@ -85,13 +84,13 @@ describe('UsageLimitRow', () => {
       onSwitch={onSwitch}
     />);
     const btn = screen.getByTestId('usage-limit-switch');
-    expect(btn.getAttribute('aria-label')).toBe('Switch to 林小舟');
-    expect(btn.textContent).toBe('林小舟');
+    expect(btn.textContent).toBe('Continue with 林小舟');
+    expect(btn.querySelector('[data-agent=\"claude-code\"]')).not.toBeNull();
     fireEvent.click(btn);
     expect(onSwitch).toHaveBeenCalledWith('claude-code', 'b');
   });
 
-  it("another agent on its effective account: logo only, and that account is sent", () => {
+  it("another agent on its effective account: named, and that account is sent", () => {
     const onSwitch = vi.fn();
     render(<UsageLimitRow
       {...base}
@@ -100,8 +99,8 @@ describe('UsageLimitRow', () => {
       onSwitch={onSwitch}
     />);
     const btn = screen.getByTestId('usage-limit-switch');
-    expect(btn.getAttribute('aria-label')).toBe('Switch to Claude Code');
-    expect(btn.textContent).toBe('');
+    expect(btn.textContent).toBe('Continue with Claude Code');
+    expect(btn.querySelector('[data-agent=\"claude-code\"]')).not.toBeNull();
     fireEvent.click(btn);
     expect(onSwitch).toHaveBeenCalledWith('claude-code', 'x');
   });

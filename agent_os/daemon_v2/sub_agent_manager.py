@@ -338,6 +338,9 @@ class SubAgentManager:
         # when the daemon's /mcp endpoint exists; None means no worker gets
         # the dispatch tool.
         self._dispatch_tokens: dict[str, DispatchContext] = {}
+        # Per agent, whether its last spawn at the top of a session got the
+        # dispatch tool (absent = never spawned there since the daemon started).
+        self._seat_can_dispatch: dict[str, bool] = {}
         self._dispatch_url: str | None = None
         # Whether that endpoint also serves the seat-holder list_sessions /
         # read_session (set by ``attach_dispatch_server``).
@@ -1801,6 +1804,11 @@ class SubAgentManager:
                             if started is not None else None),
         }
 
+    def seat_can_dispatch(self, handle: str) -> bool | None:
+        """Whether ``handle`` can hand work to other agents from the top of a
+        session, as its last spawn there showed; None when not known yet."""
+        return self._seat_can_dispatch.get(handle)
+
     def dispatch_context(self, token: str | None) -> DispatchContext | None:
         """The top-of-session worker a dispatch token was minted for (spec
         161), or None for an unknown / revoked token."""
@@ -2654,6 +2662,10 @@ class SubAgentManager:
               and (any(p != handle for p in peer_slugs) or orbital_models is not None)):
             # Spec 184 §5.3: a seat-holder without the tool is told so, once.
             note = no_dispatch_note()
+        if initiator in TOP_INITIATORS:
+            # What the last seat spawn of this agent showed, for the pages that
+            # offer "ask every agent" before a session exists.
+            self._seat_can_dispatch[handle] = bool(dctx is not None and dctx.can_dispatch)
         if dctx is not None and dctx.connectors:
             from agent_os.daemon_v2.connector_sharing import connectors_note
             cm = self._connector_manager

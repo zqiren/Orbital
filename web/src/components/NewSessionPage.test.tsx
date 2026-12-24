@@ -51,12 +51,15 @@ vi.mock('./FilePreview', () => ({
   ),
 }));
 
+vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ on: vi.fn(), off: vi.fn(), connectionState: 'connected' }) }));
+
 const uploadMock = vi.hoisted(() => vi.fn());
 vi.mock('../lib/attachment-upload', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/attachment-upload')>();
   return { ...actual, uploadFile: uploadMock };
 });
 
+import { __setFirstSend, noteSent } from '../hooks/useFirstSend';
 import NewSessionPage from './NewSessionPage';
 import { __resetWorkbenchFeed, refreshFeed } from '../hooks/useWorkbenchFeed';
 import { __resetSources } from './sources/sourcesStore';
@@ -1168,7 +1171,8 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     expect(section.textContent).not.toMatch(/unfinished|didn.t finish/i);
     fireEvent.click(row);
     expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'proj-a', sessionId: 'r1' });
-    expect(screen.queryByTestId('workbench-examples')).toBeNull();
+    // Someone who has sent a message before never sees the starters.
+    expect(screen.queryByTestId('starters')).toBeNull();
   });
 
   it('with live cards, 最近 comes after them', async () => {
@@ -1195,15 +1199,37 @@ describe('New session page — 最近 / Recent (batch 1123)', () => {
     expect(quick.querySelector('.wb-rproj.none')).not.toBeNull();
   });
 
-  it('no project of their own and no history: the example prompts fill the composer, nothing is sent', async () => {
+  it('the starters: three until the first message, and a click fills the composer with those words', async () => {
+    localStorage.clear();
+    __setFirstSend('before');
     setApi({ 'GET /api/v2/workbench/feed': () => ({ rows: [], window_days: 14, recent: [] }) });
     await act(async () => { await refreshFeed(); });
-    const only: Project[] = [{ project_id: 'proj-q', name: 'Quick Tasks', workspace: '/ws/q', is_scratch: true } as Project];
-    render(<NewSessionPage setRoute={vi.fn()} projects={only} agents={AGENTS} phone={false} />);
-    const examples = screen.getByTestId('workbench-examples');
-    expect(examples.querySelectorAll('button')).toHaveLength(3);
-    expect(screen.queryByTestId('workbench-recent')).toBeNull();
-    fireEvent.click(within(examples).getByText("Look through this folder and tell me what's here"));
-    await waitFor(() => expect(screen.getByTestId('wb-composer-input')).toHaveValue("Look through this folder and tell me what's here"));
+    const only: Project[] = [{
+      project_id: 'proj-q', name: 'Quick Tasks', workspace: '/ws/q', is_scratch: true,
+      manager_ready: false, effective_pinned_target: 'claude-code',
+    } as Project];
+    const two = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+    const setReady = (codex: boolean) => act(() => setAgentAvailability(
+      two.map((a) => ({ ...a, installed: true, ready: a.slug !== 'codex' || codex }))));
+    setReady(false);
+    render(<NewSessionPage setRoute={vi.fn()} projects={only} agents={two} phone={false} />);
+    const texts = () => [...screen.getByTestId('starters').querySelectorAll('button')].map((b) => b.textContent);
+    const LAST_WEEK = 'What was I working on last week?';
+    const HI = 'Ask every agent to say hi';
+    expect(texts()).toEqual([LAST_WEEK, HI, 'What did I last work on here?']);
+    setReady(true);
+    expect(texts()).toEqual([LAST_WEEK, HI, 'Ask Codex to review my last change']);
+    // Directly under the composer.
+    expect(screen.getByTestId('starters').previousElementSibling!.contains(screen.getByTestId('wb-composer-input'))).toBe(true);
+    fireEvent.click(screen.getByTestId('starter.review'));
+    const input = screen.getByTestId('wb-composer-input');
+    await waitFor(() => expect(input).toHaveValue('Ask Codex to review my last change'));
+    // Words of the user's own are never replaced by a stray click.
+    expect(screen.getByTestId('starters').className).not.toContain('invisible');
+    fireEvent.change(input, { target: { value: 'my own words' } });
+    expect(screen.getByTestId('starters').className).toContain('invisible');
+    act(() => noteSent());
+    expect(screen.queryByTestId('starters')).toBeNull();
+    act(() => __resetAgentAvailability());
   });
 });

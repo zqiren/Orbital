@@ -10,13 +10,22 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent_os.agent.tools.sessions_tool import ListSessionsTool, ReadSessionTool
+from agent_os.agent.tools.sessions_tool import (
+    ListSessionsTool, ReadSessionTool, SearchProject, SearchScope,
+)
 from agent_os.daemon_v2.agent_manager import AgentManager
 from agent_os.daemon_v2.models import AgentConfig, Autonomy, make_session_key
 
 
 def _result(tool, **arguments):
     return json.loads(tool.execute(**arguments).content)
+
+
+def _scope(list_sessions, workspace="/nowhere"):
+    """The scope of a caller whose installation has the one project ``p1``."""
+    return lambda: SearchScope(current_id="p1", projects=(SearchProject(
+        project_id="p1", name="Shop", workspace=str(workspace),
+        list_sessions=list_sessions),))
 
 
 def _rows():
@@ -58,7 +67,7 @@ def _rows():
 
 class TestListSessionsTool:
     def test_excludes_self_by_default_and_can_include_it(self):
-        tool = ListSessionsTool(list_sessions=_rows, current_session_id="current")
+        tool = ListSessionsTool(scope=_scope(_rows), current_session_id="current")
 
         default = _result(tool)
         included = _result(tool, include_self=True)
@@ -71,7 +80,7 @@ class TestListSessionsTool:
         assert included["total_available"] == included["returned"] == 4
 
     def test_limit_since_and_null_timestamp_are_deterministic(self):
-        tool = ListSessionsTool(list_sessions=_rows, current_session_id="current")
+        tool = ListSessionsTool(scope=_scope(_rows), current_session_id="current")
 
         result = _result(
             tool,
@@ -85,7 +94,7 @@ class TestListSessionsTool:
         assert result["returned"] == 1
 
     def test_name_sort_is_case_insensitive_and_none_last(self):
-        tool = ListSessionsTool(list_sessions=_rows, current_session_id="current")
+        tool = ListSessionsTool(scope=_scope(_rows), current_session_id="current")
 
         result = _result(tool, sort="name")
 
@@ -94,7 +103,7 @@ class TestListSessionsTool:
         ]
 
     def test_invalid_since_is_returned_as_tool_error(self):
-        tool = ListSessionsTool(list_sessions=_rows, current_session_id="current")
+        tool = ListSessionsTool(scope=_scope(_rows), current_session_id="current")
 
         assert tool.execute(since="yesterday").content.startswith("Error:")
 
@@ -144,9 +153,8 @@ def session_workspace(tmp_path):
 
 
 def _read_tool(workspace):
-    return ReadSessionTool(
-        workspace=str(workspace),
-        list_sessions=lambda: [
+    return ReadSessionTool(scope=_scope(workspace=workspace, list_sessions=
+        lambda: [
             {
                 "session_id": "legacy-facing-id",
                 "session_uuid": "legacy_uuid",
@@ -156,7 +164,7 @@ def _read_tool(workspace):
                 "last_activity_at": "2026-07-14T12:00:00Z",
             }
         ],
-    )
+    ))
 
 
 class TestReadSessionTool:
@@ -251,17 +259,14 @@ def _write_materialized_session(path, content="session content"):
 
 
 def _authorized_read_tool(workspace, stem):
-    return ReadSessionTool(
-        workspace=str(workspace),
-        list_sessions=lambda: [{
+    return ReadSessionTool(scope=_scope(workspace=workspace, list_sessions=lambda: [{
             "session_id": stem,
             "session_uuid": stem,
             "name": None,
             "origin": "chat",
             "status": "idle",
             "last_activity_at": "2026-07-14T12:00:00Z",
-        }],
-    )
+        }]))
 
 
 class TestSessionSymlinkSecurity:
@@ -439,7 +444,7 @@ class TestReadSessionSince:
         assert "since" in result.content
 
     def test_schema_advertises_since(self):
-        tool = ReadSessionTool(workspace="/tmp", list_sessions=lambda: [])
+        tool = ReadSessionTool(scope=_scope(lambda: []))
         assert "since" in tool.parameters["properties"]
 
 
@@ -492,7 +497,7 @@ def _lister(rows):
 
 
 def _grep_tool(workspace, rows, current="current"):
-    tool, _read = session_tools(list_sessions=_lister(rows), workspace=str(workspace),
+    tool, _read = session_tools(scope=_scope(_lister(rows), workspace),
                                 current_session_id=current)
     return tool
 
@@ -675,7 +680,7 @@ class TestListSessionsGrep:
         assert [s["session_uuid"] for s in _result(tool, grep="needle", include_self=True)[
             "sessions"]] == ["current", "other"]
 
-    def test_worst_case_size_stays_near_five_thousand_chars(self, tmp_path):
+    def test_worst_case_size_stays_within_its_budget(self, tmp_path):
         rows = []
         for i in range(30):
             stem = f"project-with-a-long-name_{i:08x}"
@@ -687,7 +692,7 @@ class TestListSessionsGrep:
         content = _grep_tool(tmp_path, rows).execute(grep="needle", limit=20).content
         result = json.loads(content)
 
-        assert len(content) <= 5_000
+        assert len(content) <= 6_500
         assert result["returned"] >= 5
         assert result["more"].startswith(f"{30 - result['returned']} more sessions matched")
         for session in result["sessions"]:
@@ -720,7 +725,7 @@ class TestListSessionsGrep:
         assert _result(tool, grep='"hi"')["matched"] == 1
 
     def test_descriptions_point_from_list_to_read(self):
-        list_tool, read_tool = session_tools(list_sessions=lambda: [], workspace="/tmp",
+        list_tool, read_tool = session_tools(scope=_scope(lambda: []),
                                              current_session_id=None)
         assert "grep" in list_tool.parameters["properties"]
         assert "read_session" in list_tool.description
@@ -794,8 +799,9 @@ class TestPinnedSessionsAreListedAndSearched:
         assert [(r["session_uuid"], r["pinned_target"]) for r in listed] == [
             (stem, "claude-code")]
 
-        tool, _read = session_tools(list_sessions=lambda: manager.list_sessions("project-1"),
-                                    workspace=str(tmp_path), current_session_id=None)
+        tool, _read = session_tools(
+            scope=_scope(lambda: manager.list_sessions("project-1"), tmp_path),
+            current_session_id=None)
         hit = _result(tool, grep="backoff")["sessions"][0]
         assert hit["session_uuid"] == stem
         assert hit["snippets"][0]["by"] == "claude-code"

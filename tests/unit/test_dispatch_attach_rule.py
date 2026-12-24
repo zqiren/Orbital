@@ -937,3 +937,32 @@ async def test_a_failed_pin_rebuild_takes_the_chip_back(tmp_path):
         with patch("agent_os.daemon_v2.sub_agent_manager.CLIAdapter", side_effect=failing):
             await mgr.take_seat("p1", "codex", session_id="s1")
         assert len(rig.stopped_broadcasts()) == 1
+
+
+# 2026-12-24: "ask every agent to say hi" is offered only where the agent can
+# hand work on; what a spawn at the top of a session showed is remembered per
+# agent and listed by GET /agents/available.
+
+@pytest.mark.asyncio
+async def test_a_seat_spawn_records_whether_the_agent_can_dispatch(tmp_path):
+    mgr = _mgr(tmp_path)
+    assert mgr.seat_can_dispatch("minimax-code") is None
+    await _spawn(mgr, "minimax-code", "user_pinned", acp_mounts=False)
+    assert mgr.seat_can_dispatch("minimax-code") is False
+    # A worker below the seat never has the tool: that says nothing.
+    await _spawn(mgr, "codex", "management_agent")
+    assert mgr.seat_can_dispatch("codex") is None
+
+
+@pytest.mark.asyncio
+async def test_no_endpoint_means_the_seat_cannot_dispatch(tmp_path):
+    mgr = _mgr(tmp_path, url=None)
+    await _spawn(mgr, "claude-code", "user_pinned")
+    assert mgr.seat_can_dispatch("claude-code") is False
+
+
+@pytest.mark.asyncio
+async def test_a_mounted_seat_can_dispatch(tmp_path):
+    mgr = _mgr(tmp_path)
+    await _spawn(mgr, "claude-code", "user_pinned")
+    assert mgr.seat_can_dispatch("claude-code") is True

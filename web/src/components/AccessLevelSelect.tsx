@@ -16,7 +16,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, ChevronDown, ShieldAlert, ShieldCheck } from './icons';
+import { Check, ShieldAlert, ShieldCheck } from './icons';
 import { useT } from '../i18n/useT';
 import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
@@ -144,10 +144,9 @@ export default function AccessLevelSelect({ safeMode, onChange, disabled = false
         className={`${safeMode ? COMPOSER_DD : COMPOSER_DD_DANGER} ${open ? 'is-open' : ''}`}
       >
         <Icon size={15} aria-hidden="true" className="shrink-0" />
-        <span data-testid="composer-access-label" className="whitespace-nowrap @max-[440px]/composer:hidden">
+        <span data-testid="composer-access-label" className="whitespace-nowrap @max-[600px]/composer:hidden">
           {label}
         </span>
-        <ChevronDown size={12} aria-hidden="true" className="shrink-0 text-muted" />
       </button>
       {open && (
         <div

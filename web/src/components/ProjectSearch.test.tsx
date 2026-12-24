@@ -7,6 +7,14 @@
 /** 2026-12-19: ⌘K opens a search box for projects. */
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { render, screen, cleanup, fireEvent, act } from '@testing-library/react';
+import { useState } from 'react';
+
+const listing = vi.hoisted(() => ({ lists: {} as Record<string, unknown[]>, fetched: [] as string[] }));
+vi.mock('../hooks/useSessions', () => ({
+  cachedSessions: () => undefined,
+  fetchSessions: async (id: string) => { listing.fetched.push(id); return listing.lists[id] ?? []; },
+}));
+
 import ProjectSearch, { filterSearchItems, projectSearchItems } from './ProjectSearch';
 import type { Project } from '../types';
 import { translate } from '../i18n/useT';
@@ -33,6 +41,8 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   document.body.innerHTML = '';
+  listing.lists = {};
+  listing.fetched = [];
 });
 
 function cmdK(target: EventTarget = document.activeElement ?? document.body) {
@@ -41,15 +51,25 @@ function cmdK(target: EventTarget = document.activeElement ?? document.body) {
   });
 }
 
-function setup(onOpenProject = vi.fn()) {
-  render(
-    <ProjectSearch
-      projects={PROJECTS}
-      agentStatuses={{ p1: 'running' } as never}
-      pendingApprovals={{}}
-      onOpenProject={onOpenProject}
-    />,
-  );
+function setup(onOpenProject = vi.fn(), onOpenSession = vi.fn()) {
+  function Harness() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>icon</button>
+        <ProjectSearch
+          projects={PROJECTS}
+          agentStatuses={{ p1: 'running' } as never}
+          pendingApprovals={{}}
+          onOpenProject={onOpenProject}
+          onOpenSession={onOpenSession}
+          open={open}
+          onOpenChange={setOpen}
+        />
+      </>
+    );
+  }
+  render(<Harness />);
   return onOpenProject;
 }
 
@@ -193,5 +213,61 @@ describe('ProjectSearch', () => {
     cmdK();
     expect(screen.queryByTestId('project-search')).toBeNull();
     vi.unstubAllGlobals();
+  });
+});
+
+// 2026-12-24: the session column's own search went with the column.
+describe('ProjectSearch — sessions', () => {
+  const at = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+  const sess = (id: string, name: string, h: number, extra = {}) => ({
+    session_id: id, session_uuid: id, status: 'idle', name, last_terminal_event: null, last_activity_at: at(h), ...extra,
+  });
+
+  it('the icon opens it; sessions of every project are read, and listed once something is typed', async () => {
+    listing.lists = {
+      p1: [sess('a', 'Fix the header', 30), sess('b', 'Other', 1)],
+      p2: [sess('c', '重做 header 设计', 2)],
+      scratch: [sess('d', 'What is a header?', 5)],
+    };
+    const onOpenSession = vi.fn();
+    setup(vi.fn(), onOpenSession);
+    fireEvent.click(screen.getByText('icon'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect([...listing.fetched].sort()).toEqual(['p1', 'p2', 'p3', 'p4', 'scratch']);
+    expect(screen.queryByTestId('session-search-row-a')).toBeNull();
+    fireEvent.change(screen.getByTestId('project-search-input'), { target: { value: 'HEADER' } });
+    // Newest first, whichever project; a session with no project says so.
+    expect(rows()).toEqual(['session-search-row-c', 'session-search-row-d', 'session-search-row-a']);
+    expect(screen.getAllByTestId('session-search-project').map((e) => e.textContent))
+      .toEqual(['季度报告', 'No project', 'Orbital Website']);
+    fireEvent.click(screen.getByTestId('session-search-row-c'));
+    expect(onOpenSession).toHaveBeenCalledWith('p2', 'c');
+    expect(screen.queryByTestId('project-search')).toBeNull();
+  });
+
+  it('"No project" lists every session with no project, untitled ones too', async () => {
+    listing.lists = {
+      p1: [sess('a', 'Fix the header', 30)],
+      scratch: [sess('d', 'What is a header?', 5), sess('e', null as unknown as string, 900)],
+    };
+    const onOpenSession = vi.fn();
+    setup(vi.fn(), onOpenSession);
+    fireEvent.click(screen.getByText('icon'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.change(screen.getByTestId('project-search-input'), { target: { value: 'no project' } });
+    expect(rows()).toEqual(['session-search-row-d', 'session-search-row-e']);
+    expect(screen.getByTestId('session-search-row-e')).toHaveTextContent('Untitled task');
+    fireEvent.click(screen.getByTestId('session-search-row-e'));
+    expect(onOpenSession).toHaveBeenCalledWith('scratch', 'e');
+  });
+
+  it('projects come before sessions, and an automation is one row, its newest run', async () => {
+    const run = (id: string, h: number) => sess(id, "[Triggered by schedule 'Notes digest' (0 9 * * *)]", h, { trigger_type: 'schedule' });
+    listing.lists = { p3: [run('r1', 50), run('r2', 3), run('r3', 20)] };
+    setup();
+    cmdK();
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.change(screen.getByTestId('project-search-input'), { target: { value: 'notes' } });
+    expect(rows()).toEqual(['p3', 'p4', 'session-search-row-r2']);
   });
 });

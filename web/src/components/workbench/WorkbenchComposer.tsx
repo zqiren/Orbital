@@ -129,6 +129,9 @@ export interface WorkbenchComposerProps {
   /** Text to put in the box (an example prompt was clicked); `n` changes
    *  each time, so the same example can be picked twice. */
   prefill?: { text: string; n: number } | null;
+  /** What the next send would be: who gets it (null = Orbital), the agents
+   *  offered there, and whether the user has words of their own in the box. */
+  onNext?: (next: ComposerNext) => void;
   agents: Array<{ slug: string; name: string; beta?: boolean }>;
   /** Orbital's own model line (the default card's model). */
   managerModel?: string;
@@ -141,6 +144,8 @@ export interface WorkbenchComposerProps {
     hooks: { onRouted: (projectId: string) => void },
   ) => Promise<boolean | 'unrouted'>;
 }
+
+export interface ComposerNext { recipient: string | null; offered: string[]; drafting: boolean }
 
 type Pop = 'none' | 'project' | 'agent';
 
@@ -201,7 +206,7 @@ function AgentMark({ slug, size = 16 }: { slug: string; size?: number }) {
 
 export default function WorkbenchComposer({
   projects, scratch = null, initialProjectId = null, focusNonce = 0,
-  keyless = false, autoRoutes = !keyless, agents, managerModel, onSend, prefill = null,
+  keyless = false, autoRoutes = !keyless, agents, managerModel, onSend, prefill = null, onNext,
 }: WorkbenchComposerProps) {
   const t = useT();
   // Thinking levels read in the UI language in the agent menu's model lines,
@@ -404,6 +409,11 @@ export default function WorkbenchComposer({
   const recipient = agent === MAIN_AGENT_HANDLE
     ? null
     : agent ?? slashProject?.effective_pinned_target ?? null;
+  const offeredKey = offered.map((a) => a.slug).join(' ');
+  const drafting = sending || (!!text.trim() && text !== prefill?.text);
+  useEffect(() => {
+    onNext?.({ recipient, offered: offeredKey ? offeredKey.split(' ') : [], drafting });
+  }, [onNext, recipient, offeredKey, drafting]);
   const slash = useSlashPicker({
     projectId: slashProject?.project_id ?? null,
     worker: recipient,

@@ -21,7 +21,7 @@ import pytest
 
 from agent_os.agent import asks
 from agent_os.agent.project_paths import SESSION_STEM_RE, ProjectPaths
-from agent_os.agent.tools.sessions_tool import ReadSessionTool
+from agent_os.agent.tools.sessions_tool import ReadSessionTool, SearchProject, SearchScope
 from agent_os.agent.tools.write import WriteTool
 from agent_os.daemon_v2 import job_launcher
 from agent_os.daemon_v2.agent_manager import _sanitize_project_name
@@ -69,14 +69,13 @@ def _session_ws(tmp_path, stem, content="我们决定用中文发布。"):
 
 
 def _read_tool(workspace, stem):
-    return ReadSessionTool(
-        workspace=str(workspace),
+    return ReadSessionTool(scope=lambda: SearchScope(current_id="p", projects=(SearchProject(
+        project_id="p", name="P", workspace=str(workspace),
         list_sessions=lambda: [{
             "session_id": stem, "session_uuid": stem, "name": None,
             "origin": "chat", "status": "idle",
             "last_activity_at": "2026-11-04T12:00:00Z",
-        }],
-    )
+        }]),)))
 
 
 def test_read_session_opens_a_chinese_stem(tmp_path):

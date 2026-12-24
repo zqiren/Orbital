@@ -33,7 +33,8 @@
  * Batch 1123: one headline above the composer for everyone (今天做什么？),
  * keyless too, and the composer has no placeholder. Under the live list sits
  * 最近 / Recent (recentModel): the latest sessions across projects that are
- * not live, flat rows that open the session. A row is in one place only. With
+ * not live, flat rows that open the session, with the sidebar rows' menu;
+ * "Show more" goes on with the sessions that have no project (RecentList). With
  * no project of their own and no history, 最近 is absent and the three example
  * prompts show under the composer instead (a click fills it, never sends).
  *
@@ -90,20 +91,18 @@ import {
   type AgentBlocked, type SendChoice, type SendDeps,
 } from './workbench/sendTask';
 import TaskCard from './workbench/TaskCard';
-import WorkbenchComposer from './workbench/WorkbenchComposer';
+import WorkbenchComposer, { type ComposerNext } from './workbench/WorkbenchComposer';
 import WorkbenchPane from './workbench/WorkbenchPane';
 import { ownFeed } from './workbench/ownModel';
-import type { StringKey } from '../i18n/strings';
+import Starters from './Starters';
+import { startersFor } from '../utils/starters';
+import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import { useAgentAvailability } from '../hooks/useAgentAvailability';
-import { formatRelativeTime } from '../utils/relativeTime';
 import { buildRecent } from './workbench/recentModel';
-import AgentGlyph from './welcome/AgentGlyph';
+import RecentList from './workbench/RecentList';
 import AgentErrorNotice from './AgentErrorNotice';
 import { chatReadingWidth } from '../utils/readingWidth';
 import './workbench/workbench.css';
-
-/** The example prompts a page with nothing yet offers (the chat's own three). */
-const EXAMPLES: StringKey[] = ['chat.empty.example.explore', 'chat.empty.example.plan', 'chat.empty.example.automate'];
 
 /** Without a key, these agents can answer the one-off routing question. */
 const ROUTER_AGENTS = ['claude-code', 'codex'];
@@ -248,8 +247,14 @@ export default function NewSessionPage({
     ),
     [feed, groups, projects, t],
   );
-  const showExamples = feed.loaded && recent.length === 0 && items.length === 0
-    && !projects.some((p) => !p.is_scratch);
+  // The starters under the composer, until the user's first message, follow
+  // what its next send would be.
+  const [next, setNext] = useState<ComposerNext | null>(null);
+  const firstRun = useBeforeFirstSend();
+  const starters = useMemo(() => (firstRun && next ? startersFor({
+    place: 'home', recipient: next.recipient, managerReady: !keyless,
+    agents: agents.filter((a) => next.offered.includes(a.slug)), availability,
+  }) : []), [firstRun, next, keyless, agents, availability]);
 
   const handleSend = useCallback(
     async (
@@ -446,21 +451,14 @@ export default function NewSessionPage({
             managerModel={managerModel}
             onSend={handleSend}
             prefill={prefill}
+            onNext={setNext}
           />
-          {showExamples && (
-            <div className="wb-examples" role="group" aria-label={t('chat.empty.examples')} data-testid="workbench-examples">
-              {EXAMPLES.map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  className="wb-example"
-                  onClick={() => setPrefill((prev) => ({ text: t(key), n: (prev?.n ?? 0) + 1 }))}
-                >
-                  {t(key)}
-                </button>
-              ))}
-            </div>
-          )}
+          <Starters
+            starters={starters}
+            hidden={next?.drafting}
+            onPick={(text) => setPrefill((prev) => ({ text, n: (prev?.n ?? 0) + 1 }))}
+            className="mt-[18px]"
+          />
           {/* The head of the task list: the summary line. */}
           <div className="wb-bar" data-testid="workbench-bar">
             <span className="wb-summary" data-testid={summary ? 'workbench-summary' : undefined}>{summary}</span>
@@ -491,36 +489,15 @@ export default function NewSessionPage({
               </div>
             </>
           )}
-          {recent.length > 0 && (
-            <section
-              className={`wb-recent${items.length > 0 ? ' is-after' : ''}`}
-              aria-labelledby="wb-recent-label"
-              data-testid="workbench-recent"
-            >
-              <h2 id="wb-recent-label" className="wb-rlabel">{t('workbench.recent')}</h2>
-              <ul className="wb-rlist">
-                {recent.map((r) => (
-                  <li key={r.key}>
-                    <button
-                      type="button"
-                      className="wb-rrow"
-                      data-testid={`workbench-recent-${r.sessionId}`}
-                      onClick={() => setRoute({ name: 'project', projectId: r.projectId, sessionId: r.sessionId })}
-                    >
-                      <AgentGlyph slug={r.agent ?? 'orbital'} size={16} title={r.agent ? agentName(r.agent) : 'Orbital'} />
-                      {r.projectId === scratch?.project_id ? (
-                        <span className="wb-rproj none" title={t('newSession.noProject')}>{t('newSession.noProject')}</span>
-                      ) : (
-                        <span className="wb-rproj" title={r.projectName}>{r.projectName}</span>
-                      )}
-                      <span className="wb-rtitle" title={r.title ?? undefined}>{r.title || t('workbench.card.untitled')}</span>
-                      <span className="wb-rtime">{formatRelativeTime(r.time, t)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
+          <RecentList
+            recent={recent}
+            projects={projects}
+            scratch={scratch}
+            agentName={agentName}
+            after={items.length > 0}
+            onOpen={(projectId, sessionId) => setRoute({ name: 'project', projectId, sessionId })}
+            onNotice={setOpenError}
+          />
         </div>
       </div>
       {paneRow && paneProject && selected && (

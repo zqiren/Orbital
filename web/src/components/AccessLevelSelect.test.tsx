@@ -39,7 +39,20 @@ describe('AccessLevelSelect', () => {
   it('the label collapses to the icon on a narrow composer', () => {
     render(<AccessLevelSelect safeMode onChange={vi.fn()} />);
     const label = screen.getByTestId('composer-access-label');
-    expect(label.className).toContain('@max-[440px]/composer:hidden');
+    expect(label.className).toContain('@max-[600px]/composer:hidden');
+  });
+
+  it('full access is quiet at rest and warns on hover, focus and while open', () => {
+    render(<AccessLevelSelect safeMode={false} onChange={vi.fn()} />);
+    const classes = trigger().className.split(/\s+/);
+    expect(classes).toContain('text-muted');
+    expect(classes).not.toContain('text-error-text');
+    for (const c of ['hover:text-error-text', 'focus-visible:text-error-text', '[&.is-open]:text-error-text']) {
+      expect(classes).toContain(c);
+    }
+    fireEvent.click(trigger());
+    expect(trigger().className).toContain('is-open');
+    expect(screen.getAllByRole('menuitemradio')[1].className).toContain('text-error-text');
   });
 
   it('is a popup trigger, so Esc-to-stop yields to it while open', () => {

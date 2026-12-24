@@ -222,30 +222,6 @@ describe('ProjectDetail routing (spec 137: pages, no tabs)', () => {
     return setRoute;
   }
 
-  it('the status line opens the Tasks page, preserving projectId and sessionId', () => {
-    const setRoute = renderAt({ ...baseRoute, sessionId: 'sess-abc' });
-    fireEvent.click(screen.getByTestId('trigger-summary'));
-    expect(setRoute.mock.calls[0][0]).toMatchObject({
-      name: 'project',
-      projectId: 'proj-42',
-      sessionId: 'sess-abc',
-      page: 'tasks',
-    });
-  });
-
-  it('the gear opens the Settings page, preserving the session', () => {
-    const setRoute = renderAt({ ...baseRoute, sessionId: 'sess-abc' });
-    fireEvent.click(screen.getByRole('button', { name: /project settings/i }));
-    expect(setRoute.mock.calls[0][0]).toMatchObject({
-      name: 'project',
-      projectId: 'proj-42',
-      sessionId: 'sess-abc',
-      page: 'settings',
-    });
-  });
-
-  // Spec 137 item 10: Back exists on the phone only — desktop and narrow
-  // windows go back through the project column (a session row).
   it('Back from Tasks (phone) returns to the chat home', () => {
     Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true, writable: true });
     try {
@@ -259,10 +235,10 @@ describe('ProjectDetail routing (spec 137: pages, no tabs)', () => {
     }
   });
 
-  it('desktop pages have no Back: the column is the way home', () => {
+  it('desktop pages have no Back: the project’s name above the heading is the way home', () => {
     renderAt({ ...baseRoute, page: 'tasks', sessionId: 'sess-abc' });
     expect(screen.queryByTestId('tasks-back-button')).toBeNull();
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: project.name })).toBeInTheDocument();
   });
 
   it('renders no tab bar on any page', () => {

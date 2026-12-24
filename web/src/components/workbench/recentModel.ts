@@ -8,7 +8,7 @@
  * live list. Flat rows: agent, project, title, time. No state: we cannot tell
  * an unfinished task from a done one the user simply did not answer.
  *
- * A row is in exactly ONE place. The live list (feedModel's `items`) wins: a
+ * Of these five, a row is in exactly ONE place. The live list (feedModel's `items`) wins: a
  * session that becomes running or unread leaves 最近 at once. And a card that
  * leaves the live list on this device — an unread reply the user opened (the
  * checked mark lands before the feed refetches) — comes back to 最近 at once,
@@ -17,7 +17,7 @@
  * Pure: the feed store, the live groups and the projects are inputs.
  */
 
-import type { Project, WorkbenchFeedRow, WorkbenchRecentRow } from '../../types';
+import type { Project, SessionListEntry, WorkbenchFeedRow, WorkbenchRecentRow } from '../../types';
 import { sessionKeyOf } from '../../hooks/useWorkbenchFeed';
 import type { FeedGroups } from './feedModel';
 
@@ -94,4 +94,27 @@ export function buildRecent(
     if (item) out.set(key, item);
   }
   return [...out.values()].sort((a, b) => ts(b.time) - ts(a.time)).slice(0, limit);
+}
+
+/**
+ * What "Show more" goes on with: every session with no project that is not in
+ * the first five, in its own list's order (pinned first, then newest). One
+ * that is a card above is here too: the card has no menu.
+ */
+export function olderNoProject(
+  sorted: readonly SessionListEntry[],
+  recent: readonly RecentItem[],
+  scratchId: string | null,
+): RecentItem[] {
+  if (!scratchId) return [];
+  const shown = new Set(recent.map((r) => r.sessionId));
+  return sorted.filter((s) => !shown.has(s.session_id)).map((s) => ({
+    key: sessionKeyOf(scratchId, s.session_id),
+    projectId: scratchId,
+    sessionId: s.session_id,
+    projectName: '',
+    title: s.name ?? null,
+    agent: s.pinned_target ?? s.imported?.agent ?? null,
+    time: s.last_activity_at ?? '',
+  }));
 }

@@ -53,6 +53,8 @@ import { useAnnotations } from '../hooks/useAnnotations';
 import { usePanelDockable, usePanelMobile, usePanelState } from '../hooks/usePanelState';
 import { appShortcutAria, useAppShortcut } from '../hooks/usePanelShortcuts';
 import SessionHeading from './SessionHeading';
+import { ProjectHeaderContext } from './projectHeaderContext';
+import ProjectPageActions from './ProjectPageActions';
 import { useWorkspaceUpload } from '../hooks/useWorkspaceUpload';
 import { isRemotePhone } from '../config';
 import {
@@ -172,6 +174,8 @@ export default function ChatTab({
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
   const routeSessionId = route.sessionId;
+  // The top line's project part and controls (null on the phone).
+  const header = useContext(ProjectHeaderContext);
   // Session worktree: this session's panel, previews and file links read the
   // worktree it works in (undefined for every other session).
   const filesSession = worktreeSessionId(sessions, routeSessionId);
@@ -769,19 +773,25 @@ export default function ChatTab({
           docked ? 'md:min-w-[520px]' : ''
         } ${panelFillsRow ? 'hidden' : ''}`}
       >
-        {/* Spec 137 follow-up: the chat's heading, aligned with the project
-            name at the top of the column. The phone keeps its own header. */}
+        {/* The chat's heading: "project › session". The phone keeps its own
+            header. */}
         {landing ? (
-          // The context page carries its own heading (name and folder).
-          <div className="sheet-pad-top shrink-0" />
+          // The context page carries its own heading (name and folder); the
+          // project's controls sit at its top right.
+          <div className="sheet-pad-top relative z-20 shrink-0">
+            {header?.pageActions && <ProjectPageActions>{header.pageActions}</ProjectPageActions>}
+          </div>
         ) : (
           !mobile && (
             <SessionHeading
               session={sessions.find((s) => s.session_id === routeSessionId)}
               pendingName={landingName && landingName.sessionId === routeSessionId ? landingName.name : undefined}
+              project={header?.projectName && header.onOpenProject
+                ? { name: header.projectName, onOpen: header.onOpenProject } : undefined}
               aside={routeSessionId ? (
                 <SessionDocsPill projectId={projectId} sessionId={routeSessionId} onOpen={setDocsReader} />
               ) : undefined}
+              actions={header?.sessionActions}
             />
           )
         )}

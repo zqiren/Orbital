@@ -132,9 +132,29 @@ describe('PinTargetSelect', () => {
     rerender(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
     expect(screen.getByTestId('pin-name').textContent).toBe('Codex');
     // A narrow composer keeps the logo and drops the name.
-    expect(screen.getByTestId('pin-name').className).toContain('@max-[520px]/composer:hidden');
+    expect(screen.getByTestId('pin-name').className).toContain('@max-[400px]/composer:hidden');
     // A popup trigger: Esc-to-stop yields to it while it is open.
     expect(trigger().getAttribute('aria-haspopup')).toBe('listbox');
+  });
+
+  it('shows the other ready agents beside the current one, at most three', () => {
+    const agents = ['claude-code', 'codex', 'cursor', 'pi', 'kimi-code'].map((slug) => ({ slug, name: slug }));
+    const stack = () => [...(screen.queryByTestId('pin-others')?.children ?? [])].map((e) => e.getAttribute('data-agent'));
+    const avail = (over: Record<string, object> = {}) => act(() => setAgentAvailability(
+      agents.map((a) => ({ ...a, installed: true, ready: true, ...over[a.slug] }))));
+    const { rerender } = render(<PinTargetSelect agents={agents} value="codex" onChange={() => {}} managerReady={false} />);
+    // Readiness not known yet: nothing is claimed.
+    expect(stack()).toEqual([]);
+    avail({ cursor: { ready: false }, pi: { update_needed: true } });
+    expect(stack()).toEqual(['claude-code', 'kimi-code']);
+    // Orbital, when it has a model, is one of the others.
+    rerender(<PinTargetSelect agents={agents} value="codex" onChange={() => {}} managerReady />);
+    expect(stack()).toEqual(['claude-code', 'kimi-code', 'orbital']);
+    avail();
+    expect(stack()).toEqual(['claude-code', 'cursor', 'pi']);
+    // Nobody else is ready: the control is the current agent alone.
+    rerender(<PinTargetSelect agents={[agents[1]]} value="codex" onChange={() => {}} managerReady={false} />);
+    expect(screen.queryByTestId('pin-others')).toBeNull();
   });
 
   it('the standalone control (queue, automations) stays a logo-only pill', () => {

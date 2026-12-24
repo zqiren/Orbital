@@ -55,9 +55,7 @@ vi.mock('../config', () => ({
   isRemotePhone: false,
 }));
 
-import { SessionRail, SessionSidebar } from './SessionSidebar';
-import SessionColumnEdge from './SessionColumnEdge';
-import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
+import { SessionSidebar } from './SessionSidebar';
 import { __resetCheckedMarks } from '../hooks/useSeenReplies';
 
 // ---------------------------------------------------------------------------
@@ -228,84 +226,6 @@ describe('SessionSidebar — unified session list', () => {
 // ---------------------------------------------------------------------------
 // + new session button
 // ---------------------------------------------------------------------------
-
-describe('SessionSidebar — new session row (item 157)', () => {
-  it('renders New session as the first row of the list, not at the bottom', () => {
-    resetMocks();
-    mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
-    render(<SessionSidebar projectId="proj-1" onNewSession={vi.fn()} />);
-    const button = screen.getByTestId('session-new-button');
-    expect(button).toHaveTextContent('New session');
-    // The row carries a + glyph, so the copy has no leading "+".
-    expect(button.textContent).not.toMatch(/\+/);
-    const list = screen.getByTestId('session-list');
-    expect(list.firstElementChild).toBe(screen.getByTestId('session-new-row'));
-    expect(list.contains(button)).toBe(true);
-  });
-
-  // Design pass D (8.7): a solid raised button (index.css .new-session-raised:
-  // --color-new-session + the nested float shadow), sticky while the list
-  // scrolls, on a wrapper that repaints the chrome rather than a grey band.
-  it('is a solid raised button, sticky while the list scrolls', () => {
-    resetMocks();
-    render(<SessionSidebar projectId="proj-1" onNewSession={vi.fn()} />);
-    const button = screen.getByTestId('session-new-button');
-    expect(button.className).toContain('new-session-raised');
-    const row = screen.getByTestId('session-new-row');
-    expect(row.className).toContain('sticky');
-    expect(row.className).not.toMatch(/\bbg-sidebar\b/);
-  });
-
-  it('calls onNewSession when clicked', async () => {
-    resetMocks();
-    const onNewSession = vi.fn();
-    render(<SessionSidebar projectId="proj-1" onNewSession={onNewSession} />);
-    await userEvent.click(screen.getByTestId('session-new-button'));
-    expect(onNewSession).toHaveBeenCalledTimes(1);
-  });
-
-  // 2026-11-30: sessions with no project start from the Workbench composer,
-  // so their column passes no handler and gets no row.
-  it('is absent when there is no onNewSession; the first session leads the list', () => {
-    resetMocks();
-    mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
-    render(<SessionSidebar projectId="proj-1" />);
-    expect(screen.queryByTestId('session-new-row')).toBeNull();
-    expect(screen.queryByTestId('session-new-button')).toBeNull();
-    const list = screen.getByTestId('session-list');
-    expect(list.firstElementChild).toBe(screen.getByTestId('session-list-item-a'));
-  });
-});
-
-describe('SessionSidebar — the 概览 row (2026-11-29)', () => {
-  it('sits at the very top of the panel, above the header and New session', () => {
-    resetMocks();
-    mockSessions = [makeSession({ session_id: 'a', session_uuid: 'ua', name: 'Chat' })];
-    render(<SessionSidebar projectId="proj-1" onNewSession={vi.fn()} overview={{ active: false, onOpen: vi.fn() }} />);
-    const row = screen.getByTestId('session-overview-row');
-    expect(row).toHaveTextContent('Overview');
-    const panel = screen.getByTestId('session-sidebar');
-    expect(panel.firstElementChild).toContainElement(row);
-    expect(row.compareDocumentPosition(screen.getByTestId('session-new-button')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  });
-
-  it('is current while the context page shows, and opens it', async () => {
-    resetMocks();
-    const onOpen = vi.fn();
-    const { rerender } = render(<SessionSidebar projectId="proj-1" overview={{ active: true, onOpen }} />);
-    expect(screen.getByTestId('session-overview-row')).toHaveAttribute('aria-current', 'page');
-    rerender(<SessionSidebar projectId="proj-1" overview={{ active: false, onOpen }} />);
-    expect(screen.getByTestId('session-overview-row')).not.toHaveAttribute('aria-current');
-    await userEvent.click(screen.getByTestId('session-overview-row'));
-    expect(onOpen).toHaveBeenCalledTimes(1);
-  });
-
-  it('is absent without the prop (工作台, the phone)', () => {
-    resetMocks();
-    render(<SessionSidebar projectId="proj-1" />);
-    expect(screen.queryByTestId('session-overview-row')).toBeNull();
-  });
-});
 
 // ---------------------------------------------------------------------------
 // Queue-origin session present in list
@@ -639,7 +559,7 @@ describe('SessionSidebar — filter and automation groups', () => {
   it("folds an automation's runs into ONE collapsed row, placed at its latest run — not parked below the chats", () => {
     resetMocks();
     mockSessions = mixed();
-    render(<SessionSidebar projectId="p1" onNewSession={vi.fn()} />);
+    render(<SessionSidebar projectId="p1" />);
 
     // Runs are folded away; the lone queue item is a plain row (a group of one
     // has nothing to collapse).
@@ -653,10 +573,8 @@ describe('SessionSidebar — filter and automation groups', () => {
     expect(group).toHaveTextContent('3 runs');
     expect(group).toHaveAttribute('aria-expanded', 'false');
     // The group leads the list: its latest run is the most recent activity.
-    // (After the New session row, which is always first — item 157.)
     const list = screen.getByTestId('session-list');
-    expect(list.firstElementChild).toBe(screen.getByTestId('session-new-row'));
-    expect(list.children[1]).toBe(screen.getByTestId('session-automation-group'));
+    expect(list.firstElementChild).toBe(screen.getByTestId('session-automation-group'));
     // Every session is still counted (no hidden bucket).
     expect(screen.getByTestId('session-active-count')).toHaveTextContent('6');
   });
@@ -1457,97 +1375,21 @@ describe('SessionSidebar — live rows, Earlier and search (spec 222)', () => {
     }
   });
 
-  it('zh header, New session row and filter tooltip (item 157)', async () => {
+  it('zh header and filter tooltip (item 157)', async () => {
     resetMocks();
     mockSessions = daily(3, 1);
     window.localStorage.setItem('orbital.locale', 'zh');
     window.localStorage.setItem('orbital:sessionSidebar.filter', 'chats');
     try {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
-      render(<LocaleProvider><SessionSidebar projectId="p1" onNewSession={vi.fn()} /></LocaleProvider>);
+      render(<LocaleProvider><SessionSidebar projectId="p1" /></LocaleProvider>);
       expect(screen.getByTestId('session-sidebar-header').textContent).toBe('会话·对话·3');
       expect(screen.getByTestId('session-filter-toggle')).toHaveAttribute('data-tip', '筛选');
-      expect(screen.getByTestId('session-new-button').textContent).toBe('新建会话');
     } finally {
       window.localStorage.removeItem('orbital.locale');
     }
   });
 });
-
-// ---------------------------------------------------------------------------
-// Spec 137 (the folder shell): the list lives in the project column, which
-// stays while a page fills the right area.
-// ---------------------------------------------------------------------------
-
-describe('SessionSidebar — in the project column', () => {
-  afterEach(() => cleanup());
-
-  it('with a page open, the viewed session is only "was here": no selected fill, secondary text', () => {
-    resetMocks();
-    mockSessions = [
-      makeSession({ session_id: 'sess-a', session_uuid: 'ua' }),
-      makeSession({ session_id: 'sess-b', session_uuid: 'ub' }),
-    ];
-    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="sess-a" />);
-    const row = () => screen.getByTestId('session-list-item-sess-a');
-    expect(row()).toHaveAttribute('aria-selected', 'true');
-    expect(row()).not.toHaveAttribute('data-was-here');
-    expect(within(row()).getByTestId('session-name').className).toContain('text-primary');
-
-    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="sess-a" pageOpen />);
-    expect(row()).toHaveAttribute('aria-selected', 'false');
-    expect(row()).toHaveAttribute('data-was-here', 'true');
-    expect(row().getAttribute('style') ?? '').not.toContain('session-selected');
-    const name = within(row()).getByTestId('session-name');
-    expect(name.className).toContain('text-secondary');
-    expect(name.className).toContain('font-normal');
-    expect(screen.getByTestId('session-list-item-sess-b')).not.toHaveAttribute('data-was-here');
-  });
-
-  it('clicking the "was here" row still selects it (that is the way back to the chat)', async () => {
-    resetMocks();
-    mockSessions = [makeSession({ session_id: 'sess-a', session_uuid: 'ua' })];
-    const onSelect = vi.fn();
-    render(<SessionSidebar projectId="proj-1" selectedSessionId="sess-a" pageOpen onSessionSelect={onSelect} />);
-    await userEvent.click(screen.getByTestId('session-list-item-sess-a'));
-    expect(onSelect).toHaveBeenCalledWith('sess-a');
-  });
-
-  it('owns no width, border or inset shadow — the column does', () => {
-    resetMocks();
-    render(<SessionSidebar projectId="proj-1" />);
-    const el = screen.getByTestId('session-sidebar');
-    expect(el.getAttribute('style')).toBeNull();
-    expect(el.className).not.toMatch(/\bborder|shadow-well|bg-sidebar/);
-  });
-
-  // Spec 137 round 4 ("status card only"): the status line is the column's
-  // single white card; the session group sits on the column tint.
-  it('sits on the column tint: no card, shadow, rounding or inset of its own', () => {
-    resetMocks();
-    render(<SessionSidebar projectId="proj-1" />);
-    const el = screen.getByTestId('session-sidebar');
-    expect(el.className).not.toMatch(/bg-card|shadow|rounded|\bmx-|\bmt-/);
-  });
-
-  // Design pass D (8.7): New session and the selected session differ by
-  // elevation and solidity — the button is solid and raised, the selected
-  // row a FLAT translucent pill — never by a border or a new hue.
-  it('the selected row is a flat pill; New session is the raised button above it', () => {
-    resetMocks();
-    mockSessions = [makeSession({ session_id: 'sess-a', session_uuid: 'ua' })];
-    render(<SessionSidebar projectId="proj-1" selectedSessionId="sess-a" onNewSession={vi.fn()} />);
-    const row = screen.getByTestId('session-list-item-sess-a');
-    expect(row.style.background).toBe('var(--color-session-selected)');
-    expect(row.style.boxShadow).toBe('');
-    const button = screen.getByTestId('session-new-button');
-    expect(button.className).toMatch(/\bnew-session-raised\b/);
-    expect(button.className).not.toMatch(/\bborder\b/);
-    // 12px of air below it before the first session (was 6).
-    expect(screen.getByTestId('session-new-row').className).toMatch(/\bpb-3\b/);
-  });
-});
-
 
 // ---------------------------------------------------------------------------
 // Spec 180: move to project from the row's menu
@@ -1582,9 +1424,7 @@ describe('SessionSidebar — move to project (spec 180)', () => {
 
 // ---------------------------------------------------------------------------
 // 2026-11-18: a chevron in the column headers means only "collapse this
-// column", so the filter toggle wears a filter icon. The collapsed session
-// column is a 20px rail (SessionRail): expand, New session, and one dot when
-// any other session waits on the user.
+// column", so the filter toggle wears a filter icon.
 // ---------------------------------------------------------------------------
 
 describe('SessionSidebar — the filter toggle is a filter icon, not a chevron', () => {
@@ -1601,151 +1441,6 @@ describe('SessionSidebar — the filter toggle is a filter icon, not a chevron',
     await user.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByRole('tablist', { name: 'Filter sessions' })).toBeInTheDocument();
-  });
-});
-
-describe('SessionRail — the collapsed session column', () => {
-  const BASE = Date.now() - 60 * 60 * 1000;
-  const at = (secs: number) => new Date(BASE + secs * 1000).toISOString();
-  function replied(id: string, checked: string | null = null) {
-    return makeSession({
-      session_id: id,
-      session_uuid: id,
-      name: id,
-      last_activity_at: at(10),
-      last_user_at: at(0),
-      last_reply_at: at(10),
-      checked_reply_at: checked,
-    });
-  }
-
-  it('is an expand chevron (pointing right) that reports it is collapsed', async () => {
-    const user = userEvent.setup();
-    resetMocks();
-    const onExpand = vi.fn();
-    render(<SessionRail projectId="p1" onExpand={onExpand} />);
-    const expand = screen.getByRole('button', { name: 'Expand sessions' });
-    expect(expand).toHaveAttribute('aria-expanded', 'false');
-    // Hover label with its key (2026-12-19), never a native title.
-    expect(expand).toHaveAttribute('data-tip', 'Expand sessions');
-    expect(expand).toHaveAttribute('data-tip-keys', 'mod+shift+b');
-    expect(expand).not.toHaveAttribute('title');
-    const chevron = screen.getByTestId('session-rail-chevron');
-    const svg = chevron.querySelector('svg.lucide-chevron-right');
-    expect(svg).not.toBeNull();
-    // Round 3: at the rail's vertical centre (where the open column's handle
-    // is). 2026-11-30: the folded right panel's chevron (PanelHandle): 16px
-    // secondary at rest, its box lighting on hover. No pill. 2026-12-21: the
-    // app's one icon weight, 1px drawn (24/16 on the grid).
-    expect(svg).toHaveAttribute('width', '16');
-    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
-    expect(chevron).toHaveClass('absolute', 'top-1/2', '-translate-y-1/2');
-    expect(chevron).toHaveClass('h-7', 'w-5', 'rounded-md', 'text-secondary', 'group-hover:bg-chrome-hover', 'group-hover:text-primary');
-    expect(chevron).not.toHaveClass('border');
-    expect(chevron).not.toHaveClass('bg-card');
-    expect(chevron.className).not.toMatch(/opacity-/);
-    await user.click(expand);
-    expect(onExpand).toHaveBeenCalledTimes(1);
-  });
-
-  it('carries only its chevron: no New session, gear, 概览 or panel button (2026-11-30)', () => {
-    resetMocks();
-    mockSessions = [replied('a'), replied('b')];
-    render(<SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />);
-    const buttons = screen.getAllByRole('button');
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]).toHaveAttribute('data-testid', 'session-rail-expand');
-    for (const id of ['session-rail-new', 'session-rail-settings', 'session-rail-overview', 'panel-open-button']) {
-      expect(screen.queryByTestId(id)).toBeNull();
-    }
-    // The waiting dot is a signal, not a control: it stays.
-    expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
-  });
-
-  it('nothing on the rail has a hover tip, dot included', () => {
-    resetMocks();
-    mockSessions = [replied('a'), replied('b')];
-    const { container } = render(
-      <SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />,
-    );
-    expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
-    expect(container.querySelectorAll('[title]')).toHaveLength(0);
-    expect(screen.queryByRole('tooltip')).toBeNull();
-  });
-
-  it('shows one dot when another session has a reply the user has not checked', () => {
-    resetMocks();
-    mockSessions = [replied('a'), replied('b')];
-    render(<SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />);
-    const dots = screen.getAllByTestId('session-rail-dot');
-    expect(dots).toHaveLength(1);
-    expect(dots[0]).toHaveAttribute('aria-label', 'A session needs you');
-    expect(dots[0]).not.toHaveAttribute('title');
-    expect(dots[0].textContent).toBe('');
-  });
-
-  it('shows one dot for a session waiting on an approval', () => {
-    resetMocks();
-    mockSessions = [makeSession({ session_id: 'x', session_uuid: 'x', status: 'pending_approval' })];
-    render(<SessionRail projectId="p1" onExpand={vi.fn()} />);
-    expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
-  });
-
-  it('shows no dot when only the session on screen has a new reply, or nothing waits', () => {
-    resetMocks();
-    mockSessions = [replied('a'), replied('b', at(10))];
-    const { unmount } = render(<SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />);
-    expect(screen.queryByTestId('session-rail-dot')).toBeNull();
-    unmount();
-    mockSessions = [];
-    render(<SessionRail projectId="p1" onExpand={vi.fn()} />);
-    expect(screen.queryByTestId('session-rail-dot')).toBeNull();
-  });
-});
-
-// 2026-11-30: one hairline on the boundary between the project list (or the
-// edge strip) and the session column, open or folded, in the chrome's border
-// token. Absolutely placed so it moves nothing, and it starts below the
-// macOS band so it never runs through the traffic lights.
-describe('SessionColumnEdge — the line on the session column\'s left edge', () => {
-  it('is a 1px border-token line, out of the layout and below the band', () => {
-    render(<div className="relative"><SessionColumnEdge /></div>);
-    const line = screen.getByTestId('session-column-edge');
-    expect(line).toHaveAttribute('aria-hidden', 'true');
-    expect(line).toHaveClass('pointer-events-none', 'absolute', 'left-0', 'bottom-0', 'w-px', 'bg-border');
-    // Above the sticky New session strip (z-[2], it repaints the chrome),
-    // or the line breaks beside it.
-    expect(line).toHaveClass('z-[3]');
-    expect(line.style.top).toBe('var(--titlebar-h)');
-  });
-});
-
-describe('session column collapsed state — storage', () => {
-  it('reads and writes orbital:sessionSidebar.collapsed', () => {
-    localStorage.removeItem('orbital:sessionSidebar.collapsed');
-    expect(readSessionColumnCollapsed()).toBe(false);
-    writeSessionColumnCollapsed(true);
-    expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('1');
-    expect(readSessionColumnCollapsed()).toBe(true);
-    writeSessionColumnCollapsed(false);
-    expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('0');
-    expect(readSessionColumnCollapsed()).toBe(false);
-  });
-
-  it('never throws when storage is unavailable', () => {
-    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-      throw new Error('blocked');
-    });
-    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('blocked');
-    });
-    try {
-      expect(readSessionColumnCollapsed()).toBe(false);
-      expect(() => writeSessionColumnCollapsed(true)).not.toThrow();
-    } finally {
-      get.mockRestore();
-      set.mockRestore();
-    }
   });
 });
 
@@ -1848,12 +1543,5 @@ describe('SessionSidebar — mark as unread (#207)', () => {
     await waitFor(() =>
       expect(posts('/api/v2/workbench/checked')).toEqual([{ project_id: 'proj-1', session_id: 'n' }]),
     );
-  });
-
-  it('the folded rail lights for a marked session, the viewed one included', () => {
-    resetMocks();
-    mockSessions = [checkedRow('a', true), checkedRow('b')];
-    render(<SessionRail projectId="p1" selectedSessionId="a" onExpand={vi.fn()} />);
-    expect(screen.getByTestId('session-rail-dot')).toBeInTheDocument();
   });
 });

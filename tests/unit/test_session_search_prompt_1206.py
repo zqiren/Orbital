@@ -54,8 +54,8 @@ SEARCH_WORDS = "list_sessions"
 def test_note_names_the_tools_and_server_the_endpoint_serves():
     note = session_search_note()
     assert note == (
-        "- Other sessions in this project: when you need something from an "
-        "earlier conversation that the project notes do not answer (a past "
+        "- The user's other conversations, in any project: when you need something "
+        "from an earlier one that the project notes do not answer (a past "
         "decision, something the user said before, earlier work on the same "
         "topic), search them with the `list_sessions` tool of the `orbital` MCP "
         "server and a `grep` term, not by reading their log files, then open the "
@@ -213,8 +213,8 @@ def _ctx(tool_names, **kw):
 MANAGER_BULLET = (
     "- Earlier conversations: when you need something from one that these files do\n"
     "  not answer (a past decision, something the user said before, earlier work on\n"
-    "  the same topic), search the project's other sessions with `list_sessions` and\n"
-    "  a `grep` term, then open the match with `read_session`.\n"
+    "  the same topic), search the user's other conversations, in any project, with\n"
+    "  `list_sessions` and a `grep` term, then open the match with `read_session`.\n"
 )
 
 

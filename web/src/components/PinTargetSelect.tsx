@@ -43,7 +43,8 @@ import {
 import { ChevronDown, ChevronRight } from './icons';
 import MessageAvatar from './MessageAvatar';
 import { getAgentIcon } from '../utils/agentIcons';
-import { COMPOSER_DD } from './composerControls';
+import { COMPOSER_SWITCH } from './composerControls';
+import { isAgentReady } from '../utils/starters';
 import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import {
@@ -296,6 +297,49 @@ function MarkWithDot({ slug, dot, t }: {
         )}
       </span>
       {dot && <StatusDot {...dot} testId="pin-control-dot" t={t} small />}
+    </span>
+  );
+}
+
+/** How many other agents' logos the control shows beside the current one. */
+export const STACK_MAX = 3;
+
+/** The agents this chat could switch to right now, in the menu's order: ready
+ *  workers, then Orbital when it has a model. The current one is left out. */
+export function readyOthers(
+  agents: ReadonlyArray<{ slug: string }>, value: string | null, managerReady: boolean,
+  availability: Record<string, AgentAvailability | undefined>,
+): string[] {
+  const out = agents.map((a) => a.slug).filter((s) => s !== value && isAgentReady(availability[s]));
+  if (value !== null && managerReady) out.push('orbital');
+  return out;
+}
+
+/** The others, small and overlapping: the control reads as a choice. The menu
+ *  names them, so here they are decoration. */
+function OthersStack({ slugs }: { slugs: string[] }) {
+  if (slugs.length === 0) return null;
+  return (
+    <span data-testid="pin-others" aria-hidden="true" className="ml-0.5 flex shrink-0">
+      {slugs.slice(0, STACK_MAX).map((slug) => <OtherLogo key={slug} slug={slug} />)}
+    </span>
+  );
+}
+
+function OtherLogo({ slug }: { slug: string }) {
+  const icon = getAgentIcon(slug);
+  const [failed, setFailed] = useState(false);
+  const img = icon.src && !failed;
+  return (
+    <span
+      data-agent={slug}
+      className={`-ml-1 grid h-[18px] w-[18px] place-items-center overflow-hidden rounded-full first:ml-0
+        shadow-[0_0_0_1.5px_color-mix(in_srgb,var(--color-accent)_10%,var(--color-card))] ${img ? 'bg-white dark:bg-logo-tile' : ''}`}
+      style={img ? undefined : { backgroundColor: icon.color }}
+    >
+      {img
+        ? <img src={icon.src!} alt="" onError={() => setFailed(true)} className="h-[64%] w-[64%] object-contain" />
+        : <span className="text-[8px] font-semibold leading-none text-white">{icon.monogram.slice(0, 1)}</span>}
     </span>
   );
 }
@@ -745,6 +789,7 @@ function PinTargetSelect({
   };
 
   const standalone = variant === 'standalone';
+  const others = readyOthers(agents, value, managerReady, availability);
   const accountUi = sessionAccounts !== undefined && !standalone;
   const unnamed = (n: number) => t('account.unnamed', { n });
   /** Spec 212: the account a row stands for — what it shows and what a
@@ -1022,7 +1067,7 @@ function PinTargetSelect({
             ? `flex items-center gap-1 px-1.5 py-1 rounded-md border border-border
                hover:bg-card-hover/50 disabled:opacity-50 focus-visible:outline-none
                focus-visible:bg-card-hover/50 max-md:min-h-[36px]`
-            : `${COMPOSER_DD} ${open ? 'is-open' : ''}`
+            : `${COMPOSER_SWITCH} ${open ? 'is-open' : ''}`
         }
       >
         {standalone ? (
@@ -1041,7 +1086,7 @@ function PinTargetSelect({
               // decision), capped so the model pill keeps some room.
               <span
                 data-testid="pin-name"
-                className="flex min-w-0 max-w-[140px] @max-[520px]/composer:max-w-[72px]"
+                className="flex min-w-0 max-w-[140px] @max-[400px]/composer:max-w-[72px]"
               >
                 <AccountLabel label={shortLabel(pinnedAccount, accountsOf(availability[value!]), unnamed)} />
               </span>
@@ -1049,11 +1094,12 @@ function PinTargetSelect({
               /* The name gives way to the logo alone on a narrow composer. */
               <span
                 data-testid="pin-name"
-                className="max-w-[140px] truncate @max-[520px]/composer:hidden"
+                className="max-w-[140px] truncate @max-[400px]/composer:hidden"
               >
                 {pinnedName ?? t('pinAgent.orbital')}
               </span>
             )}
+            <OthersStack slugs={others} />
           </>
         )}
         <ChevronDown size={standalone ? 10 : 12} className="text-muted shrink-0" />

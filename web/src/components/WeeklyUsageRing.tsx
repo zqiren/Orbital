@@ -147,7 +147,7 @@ function Ring({ slug, cardSide = 'above', compact = false, sessionAccounts, phon
       ref={rootRef}
       data-testid="usage-ring"
       // Tucked against the picker's pill: it reads as part of the agent.
-      className={`relative flex shrink-0 items-center ${compact ? '-ml-0.5' : '-ml-1.5 max-md:ml-0'}${
+      className={`relative flex shrink-0 items-center ${compact ? '-ml-0.5' : ''}${
         phoneOnlyWhenLow && ring.tone === 'ok' ? ' max-md:hidden' : ''}`}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useCallback } from 'react';
+import { noteSent } from './useFirstSend';
 import { api } from '../config';
 import { askToNotify } from '../lib/systemNotify';
 import type { SubAgentTranscriptResult } from '../types';
@@ -185,6 +186,7 @@ export function useAgent() {
         },
       );
       askToNotify();
+      noteSent();
       return result;
     },
     [],

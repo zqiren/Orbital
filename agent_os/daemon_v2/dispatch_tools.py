@@ -28,10 +28,11 @@ lists or runs ``dispatch``.
 The seat-holder also gets the manager's two read-only session tools,
 ``list_sessions`` and ``read_session`` (``SESSION_TOOL_NAMES``), built by the
 same factory the manager's registry uses (``sessions_tool.session_tools``):
-same parameters, same output, scoped to the token's project with the
-caller's own session excluded by default. Same gate as ``dispatch``: listed
-only to a seat token, run only while the caller's turn is the top of its
-session.
+same parameters, same output, over the same projects
+(``AgentManager.session_search_scope``: all of them unless the token's chat
+must see less), with the caller's own session excluded by default. Same gate
+as ``dispatch``: listed only to a seat token, run only while the caller's turn
+is the top of its session.
 
 And the manager's ``trigger`` tool (``TRIGGER_TOOL_NAME``: the project's
 automations, create / list / update / delete), the same ``TriggerTool`` over
@@ -218,7 +219,7 @@ NO_DISPATCH_TEXT = ("Error: this agent cannot hand tasks to other agents. Do the
 
 #: The manager's session tools, served to the seat-holder under the same names.
 SESSION_TOOL_NAMES = ("list_sessions", "read_session")
-NO_SESSIONS_TEXT = ("Error: this agent cannot read the project's other sessions "
+NO_SESSIONS_TEXT = ("Error: this agent cannot read the user's other conversations "
                     "from here. Ask the user instead.")
 STALE_LINK_TEXT = ("Error: this link to Orbital is no longer valid (the agent was "
                    "restarted). Tell the user.")
@@ -229,14 +230,14 @@ NO_TRIGGER_TEXT = ("Error: this agent cannot change the project's automations fr
 
 
 def session_search_note() -> str:
-    """The line that tells a seat-holder to search the project's other
-    sessions. It rides the "Previous session logs" block of every dispatch
+    """The line that tells a seat-holder to search the user's other
+    conversations. It rides the "Previous session logs" block of every dispatch
     whose worker can call the session tools on that turn
     (``SubAgentManager._offers_session_search``), as the block's last bullet:
-    the logs above it are this chat's, this one is for every other session.
+    the logs above it are this chat's, this one is for every other one.
     Static text, so it never varies between turns."""
-    return ("- Other sessions in this project: when you need something from an "
-            "earlier conversation that the project notes do not answer (a past "
+    return ("- The user's other conversations, in any project: when you need something from "
+            "an earlier one that the project notes do not answer (a past "
             "decision, something the user said before, earlier work on the same "
             f"topic), search them with the `{SESSION_TOOL_NAMES[0]}` tool of the "
             f"`{SERVER_NAME}` MCP server and a `grep` term, not by reading their log "
@@ -402,24 +403,20 @@ class DispatchServer:
 
     def _session_tools(self, ctx: DispatchContext) -> dict:
         from agent_os.agent.tools.sessions_tool import session_tools
-        project = self._sam._project_store.get_project(ctx.project_id) or {}
-        workspace = project.get("workspace")
-        if not isinstance(workspace, str) or not workspace:
-            raise LookupError(f"project {ctx.project_id} has no workspace")
         tools = session_tools(
-            list_sessions=lambda: self._am.list_sessions(ctx.project_id),
-            workspace=workspace, current_session_id=ctx.session_id)
+            scope=lambda: self._am.session_search_scope(ctx.project_id, ctx.session_id),
+            current_session_id=ctx.session_id)
         return {tool.name: tool for tool in tools}
 
     def _session_tool_list(self, ctx: DispatchContext | None) -> list[MCPTool]:
         if not self._serves_sessions(ctx):
             return []
         # Descriptions and schemas only: no project lookup, no disk.
-        from agent_os.agent.tools.sessions_tool import session_tools
+        from agent_os.agent.tools.sessions_tool import SearchScope, session_tools
         return [MCPTool(name=tool.name, description=tool.description,
                         inputSchema=tool.parameters,
                         annotations=ToolAnnotations(readOnlyHint=True))
-                for tool in session_tools(list_sessions=lambda: [], workspace=os.sep,
+                for tool in session_tools(scope=lambda: SearchScope((), ""),
                                           current_session_id=None)]
 
     def _trigger_tool(self, ctx: DispatchContext):

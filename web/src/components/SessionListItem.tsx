@@ -33,7 +33,7 @@
  *     sessions carry no mark, so the mark alone identifies the row; "Imported"
  *     lives in the accessible label and the mark's tooltip, never as a text
  *     chip (at 260 px a chip left the name ~55 px).
- *   - Hover-revealed three-dot menu: Pin, Rename, Mark as unread (#207: only
+ *   - Hover-revealed three-dot menu (SessionMenu): Pin, Rename, Mark as unread (#207: only
  *     on a row not already showing as unread, so it never does nothing),
  *     Move, Delete.
  *
@@ -55,19 +55,19 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ICON_STROKE_STRONG } from './icons';
+import { Check, Clock, FolderSearch, ICON_STROKE_STRONG, ListOrdered, type LucideIcon } from './icons';
 import type { Project, SessionListEntry, SessionPlan } from '../types';
-import { AnchoredProjectPicker } from './workbench/ProjectPicker';
 import { SessionMark } from './SessionStatusGlyph';
 import { formatElapsed, formatResetTime, sessionRowState, type RowState } from './sessionStatus';
 import { leadStarts, matchRange } from '../utils/sessionGroups';
 import { classifySessionName, type SessionKind } from '../lib/sessionLabel';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
-import { formatRelativeTime } from '../utils/relativeTime';
+import { formatRelativeTime, formatShortTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
 import { agentDisplayName } from '../utils/onboarding';
-import { SessionDeleteDialog } from './SessionDeleteDialog';
+import SessionMenu from './SessionMenu';
+import SessionRenameInput from './SessionRenameInput';
 import { BranchMark } from './WorktreeToggle';
 import { isToggleClick } from './sessionSelect/selection';
 import './sessionSelect/sessionSelect.css';
@@ -75,14 +75,6 @@ import './sessionSelect/sessionSelect.css';
 export interface SessionListItemProps {
   session: SessionListEntry;
   selected: boolean;
-  /**
-   * Spec 137 (the folder shell): a page fills the right area and this is the
-   * session the user came from. A faint mark — secondary text, regular
-   * weight, no fill — so the column still says where the chat is, without
-   * claiming the row is what the right area shows. Clicking it returns to
-   * the chat like any row.
-   */
-  wasHere?: boolean;
   /** Select this session. Receives the sessionId (stable-callback friendly). */
   onSelect: (sessionId: string) => void;
   /** Persist a renamed display label. Receives (sessionId, newName). */
@@ -160,6 +152,13 @@ export interface SessionListItemProps {
   /** The column is moving this row with the selection: it folds out, and
    *  comes back when the move failed. */
   leaving?: boolean;
+  /** The desktop sidebar (2026-12-24): one 28px line on the folder rows' own
+   *  grid. What the column showed around the title goes where it does not
+   *  move it: a live row's second line and the imported mark into the row's
+   *  tooltip, the automation kind behind the title, the ⋯ over the time. */
+  dense?: boolean;
+  /** `dense`: a run listed under its automation's row, one step in. */
+  nested?: boolean;
 }
 
 /** i18n key for each machine-session chip; attachment/plain render no chip. */
@@ -168,6 +167,13 @@ const KIND_CHIP_KEY: Partial<Record<SessionKind, StringKey>> = {
   schedule: 'sessionItem.kind.schedule',
   file_watch: 'sessionItem.kind.fileWatch',
   memory: 'sessionItem.kind.memory',
+};
+
+/** The same kinds as an icon, where a word would push the title. */
+const KIND_ICON: Partial<Record<SessionKind, LucideIcon>> = {
+  queue: ListOrdered,
+  schedule: Clock,
+  file_watch: FolderSearch,
 };
 
 function SessionListItemBase({
@@ -183,7 +189,6 @@ function SessionListItemBase({
   projectId = null,
   hideKindChip = false,
   unread = false,
-  wasHere = false,
   menus = true,
   activity = null,
   livePlan = null,
@@ -195,17 +200,16 @@ function SessionListItemBase({
   onMoveSelection,
   onNewProject,
   leaving = false,
+  dense = false,
+  nested = false,
 }: SessionListItemProps) {
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [gone, setGone] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const t = useT();
   // The column folds this row out while it moves with the selection (from
   // its own height, as a single move does); back in place if it failed.
@@ -227,7 +231,7 @@ function SessionListItemBase({
     () => sessionRowState(livePlan ? { ...session, plan: livePlan } : session, unread),
     [session, livePlan, unread],
   );
-  const line2 =
+  const liveLine =
     state.kind === 'need'
       // A permission names what it would run ("批准：rm -rf build"); a
       // question or an ask is its own text.
@@ -238,6 +242,7 @@ function SessionListItemBase({
         // when the first step arrives instead of growing under the pointer.
         ? activity || state.plan?.current || agentDisplayName(session.pinned_target ?? null)
         : null;
+  const line2 = dense ? null : liveLine;
   const strong = state.kind === 'need' || state.kind === 'unread';
 
   const labelInfo = useMemo(
@@ -263,53 +268,13 @@ function SessionListItemBase({
     ? (session.imported?.agent || session.pinned_target || undefined)
     : undefined;
   const importedText = isImported ? t('session.imported') : null;
+  // Dense: the slot before the title is the mark's alone, so every title
+  // starts on one line; an automation's kind sits behind it.
+  const KindIcon = dense && !hideKindChip ? KIND_ICON[labelInfo.kind] : undefined;
+  const importedTip = importedText && importAgent ? `${importedText} · ${importAgent}` : importedText;
+  const denseTip = dense ? [label || chipText, liveLine, importedTip].filter(Boolean).join('\n') : undefined;
+  const dotsShown = hovered || menuOpen || moveOpen || (dense ? focused : selected);
   const ariaLabel = [importedText, chipText, label].filter(Boolean).join(' ').trim() || label;
-
-  // Focus the rename input when editing starts.
-  useEffect(() => {
-    if (editing && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    }
-  }, [editing]);
-
-  // Close the menu on outside click / Escape.
-  useEffect(() => {
-    if (!menuOpen) return;
-    function onDocMouseDown(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setMenuOpen(false);
-    }
-    document.addEventListener('mousedown', onDocMouseDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
-
-  function startRename() {
-    setMenuOpen(false);
-    setDraft(label);
-    setEditing(true);
-  }
-
-  function commitRename() {
-    const trimmed = draft.trim();
-    setEditing(false);
-    if (trimmed && trimmed !== label) {
-      void onRename?.(session.session_id, trimmed);
-    }
-  }
-
-  function cancelRename() {
-    setEditing(false);
-    setDraft('');
-  }
 
   async function moveTo(toProjectId: string) {
     setMoveOpen(false);
@@ -329,12 +294,6 @@ function SessionListItemBase({
     }
   }
 
-  function confirmDelete(removeWorktree: boolean) {
-    setConfirmingDelete(false);
-    if (removeWorktree) void onDelete?.(session.session_id, { removeWorktree: true });
-    else void onDelete?.(session.session_id);
-  }
-
   return (
     <div
       ref={rowRef}
@@ -343,7 +302,6 @@ function SessionListItemBase({
       aria-selected={selected}
       aria-label={t(unread ? 'sessionItem.ariaUnread' : 'sessionItem.aria', { label: ariaLabel })}
       data-testid={`session-list-item-${session.session_id}`}
-      data-was-here={wasHere || undefined}
       onClick={(e) => {
         if (editing) return;
         if (canTick) {
@@ -367,18 +325,24 @@ function SessionListItemBase({
       } : undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocus={dense ? (e) => { if (e.target.matches(':focus-visible')) setFocused(true); } : undefined}
+      onBlur={dense ? (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); } : undefined}
+      title={editing ? undefined : denseTip}
       style={
-        selected
+        selected && !dense
           ? { background: 'var(--color-session-selected)' }
           : undefined
       }
       className={[
-        'session-row relative flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] cursor-pointer select-none transition-colors',
+        dense
+          ? `session-row side-row side-conv${nested ? ' is-nested' : ''}${selected ? ' is-sel' : ''}${dotsShown ? ' has-dots' : ''}`
+          : 'session-row relative flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] cursor-pointer select-none transition-colors',
         line2 !== null ? 'is-two' : '',
-        selected ? 'font-medium text-selected-text' : 'hover:bg-session-selected/50',
+        dense ? '' : selected ? 'font-medium text-selected-text' : 'hover:bg-session-selected/50',
         gone || leaving ? 'is-gone' : '',
       ].join(' ')}
       data-checked={showBox ? String(checked) : undefined}
+      data-mark={dense && (showBox || state.kind !== 'idle' || session.pinned) ? 'true' : undefined}
     >
       {/* The mark: one state at a time (SessionMark). The 14px slot is
           always reserved so names align across the list. */}
@@ -412,7 +376,7 @@ function SessionListItemBase({
           under the title, starting at the title's left edge. */}
       <span className={line2 !== null ? 'flex-1 min-w-0 flex flex-col' : 'contents'}>
       <span className="session-line1 flex-1 min-w-0 flex items-baseline gap-1.5">
-        {!editing && importAgent && (
+        {!editing && importAgent && !dense && (
           // MessageAvatar is a 26 px box; the row has room for 16. Scale the
           // shared component rather than fork a second avatar.
           <span
@@ -426,7 +390,7 @@ function SessionListItemBase({
             </span>
           </span>
         )}
-        {!editing && chipText && !hideKindChip && (
+        {!editing && chipText && !hideKindChip && !dense && (
           <span
             data-testid="session-kind-chip"
             title={labelInfo.detail}
@@ -436,43 +400,37 @@ function SessionListItemBase({
           </span>
         )}
         {editing ? (
-          <input
-            ref={inputRef}
-            type="text"
-            data-testid="session-rename-input"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onClick={(e) => e.stopPropagation()}
-            onBlur={commitRename}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              // Enter that commits an IME (e.g. Pinyin) candidate must not
-              // commit the rename — it belongs to the input method.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitRename();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                cancelRename();
-              }
-            }}
+          <SessionRenameInput
+            name={label}
+            onRename={(name) => void onRename?.(session.session_id, name)}
+            onClose={() => setEditing(false)}
             className="flex-1 min-w-0 text-caption text-primary bg-card border border-border rounded px-1 py-0.5"
           />
         ) : (
           <>
             <SessionTitle
-              label={label}
+              label={dense ? label || chipText || '' : label}
               query={query}
-              className={`session-title text-caption truncate${wasHere ? ' text-secondary font-normal' : ' text-primary'}${strong ? ' font-medium' : ''}`}
+              className={`session-title text-caption truncate${dense ? (selected ? ' text-primary' : ' text-secondary') : ` text-primary${strong ? ' font-medium' : ''}`}`}
               onDoubleClick={menus ? (e) => {
                 e.stopPropagation();
-                startRename();
+                setEditing(true);
               } : undefined}
             />
             {/* Session worktree: a small branch mark (the name on hover). */}
+            {KindIcon && chipText && (
+              <span
+                data-testid="session-kind-icon"
+                role="img"
+                aria-label={chipText}
+                title={chipText}
+                className="flex shrink-0 self-center text-muted"
+              >
+                <KindIcon size={11} aria-hidden="true" />
+              </span>
+            )}
             {session.worktree && <BranchMark worktree={session.worktree} compact />}
-            <TimeSlot state={state} lastActivityAt={session.last_activity_at} />
+            <TimeSlot state={state} lastActivityAt={session.last_activity_at} short={dense} />
           </>
         )}
       </span>
@@ -488,158 +446,29 @@ function SessionListItemBase({
       </span>
 
       {/* Three-dot menu — shown only on hover (or when selected/open) */}
-      {!editing && menus && (
-        <div
-          ref={menuRef}
-          className="session-dots relative"
-          data-testid="session-three-dot-menu"
-          style={{ visibility: hovered || selected || menuOpen || moveOpen ? 'visible' : 'hidden' }}
-          aria-hidden={!hovered && !selected && !menuOpen && !moveOpen}
-        >
-          <button
-            type="button"
-            aria-label={t('sessionItem.optionsAria', { label: ariaLabel })}
-            data-tip={t('sessionItem.more')}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            data-testid="session-three-dot-trigger"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen((v) => !v);
-            }}
-            className="flex items-center justify-center w-5 h-5 rounded text-secondary hover:text-primary hover:bg-chrome-hover transition-colors"
-            style={{ fontSize: '14px', lineHeight: 1 }}
-          >
-            ⋯
-          </button>
-
-          {menuOpen && (
-            <div
-              role="menu"
-              data-testid="session-three-dot-dropdown"
-              className="absolute right-0 top-full mt-1 z-50 min-w-[140px] surface-float-pop overflow-hidden py-1"
-            >
-              {/* Pin leads the menu: it is the action taken most often and the
-                  only one that is reversible with no consequence. */}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="session-action-pin"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuOpen(false);
-                  void onPin?.(session.session_id, !session.pinned);
-                }}
-                className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-              >
-                {session.pinned ? t('sessionItem.unpin') : t('sessionItem.pin')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="session-action-rename"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  startRename();
-                }}
-                className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-              >
-                {t('sessionItem.rename')}
-              </button>
-              {onMarkUnread && !unread && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="session-action-mark-unread"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    onMarkUnread(session.session_id);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-                >
-                  {t('sessionItem.markUnread')}
-                </button>
-              )}
-              {/* 2026-12-17: 选择 starts a selection with this row ticked,
-                  just above Move. */}
-              {canTick && !checked && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="session-action-select"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    onTick!(session.session_id, 'toggle');
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-                >
-                  {t('sessionSelect.select')}
-                </button>
-              )}
-              {/* A worktree session stays in its repository's project: moving
-                  it elsewhere would leave its work behind (the daemon refuses).
-                  With 新建项目… in the picker there is somewhere to go even
-                  when this is the only project. */}
-              {onMove && moveProjects && (moveProjects.length > 1 || !!onNewProject) && !session.worktree?.path && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="session-action-move"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    if (checked && onMoveSelection && rowRef.current) onMoveSelection(rowRef.current);
-                    else setMoveOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-                >
-                  {t('sessionItem.moveTo')}
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="session-action-delete"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuOpen(false);
-                  setConfirmingDelete(true);
-                }}
-                className="w-full text-left px-3 py-1.5 text-body text-error-text hover:bg-error-surface"
-              >
-                {t('sessionItem.delete')}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {moveOpen && moveProjects && (
-        <AnchoredProjectPicker
-          anchor={rowRef.current}
-          placement="side"
-          projects={moveProjects}
-          selectedId={projectId}
-          onPick={(id) => void moveTo(id)}
-          onNewProject={onNewProject ? () => {
-            setMoveOpen(false);
-            if (rowRef.current) onNewProject(session.session_id, rowRef.current);
-          } : undefined}
-          onClose={() => setMoveOpen(false)}
-          testId="session-move-picker"
-        />
-      )}
-
-      {/* Delete confirmation dialog */}
-      {confirmingDelete && (
-        <SessionDeleteDialog
+      {menus && (
+        <SessionMenu
+          session={session}
+          label={ariaLabel}
+          shown={dotsShown}
+          hidden={editing}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          moveOpen={moveOpen}
+          onMoveOpenChange={setMoveOpen}
+          anchorRef={rowRef}
+          intoView={dense}
+          unread={unread}
           projectId={projectId}
-          sessionId={session.session_id}
-          worktree={session.worktree}
-          onCancel={() => setConfirmingDelete(false)}
-          onConfirm={confirmDelete}
+          onPin={onPin}
+          onRename={() => setEditing(true)}
+          onMarkUnread={onMarkUnread}
+          onSelect={canTick && !checked ? () => onTick!(session.session_id, 'toggle') : undefined}
+          onMove={onMove ? (id) => void moveTo(id) : undefined}
+          moveProjects={moveProjects}
+          onMoveSelection={checked ? onMoveSelection : undefined}
+          onNewProject={onNewProject}
+          onDelete={onDelete}
         />
       )}
     </div>
@@ -708,7 +537,11 @@ function SessionTitle({
 
 /** The time slot: the value of the row's state, never the state's name
  *  where the mark already says it. */
-function TimeSlot({ state, lastActivityAt }: { state: RowState; lastActivityAt?: string | null }) {
+function TimeSlot({ state, lastActivityAt, short = false }: {
+  state: RowState;
+  lastActivityAt?: string | null;
+  short?: boolean;
+}) {
   const t = useT();
   const cls = 'text-micro text-secondary shrink-0 font-normal';
   switch (state.kind) {
@@ -731,7 +564,7 @@ function TimeSlot({ state, lastActivityAt }: { state: RowState; lastActivityAt?:
     default:
       break;
   }
-  return <span data-testid="session-time" className={cls}>{formatRelativeTime(lastActivityAt, t)}</span>;
+  return <span data-testid="session-time" className={cls}>{(short ? formatShortTime : formatRelativeTime)(lastActivityAt, t)}</span>;
 }
 
 /** Elapsed working time, ticking: every second under a minute, then every
@@ -785,7 +618,7 @@ function TodoCount({ plan }: { plan: SessionPlan }) {
     const pop = popRef.current;
     if (!anchor || !pop) return;
     const row = (anchor.closest('.session-row') as HTMLElement | null)?.getBoundingClientRect() ?? anchor.getBoundingClientRect();
-    const col = (anchor.closest('[data-testid="session-sidebar"]') as HTMLElement | null)?.getBoundingClientRect() ?? row;
+    const col = (anchor.closest('[data-testid="session-sidebar"], [data-testid="app-sidebar"]') as HTMLElement | null)?.getBoundingClientRect() ?? row;
     const w = pop.offsetWidth;
     const h = pop.offsetHeight;
     const vw = window.innerWidth;

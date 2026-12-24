@@ -26,9 +26,6 @@ import {
   usePanelState,
 } from '../hooks/usePanelState';
 import { useSessionNav } from '../hooks/useSessionNav';
-import { SessionRail, SessionSidebar } from './SessionSidebar';
-import { readSessionColumnCollapsed, writeSessionColumnCollapsed } from '../utils/sessionColumn';
-import type { SessionListEntry } from '../types';
 import { shownFilesSession } from '../hooks/filesSession';
 import { fetchPathWithFallback, isOutsidePath, type OpenPathOutcome } from '../utils/openPathWithFallback';
 import { getOutsideFileContent, revealOutsidePath } from '../hooks/useFiles';
@@ -37,11 +34,9 @@ import { pathCheckKey, pathCheckStore } from '../utils/pathCheckStore';
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useScrollHairline } from '../hooks/useScrollHairline';
-import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
-import { HomeColumnHeader } from './HomeSessionColumn';
-import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
-import { appShortcutAria, useAppShortcut } from '../hooks/usePanelShortcuts';
+import { appShortcutAria } from '../hooks/usePanelShortcuts';
+import { ProjectHeaderContext } from './projectHeaderContext';
 import PhoneSessionSheet from './PhoneSessionSheet';
 
 interface ProjectDetailProps {
@@ -86,8 +81,6 @@ interface ProjectDetailProps {
    * do with it (`PROJECT_PAGES[page].render`).
    */
   pageContent?: Partial<Record<ProjectPage, ReactNode>>;
-  /** Spec 180: every project, sidebar order — where a session can be moved. */
-  projects?: Project[];
   /**
    * Phone only (batch 1214): the project row's Orbital mark — home, the
    * Workbench. App stops drawing its own phone header over a project, so
@@ -106,17 +99,15 @@ interface ProjectDetailProps {
 // 2026-07-24). Spec 137 retired the Chat / Tasks / Files tab bar: chat is the
 // home, Tasks and Settings are pages, Files is the workspace panel maximized.
 //
-// The folder shell (spec 137 items 8–13). On desktop and narrow windows the
-// project IS the left column — name (gear on its right), the state row, ONE
-// status line, the sessions — and the right area is whatever was opened from
-// it: the chat (messages + composer, the panel beside it) or a page. The
-// column never grows past those four things, carries no border, and stays on
-// screen for every page, so it is the navigation: pages have no Back, the
-// status line / gear show as chosen while their page is open, and the
-// session you came from keeps a faint mark. A phone has no room for a
-// column: there the chat keeps a compact header + status line and pages are
-// full-screen with Back, a `Project / Page` crumb and the header-folding
-// View Transition (the 1027-C build, unchanged).
+// On desktop the project has no column of its own since 2026-12-24: its
+// sessions, Automations and Settings are in the sidebar (DesktopSidebar), and
+// this draws the sheet only — the chat (messages + composer, the panel beside
+// it), the project's page, or a page. What the column's header held is handed
+// to the chat's own top line through ProjectHeaderContext: the project's name
+// as the way to its page, the automations count and gear on that page, and
+// the panel button and a paused budget wherever they are needed. A phone
+// keeps a compact header + status line, and pages full-screen with Back, a
+// `Project / Page` crumb and the header-folding View Transition.
 
 export default function ProjectDetail({
   project,
@@ -131,7 +122,6 @@ export default function ProjectDetail({
   agentsAvailable = [],
   children,
   pageContent = {},
-  projects,
   onHome,
   onProjects,
 }: ProjectDetailProps) {
@@ -184,32 +174,6 @@ export default function ProjectDetail({
   const [sheetFor, setSheetFor] = useState<string | null>(null);
   const sheetOpen = phone && page === undefined && sheetFor === project.project_id;
   const closeSheet = useCallback(() => setSheetFor(null), [setSheetFor]);
-
-  // 2026-11-18: the column folds to a 20px rail (SessionRail), like the
-  // project list into its edge strip. Remembered per device for every
-  // project. The phone has no column, so it never reads this.
-  // 2026-11-30: a session with no project always arrives with the column
-  // open (it is how the user moves between quick tasks; the Workbench page
-  // keeps its own column folded). A fold there holds while the user stays in
-  // project-less chats and never reads or writes the projects' memory.
-  const [projectFolded, setProjectFolded] = useState(readSessionColumnCollapsed);
-  const [scratchFolded, setScratchFolded] = useState(false);
-  const [inScratch, setInScratch] = useState(!!project.is_scratch);
-  if (inScratch !== !!project.is_scratch) {
-    setInScratch(!!project.is_scratch);
-    setScratchFolded(false);
-  }
-  const columnCollapsed = project.is_scratch ? scratchFolded : projectFolded;
-  function setCollapsed(next: boolean) {
-    if (project.is_scratch) {
-      setScratchFolded(next);
-      return;
-    }
-    setProjectFolded(next);
-    writeSessionColumnCollapsed(next);
-  }
-  // 2026-12-19: ⌘⇧B / Ctrl+Shift+B folds and unfolds the column, as its chevrons do.
-  useAppShortcut('sessions', phone ? undefined : () => setCollapsed(!columnCollapsed));
 
   const handleOpenPath = useCallback(
     async (path: string) => {
@@ -295,9 +259,9 @@ export default function ProjectDetail({
     withViewTransition(() => setRoute({ ...next, previewPath: undefined, contextFile: undefined }));
   }
 
-  // Opening anything from the column needs the right area, so a maximized
+  // Opening a page needs the whole right area, so a maximized
   // panel returns to its docked width first (spec 137 item 12).
-  function openFromColumn(next: ProjectRoute) {
+  function openPage(next: ProjectRoute) {
     restoreMaximized(project.project_id);
     navigate(next);
   }
@@ -309,7 +273,7 @@ export default function ProjectDetail({
       navigate({ ...route, page: undefined });
       return;
     }
-    openFromColumn({ ...route, page: 'settings' });
+    openPage({ ...route, page: 'settings' });
   }
 
   // Esc on Settings goes back too, unless something else wants it.
@@ -325,12 +289,12 @@ export default function ProjectDetail({
 
   // Budget corner → open settings scrolled to the Budget section.
   function handleOpenBudgetSettings() {
-    openFromColumn({ ...route, page: 'settings', settingsAnchor: 'budget' });
+    openPage({ ...route, page: 'settings', settingsAnchor: 'budget' });
   }
 
   // Status line → the Tasks page, on the pane that has something to show.
   function handleOpenTasks(pane: TasksPane) {
-    openFromColumn({ ...route, page: 'tasks', queuePane: pane });
+    openPage({ ...route, page: 'tasks', queuePane: pane });
   }
 
   // A session row: that session in the chat. From a page this is the way
@@ -342,39 +306,16 @@ export default function ProjectDetail({
     else sessionNav.selectSession(sessionId);
   }
 
-  // The project context page (2026-11-29) is where a desktop project starts
-  // a new session: its composer mints the session on the first send. The
-  // phone keeps minting one here, as before, and so does Quick Tasks (it has
-  // no context page; #208 gave its column the New session row back).
-  const landingHome = !phone && !project.is_scratch;
-  const onLanding = landingHome && route.sessionId === undefined && page === undefined;
-
   function handleOpenLanding() {
     restoreMaximized(project.project_id);
     navigate({ ...route, page: undefined, sessionId: undefined });
   }
 
+  // The phone's +. On desktop a new session starts on the project's page or
+  // the New session page (App).
   function handleNewSession() {
     restoreMaximized(project.project_id);
-    // 2026-12-17: on desktop a session with no project starts on the New
-    // session page (its chip empty = no project); nothing is minted here.
-    if (!phone && project.is_scratch) {
-      setRoute({ name: 'list' });
-      return;
-    }
-    if (landingHome) {
-      if (!onLanding || route.contextFile) navigate({ ...route, page: undefined, sessionId: undefined });
-      requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
-      return;
-    }
     void sessionNav.newSession();
-  }
-
-  function handleSessionDeleted(deletedId: string, remaining: SessionListEntry[]) {
-    // 2026-12-17: deleting the open session with no project lands on the New
-    // session page (the app's start), not on another quick task.
-    sessionNav.sessionDeleted(deletedId, remaining, route.sessionId);
-    if (!phone && project.is_scratch && deletedId === route.sessionId) setRoute({ name: 'list' });
   }
 
   // Automations "try this in chat" and "New automation" (spec 137 decision
@@ -403,7 +344,7 @@ export default function ProjectDetail({
     onClick: () => navigate({ ...route, page: p }),
   }));
 
-  // ── Pieces the column (desktop, narrow) and the phone header share ───────
+  // ── Pieces the desktop's top line and the phone header share ─────────────
 
   // Budget corner (P3-G): converted window spend / warn / exhausted pill.
   // Reads the same GET /cost as the settings meter; event-driven (no
@@ -616,7 +557,6 @@ export default function ProjectDetail({
                 top={
                   project.is_scratch ? undefined : (
                     <TasksStatusLine
-                      variant="sheet"
                       running={runningCount}
                       queued={queuedCount}
                       triggers={triggers}
@@ -636,131 +576,69 @@ export default function ProjectDetail({
     );
   }
 
-  // ── Desktop and narrow: the project column + the right area ──────────────
-  const settingsOpen = trail[0] === 'settings';
-  return (
-    // Design pass D: the column and the rail sit on the window's chrome and
-    // paint nothing of their own; the right area is the sheet.
-    <div className="flex flex-1 min-w-0 min-h-0" data-testid="project-shell">
-      {columnCollapsed ? (
-        // The folded column: same tint and edge as the open one, 20px wide.
-        // `project-rail`, not `project-column`: the mac titlebar band's tint
-        // follows the column's width (index.css).
-        <aside
-          data-testid="session-rail"
-          aria-label={projectName}
-          className="project-rail relative z-[1] w-5 shrink-0 min-h-0 pt-chrome"
-        >
-          <SessionColumnEdge />
-          {/* 2026-11-30: the rail carries only its expand chevron; the gear,
-              New session, 概览 and the panel button are on the open column. */}
-          <SessionRail
-            projectId={project.project_id}
-            selectedSessionId={route.sessionId}
-            onExpand={() => setCollapsed(false)}
-          />
-        </aside>
-      ) : (
-        <aside
-          data-testid="project-column"
-          aria-label={projectName}
-          // 260 beside a docked panel, 220 on a narrow window (the column the
-          // session list had, now holding the whole project).
-          style={{ width: dockable ? 260 : 220 }}
-          className="project-column relative z-[1] group/column flex flex-col shrink-0 min-h-0 pt-chrome"
-        >
-          {/* The hairline against the project list (2026-11-30). */}
-          <SessionColumnEdge />
-          {project.is_scratch ? (
-            // 2026-11-29: a session with no project — the column is 工作台's,
-            // with no project name, gear or automations line.
-            <HomeColumnHeader onHome={() => setRoute({ name: 'list' })} />
-          ) : (
-          <>
-          <div className="flex flex-col gap-1.5 px-4 pt-[18px] pb-1.5 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              {/* No state dot by the name: inside the project the agents' own
-                  rows show what is running. The dot stays in the project list,
-                  where it tells the active project apart. */}
-              {/* The tour's "your project" stop spotlights the name itself (not
-                  the whole row: the gear is a stop of its own). */}
-              {/* The name opens the project's context page (2026-11-29). The
-                  selection there is the 概览 row's, so the name stays a
-                  plain heading at rest. */}
-              <h1 data-tour="project-header" className="min-w-0 flex">
-                <button
-                  type="button"
-                  data-testid="project-column-name"
-                  onClick={handleOpenLanding}
-                  title={projectName}
-                  className="min-w-0 truncate -mx-1.5 px-1.5 py-0.5 rounded-[var(--r-small)] text-left text-title font-semibold text-primary transition-colors hover:bg-chrome-hover"
-                >
-                  {projectName}
-                </button>
-              </h1>
-              <div className="ml-auto flex items-center gap-0.5 shrink-0">
-                {panelButton}
-                <span data-tour="project-settings" className="inline-flex">
-                  <SettingsIcon size="column" selected={settingsOpen} onClick={handleSettingsClick} />
-                </span>
-              </div>
-            </div>
-            {/* Item 157: the "model · spend" line is gone — spend lives in
-                project settings (Budget), the model in the composer's pin menu.
-                Only a budget that paused the queue still shows here: that one
-                stops work, so it must not hide in Settings. */}
-            {budgetPaused && (
-              <div className="flex items-center min-w-0 text-micro whitespace-nowrap" data-testid="project-spend">
-                {budget(true)}
-              </div>
-            )}
-            {statusSummaryLine}
-          </div>
-          {/* The status line — the only way into Tasks (spec 137). Always
-              rendered: a teaching line when nothing is scheduled or queued. */}
-          <TasksStatusLine
-            running={runningCount}
-            queued={queuedCount}
-            triggers={triggers}
-            onOpen={handleOpenTasks}
-            selected={page === 'tasks'}
-            teach={project.manager_ready !== false}
-          />
-          </>
+  // ── Desktop: the sheet beside the sidebar ────────────────────────────────
+  const busy = runningCount + queuedCount > 0;
+  const offCount = triggers.filter((tr) => !tr.enabled).length;
+  const automationsText = t(
+    triggers.length === 1 ? 'statusLine.automations.one' : 'statusLine.automations.other', { n: triggers.length });
+  const budgetNotice = budgetPaused && (
+    <span className="flex min-w-0 items-center whitespace-nowrap text-micro" data-testid="project-spend">
+      {budget(true)}
+    </span>
+  );
+  const header = project.is_scratch
+    ? { projectName: null, onOpenProject: undefined, sessionActions: panelButton || null, pageActions: null }
+    : {
+      projectName,
+      onOpenProject: handleOpenLanding,
+      sessionActions: budgetNotice || panelButton ? <>{budgetNotice}{panelButton}</> : null,
+      pageActions: (
+        <>
+          {budgetNotice}
+          {/* The queue, only while it holds something. */}
+          {busy && (
+            <button type="button" className="is-text" data-testid="project-queue" onClick={() => handleOpenTasks('queue')}>
+              {[
+                runningCount > 0 && t('statusLine.running', { n: runningCount }),
+                queuedCount > 0 && t('statusLine.queued', { n: queuedCount }),
+              ].filter(Boolean).join(' · ')}
+            </button>
           )}
-          <SessionSidebar
-            projectId={project.project_id}
-            selectedSessionId={route.sessionId}
-            pageOpen={page !== undefined}
-            onSessionSelect={handleSelectSession}
-            onNewSession={handleNewSession}
-            onSessionDeleted={handleSessionDeleted}
-            projects={projects}
-            onSessionMoved={sessionNav.sessionMoved}
-            overview={landingHome ? { active: onLanding, onOpen: handleOpenLanding } : undefined}
-          />
-          {/* The collapse handle: a direct child of the column, not of the
-              scrolling list, so it is never clipped and never scrolls. */}
-          <SessionColumnHandle label={t('sessionSidebar.collapse')} onCollapse={() => setCollapsed(true)} />
-        </aside>
-      )}
-      {/* The right area: the chat, or the page opened from the column. One
-          `vt-project-body`, so a move between them swaps it as a whole while
-          the column stays put. */}
-      {/* Design pass D: the right area is the sheet. The view transition
-          name sits on a wrapper INSIDE it, so on a page switch the content
-          swaps while the sheet itself (its corners, ring and shadow) stays
-          put; index.css rounds the transition group's clip to match. */}
+          {triggers.length > 0 && (
+            <button
+              type="button"
+              className="is-text"
+              data-testid="project-automations"
+              data-tour="status-line"
+              // A paused automation fails silently, so the count of them stays.
+              data-tip={offCount > 0 ? `${automationsText} · ${t('trigger.summary.off', { n: offCount })}` : undefined}
+              onClick={() => handleOpenTasks('automations')}
+            >
+              {automationsText}
+            </button>
+          )}
+          {panelButton}
+          <span data-tour="project-settings" className="inline-flex">
+            <SettingsIcon size="column" onClick={() => openPage({ ...route, page: 'settings' })} />
+          </span>
+        </>
+      ),
+    };
+  return (
+    <ProjectHeaderContext.Provider value={header}>
+      {/* Design pass D: the right area is the sheet. The view transition name
+          sits on a wrapper INSIDE it, so on a page switch the content swaps
+          while the sheet itself (its corners, ring and shadow) stays put. */}
       <div
         className="sheet flex flex-col flex-1 min-w-0 min-h-0 bg-card"
         data-testid="project-main"
       >
         <div className="vt-project-body flex flex-col flex-1 min-w-0 min-h-0">
-          {/* A page starts with its own heading (no bar): the column is the
-              navigation, so there is nothing to put beside the title. */}
+          {/* A page starts with its own heading; the project's name above it
+              is the way back to the project's page. */}
           {pageDef && (
             <PageHeading
-              parents={crumbs}
+              parents={[{ label: projectName, onClick: handleOpenLanding }, ...crumbs]}
               title={t(pageDef.titleKey)}
               titleTestId={pageDef.titleTestId}
               scrolled={hairline.scrolled}
@@ -769,6 +647,6 @@ export default function ProjectDetail({
           {body}
         </div>
       </div>
-    </div>
+    </ProjectHeaderContext.Provider>
   );
 }

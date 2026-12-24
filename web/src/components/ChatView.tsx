@@ -5,10 +5,12 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
-  Clock, CornerDownLeft, FolderSearch, ListChecks, MessageSquareQuote, type LucideIcon,
+  MessageSquareQuote,
   ICON_STROKE_STRONG,
 } from './icons';
-import ExamplePrompt from './ExamplePrompt';
+import Starters from './Starters';
+import { starterText, startersFor } from '../utils/starters';
+import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import LeftOffCards from './LeftOffCards';
 import PrivateNotesCard from './PrivateNotesCard';
 import { sendTelemetry } from '../utils/telemetry';
@@ -20,6 +22,7 @@ import { useQueue } from '../hooks/useQueue';
 import { projectAgents, useAgentAvailability } from '../hooks/useAgentAvailability';
 import { limitSwitch, shortLabel, fullLabel, labelText, accountsOf } from '../utils/accounts';
 import UsageLimitRow from './UsageLimitRow';
+import ContinueWith from './ContinueWith';
 import { useAutoScroll } from '../hooks/useAutoScroll';
 import { useLoadOnTopReach } from '../hooks/useLoadOnTopReach';
 import { earliestHeldIndex, fetchPageBefore, fetchTailFrom } from '../utils/chatHistoryWindow';
@@ -47,6 +50,8 @@ import {
 } from '../utils/dispatchCards';
 import { publishDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import DispatchCard from './DispatchCard';
+import SessionToolLine, { SessionLookupContext, type SessionLookup } from './SessionToolLine';
+import { sessionToolCall } from '../utils/sessionTools';
 import { createFrameTextBuffer, type FrameTextBuffer } from '../utils/frameTextBuffer';
 import type { ChatMessage as ChatMessageRow, AgentStatusEvent } from '../types';
 import AgentErrorNotice from './AgentErrorNotice';
@@ -117,13 +122,6 @@ import { forkSessionName, rebuildEditedContent, splitUserWire, stashForkSend, ta
 
 type AgentRunItem = Extract<DisplayItem, { type: 'agent_run' }>;
 type CapsuleChild = AgentRunItem['items'][number];
-
-// Example prompts offered in a project's empty chat (see the empty state).
-const EMPTY_CHAT_EXAMPLES: { key: StringKey; icon: LucideIcon }[] = [
-  { key: 'chat.empty.example.explore', icon: FolderSearch },
-  { key: 'chat.empty.example.automate', icon: Clock },
-  { key: 'chat.empty.example.plan', icon: ListChecks },
-];
 
 /**
  * One-line label for a staged annotation in the composer chip's expanded list.
@@ -383,6 +381,7 @@ export function upsertWorkerToolRow(
         tool_name: row.tool_name,
         target_description: row.target_description,
         category: row.category,
+        session_tool: row.session_tool,
       };
       const next = [...prev];
       next[live.idx] = { ...live.capsule, items: newItems, tool_call_count_by_name: counts };
@@ -605,6 +604,8 @@ function CapsuleChildren({ items, keyPrefix }: { items: CapsuleChild[]; keyPrefi
           );
         }
         if (child.type === 'tool_call_row') {
+          // Drawn under the capsule's own line, open or closed (SessionLines).
+          if (child.session_tool) return null;
           return <ToolCallRow key={`${keyPrefix}-t-${ci}-${child.tool_call_id}`} row={child} />;
         }
         if (child.type === 'agent_message') {
@@ -762,6 +763,28 @@ function StatusFold({
   );
 }
 
+/** The capsule without its conversation searches (which have their own lines,
+ *  SessionLines): the breakdown and the body then speak of the other work. */
+function withoutSessionTools(capsule: AgentRunItem): AgentRunItem {
+  const isSearch = (c: CapsuleChild) => c.type === 'tool_call_row' && !!c.session_tool;
+  if (!capsule.items.some(isSearch)) return capsule;
+  const counts = { ...capsule.tool_call_count_by_name };
+  for (const c of capsule.items) {
+    if (c.type !== 'tool_call_row' || !c.session_tool) continue;
+    counts[c.tool_name] = (counts[c.tool_name] ?? 1) - 1;
+    if (counts[c.tool_name] <= 0) delete counts[c.tool_name];
+  }
+  return { ...capsule, items: capsule.items.filter((c) => !isSearch(c)), tool_call_count_by_name: counts };
+}
+
+/** The conversations the agent searched or read in this capsule, one line
+ *  each, on show whether the capsule is open or not. */
+function SessionLines({ item, live }: { item: AgentRunItem; live: boolean }): React.ReactNode {
+  return item.items.map((c, k) => (c.type === 'tool_call_row' && c.session_tool
+    ? <SessionToolLine key={`s-${k}-${c.tool_call_id}`} row={c} live={live} />
+    : null));
+}
+
 const AgentRunCapsule = memo(function AgentRunCapsule({
   item,
   derivedStatus,
@@ -789,8 +812,11 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
   // Once it stops, the end on record, but never earlier than the time last
   // shown (a run ended with no closing event). A fold holds its own.
   const heldEnd = useHeldEnd(`run:${item.started_at}`, ticking, liveEnd(now, item.ended_at), item.ended_at);
+  const plain = useMemo(() => withoutSessionTools(item), [item]);
+  // Nothing but searches: their lines are the whole capsule.
+  const onlySearches = plain !== item && !plain.items.some((c) => c.type !== 'agent_message');
   const summary = capsuleSummaryText(
-    { ...item, status: derivedStatus, ...(steps ? {} : { ended_at: heldEnd }) },
+    { ...plain, status: derivedStatus, ...(steps ? {} : { ended_at: heldEnd }) },
     t,
     { stripFileEdits: turn !== null },
   );
@@ -817,6 +843,7 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
         <div className="w-0.5 shrink-0 rounded-sm bg-border" aria-hidden />
         <div className="min-w-0 flex-1">
           <StatusFold item={item} steps={steps} status={derivedStatus} isExpanded={isExpanded} onToggle={onToggle} tr={t} />
+          <SessionLines item={item} live={isLocked} />
           {changed}
         </div>
       </div>
@@ -832,7 +859,7 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
     >
       <div className="w-0.5 shrink-0 rounded-sm bg-border" aria-hidden />
       <div className="min-w-0 flex-1">
-      <button
+      {!onlySearches && <button
         type="button"
         onClick={isLocked ? undefined : () => onToggle(item.capsule_id)}
         disabled={isLocked}
@@ -843,11 +870,12 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
           <Loader2 size={12} className="shrink-0 animate-spin" />
         )}
         <span className="truncate text-primary font-medium">{summary}</span>
-      </button>
+      </button>}
+      <SessionLines item={item} live={isLocked} />
       {changed}
-      {isExpanded && item.items.length > 0 && (
+      {isExpanded && !onlySearches && plain.items.length > 0 && (
         <div className="mt-2 pt-2 border-t border-border/30">
-          <CapsuleChildren items={item.items} keyPrefix="rc" />
+          <CapsuleChildren items={plain.items} keyPrefix="rc" />
         </div>
       )}
       </div>
@@ -1781,12 +1809,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 212: first the same agent's next free account; when every account
   // is limited, the next agent, each judged by its account in this session.
   const sessionAccounts = convModels.accounts;
-  const limitSwitchFor = useCallback((handle: string, limitedAccount?: string) => {
+  // `failed`: the reply died of something else (a crash, a lost sign-in);
+  // the same button then offers the next agent.
+  const limitSwitchFor = useCallback((handle: string, limitedAccount?: string, failed = false) => {
     if (pinnedTarget !== handle) return null;
     const target = limitSwitch({
       slugs: pinAgents.map((a) => a.slug), current: handle,
       availability: agentAvailability, sessionAccounts,
-      limitedAccount: limitedAccount ?? 'home', now: Date.now(),
+      limitedAccount: failed ? undefined : limitedAccount ?? 'home', failed, now: Date.now(),
     });
     if (!target) return null;
     const name = pinAgents.find((a) => a.slug === target.slug)?.name ?? target.slug;
@@ -1802,6 +1832,32 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       },
     };
   }, [pinnedTarget, agentAvailability, pinAgents, sessionAccounts, t]);
+  // The conversations a search line can name and open (SessionToolLine).
+  const openSessionRef = useRef(onOpenSession);
+  openSessionRef.current = onOpenSession;
+  const canOpenSession = onOpenSession !== undefined;
+  const sessionLookup = useMemo<SessionLookup>(() => ({
+    projectId,
+    sessions: pinSessions,
+    ...(canOpenSession ? { open: (sid: string) => openSessionRef.current?.(sid) } : {}),
+  }), [projectId, pinSessions, canOpenSession]);
+  // What a project with no conversation open offers to ask, until the user's
+  // first message anywhere: above the composer on its page (the composer stays
+  // at the foot of the page when they go), or in the middle of an empty chat.
+  const firstRun = useBeforeFirstSend();
+  const starters = useMemo(() => (firstRun ? startersFor({
+    place: 'project',
+    recipient: pinnedTarget ?? null,
+    managerReady,
+    agents: pinAgents,
+    availability: agentAvailability,
+  }) : []), [firstRun, pinnedTarget, managerReady, pinAgents, agentAvailability]);
+  /** Switch to the agent the button under a stopped reply names, and leave the
+   *  caret in the composer: the next words go to it. */
+  const continueWith = useCallback((slug: string, accountId?: string) => {
+    handlePinChange(slug, accountId);
+    textareaRef.current?.focus();
+  }, [handlePinChange]);
   // One skill per message, scoped to the session it was picked in (a chip
   // must not follow the user into another conversation). Seeded from
   // `initialSkill` (the Tasks page's "New automation" doorway).
@@ -3815,6 +3871,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           );
         } else {
           const toolName = e.tool_name || 'tool';
+          const sessionTool = sessionToolCall(toolName, e.arguments);
           const route = routeOf(owner, e);
           setItems((prev) =>
             applyWorkerEvent(prev, owner, route, (list) => upsertWorkerToolRow(list, owner, {
@@ -3831,6 +3888,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               timestamp: e.timestamp,
               result_content: null,
               result_status: 'pending',
+              ...(sessionTool ? { session_tool: sessionTool } : {}),
             })),
           );
         }
@@ -3879,6 +3937,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // for older ones the event id is a synthetic key and pairing is
       // positional.
       const dispatch = dispatchFromToolCall(e.tool_name, e.arguments);
+      const sessionTool = sessionToolCall(e.tool_name, e.arguments);
       setItems((prev) =>
         appendToLiveCapsule(
           prev,
@@ -3900,6 +3959,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             result_content: null,
             result_status: 'pending',
             ...(dispatch ? { dispatch } : {}),
+            ...(sessionTool ? { session_tool: sessionTool } : {}),
           },
           e.timestamp,
         ),
@@ -4560,6 +4620,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // Spec 132 `/` skill picker: the sticky Esc and the catalog load.
     slash.onTextChange(value);
   }
+
+  /** A starter fills the composer, caret at its end; the user sends it. */
+  function pickStarter(text: string) {
+    handleInputChange(text);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      el?.focus({ preventScroll: true });
+      el?.setSelectionRange(text.length, text.length);
+    });
+  }
+  // Words of the user's own in the box: a starter would replace them.
+  const starterBlocked = !!inputText.trim() && !starters.some((s) => starterText(s, t) === inputText);
 
   // Spec 137: the built-ins keep the list from ever being empty, so the old
   // "no skills installed" hint is gone — a bare `/` lists `/automate` (keyed;
@@ -5353,6 +5425,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   return (
     // A workspace image in a message reads this project's files.
     <ChatProjectContext.Provider value={projectId}>
+    <SessionLookupContext.Provider value={sessionLookup}>
     <div
       ref={chatRootRef}
       data-testid="chat-root"
@@ -5441,12 +5514,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 <OrbitalMark keepColours className="h-14 w-14 opacity-90 dark:h-12 dark:w-12 dark:opacity-100" />
               </div>
               <p className="mt-3 text-body text-secondary">{t('chat.empty')}</p>
-              {/* Example prompts for a project's empty chat — what to ask is
-                  the first thing a new user does not know, and the middle one
-                  shows that automations are created by just asking. A click
-                  FILLS the composer and never sends: the user reads, edits
-                  and sends it themselves. Not in Quick Tasks, whose scratch
-                  workspace makes "this folder" / "this project" meaningless. */}
+              {/* Starters for a project's empty chat: a click FILLS the
+                  composer and never sends. Not in Quick Tasks, where "here"
+                  means nothing. The project page shows the same ones above
+                  its composer instead. */}
               {/* Spec 153: what Claude Code knew about this project, now in it
                   for every agent (imported projects only; hides itself). */}
               <PrivateNotesCard
@@ -5465,32 +5536,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   onOpenSession?.(sid);
                 }}
                 fallback={!project?.is_scratch && (
-                <div
-                  role="group"
-                  aria-label={t('chat.empty.examples')}
-                  data-testid="chat-empty-examples"
-                  className="mt-6 flex w-full flex-col gap-2"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="type-label text-secondary"
-                  >
-                    {t('chat.empty.examples')}
-                  </span>
-                  {EMPTY_CHAT_EXAMPLES.map(({ key, icon }) => (
-                    <ExamplePrompt
-                      key={key}
-                      icon={icon}
-                      text={t(key)}
-                      actionIcon={CornerDownLeft}
-                      onClick={() => {
-                        handleInputChange(t(key));
-                        textareaRef.current?.focus();
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
+                  <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} className="mt-6 w-full" />
+                )}
               />
             </div>
         )}
@@ -5661,6 +5708,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                     : item.action === 'interaction_required'
                       ? 'text-primary'
                       : 'text-secondary';
+              // A reply that failed otherwise offers the same button, while it
+              // is the last thing said and its agent is still the one pinned.
+              const pickUp = !item.limit && (item.action === 'error' || item.action === 'failed')
+                && index === items.length - 1 && !isActivelyRunning
+                ? limitSwitchFor(item.handle, undefined, true) : null;
               rendered = item.limit ? (
                 <UsageLimitRow
                   key={`sa-${index}`}
@@ -5669,7 +5721,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   resetsAt={item.limit.resetsAt}
                   vendorText={item.error ?? ''}
                   switchTo={index === lastLimitIndex ? limitSwitchFor(item.handle, item.limit.account) : null}
-                  onSwitch={handlePinChange}
+                  onSwitch={continueWith}
                 />
               ) : (
                 <div
@@ -5682,6 +5734,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   <span className="truncate">{label}</span>
                 </div>
               );
+              if (pickUp) {
+                rendered = (
+                  <div key={`sa-${index}`} className="flex flex-col items-start gap-1">
+                    {rendered}
+                    <div className="max-w-full px-2">
+                      <ContinueWith slug={pickUp.slug} name={pickUp.name}
+                        onClick={() => continueWith(pickUp.slug, pickUp.account?.id)} />
+                    </div>
+                  </div>
+                );
+              }
             } else if (item.type === 'ask_line') {
               rendered = (
                 <p key={`ask-${index}`} className="m-0 pl-9 text-body text-secondary break-words" data-testid="ask-line">
@@ -6113,6 +6176,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
+      {showLanding && !queueActive && starters.length > 0 && (
+        <div className={`shrink-0 ${composerPad} pt-2`}>
+          <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} />
+        </div>
+      )}
+
       <div ref={composerRef} data-tour="composer" className={`shrink-0 ${composerPad} pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]`}>
         {queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
@@ -6362,6 +6431,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       </>
       )}
     </div>
+    </SessionLookupContext.Provider>
     </ChatProjectContext.Provider>
   );
 }
