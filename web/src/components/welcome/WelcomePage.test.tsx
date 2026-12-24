@@ -943,7 +943,10 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
     apiMock.mockImplementation(async (path: string, o?: RequestInit) => (
       path === '/api/v2/settings/sub-agents' ? agents : base(path, o)));
     render(<WelcomePage onComplete={vi.fn()} />);
-    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-codex')).toBeTruthy());
+    // Ready with projects found: the agents fold to one line that shows it.
+    await waitFor(() => expect(
+      screen.getByTestId('welcome-agents-summary').querySelector('[data-agent="codex"]')).toBeTruthy());
+    // Signed out with nothing else ready: the section opens by itself.
     agents = [{ ...OUT, auth_expired: false, credentials_configured: false, ready: false,
       not_ready: { reason: 'signed_out', detail: 'Authentication required' } }, MISSING];
     emit('sub_agents.updated', { reason: 'status' });

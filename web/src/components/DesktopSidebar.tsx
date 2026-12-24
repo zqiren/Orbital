@@ -64,6 +64,8 @@ export interface DesktopSidebarProps {
   todoNeedsYou: boolean;
   importing: boolean;
   importFailed: boolean;
+  /** Only this many of them failed; absent = the whole import. */
+  importLeft?: number;
   onRetryImport: () => void;
   onDismissImportFailure: () => void;
   onSearch: () => void;
@@ -378,6 +380,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           <SidebarNotices
             projects={projects}
             importFailed={props.importFailed}
+            importLeft={props.importLeft}
             onRetryImport={props.onRetryImport}
             onDismissImportFailure={props.onDismissImportFailure}
           />
