@@ -55,7 +55,7 @@
 
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ICON_STROKE_STRONG } from './icons';
+import { Check, Clock, FolderSearch, ICON_STROKE_STRONG, ListOrdered, type LucideIcon } from './icons';
 import type { Project, SessionListEntry, SessionPlan } from '../types';
 import { AnchoredProjectPicker } from './workbench/ProjectPicker';
 import { SessionMark } from './SessionStatusGlyph';
@@ -64,7 +64,7 @@ import { leadStarts, matchRange } from '../utils/sessionGroups';
 import { classifySessionName, type SessionKind } from '../lib/sessionLabel';
 import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
-import { formatRelativeTime } from '../utils/relativeTime';
+import { formatRelativeTime, formatShortTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
 import { agentDisplayName } from '../utils/onboarding';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
@@ -75,14 +75,6 @@ import './sessionSelect/sessionSelect.css';
 export interface SessionListItemProps {
   session: SessionListEntry;
   selected: boolean;
-  /**
-   * Spec 137 (the folder shell): a page fills the right area and this is the
-   * session the user came from. A faint mark — secondary text, regular
-   * weight, no fill — so the column still says where the chat is, without
-   * claiming the row is what the right area shows. Clicking it returns to
-   * the chat like any row.
-   */
-  wasHere?: boolean;
   /** Select this session. Receives the sessionId (stable-callback friendly). */
   onSelect: (sessionId: string) => void;
   /** Persist a renamed display label. Receives (sessionId, newName). */
@@ -160,6 +152,19 @@ export interface SessionListItemProps {
   /** The column is moving this row with the selection: it folds out, and
    *  comes back when the move failed. */
   leaving?: boolean;
+  /** The desktop sidebar (2026-12-24): one 28px line on the folder rows' own
+   *  grid. What the column showed around the title goes where it does not
+   *  move it: a live row's second line and the imported mark into the row's
+   *  tooltip, the automation kind behind the title, the ⋯ over the time. */
+  dense?: boolean;
+  /** `dense`: a run listed under its automation's row, one step in. */
+  nested?: boolean;
+}
+
+/** The menu of a row near the foot of the list opens below its edge: bring
+ *  it into view. */
+function scrollMenuIntoView(el: HTMLElement | null): void {
+  el?.scrollIntoView?.({ block: 'nearest' });
 }
 
 /** i18n key for each machine-session chip; attachment/plain render no chip. */
@@ -168,6 +173,13 @@ const KIND_CHIP_KEY: Partial<Record<SessionKind, StringKey>> = {
   schedule: 'sessionItem.kind.schedule',
   file_watch: 'sessionItem.kind.fileWatch',
   memory: 'sessionItem.kind.memory',
+};
+
+/** The same kinds as an icon, where a word would push the title. */
+const KIND_ICON: Partial<Record<SessionKind, LucideIcon>> = {
+  queue: ListOrdered,
+  schedule: Clock,
+  file_watch: FolderSearch,
 };
 
 function SessionListItemBase({
@@ -183,7 +195,6 @@ function SessionListItemBase({
   projectId = null,
   hideKindChip = false,
   unread = false,
-  wasHere = false,
   menus = true,
   activity = null,
   livePlan = null,
@@ -195,8 +206,11 @@ function SessionListItemBase({
   onMoveSelection,
   onNewProject,
   leaving = false,
+  dense = false,
+  nested = false,
 }: SessionListItemProps) {
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
@@ -227,7 +241,7 @@ function SessionListItemBase({
     () => sessionRowState(livePlan ? { ...session, plan: livePlan } : session, unread),
     [session, livePlan, unread],
   );
-  const line2 =
+  const liveLine =
     state.kind === 'need'
       // A permission names what it would run ("批准：rm -rf build"); a
       // question or an ask is its own text.
@@ -238,6 +252,7 @@ function SessionListItemBase({
         // when the first step arrives instead of growing under the pointer.
         ? activity || state.plan?.current || agentDisplayName(session.pinned_target ?? null)
         : null;
+  const line2 = dense ? null : liveLine;
   const strong = state.kind === 'need' || state.kind === 'unread';
 
   const labelInfo = useMemo(
@@ -263,6 +278,12 @@ function SessionListItemBase({
     ? (session.imported?.agent || session.pinned_target || undefined)
     : undefined;
   const importedText = isImported ? t('session.imported') : null;
+  // Dense: the slot before the title is the mark's alone, so every title
+  // starts on one line; an automation's kind sits behind it.
+  const KindIcon = dense && !hideKindChip ? KIND_ICON[labelInfo.kind] : undefined;
+  const importedTip = importedText && importAgent ? `${importedText} · ${importAgent}` : importedText;
+  const denseTip = dense ? [label || chipText, liveLine, importedTip].filter(Boolean).join('\n') : undefined;
+  const dotsShown = hovered || menuOpen || moveOpen || (dense ? focused : selected);
   const ariaLabel = [importedText, chipText, label].filter(Boolean).join(' ').trim() || label;
 
   // Focus the rename input when editing starts.
@@ -343,7 +364,6 @@ function SessionListItemBase({
       aria-selected={selected}
       aria-label={t(unread ? 'sessionItem.ariaUnread' : 'sessionItem.aria', { label: ariaLabel })}
       data-testid={`session-list-item-${session.session_id}`}
-      data-was-here={wasHere || undefined}
       onClick={(e) => {
         if (editing) return;
         if (canTick) {
@@ -367,18 +387,24 @@ function SessionListItemBase({
       } : undefined}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocus={dense ? (e) => { if (e.target.matches(':focus-visible')) setFocused(true); } : undefined}
+      onBlur={dense ? (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false); } : undefined}
+      title={editing ? undefined : denseTip}
       style={
-        selected
+        selected && !dense
           ? { background: 'var(--color-session-selected)' }
           : undefined
       }
       className={[
-        'session-row relative flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] cursor-pointer select-none transition-colors',
+        dense
+          ? `session-row side-row side-conv${nested ? ' is-nested' : ''}${selected ? ' is-sel' : ''}${dotsShown ? ' has-dots' : ''}`
+          : 'session-row relative flex items-center gap-1.5 px-2.5 py-[7px] rounded-[var(--r-small)] cursor-pointer select-none transition-colors',
         line2 !== null ? 'is-two' : '',
-        selected ? 'font-medium text-selected-text' : 'hover:bg-session-selected/50',
+        dense ? '' : selected ? 'font-medium text-selected-text' : 'hover:bg-session-selected/50',
         gone || leaving ? 'is-gone' : '',
       ].join(' ')}
       data-checked={showBox ? String(checked) : undefined}
+      data-mark={dense && (showBox || state.kind !== 'idle' || session.pinned) ? 'true' : undefined}
     >
       {/* The mark: one state at a time (SessionMark). The 14px slot is
           always reserved so names align across the list. */}
@@ -412,7 +438,7 @@ function SessionListItemBase({
           under the title, starting at the title's left edge. */}
       <span className={line2 !== null ? 'flex-1 min-w-0 flex flex-col' : 'contents'}>
       <span className="session-line1 flex-1 min-w-0 flex items-baseline gap-1.5">
-        {!editing && importAgent && (
+        {!editing && importAgent && !dense && (
           // MessageAvatar is a 26 px box; the row has room for 16. Scale the
           // shared component rather than fork a second avatar.
           <span
@@ -426,7 +452,7 @@ function SessionListItemBase({
             </span>
           </span>
         )}
-        {!editing && chipText && !hideKindChip && (
+        {!editing && chipText && !hideKindChip && !dense && (
           <span
             data-testid="session-kind-chip"
             title={labelInfo.detail}
@@ -462,17 +488,28 @@ function SessionListItemBase({
         ) : (
           <>
             <SessionTitle
-              label={label}
+              label={dense ? label || chipText || '' : label}
               query={query}
-              className={`session-title text-caption truncate${wasHere ? ' text-secondary font-normal' : ' text-primary'}${strong ? ' font-medium' : ''}`}
+              className={`session-title text-caption truncate${dense ? (selected ? ' text-primary' : ' text-secondary') : ` text-primary${strong ? ' font-medium' : ''}`}`}
               onDoubleClick={menus ? (e) => {
                 e.stopPropagation();
                 startRename();
               } : undefined}
             />
             {/* Session worktree: a small branch mark (the name on hover). */}
+            {KindIcon && chipText && (
+              <span
+                data-testid="session-kind-icon"
+                role="img"
+                aria-label={chipText}
+                title={chipText}
+                className="flex shrink-0 self-center text-muted"
+              >
+                <KindIcon size={11} aria-hidden="true" />
+              </span>
+            )}
             {session.worktree && <BranchMark worktree={session.worktree} compact />}
-            <TimeSlot state={state} lastActivityAt={session.last_activity_at} />
+            <TimeSlot state={state} lastActivityAt={session.last_activity_at} short={dense} />
           </>
         )}
       </span>
@@ -493,8 +530,8 @@ function SessionListItemBase({
           ref={menuRef}
           className="session-dots relative"
           data-testid="session-three-dot-menu"
-          style={{ visibility: hovered || selected || menuOpen || moveOpen ? 'visible' : 'hidden' }}
-          aria-hidden={!hovered && !selected && !menuOpen && !moveOpen}
+          style={{ visibility: dotsShown ? 'visible' : 'hidden' }}
+          aria-hidden={!dotsShown}
         >
           <button
             type="button"
@@ -517,6 +554,7 @@ function SessionListItemBase({
             <div
               role="menu"
               data-testid="session-three-dot-dropdown"
+              ref={dense ? scrollMenuIntoView : undefined}
               className="absolute right-0 top-full mt-1 z-50 min-w-[140px] surface-float-pop overflow-hidden py-1"
             >
               {/* Pin leads the menu: it is the action taken most often and the
@@ -708,7 +746,11 @@ function SessionTitle({
 
 /** The time slot: the value of the row's state, never the state's name
  *  where the mark already says it. */
-function TimeSlot({ state, lastActivityAt }: { state: RowState; lastActivityAt?: string | null }) {
+function TimeSlot({ state, lastActivityAt, short = false }: {
+  state: RowState;
+  lastActivityAt?: string | null;
+  short?: boolean;
+}) {
   const t = useT();
   const cls = 'text-micro text-secondary shrink-0 font-normal';
   switch (state.kind) {
@@ -731,7 +773,7 @@ function TimeSlot({ state, lastActivityAt }: { state: RowState; lastActivityAt?:
     default:
       break;
   }
-  return <span data-testid="session-time" className={cls}>{formatRelativeTime(lastActivityAt, t)}</span>;
+  return <span data-testid="session-time" className={cls}>{(short ? formatShortTime : formatRelativeTime)(lastActivityAt, t)}</span>;
 }
 
 /** Elapsed working time, ticking: every second under a minute, then every
@@ -785,7 +827,7 @@ function TodoCount({ plan }: { plan: SessionPlan }) {
     const pop = popRef.current;
     if (!anchor || !pop) return;
     const row = (anchor.closest('.session-row') as HTMLElement | null)?.getBoundingClientRect() ?? anchor.getBoundingClientRect();
-    const col = (anchor.closest('[data-testid="session-sidebar"]') as HTMLElement | null)?.getBoundingClientRect() ?? row;
+    const col = (anchor.closest('[data-testid="session-sidebar"], [data-testid="app-sidebar"]') as HTMLElement | null)?.getBoundingClientRect() ?? row;
     const w = pop.offsetWidth;
     const h = pop.offsetHeight;
     const vw = window.innerWidth;

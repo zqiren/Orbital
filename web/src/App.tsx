@@ -25,6 +25,7 @@ import type {
   AgentStatusEvent,
   StatusSummaryEvent,
   ProjectCreateRequest,
+  SessionListEntry,
   WebSocketEvent,
   SetupGateSettings,
 } from './types';
@@ -32,11 +33,9 @@ import { routeKey, type Route } from './route';
 import SetupGate from './components/SetupGate';
 import WelcomePage from './components/welcome/WelcomePage';
 import Sidebar from './components/Sidebar';
-import EdgeStrip from './components/EdgeStrip';
+import DesktopSidebar, { SidebarRail } from './components/DesktopSidebar';
 import ProjectSearch from './components/ProjectSearch';
-import { effectivePinned, useWindowCovered } from './hooks/useWindowCover';
 import CreateProject from './components/CreateProject';
-import HomeSessionColumn from './components/HomeSessionColumn';
 import ImportProjectsDialog from './components/ImportProjectsDialog';
 import { markFreshSession } from './utils/freshSession';
 import { isFirstRun, needsSetupWizard, wizardLandingProjectId } from './utils/firstRun';
@@ -65,12 +64,15 @@ import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks, useUnreadFlags } from './hooks/useSeenReplies';
 import { useHomeShortcut, useNewSessionShortcut } from './hooks/useHomeShortcut';
 import { useAppShortcut } from './hooks/usePanelShortcuts';
+import { restoreMaximized } from './hooks/usePanelState';
+import { persistActiveSession } from './hooks/useSession';
+import { readSidebarFolded, writeSidebarFolded } from './utils/sidebarState';
+import { FOCUS_COMPOSER_EVENT } from './utils/focusComposer';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
 import { useProjectListSync } from './hooks/useProjectListSync';
 import { noteAgentStatus } from './hooks/useFileHistory';
 import { buildFeedGroups, unreadCounts } from './components/workbench/feedModel';
 import { todoNavSummary } from './components/todo/todoModel';
-import { buildSessionTree, type TreeSession } from './components/sidebarSessionTree';
 import { useT } from './i18n/useT';
 import { api, isRemotePhone } from './config';
 import PhoneOffer from './components/PhoneOffer';
@@ -81,7 +83,6 @@ import {
   aggregateProjectStatus,
   approvalsWithFeedWaits,
   createSubAgentsRunningSync,
-  getProjectDotColor,
   sessionStatusOf,
   type SessionStatusMap,
 } from './utils/projectStatus';
@@ -135,27 +136,18 @@ export default function App() {
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
   const [globalSettingsSection, setGlobalSettingsSection] = useState<string | undefined>(undefined);
-  // Spec 078 amendment (2026-09-03): the edge strip's click pins the project
-  // list as a docked column instead of navigating "home" — home is an empty
-  // route now that the project is the work interface. In-memory only, never
-  // persisted: hiding the list on entering a project is route-driven (D1),
-  // so the pin resets whenever a project route is entered from any other
-  // route (home, the Workbench, Settings — where the full list is on
-  // screen anyway). It survives switching projects from inside the docked
-  // list: the user pinned it to use it as a switcher.
-  const [projectListPinned, setProjectListPinned] = useState(false);
-  const prevRouteNameRef = useRef<Route['name']>(route.name);
-  useLayoutEffect(() => {
-    const prev = prevRouteNameRef.current;
-    prevRouteNameRef.current = route.name;
-    if (route.name === 'project' && prev !== 'project') setProjectListPinned(false);
-  }, [route.name]);
-  function toggleProjectListPinned() {
-    setProjectListPinned((pinned) => !pinned);
+  // The desktop sidebar (2026-12-24) is on every route and never folds by
+  // itself. ⌘B / Ctrl+B folds it to a 20px rail and back, per device; the
+  // attribute tells a maximized document where the sidebar ends (index.css).
+  const [sidebarFolded, setSidebarFolded] = useState(readSidebarFolded);
+  function toggleSidebar() {
+    setSidebarFolded(!sidebarFolded);
+    writeSidebarFolded(!sidebarFolded);
   }
-  // 2026-11-04: a maximized document covers the window except the 20px strip,
-  // so a pinned list shows as the strip meanwhile and comes back after.
-  const windowCovered = useWindowCovered();
+  useLayoutEffect(() => {
+    document.documentElement.dataset.sidebar = sidebarFolded ? 'folded' : 'open';
+  }, [sidebarFolded]);
+  const [searchOpen, setSearchOpen] = useState(false);
 
   // Spec 155: sessions of a project run in parallel. `sessionStatuses` holds
   // each session's own status (every agent.status carries its session_id);
@@ -433,26 +425,6 @@ export default function App() {
   const todoCount = todoSummary.count;
   const todoNeedsYou = todoSummary.needsYou && route.name !== 'todo';
 
-  // The project list's session tree: up to five sessions waiting on the user,
-  // unread or running, under their own projects, chosen from the same groups
-  // the Workbench draws (sidebarSessionTree). Desktop only: the phone list is
-  // unchanged. Quick Tasks' sessions (no project) are not in the tree.
-  const openSessionId = route.name === 'project' ? route.sessionId : undefined;
-  const openProjectId = route.name === 'project' ? route.projectId : undefined;
-  const sessionTree = useMemo(() => {
-    if (isMobile) return undefined;
-    return buildSessionTree({
-      groups: feedGroups,
-      projectIds: projects.filter((p) => !p.is_scratch).map((p) => p.project_id),
-      open: openProjectId && openSessionId ? { projectId: openProjectId, sessionId: openSessionId } : null,
-      sessionStatuses,
-      dotOf: (pid) => getProjectDotColor(pid, agentStatuses, dotApprovals, subAgentsRunning),
-    });
-  }, [
-    isMobile, feedGroups, projects, openProjectId, openSessionId,
-    sessionStatuses, agentStatuses, dotApprovals, subAgentsRunning,
-  ]);
-
   // 1202: back at the window after being away, ask the daemon to look at the
   // agents again (a sign-in changed in a terminal); rate-limited there.
   useAgentRecheckOnFocus();
@@ -465,9 +437,10 @@ export default function App() {
     setMobileView('content');
   });
   useNewSessionShortcut(() => handleNewSession());
-  // 2026-12-19: ⌘B / Ctrl+B flips the project list's pin, as the edge strip
-  // and the docked list's chevron do; only where those are (a project, desktop).
-  useAppShortcut('projects', !isMobile && route.name === 'project' ? toggleProjectListPinned : undefined);
+  // ⌘B / Ctrl+B folds the sidebar; ⌘⇧B, which folded the session column that
+  // is now part of it, does the same.
+  useAppShortcut('projects', isMobile ? undefined : toggleSidebar);
+  useAppShortcut('sessions', isMobile ? undefined : toggleSidebar);
 
   // 2026-12-17: the compose icon / ⌘N opens the New session page, its chip on
   // the project being looked at (none from anywhere else). Pressed again on
@@ -690,13 +663,59 @@ export default function App() {
     await platform.getStatus();
   }
 
-  // A session row in the project list: the Workbench's own way in (its
-  // cards and 最近 rows route to the session the same way; ChatView checks the
-  // reply on open). Opening a card Orbital routed clears its ✦ there too.
-  function handleOpenTreeSession(s: TreeSession) {
-    if (s.marked) clearRoutedMark(s.projectId, s.sessionId);
-    setRoute({ name: 'project', projectId: s.projectId, sessionId: s.sessionId });
+  // A conversation in the sidebar or the search: that session in the chat,
+  // whichever project it is in. A maximized document gives way, and opening
+  // one Orbital routed clears its ✦ (as the Workbench's cards do).
+  function handleOpenSession(projectId: string, sessionId: string) {
+    restoreMaximized(projectId);
+    if (feed.rows.some((r) => r.project_id === projectId && r.session_id === sessionId && r.routed_by)) {
+      clearRoutedMark(projectId, sessionId);
+    }
+    persistActiveSession(projectId, sessionId);
+    setRoute({ name: 'project', projectId, sessionId });
     setMobileView('content');
+  }
+
+  // Deleting the open session moves to the project's most recent remaining
+  // one; with no project, to the New session page.
+  function handleSessionDeleted(projectId: string, sessionId: string, remaining: SessionListEntry[]) {
+    if (route.name !== 'project' || route.projectId !== projectId || route.sessionId !== sessionId) return;
+    const nextId = remaining[0]?.session_id;
+    persistActiveSession(projectId, nextId ?? null);
+    setRoute(projects.find((p) => p.project_id === projectId)?.is_scratch
+      ? { name: 'list' }
+      : { name: 'project', projectId, sessionId: nextId });
+  }
+
+  // The open session moved to another project: the view follows it.
+  function handleSessionMoved(projectId: string, sessionId: string, toProjectId: string) {
+    setRoute((r) => (r.name === 'project' && r.projectId === projectId && r.sessionId === sessionId
+      ? { name: 'project', projectId: toProjectId, sessionId } : r));
+  }
+
+  // The sidebar's project name: the project's page. Its Automations and
+  // Settings keep the session the user came from, for the way back.
+  function handleOpenProjectPage(projectId: string) {
+    restoreMaximized(projectId);
+    setRoute({ name: 'project', projectId, sessionId: undefined });
+  }
+  function handleOpenProjectSub(projectId: string, page: 'tasks' | 'settings') {
+    restoreMaximized(projectId);
+    setRoute((r) => ({
+      name: 'project',
+      projectId,
+      sessionId: r.name === 'project' && r.projectId === projectId ? r.sessionId : undefined,
+      page,
+      ...(page === 'tasks' ? { queuePane: 'automations' as const } : {}),
+    }));
+  }
+  function handleNewInProject(projectId: string) {
+    if (projects.find((p) => p.project_id === projectId)?.is_scratch) {
+      handleFreshNewSession();
+      return;
+    }
+    handleOpenProjectPage(projectId);
+    requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
   }
 
   function handleSelectProject(id: string) {
@@ -843,7 +862,6 @@ export default function App() {
   const selectedProject = route.name === 'project'
     ? projects.find((p) => p.project_id === route.projectId)
     : undefined;
-  const scratchProject = projects.find((p) => p.is_scratch);
 
   // The tour shows while a replay is asked for and the user is on the chat
   // tab of a project; finishing or skipping turns the replay off.
@@ -874,8 +892,8 @@ export default function App() {
   const sidebarHidden = isMobile && mobileView !== 'sidebar';
   const contentHidden = isMobile && mobileView !== 'content';
 
-  // Shared across both the home-route Sidebar and the EdgeStrip flyout's
-  // Sidebar (spec 078 D3 — the flyout renders the real Sidebar, not a copy).
+  const connectionState = mapConnectionState(ws.connectionState);
+  // What the desktop sidebar and the phone's project list both take.
   const sidebarProps = {
     projects,
     agentStatuses,
@@ -883,14 +901,8 @@ export default function App() {
     pendingApprovals: dotApprovals,
     subAgentsRunning,
     route,
-    connectionState: mapConnectionState(ws.connectionState),
-    onSelectProject: handleSelectProject,
-    // 2026-12-18: no 工作台 row on the phone. It opens on the New session
-    // page, and what arrived shows as sessions in its list.
-    onSelectHome: isMobile ? undefined : handleOpenWorkbench,
-    onSelectTodo: handleOpenTodo,
+    connectionState,
     todoCount,
-    onSelectArtifacts: handleOpenArtifacts,
     onNewSession: handleNewSession,
     waiting: anythingWaiting,
     unreadCounts: projectUnreadCounts,
@@ -903,10 +915,6 @@ export default function App() {
     onRetryImport: () => { void retryBackgroundImport(); },
     onDismissImportFailure: dismissBackgroundImport,
     onReorderProjects: reorderProjects,
-    // Desktop (2026-11-29): Quick Tasks is no row; its sessions show under 工作台.
-    hideScratch: !isMobile,
-    sessionTree,
-    onOpenSession: handleOpenTreeSession,
     onSettings: () => {
       setGlobalSettingsSection(undefined);
       setRoute({ name: 'settings' });
@@ -916,72 +924,52 @@ export default function App() {
 
   return (
     <div className="flex h-dvh overflow-hidden">
-      <UpdatePill connectionState={sidebarProps.connectionState} />
-      {/* 2026-12-19: ⌘K / Ctrl+K, a search box over the app for projects. */}
+      <UpdatePill connectionState={connectionState} />
+      {/* ⌘K / Ctrl+K or the sidebar's search icon: projects and sessions. */}
       <ProjectSearch
         projects={projects}
         agentStatuses={agentStatuses}
         pendingApprovals={dotApprovals}
         subAgentsRunning={subAgentsRunning}
         onOpenProject={handleSelectProject}
+        onOpenSession={handleOpenSession}
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
       />
       {/* Spec 211, on a phone: one-time offers, and the screen for a
           computer that cannot be reached. */}
       <PhoneOffer />
       <ComputerAway connectionState={ws.connectionState} />
-      {/* Desktop, a project open (any tab): the 260px Sidebar hides behind a
-          20px EdgeStrip that floats it over the session column on hover and
-          docks it on click (spec 078 D1-D3 + the pin amendment). Every other
-          route, and mobile always, render exactly what rendered before this
-          spec. 2026-11-30: restored after the always-on project column
-          (2026-11-29) was taken back out. */}
-      {/* Home (the Workbench) docks the full project list, as every other
-          non-project route does (2026-11-05; it used to sit in the collapsed
-          edge strip). */}
-      {!isMobile && route.name === 'project' ? (
-        <EdgeStrip
-          projects={projects}
-          currentProjectId={route.projectId}
-          waiting={anythingWaiting}
-          onHome={handleOpenWorkbench}
-          homeActive={false}
-          onNewSession={handleNewSession}
-          onTodo={handleOpenTodo}
-          todoNeedsYou={todoNeedsYou}
-          onArtifacts={handleOpenArtifacts}
-          agentStatuses={agentStatuses}
-          pendingApprovals={dotApprovals}
-          subAgentsRunning={subAgentsRunning}
-          pinned={effectivePinned(projectListPinned, windowCovered)}
-          onTogglePin={toggleProjectListPinned}
-        >
-          {/* Docked, the list's header carries the collapse chevron; it
-              flips the same pin the rail does (2026-11-18). */}
+      {/* Desktop: one column, the same on every route (2026-12-24). The phone
+          swaps its project list with the content, one full screen each. */}
+      {isMobile ? (
+        <div className={sidebarHidden ? 'hidden' : 'contents'}>
+          {/* 2026-12-18: no 工作台 row on the phone; what arrived shows as
+              sessions in its New session page's list. */}
           <Sidebar
             {...sidebarProps}
-            narrow
-            onCollapse={effectivePinned(projectListPinned, windowCovered) ? toggleProjectListPinned : undefined}
+            onSelectProject={handleSelectProject}
+            onSelectTodo={handleOpenTodo}
+            onSelectArtifacts={handleOpenArtifacts}
           />
-        </EdgeStrip>
-      ) : (
-        <div className={sidebarHidden ? 'hidden' : 'contents'}>
-          <Sidebar {...sidebarProps} />
         </div>
-      )}
-
-      {/* 2026-11-29: the session column of the sessions with no project (the
-          hidden scratch project's), under 无项目 — on the New session page
-          since 2026-12-17. 2026-11-30: folded to its rail on every arrival. */}
-      {!isMobile && route.name === 'list' && scratchProject && (
-        <HomeSessionColumn
-          scratch={scratchProject}
-          projects={projects}
-          onHome={handleFreshNewSession}
-          onNewSession={handleFreshNewSession}
-          onOpenSession={(sessionId) => {
-            setRoute({ name: 'project', projectId: scratchProject.project_id, sessionId });
-            setMobileView('content');
-          }}
+      ) : sidebarFolded ? (
+        <SidebarRail onExpand={toggleSidebar} />
+      ) : (
+        <DesktopSidebar
+          {...sidebarProps}
+          todoNeedsYou={todoNeedsYou}
+          onSearch={() => setSearchOpen(true)}
+          onWorkbench={handleOpenWorkbench}
+          onTodo={handleOpenTodo}
+          onArtifacts={handleOpenArtifacts}
+          onOpenProject={handleOpenProjectPage}
+          onNewInProject={handleNewInProject}
+          onOpenAutomations={(id) => handleOpenProjectSub(id, 'tasks')}
+          onOpenProjectSettings={(id) => handleOpenProjectSub(id, 'settings')}
+          onOpenSession={handleOpenSession}
+          onSessionDeleted={handleSessionDeleted}
+          onSessionMoved={handleSessionMoved}
         />
       )}
 
@@ -1054,7 +1042,6 @@ export default function App() {
               onTriggerDelete={deleteTrigger}
               globalDefaultModel={defaultModel}
               agentsAvailable={agentsAvailable ?? []}
-              projects={projects}
               // The phone's single project row: Back goes to the project
               // list, the mark goes home (batch 1214).
               onHome={handleGoHome}

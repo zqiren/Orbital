@@ -6,7 +6,7 @@ import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
 import { PROJECT_DOT_WORKING } from '../utils/projectStatus';
 
-export type ProjectMarkState = 'idle' | 'running' | 'approval' | 'error';
+export type ProjectMarkState = 'idle' | 'running' | 'approval' | 'error' | 'unread';
 
 /**
  * The project row's state, read off `getProjectDotColor`'s class so the row
@@ -25,6 +25,8 @@ const BADGE: Record<Exclude<ProjectMarkState, 'idle'>, { className: string; labe
   running: { className: 'bg-success-text project-badge-running', labelKey: 'status.active' },
   approval: { className: 'bg-accent', labelKey: 'status.awaitingApproval' },
   error: { className: 'bg-warning-text', labelKey: 'status.error' },
+  /** The desktop sidebar's folded row: a conversation inside is unread. */
+  unread: { className: 'bg-accent', labelKey: 'sidebar.session.state.unread' },
 };
 
 /** Lucide's folder redrawn on the 14px grid: a 1px stroke on half pixels,

@@ -3,41 +3,51 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * ⌘K / Ctrl+K: a search box for projects (2026-12-19).
+ * ⌘K / Ctrl+K, or the sidebar's search icon: a search box for projects and
+ * sessions (2026-12-19; sessions since 2026-12-24, when the session column's
+ * own search went with the column).
  *
  * A small box over the app, centred across the window, its field fixed in
  * place so the list grows downwards while typing. Empty, it lists every
  * project in the project list's order; typing keeps the projects whose name
- * or folder name contains the text (case-insensitive, the session search's
- * matching). ↑/↓ move, Enter opens the project as its row in the list does,
- * Esc, a click outside or ⌘K again closes it and gives focus back. Nothing
- * matching lists nothing: the field alone reads as a search with no hits.
+ * or folder name contains the text, then every session of any project whose
+ * title does, newest first (an automation's runs are one row, its newest
+ * match). ↑/↓ move, Enter opens, Esc, a click outside or ⌘K again closes it
+ * and gives focus back. Nothing matching lists nothing.
  *
- * One row per project: its folder mark and status, as in the list, and the
- * name; the folder path only when another project has the same name. Rows
- * are `SearchItem`s with a `kind`, so another kind (sessions) can join the
- * list without a rewrite. Never on a touch-only device (no keyboard).
+ * The session lists are read when the box opens, a few projects at a time,
+ * and shown as they arrive; what this visit already loaded is there at once.
+ * A project row shows its folder path only when another project has the same
+ * name. The key does nothing on a touch-only device (no keyboard).
  * Portalled to <body>: inside an overflow box WKWebView clips a fixed layer.
  */
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Search } from './icons';
-import type { AgentRunStatus, Project } from '../types';
+import { MessageSquare, Search } from './icons';
+import type { AgentRunStatus, Project, SessionListEntry } from '../types';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { getProjectDotColor } from '../utils/projectStatus';
-import { matchRange } from '../utils/sessionGroups';
+import { matchRange, searchSessions, sessionSearchTitle } from '../utils/sessionGroups';
+import { formatRelativeTime } from '../utils/relativeTime';
+import { cachedSessions, fetchSessions } from '../hooks/useSessions';
+import { sessionRowState } from './sessionStatus';
 import { useAppShortcut } from '../hooks/usePanelShortcuts';
 import ProjectMark, { projectMarkState, type ProjectMarkState } from './ProjectMark';
 
 export interface SearchItem {
-  kind: 'project';
+  kind: 'project' | 'session';
+  /** The project's or the session's id. */
   id: string;
+  /** A session's project. */
+  projectId?: string;
+  session?: SessionListEntry;
   label: string;
   /** Matched besides the label (a project's folder name). */
   alias: string;
-  /** Shown muted after the label (a shared name's folder path). */
+  /** Shown muted after the label (a shared name's folder path, a session's
+   *  project). */
   detail?: string;
 }
 
@@ -73,6 +83,62 @@ export function filterSearchItems(items: SearchItem[], query: string): SearchIte
   );
 }
 
+/** Most session rows drawn: past it a longer query is the way on. */
+const MAX_SESSION_HITS = 100;
+/** Session lists read at once while the box is open. */
+const LIST_CONCURRENCY = 4;
+
+/** Every session of any project whose title contains `query`, newest first. */
+export function sessionSearchItems(
+  projects: readonly Project[],
+  lists: ReadonlyMap<string, readonly SessionListEntry[]>,
+  query: string,
+  t: (k: StringKey) => string,
+): SearchItem[] {
+  if (!query.trim()) return [];
+  const at = (s: SessionListEntry) => Date.parse(s.last_activity_at ?? '') || 0;
+  return projects.flatMap((p) => searchSessions(lists.get(p.project_id) ?? [], query).map((session): SearchItem => ({
+    kind: 'session',
+    id: session.session_id,
+    projectId: p.project_id,
+    session,
+    label: sessionSearchTitle(session),
+    alias: '',
+    detail: p.is_scratch ? t('newSession.noProject') : projectDisplayName(p, t),
+  }))).sort((a, b) => at(b.session!) - at(a.session!)).slice(0, MAX_SESSION_HITS);
+}
+
+/** Every project's session list, filled in as the answers arrive. */
+function useAllSessionLists(projects: readonly Project[]): ReadonlyMap<string, readonly SessionListEntry[]> {
+  const [lists, setLists] = useState<ReadonlyMap<string, readonly SessionListEntry[]>>(() => {
+    const out = new Map<string, readonly SessionListEntry[]>();
+    for (const p of projects) {
+      const cached = cachedSessions(p.project_id);
+      if (cached) out.set(p.project_id, cached);
+    }
+    return out;
+  });
+  const [ids] = useState(() => projects.map((p) => p.project_id));
+  useEffect(() => {
+    let live = true;
+    const queue = [...ids];
+    const next = async (): Promise<void> => {
+      const id = queue.shift();
+      if (id === undefined || !live) return;
+      try {
+        const rows = await fetchSessions(id);
+        if (live) setLists((prev) => new Map(prev).set(id, rows));
+      } catch {
+        // this project's sessions stay as loaded before, if at all
+      }
+      return next();
+    };
+    for (let i = 0; i < LIST_CONCURRENCY; i++) void next();
+    return () => { live = false; };
+  }, [ids]);
+  return lists;
+}
+
 function touchOnly(): boolean {
   try {
     return typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -89,14 +155,17 @@ interface ProjectSearchProps {
   subAgentsRunning?: Record<string, boolean>;
   /** Opens a project exactly as its row in the project list does. */
   onOpenProject: (id: string) => void;
+  onOpenSession: (projectId: string, sessionId: string) => void;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
 }
 
 export default function ProjectSearch(props: ProjectSearchProps) {
-  const [open, setOpen] = useState(false);
+  const { open, onOpenChange } = props;
   const [touch] = useState(touchOnly);
-  useAppShortcut('search', touch ? undefined : () => setOpen((o) => !o));
+  useAppShortcut('search', touch ? undefined : () => onOpenChange(!open));
   if (!open) return null;
-  return <SearchBox {...props} onClose={() => setOpen(false)} />;
+  return <SearchBox {...props} onClose={() => onOpenChange(false)} />;
 }
 
 function Label({ text, query }: { text: string; query: string }) {
@@ -111,22 +180,28 @@ function Label({ text, query }: { text: string; query: string }) {
   );
 }
 
+const optionId = (it: SearchItem) =>
+  (it.kind === 'project' ? `project-search-${it.id}` : `project-search-${it.projectId}-${it.id}`);
+
 const SearchRow = memo(function SearchRow({ item, index, on, state, query, onHover, onPick }: {
   item: SearchItem;
   index: number;
   on: boolean;
-  state: ProjectMarkState;
+  /** A project's mark; a session draws its own. */
+  state?: ProjectMarkState;
   query: string;
   onHover: (i: number) => void;
   onPick: (it: SearchItem) => void;
 }) {
+  const t = useT();
+  const { session } = item;
   return (
     <div
-      id={`project-search-${item.id}`}
+      id={optionId(item)}
       role="option"
       aria-selected={on}
       data-index={index}
-      data-testid={`project-search-row-${item.id}`}
+      data-testid={`${item.kind}-search-row-${item.id}`}
       onMouseMove={() => { if (!on) onHover(index); }}
       onMouseDown={(e) => e.preventDefault()}
       onClick={() => onPick(item)}
@@ -134,12 +209,28 @@ const SearchRow = memo(function SearchRow({ item, index, on, state, query, onHov
         on ? 'bg-card-hover' : ''
       } [&_mark]:bg-transparent [&_mark]:font-medium [&_mark]:text-primary`}
     >
-      <ProjectMark projectId={item.id} state={state} />
+      {session ? (
+        <span className="flex w-3.5 shrink-0 items-center justify-center text-muted">
+          {sessionRowState(session, false).kind === 'working'
+            ? <span className="session-spin" aria-hidden="true" />
+            : <MessageSquare size={13} aria-hidden="true" />}
+        </span>
+      ) : (
+        <ProjectMark projectId={item.id} state={state ?? 'idle'} />
+      )}
       {/* A shared name leaves room for its path, which tells them apart. */}
-      <span className={`min-w-0 truncate ${item.detail ? 'max-w-[55%] shrink-0' : 'shrink'}`}>
+      <span className={`min-w-0 truncate ${session ? 'flex-1' : item.detail ? 'max-w-[55%] shrink-0' : 'shrink'}`}>
         <Label text={item.label} query={query} />
       </span>
-      {item.detail && (
+      {session && (
+        <>
+          <span data-testid="session-search-project" className="max-w-[35%] shrink-0 truncate text-caption text-muted">{item.detail}</span>
+          <span className="w-14 shrink-0 text-right text-micro tabular-nums text-muted">
+            {formatRelativeTime(session.last_activity_at, t)}
+          </span>
+        </>
+      )}
+      {!session && item.detail && (
         <span
           dir="rtl"
           data-testid="project-search-path"
@@ -158,6 +249,7 @@ function SearchBox({
   pendingApprovals,
   subAgentsRunning = {},
   onOpenProject,
+  onOpenSession,
   onClose,
 }: ProjectSearchProps & { onClose: () => void }) {
   const t = useT();
@@ -169,7 +261,11 @@ function SearchBox({
   const [active, setActive] = useState(0);
 
   const items = useMemo(() => projectSearchItems(projects, t), [projects, t]);
-  const hits = useMemo(() => filterSearchItems(items, query), [items, query]);
+  const lists = useAllSessionLists(projects);
+  const hits = useMemo(
+    () => [...filterSearchItems(items, query), ...sessionSearchItems(projects, lists, query, t)],
+    [items, query, projects, lists, t],
+  );
   const current = Math.min(active, Math.max(0, hits.length - 1));
 
   // Focus the field; give focus back to where it was on close.
@@ -194,7 +290,8 @@ function SearchBox({
   function openItem(it: SearchItem | undefined) {
     if (!it) return;
     onClose();
-    onOpenProject(it.id);
+    if (it.kind === 'session') onOpenSession(it.projectId!, it.id);
+    else onOpenProject(it.id);
   }
   // Rows are memoized (300 projects re-render on every keystroke otherwise):
   // their click handler is stable and reads the latest `openItem`.
@@ -248,7 +345,7 @@ function SearchBox({
             role="combobox"
             aria-expanded={hits.length > 0}
             aria-controls={listId}
-            aria-activedescendant={hits[current] ? `project-search-${hits[current].id}` : undefined}
+            aria-activedescendant={hits[current] ? optionId(hits[current]) : undefined}
             aria-autocomplete="list"
             aria-label={label}
             placeholder={label}
@@ -280,11 +377,12 @@ function SearchBox({
           >
             {hits.map((it, i) => (
               <SearchRow
-                key={`${it.kind}:${it.id}`}
+                key={`${it.kind}:${it.projectId ?? ''}:${it.id}`}
                 item={it}
                 index={i}
                 on={i === current}
-                state={projectMarkState(getProjectDotColor(it.id, agentStatuses, pendingApprovals, subAgentsRunning))}
+                state={it.kind === 'project'
+                  ? projectMarkState(getProjectDotColor(it.id, agentStatuses, pendingApprovals, subAgentsRunning)) : undefined}
                 query={trimmed}
                 onHover={setActive}
                 onPick={pick}

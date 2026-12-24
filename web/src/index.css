@@ -432,10 +432,9 @@ body {
    and on Windows the sheet's inset, so the column's first line stays level
    with the sheet's (it was level with the pane before the inset existed).
 
-   With the session column folded on macOS only 40px of chrome sits left of
-   the sheet while the traffic lights span ~12-72px, so the sheet starts
-   below the band there (--sheet-top = band); the same when a panel is
-   maximized over everything but the 20px strip.
+   With the sidebar folded on macOS only 20px of chrome sits left of the
+   sheet while the traffic lights span ~12-72px, so the sheet starts below
+   the band there (--sheet-top = band); the same for a maximized panel.
 
    Phone (< 768px): no inset, no radius; the sheet fills the screen. */
 :root {
@@ -451,7 +450,10 @@ body {
      a page heading, the docked panel, the Workbench scroller). 0 outside a
      sheet: on a phone <main> clears the band itself. */
   --sheet-pad-top: 0px;
+  /* The desktop sidebar's width: one value on every route. */
+  --sidebar-w: 280px;
 }
+:root[data-sidebar="folded"] { --sidebar-w: 20px; }
 :root[data-theme="dark"] {
   --color-chrome: linear-gradient(180deg, #131826 0%, #0F1218 60%, #110F18 100%);
 }
@@ -478,22 +480,15 @@ body {
     overflow: clip;
     min-width: 0;
   }
-  /* macOS with the session column folded and the project list not docked:
-     only the 20px strip + 20px rail sit left of the sheet, so the sheet
-     starts below the band and the traffic lights stay on the tint. */
-  :root[data-chrome="mac-inline"] [data-testid="edge-strip-wrapper"][data-pinned="false"] ~ main .project-rail + .sheet {
+  /* macOS with the sidebar folded: only its 20px rail sits left of the
+     sheet, so the sheet starts below the band and the traffic lights stay on
+     the tint. */
+  :root[data-chrome="mac-inline"][data-sidebar="folded"] .sheet {
     --sheet-top: var(--titlebar-h);
   }
 }
 .pt-chrome {
   padding-top: var(--chrome-top);
-}
-/* A sticky strip inside a chrome column (the New session row) repaints the
-   window's chrome aligned to the window, so rows scrolling under it never
-   show through. The body's gradient spans the viewport, as this does. */
-.chrome-fill {
-  background: var(--color-chrome);
-  background-attachment: fixed;
 }
 /* The PDF row on the file header carries the most controls: under 24rem the
    历史 label goes too (its glyph stays), so the file name keeps its width. */
@@ -517,25 +512,6 @@ body {
 }
 .chrome-chip:hover { background-color: var(--color-nav-selected); }
 :root[data-theme="dark"] .chrome-chip { --tw-shadow: 0 0 0 .5px rgb(255 255 255 / .06); }
-/* The project list's session rows (Sidebar, 2026-12-10): a guide rail from
-   3px under the project's dot to the last row. 1.5px, rounded, ~11% of the
-   text colour; centred under the dot (row padding 12 + half the 14px slot =
-   19px). The group starts 1px above the project row's bottom (8px padding
-   under a caption line), so half a caption line up from its top lands 7px
-   below the dot's centre: 3px under its 4px radius, in en and zh alike. */
-.sidebar-tree { --tree-rail-w: 1.5px; --tree-rail-c: rgb(14 17 22 / .11); }
-:root[data-theme="dark"] .sidebar-tree { --tree-rail-c: rgb(238 240 243 / .11); }
-.sidebar-tree::before {
-  content: '';
-  position: absolute;
-  left: calc(19px - var(--tree-rail-w) / 2);
-  width: var(--tree-rail-w);
-  top: calc(-1 * var(--text-caption--line-height) / 2);
-  bottom: 4px;
-  border-radius: 1px;
-  background: var(--tree-rail-c);
-  pointer-events: none;
-}
 /* New session (design pass D 8.7): a solid raised button, apart from the
    flat translucent pill of the selected session below it. */
 .new-session-raised {
@@ -544,14 +520,6 @@ body {
 }
 :root[data-theme="dark"] .new-session-raised {
   box-shadow: var(--float-shadow-nested), 0 0 0 .5px rgb(255 255 255 / .06);
-}
-/* The project list inside the edge strip (EdgeStrip) repaints the chrome:
-   invisible when docked, a surface of its own when floated over a sheet. */
-.edge-flyout {
-  background: var(--color-chrome);
-}
-.edge-flyout-floating {
-  box-shadow: var(--float-edge-right);
 }
 .sheet-pad-top {
   padding-top: var(--sheet-pad-top);
@@ -1128,15 +1096,15 @@ body {
  * list over it and the Workbench glyph stays one click away. Desktop only:
  * the phone's sheet is already the whole screen. */
 @media (min-width: 768px) {
-  /* D: maximized, the panel is the whole sheet — from the strip to the
-     right inset. On macOS it starts below the band, since the 20px strip
+  /* D: maximized, the panel is the whole sheet — from the sidebar to the
+     right inset. On macOS it starts below the band, since a folded sidebar
      would leave the traffic lights over its top-left corner. */
   .panel-max-window {
     position: fixed !important;
     top: var(--sheet-inset) !important;
     right: var(--sheet-inset) !important;
     bottom: var(--sheet-inset) !important;
-    left: 20px !important;
+    left: var(--sidebar-w) !important;
     z-index: 19 !important;
     width: auto !important;
     max-width: none !important;
@@ -1151,9 +1119,8 @@ body {
     top: var(--titlebar-h) !important;
   }
   /* The project's main area carries a view-transition name, which makes it a
-   * stacking context painted under the project column (z-index 1). While a
-   * panel inside it is maximized, lift the whole area to the panel's layer:
-   * still under the strip's flyout (20) and rail (21). */
+   * stacking context. While a panel inside it is maximized, lift the whole
+   * area to the panel's layer. */
   [data-testid="project-main"]:has(.panel-max-window) {
     position: relative;
     z-index: 19;

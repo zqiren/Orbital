@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import SessionHeading from './SessionHeading';
 import type { SessionListEntry } from '../types';
 
@@ -64,5 +64,23 @@ describe('SessionHeading', () => {
   it('no session yet: "New session"', () => {
     render(<SessionHeading session={undefined} />);
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('New session');
+  });
+});
+
+describe('SessionHeading — "project › session" (2026-12-24)', () => {
+  it('the project part opens the project; the title follows it', () => {
+    const onOpen = vi.fn();
+    render(<SessionHeading session={undefined} pendingName="Fix the map" project={{ name: 'Trail Notes', onOpen }} />);
+    const crumb = screen.getByTestId('session-heading-project');
+    expect(crumb.textContent).toBe('Trail Notes');
+    expect(crumb.compareDocumentPosition(screen.getByTestId('session-heading-title')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(crumb);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('a session with no project shows only its title', () => {
+    render(<SessionHeading session={undefined} pendingName="Fix the map" />);
+    expect(screen.queryByTestId('session-heading-project')).toBeNull();
+    expect(screen.getByTestId('session-heading').textContent).toBe('Fix the map');
   });
 });

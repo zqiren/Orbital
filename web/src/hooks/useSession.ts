@@ -4,6 +4,19 @@
 
 import { useCallback, useEffect, useState } from 'react';
 
+const storageKeyOf = (projectId: string) => `orbital:lastSession:${projectId}`;
+
+/** Remember `sessionId` as the project's last session (null forgets it),
+ *  for a caller outside the project (the sidebar opens any project's). */
+export function persistActiveSession(projectId: string, sessionId: string | null): void {
+  try {
+    if (sessionId === null) localStorage.removeItem(storageKeyOf(projectId));
+    else localStorage.setItem(storageKeyOf(projectId), sessionId);
+  } catch {
+    // localStorage unavailable — silently ignore persistence failure
+  }
+}
+
 /**
  * useSession — per-project active-session tracker.
  *
@@ -25,7 +38,7 @@ export function useSession(projectId: string | null): {
   activeSessionId: string | null;
   setActiveSessionId: (sessionId: string | null) => void;
 } {
-  const storageKey = projectId ? `orbital:lastSession:${projectId}` : null;
+  const storageKey = projectId ? storageKeyOf(projectId) : null;
 
   const [activeSessionId, setActiveSessionIdState] = useState<string | null>(() => {
     if (!storageKey) return null;
@@ -54,18 +67,9 @@ export function useSession(projectId: string | null): {
   const setActiveSessionId = useCallback(
     (sessionId: string | null) => {
       setActiveSessionIdState(sessionId);
-      if (!storageKey) return;
-      try {
-        if (sessionId === null) {
-          localStorage.removeItem(storageKey);
-        } else {
-          localStorage.setItem(storageKey, sessionId);
-        }
-      } catch {
-        // localStorage unavailable — silently ignore persistence failure
-      }
+      if (projectId) persistActiveSession(projectId, sessionId);
     },
-    [storageKey],
+    [projectId],
   );
 
   return { activeSessionId, setActiveSessionId };

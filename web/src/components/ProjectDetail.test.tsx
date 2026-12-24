@@ -6,7 +6,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectDetail from './ProjectDetail';
 import type { Project, SessionListEntry, Trigger } from '../types';
-import { useContext } from 'react';
+import { useContext, type ComponentProps } from 'react';
+import { ProjectHeaderContext } from './projectHeaderContext';
 import { OpenPathContext, PathProjectContext } from './filePreviewContext';
 import { pathCheckKey, pathCheckStore } from '../utils/pathCheckStore';
 import type { Route } from '../route';
@@ -160,6 +161,26 @@ function session(id: string): SessionListEntry {
   };
 }
 
+/** Stands in for the chat's top line, which draws what the project hands it. */
+function HeaderProbe() {
+  const header = useContext(ProjectHeaderContext);
+  return (
+    <div>
+      {header?.projectName && <button type="button" onClick={header.onOpenProject}>{header.projectName}</button>}
+      <div data-testid="probe-session">{header?.sessionActions}</div>
+      <div data-testid="probe-page">{header?.pageActions}</div>
+    </div>
+  );
+}
+
+function renderWithHeader(props: Partial<ComponentProps<typeof ProjectDetail>> = {}, setRoute = vi.fn()) {
+  return render(
+    <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={setRoute} {...props}>
+      <HeaderProbe />
+    </ProjectDetail>,
+  );
+}
+
 function renderProjectDetail(
   routeOverride?: Partial<Extract<Route, { name: 'project' }>>,
   setRoute = vi.fn(),
@@ -213,35 +234,6 @@ describe('ProjectDetail — phone header (item 157)', () => {
     fireEvent.click(plus);
     expect(mintMock.newSession).toHaveBeenCalledWith('proj-42');
   });
-
-  it('desktop: the column shows neither the word nor a dot', () => {
-    setViewportWidth(1440);
-    renderPhone('idle', true);
-    const column = screen.getByTestId('project-column');
-    expect(within(column).queryByText('Active')).toBeNull();
-    expect(within(column).queryByTestId('status-dot')).toBeNull();
-  });
-});
-
-describe('ProjectDetail — gear icon in header', () => {
-  it('renders the gear icon button in the project header', () => {
-    renderProjectDetail();
-    expect(screen.getByRole('button', { name: /project settings/i })).toBeInTheDocument();
-  });
-
-  it('clicking the gear icon opens the settings page, preserving projectId and sessionId', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({}, setRoute);
-    fireEvent.click(screen.getByRole('button', { name: /project settings/i }));
-    expect(setRoute).toHaveBeenCalledTimes(1);
-    expect(setRoute).toHaveBeenCalledWith({
-      name: 'project',
-      projectId: 'proj-42',
-      sessionId: 'sess-xyz',
-      page: 'settings',
-      previewPath: undefined,
-    });
-  });
 });
 
 // Spec 137: the Chat / Tasks / Files tab bar is gone. Chat is the only home;
@@ -255,17 +247,16 @@ describe('ProjectDetail — no tab bar, one page at a time', () => {
     expect(document.querySelector('[data-tour^="tab-"]')).toBeNull();
   });
 
-  it('home (no page) renders the header and the chat children', () => {
+  it('home (no page) renders the chat children', () => {
     render(
       <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={vi.fn()}>
         <div data-testid="chat-children" />
       </ProjectDetail>,
     );
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Alpha Project');
     expect(screen.getByTestId('chat-children')).toBeInTheDocument();
   });
 
-  it('a page replaces the chat in the right area; the column stays', () => {
+  it('a page replaces the chat; the project’s name above its heading is the way back', () => {
     render(
       <ProjectDetail
         project={mockProject}
@@ -280,16 +271,8 @@ describe('ProjectDetail — no tab bar, one page at a time', () => {
     const main = screen.getByTestId('project-main');
     expect(within(main).getByTestId('settings-body')).toBeInTheDocument();
     expect(screen.queryByTestId('chat-children')).toBeNull();
-    // The column is still the project: name, gear, status line, sessions.
-    const column = screen.getByTestId('project-column');
-    expect(within(column).getByRole('heading', { level: 1 }).textContent).toBe('Alpha Project');
-    expect(within(column).getByRole('button', { name: /project settings/i })).toBeInTheDocument();
-    expect(within(column).getByTestId('trigger-summary')).toBeInTheDocument();
-    expect(within(column).getByTestId('session-sidebar')).toBeInTheDocument();
-    // The page opens with its own heading — no bar, no crumb (the column
-    // names the project, and Settings sits directly under it).
-    expect(within(main).getByTestId('page-heading')).toBeInTheDocument();
-    expect(within(main).queryByRole('navigation', { name: 'Location' })).toBeNull();
+    const crumb = within(within(main).getByTestId('page-heading')).getByRole('navigation', { name: 'Location' });
+    expect(crumb.textContent).toBe('Alpha Project');
     expect(screen.getByTestId('settings-modal-title').textContent).toBe('Settings');
   });
 
@@ -298,7 +281,7 @@ describe('ProjectDetail — no tab bar, one page at a time', () => {
     renderProjectDetail({ page: 'pricing' }, setRoute);
     const heading = screen.getByTestId('page-heading');
     const parent = within(heading).getByRole('navigation', { name: 'Location' });
-    expect(parent.textContent).toBe('Settings');
+    expect(parent.textContent).toBe('Alpha Project/Settings');
     expect(within(heading).getByTestId('pricing-title').textContent).toBe('Pricing table');
     fireEvent.click(within(parent).getByRole('button', { name: 'Settings' }));
     expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'settings' }));
@@ -401,7 +384,7 @@ describe('ProjectDetail — Back exists on the phone only', () => {
 describe('ProjectDetail — Tasks page', () => {
   it('is a page titled Tasks (Project / Tasks on the phone)', () => {
     const { unmount } = renderProjectDetail({ page: 'tasks' });
-    expect(screen.queryByRole('navigation', { name: 'Location' })).toBeNull();
+    expect(screen.getByRole('navigation', { name: 'Location' }).textContent).toBe('Alpha Project');
     expect(screen.getByTestId('tasks-title').textContent).toBe('Tasks');
     unmount();
 
@@ -489,84 +472,6 @@ describe('ProjectDetail — Tasks page', () => {
 // way into Tasks, so it renders always — with queued work and no
 // automations too, and as a teaching line when there is nothing at all.
 describe('ProjectDetail — the status line', () => {
-  it('renders with something queued and zero automations, and opens the Queue pane', () => {
-    queueMock.snapshot = { items: [{ state: 'queued' }] };
-    const setRoute = vi.fn();
-    renderProjectDetail({}, setRoute);
-    const line = screen.getByTestId('trigger-summary');
-    expect(line.textContent).toContain('1 queued');
-    expect(line.textContent).not.toContain('automation');
-    fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'queue' }));
-  });
-
-  it('counts running and queued items separately', () => {
-    queueMock.snapshot = { items: [{ state: 'running' }, { state: 'queued' }, { state: 'queued' }, { state: 'completed' }] };
-    renderProjectDetail();
-    const line = screen.getByTestId('trigger-summary');
-    expect(line.textContent).toContain('1 running');
-    expect(line.textContent).toContain('2 queued');
-  });
-
-  it('with automations only, shows the count and the off-count and opens the Automations pane', () => {
-    const setRoute = vi.fn();
-    render(
-      <ProjectDetail
-        project={mockProject}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={setRoute}
-        triggers={[makeTrigger(), makeTrigger({ id: 'trg-2', enabled: false })]}
-      />,
-    );
-    const line = screen.getByTestId('trigger-summary');
-    expect(line.textContent).toContain('2 automations');
-    expect(line.textContent).toContain('1 off');
-    // No management controls on the line — one home for that.
-    expect(screen.queryByRole('switch')).toBeNull();
-    fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
-  });
-
-  it('with nothing scheduled or queued, still renders: the teaching line, opening Automations', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({}, setRoute);
-    const line = screen.getByTestId('trigger-summary');
-    // The column: two deliberate lines — a title, then the /automate hint —
-    // neither of which wraps.
-    expect(screen.getByTestId('status-line-teach-title').textContent).toBe('Nothing scheduled');
-    expect(screen.getByTestId('status-line-teach-hint').textContent).toBe('Type /automate to add one');
-    expect(screen.getByTestId('status-line-teach-hint').querySelector('kbd')?.textContent).toBe('/automate');
-    // <kbd> defaults to monospace; the column has none.
-    expect(screen.getByTestId('status-line-teach-hint').querySelector('kbd')?.className).toContain('font-sans');
-    expect(line.className).toContain('whitespace-nowrap');
-    expect(screen.getByTestId('status-line-teach').innerHTML).not.toMatch(/truncate/);
-    expect(line).toHaveAttribute('title', 'Nothing scheduled · Type /automate to add one');
-    expect(line).toHaveAttribute('data-tour', 'status-line');
-    fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
-  });
-
-  // Keyless (2026-11-09): `/automate` is not offered without a key, so the
-  // empty state keeps its title and drops the hint.
-  it('keyless: nothing scheduled shows the title only, no /automate hint, still opening Automations', () => {
-    const setRoute = vi.fn();
-    render(
-      <ProjectDetail
-        project={{ ...mockProject, manager_ready: false } as Project}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={setRoute}
-      />,
-    );
-    const line = screen.getByTestId('trigger-summary');
-    expect(screen.getByTestId('status-line-teach-title').textContent).toBe('Nothing scheduled');
-    expect(screen.queryByTestId('status-line-teach-hint')).toBeNull();
-    expect(line.textContent).not.toContain('/automate');
-    expect(line).toHaveAttribute('title', 'Nothing scheduled');
-    fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
-  });
 
   it('phone (keyless too): no line in the chat, not even the teaching one', () => {
     setViewportWidth(390);
@@ -580,19 +485,6 @@ describe('ProjectDetail — the status line', () => {
     );
     expect(screen.queryByTestId('trigger-summary')).toBeNull();
     expect(screen.queryByTestId('status-line-teach')).toBeNull();
-  });
-
-  it('stays in the column on a page, and shows as the chosen row while Tasks is open', () => {
-    const { unmount } = renderProjectDetail();
-    expect(screen.getByTestId('trigger-summary')).not.toHaveAttribute('aria-current');
-    unmount();
-
-    const tasks = renderProjectDetail({ page: 'tasks' });
-    expect(screen.getByTestId('trigger-summary')).toHaveAttribute('aria-current', 'page');
-    tasks.unmount();
-
-    renderProjectDetail({ page: 'settings' });
-    expect(screen.getByTestId('trigger-summary')).not.toHaveAttribute('aria-current');
   });
 
   it('phone: no band in the chat, with work queued and automations set too', () => {
@@ -612,70 +504,10 @@ describe('ProjectDetail — the status line', () => {
     expect(document.querySelector('[data-tour="status-line"]')).toBeNull();
   });
 
-  it('in the column it is ONE line, truncating with the facts as the tooltip, on a white surface at rest', () => {
-    render(
-      <ProjectDetail
-        project={mockProject}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={vi.fn()}
-        triggers={[makeTrigger(), makeTrigger({ id: 'trg-2', enabled: false })]}
-      />,
-    );
-    const line = screen.getByTestId('trigger-summary');
-    expect(line.className).toContain('whitespace-nowrap');
-    expect(line.className).not.toMatch(/flex-wrap/);
-    // Design pass D: a chip on the chrome (white .6 on the tint, a .5px
-    // ring), never a grey tint and never a bordered box.
-    expect(line.className).toMatch(/(^|\s)chrome-chip(\s|$)/);
-    expect(line.className).not.toContain('hover:bg-card-hover');
-    expect(line.className).not.toMatch(/border/);
-    expect(line).toHaveAttribute('title', '2 automations 1 off');
-  });
-
-  it('selected on Tasks: keeps the surface and adds the accent ring (no hover tint)', () => {
-    renderProjectDetail({ page: 'tasks' });
-    const line = screen.getByTestId('trigger-summary');
-    expect(line).toHaveAttribute('aria-current', 'page');
-    expect(line.className).toMatch(/(^|\s)chrome-chip(\s|$)/);
-    expect(line.className).toContain('ring-accent');
-    expect(line.className).not.toContain('hover:bg-card-hover');
-  });
-
   it('phone: not on a page — the toolbar replaces the whole header', () => {
     setViewportWidth(390);
     renderProjectDetail({ page: 'tasks' });
     expect(screen.queryByTestId('trigger-summary')).toBeNull();
-  });
-});
-
-describe('ProjectDetail — no model · spend line (item 157)', () => {
-  // Spend lives in project settings (Budget); the model shows in the
-  // composer's pin menu. Only a budget that paused the queue still shows.
-  it('the column renders no model and no spend row', () => {
-    setViewportWidth(1000);
-    render(
-      <ProjectDetail
-        project={{ ...mockProject, model: 'OpenCode Go · deepseek-v4.1-flash' }}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={vi.fn()}
-        globalDefaultModel="deepseek-chat"
-      />,
-    );
-    const column = screen.getByTestId('project-column');
-    expect(within(column).queryByTestId('project-state-row')).toBeNull();
-    expect(within(column).queryByTestId('project-credential-chip')).toBeNull();
-    expect(within(column).queryByTestId('project-spend')).toBeNull();
-    expect(within(column).queryByText(/deepseek/)).toBeNull();
-    expect(within(column).queryByText(/\$/)).toBeNull();
-  });
-
-  it('a budget that paused the queue still shows in the column', () => {
-    setViewportWidth(1000);
-    queueMock.snapshot = { items: [], pause_reason: 'budget' } as unknown as typeof queueMock.snapshot;
-    renderProjectDetail();
-    expect(within(screen.getByTestId('project-column')).getByTestId('project-spend')).toBeInTheDocument();
   });
 });
 
@@ -753,8 +585,8 @@ describe('ProjectDetail — the narrow-window panel button', () => {
 
   it('is rendered below the dock threshold and on phones, and opens the panel overlay', () => {
     setViewportWidth(1000);
-    const { unmount } = renderProjectDetail();
-    const button = screen.getByTestId('panel-open-button');
+    const { unmount } = renderWithHeader();
+    const button = within(screen.getByTestId('probe-session')).getByTestId('panel-open-button');
     expect(button).toHaveAttribute('data-tour', 'panel-button');
     const panel = renderHook(() => usePanelState('proj-42', 'sess-xyz'));
     expect(panel.result.current.overlayOpen).toBe(false);
@@ -766,13 +598,6 @@ describe('ProjectDetail — the narrow-window panel button', () => {
     renderProjectDetail();
     expect(screen.getByTestId('panel-open-button')).toBeInTheDocument();
   });
-
-  it('narrow: the button sits in the column\'s name row, beside the gear', () => {
-    setViewportWidth(1000);
-    renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    expect(within(column).getByTestId('panel-open-button')).toBeInTheDocument();
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -781,96 +606,6 @@ describe('ProjectDetail — the narrow-window panel button', () => {
 // ---------------------------------------------------------------------------
 
 describe('ProjectDetail — the project column (desktop, narrow)', () => {
-  it('holds the header content; the chat area renders no header and no status line', () => {
-    setViewportWidth(1440);
-    render(
-      <ProjectDetail project={mockProject} agentStatus="idle" route={baseRoute} setRoute={vi.fn()}>
-        <div data-testid="chat-children" />
-      </ProjectDetail>,
-    );
-    const column = screen.getByTestId('project-column');
-    expect(within(column).getByRole('heading', { level: 1 }).textContent).toBe('Alpha Project');
-    // No state in the column at all — no word, no dot: inside the project the
-    // agents' rows show what runs; the dot lives in the project list.
-    expect(within(column).queryByText('Idle')).toBeNull();
-    expect(within(column).queryByTestId('status-dot')).toBeNull();
-    const name = within(column).getByRole('heading', { level: 1 });
-    expect(name).toHaveAttribute('data-tour', 'project-header');
-    // Item 157: no "model · spend" row.
-    expect(within(column).queryByTestId('project-state-row')).toBeNull();
-    expect(within(column).getByRole('button', { name: /project settings/i })).toBeInTheDocument();
-    expect(within(column).getByTestId('trigger-summary')).toBeInTheDocument();
-    expect(within(column).getByTestId('session-sidebar')).toBeInTheDocument();
-    expect(within(column).getByTestId('session-new-button')).toBeInTheDocument();
-    // Order, top to bottom: name, status line, the sessions header, New
-    // session (the list's first row), the list.
-    const order = [
-      within(column).getByRole('heading', { level: 1 }),
-      within(column).getByTestId('trigger-summary'),
-      within(column).getByTestId('session-sidebar-header'),
-      within(column).getByTestId('session-new-button'),
-    ];
-    for (let i = 1; i < order.length; i++) {
-      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    }
-
-    const main = screen.getByTestId('project-main');
-    expect(within(main).getByTestId('chat-children')).toBeInTheDocument();
-    expect(within(main).queryByRole('heading')).toBeNull();
-    expect(within(main).queryByTestId('trigger-summary')).toBeNull();
-    expect(within(main).queryByRole('button', { name: /project settings/i })).toBeNull();
-  });
-
-  it('reads as words: no monospace anywhere in the column', () => {
-    setViewportWidth(1440);
-    sessionsMock.sessions = [session('sess-xyz')];
-    renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    expect(column.querySelector('.font-mono')).toBeNull();
-  });
-
-  it('keeps the tour anchors on the column (spec 138)', () => {
-    setViewportWidth(1000);
-    renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    for (const id of ['project-header', 'project-settings', 'status-line', 'panel-button']) {
-      expect(column.querySelector(`[data-tour="${id}"]`)).not.toBeNull();
-    }
-  });
-
-  it('is 260px beside a docked panel and 220px on a narrow window, tinted, with no border', () => {
-    setViewportWidth(1440);
-    const wide = renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    expect(column.style.width).toBe('260px');
-    // Design pass D: the column is part of the window's chrome and paints
-    // nothing of its own (no fill, no edge shadow).
-    expect(column.className).not.toMatch(/\bbg-|float-panel-column/);
-    expect(column.className).not.toMatch(/\bborder/);
-    // 2026-11-30: one hairline on its left edge, against the project list.
-    expect(column.querySelectorAll(':scope > [data-testid="session-column-edge"]')).toHaveLength(1);
-    wide.unmount();
-
-    setViewportWidth(1000);
-    renderProjectDetail();
-    expect(screen.getByTestId('project-column').style.width).toBe('220px');
-  });
-
-  it('draws no lines across the window: no header border, no banded status line', () => {
-    setViewportWidth(1440);
-    const { container } = renderProjectDetail();
-    expect(screen.getByTestId('trigger-summary').parentElement?.className ?? '').not.toContain('border-y');
-    expect(screen.getByTestId('session-sidebar').className).not.toMatch(/\bborder|shadow-well/);
-    // Nothing folds on desktop: the header→toolbar View Transition is the phone's.
-    expect(container.querySelector('.vt-project-header')).toBeNull();
-    expect(container.querySelector('.vt-project-title')).toBeNull();
-    // The right area swaps as one — inside its sheet (design pass D): the
-    // sheet stays put and one wrapper inside it carries the name.
-    const main = screen.getByTestId('project-main');
-    expect(main.className).toContain('sheet');
-    expect(main.className).not.toContain('vt-project-body');
-    expect(main.querySelectorAll('.vt-project-body')).toHaveLength(1);
-  });
 
   it('a page keeps the column free of View Transition names too', () => {
     setViewportWidth(1440);
@@ -890,205 +625,12 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Alpha Project');
   });
 
-  it('the gear shows as chosen on Settings and on a page under it, not elsewhere', () => {
-    for (const [page, chosen] of [
-      [undefined, false],
-      ['tasks', false],
-      ['settings', true],
-      ['pricing', true],
-    ] as const) {
-      const { unmount } = renderProjectDetail({ page });
-      const gear = screen.getByRole('button', { name: /project settings/i });
-      if (chosen) expect(gear).toHaveAttribute('aria-current', 'page');
-      else expect(gear).not.toHaveAttribute('aria-current');
-      unmount();
-    }
-  });
-
-  it('the session you came from keeps a faint "was here" mark while a page is open', () => {
-    sessionsMock.sessions = [session('sess-xyz'), session('sess-other')];
-    const chat = renderProjectDetail();
-    const row = screen.getByTestId('session-list-item-sess-xyz');
-    expect(row).toHaveAttribute('aria-selected', 'true');
-    expect(row).not.toHaveAttribute('data-was-here');
-    chat.unmount();
-
-    renderProjectDetail({ page: 'tasks' });
-    const was = screen.getByTestId('session-list-item-sess-xyz');
-    expect(was).toHaveAttribute('aria-selected', 'false');
-    expect(was).toHaveAttribute('data-was-here', 'true');
-    expect(within(was).getByTestId('session-name').className).toContain('text-secondary');
-    expect(screen.getByTestId('session-list-item-sess-other')).not.toHaveAttribute('data-was-here');
-  });
-
-  it('clicking any session from a page returns to the chat on that session', () => {
-    sessionsMock.sessions = [session('sess-xyz'), session('sess-other')];
-    const setRoute = vi.fn();
-    renderProjectDetail({ page: 'settings' }, setRoute);
-    for (const id of ['sess-xyz', 'sess-other']) {
-      setRoute.mockClear();
-      fireEvent.click(screen.getByTestId(`session-list-item-${id}`));
-      const updater = setRoute.mock.calls[0][0] as (prev: Route) => Route;
-      expect(updater({ ...baseRoute, page: 'settings' })).toMatchObject({ sessionId: id, page: undefined });
-    }
-  });
-
-  // 2026-11-29: a desktop project starts new sessions from its context page
-  // (the page's composer mints the session on the first send), so "New
-  // session" goes there and mints nothing; Quick Tasks still mints one.
-  it('"New session" in the column opens the context page, minting nothing', async () => {
-    mintMock.newSession.mockClear();
-    const setRoute = vi.fn();
-    renderProjectDetail({ page: 'tasks', sessionId: 'sess-xyz' }, setRoute);
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('session-new-button'));
-    });
-    expect(mintMock.newSession).not.toHaveBeenCalled();
-    const next = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as Route;
-    expect(next).toMatchObject({ sessionId: undefined, page: undefined });
-  });
-
-  // 2026-11-29: Quick Tasks is "sessions with no project" on desktop: its
-  // column reads 工作台 (no project name, gear or automations line).
-  // 工作台 is the way back to it.
-  it('Quick Tasks: the column reads 无项目 (2026-12-17), and the header goes to the New session page', () => {
-    mintMock.newSession.mockClear();
-    const setRoute = vi.fn();
-    render(
-      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
-        route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={setRoute} />,
-    );
-    const column = screen.getByTestId('project-column');
-    expect(within(column).getByTestId('home-column-name')).toHaveTextContent('No project');
-    expect(within(column).queryByText('Quick Tasks')).toBeNull();
-    expect(within(column).queryByRole('button', { name: /settings/i })).toBeNull();
-    fireEvent.click(within(column).getByTestId('home-column-name'));
-    expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
-    expect(mintMock.newSession).not.toHaveBeenCalled();
-  });
-
-  // 2026-12-17 (reverses #208's mint on desktop): the New session row of a
-  // session with no project goes to the New session page, its chip empty;
-  // nothing is minted until a send.
-  it('Quick Tasks: New session goes to the New session page and mints nothing', async () => {
-    mintMock.newSession.mockClear();
-    const setRoute = vi.fn();
-    render(
-      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
-        route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={setRoute} />,
-    );
-    const column = screen.getByTestId('project-column');
-    expect(within(column).getByTestId('session-new-row')).toBeInTheDocument();
-    await act(async () => {
-      fireEvent.click(within(column).getByTestId('session-new-button'));
-    });
-    expect(mintMock.newSession).not.toHaveBeenCalled();
-    expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
-  });
-
-  it('Quick Tasks without a key (keyless) keeps the New session row, as a project does', () => {
-    render(
-      <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true, manager_ready: false }}
-        agentStatus="idle" route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />,
-    );
-    expect(within(screen.getByTestId('project-column')).getByTestId('session-new-row')).toBeInTheDocument();
-  });
-
-  it('the project name opens the context page; it never carries the selection', () => {
-    const setRoute = vi.fn();
-    const { unmount } = renderProjectDetail({ sessionId: 'sess-xyz' }, setRoute);
-    const name = screen.getByTestId('project-column-name');
-    fireEvent.click(name);
-    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined });
-    unmount();
-    renderProjectDetail({ sessionId: undefined });
-    expect(screen.getByTestId('project-column-name')).not.toHaveAttribute('aria-current');
-  });
-
-  // 2026-11-29: 概览, the persistent row at the top of the session panel.
-  it('概览 is current on the context page, and no session row is', () => {
-    sessionsMock.sessions = [session('sess-xyz')];
-    renderProjectDetail({ sessionId: undefined });
-    expect(screen.getByTestId('session-overview-row')).toHaveAttribute('aria-current', 'page');
-    expect(screen.getByTestId('session-overview-row')).toHaveTextContent('Overview');
-    expect(screen.getByTestId('session-list-item-sess-xyz')).not.toHaveAttribute('aria-current');
-  });
-
-  it('概览 stays current while a file opened from the page shows', () => {
-    renderProjectDetail({ sessionId: undefined, contextFile: 'drafts/a.md' });
-    expect(screen.getByTestId('session-overview-row')).toHaveAttribute('aria-current', 'page');
-  });
-
-  it('in a chat 概览 is not current, and a click goes to the context page', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({ sessionId: 'sess-xyz', contextFile: 'stale.md' }, setRoute);
-    const row = screen.getByTestId('session-overview-row');
-    expect(row).not.toHaveAttribute('aria-current');
-    fireEvent.click(row);
-    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ sessionId: undefined, page: undefined, contextFile: undefined });
-  });
-
-  it('on Settings 概览 is not current either', () => {
-    renderProjectDetail({ page: 'settings', sessionId: undefined });
-    expect(screen.getByTestId('session-overview-row')).not.toHaveAttribute('aria-current');
-  });
-
   it('a session with no project (工作台) has no 概览 row', () => {
     render(
       <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
         route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />,
     );
     expect(screen.queryByTestId('session-overview-row')).toBeNull();
-  });
-});
-
-// Spec 137 item 12, amended 2026-11-04: maximized, the panel covers the whole
-// window except the 20px edge strip (FilePreviewDrawer's window-cover class),
-// so the column is no longer kept visible beside it. It stays mounted under
-// the panel, and opening anything from it needs the right area back.
-describe('ProjectDetail — maximize and the column', () => {
-  function maximized() {
-    setViewportWidth(1440);
-    const panel = renderHook(() => usePanelState('proj-42', 'sess-xyz'));
-    act(() => {
-      panel.result.current.expand();
-      panel.result.current.maximize();
-    });
-    return panel;
-  }
-
-  it('the column stays mounted under the window-wide panel, so restore brings it back as it was', () => {
-    maximized();
-    renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    expect(column.className).not.toMatch(/(^|\s)hidden(\s|$)/);
-    expect(within(column).getByRole('button', { name: /project settings/i })).toBeInTheDocument();
-    expect(within(column).getByTestId('trigger-summary')).toBeInTheDocument();
-  });
-
-  it('opening a session while maximized restores the panel to its docked width', () => {
-    sessionsMock.sessions = [session('sess-xyz'), session('sess-other')];
-    const panel = maximized();
-    renderProjectDetail();
-    act(() => {
-      fireEvent.click(screen.getByTestId('session-list-item-sess-other'));
-    });
-    expect(panel.result.current.maximized).toBe(false);
-    expect(panel.result.current.expanded).toBe(true);
-  });
-
-  it('the status line and the gear restore it too', () => {
-    for (const open of [
-      () => fireEvent.click(screen.getByTestId('trigger-summary')),
-      () => fireEvent.click(screen.getByRole('button', { name: /project settings/i })),
-    ]) {
-      const panel = maximized();
-      const { unmount } = renderProjectDetail();
-      act(open);
-      expect(panel.result.current.maximized).toBe(false);
-      unmount();
-      __resetPanelState();
-    }
   });
 });
 
@@ -1235,218 +777,10 @@ describe('ProjectDetail — the overlay container cannot scroll', () => {
   });
 });
 
-// 2026-11-18: the session column collapses to a 20px rail, like the project
-// list's edge strip. The handle on the column's right edge collapses it (the
-// header chevron of round 2 is gone); the rail brings it back. Remembered for
-// every project.
-describe('ProjectDetail — collapsing the session column', () => {
-  const KEY = 'orbital:sessionSidebar.collapsed';
-  beforeEach(() => localStorage.removeItem(KEY));
-  afterEach(() => localStorage.removeItem(KEY));
-
-  it('the name row ends at the gear: no collapse control in the header', () => {
-    setViewportWidth(1440);
-    renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    const name = within(column).getByRole('heading', { level: 1 });
-    const row = name.parentElement as HTMLElement;
-    expect(within(row).queryByRole('button', { name: 'Collapse sessions' })).toBeNull();
-    expect(row.querySelector('svg.lucide-chevron-left')).toBeNull();
-    const gear = within(row).getByRole('button', { name: /project settings/i });
-    const cluster = name.nextElementSibling as HTMLElement;
-    expect(cluster.lastElementChild?.contains(gear)).toBe(true);
-  });
-
-  // Round 3 (2026-11-18): the collapse control is a small handle on the
-  // column's right edge, at its vertical centre. 2026-11-29: shown at rest
-  // (hidden until hover, nobody found it). 2026-11-30: in the look of the
-  // folded right panel's chevron (PanelHandle) instead of a raised pill.
-  it('the edge handle: a real button on the column, centred, visible at rest', () => {
-    setViewportWidth(1440);
-    renderProjectDetail();
-    const column = screen.getByTestId('project-column');
-    const handle = within(column).getByRole('button', { name: 'Collapse sessions' });
-    expect(handle).toBe(screen.getByTestId('session-column-handle'));
-    expect(handle.tagName).toBe('BUTTON');
-    expect(handle).toHaveAttribute('aria-expanded', 'true');
-    expect(handle).toHaveAttribute('data-tip', 'Collapse sessions');
-    expect(handle).not.toHaveAttribute('title');
-    // A direct child of the column, not of the scrolling list: never clipped,
-    // never scrolls.
-    expect(handle.parentElement).toBe(column);
-    expect(within(screen.getByTestId('session-list')).queryByTestId('session-column-handle')).toBeNull();
-    // Centred on the column's content box (below the chrome's top pad), so it
-    // sits where the folded rail's chevron sits; inside the column's right edge.
-    expect(handle).toHaveClass('absolute', 'top-[calc(50%+var(--chrome-top)/2)]', '-translate-y-1/2', 'right-0');
-    expect(handle).toHaveClass('h-7', 'w-5', 'rounded-md', 'text-secondary', 'hover:bg-chrome-hover', 'hover:text-primary');
-    expect(handle).not.toHaveClass('border');
-    expect(handle).not.toHaveClass('bg-card');
-    // On screen and clickable at rest: never faded out, never click-through.
-    expect(handle.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
-    expect(handle.className).not.toMatch(/(^|\s)pointer-events-none(\s|$)/);
-    const svg = handle.querySelector('svg.lucide-chevron-left');
-    expect(svg).not.toBeNull();
-    expect(svg).toHaveAttribute('width', '16');
-    // 2026-12-21: the app's one icon weight, 1px drawn (24/16 on the grid).
-    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
-    // Reachable by Tab.
-    expect(handle.tabIndex).toBe(0);
-    handle.focus();
-    expect(document.activeElement).toBe(handle);
-  });
-
-  // In every state the column is open in, the handle is there.
-  it.each([
-    ['a session being viewed, wide', 1440, { sessionId: 'sess-xyz' }],
-    ['the new-session page (no session), wide', 1440, { sessionId: undefined }],
-    ['a page open from the column (Settings)', 1440, { page: 'settings' as const }],
-    ['a narrow window, beside the panel button', 1100, { sessionId: 'sess-xyz' }],
-    ['a narrow window, new-session page', 1024, { sessionId: undefined }],
-  ])('the handle is present: %s', (_label, width, route) => {
-    setViewportWidth(width);
-    render(
-      <ProjectDetail
-        project={{ ...mockProject, name: 'Quarterly infrastructure migration and observability overhaul' }}
-        agentStatus="idle"
-        route={{ ...baseRoute, ...route }}
-        setRoute={vi.fn()}
-      />,
-    );
-    const column = screen.getByTestId('project-column');
-    const handle = within(column).getByTestId('session-column-handle');
-    expect(handle).toHaveAccessibleName('Collapse sessions');
-    expect(handle.parentElement).toBe(column);
-    // The name truncates; nothing else is in its row to squeeze. It is the
-    // button that opens the project's context page (2026-11-29).
-    expect(within(column).getByRole('heading', { level: 1 })).toHaveClass('min-w-0');
-    const name = within(column).getByTestId('project-column-name');
-    expect(name).toHaveClass('truncate', 'min-w-0');
-  });
-
-  it('collapses to the rail and back, and remembers it', () => {
-    setViewportWidth(1440);
-    const first = renderProjectDetail();
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse sessions' }));
-    expect(screen.queryByTestId('project-column')).toBeNull();
-    const rail = screen.getByTestId('session-rail');
-    expect(rail.className).toContain('w-5');
-    expect(rail.className).not.toMatch(/\bbg-|float-panel-column/);
-    // The same hairline on the folded rail's left edge.
-    expect(rail.querySelectorAll(':scope > [data-testid="session-column-edge"]')).toHaveLength(1);
-    expect(localStorage.getItem(KEY)).toBe('1');
-    // The right area stays.
-    expect(screen.getByTestId('project-main')).toBeInTheDocument();
-    first.unmount();
-
-    // Another project (or a reload) opens collapsed too: the state is global.
-    render(
-      <ProjectDetail
-        project={{ ...mockProject, project_id: 'proj-other', name: 'Other' }}
-        agentStatus="idle"
-        route={{ name: 'project', projectId: 'proj-other' }}
-        setRoute={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand sessions' }));
-    expect(screen.queryByTestId('session-rail')).toBeNull();
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-    expect(localStorage.getItem(KEY)).toBe('0');
-  });
-
-  it('applies on a narrow window too', () => {
-    setViewportWidth(1000);
-    localStorage.setItem(KEY, '1');
-    renderProjectDetail();
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-  });
-
-  // 2026-11-30: folded, the rail carries only its expand chevron (and the
-  // waiting dot): the gear, New session, 概览 and the narrow-window panel
-  // button that sat on it are gone. They are one click away on the open
-  // column.
-  it.each([
-    ['a chat, wide', 1440, { sessionId: 'sess-xyz' }],
-    ['the context page, wide', 1440, { sessionId: undefined }],
-    ['Settings, wide', 1440, { page: 'settings' as const }],
-    ['a chat, below the dock threshold', 1000, { sessionId: 'sess-xyz' }],
-  ])('collapsed, the rail holds one button, its chevron: %s', (_label, width, route) => {
-    setViewportWidth(width);
-    localStorage.setItem(KEY, '1');
-    renderProjectDetail(route);
-    const rail = screen.getByTestId('session-rail');
-    const buttons = within(rail).getAllByRole('button');
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0]).toHaveAccessibleName('Expand sessions');
-    expect(rail.querySelectorAll('[title]')).toHaveLength(0);
-  });
-
-  // 2026-11-30: a session with no project always arrives with its column open
-  // (the way between quick tasks). A fold there lasts while the user stays in
-  // project-less chats and never touches the projects' remembered fold.
-  const scratchProject = { ...mockProject, project_id: 'proj-qt', name: 'Quick Tasks', is_scratch: true };
-  const scratchRoute: Route = { name: 'project', projectId: 'proj-qt', sessionId: 'sess-qt' };
-
-  it.each([['1'], ['0']])('a session with no project arrives open; folding it writes nothing (stored %s)', (stored) => {
-    setViewportWidth(1440);
-    localStorage.setItem(KEY, stored);
-    const first = render(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse sessions' }));
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    expect(localStorage.getItem(KEY)).toBe(stored);
-    // Another quick task while folded keeps the fold.
-    first.rerender(<ProjectDetail project={scratchProject} agentStatus="idle" route={{ ...scratchRoute, sessionId: 'sess-qt2' }} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand sessions' }));
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-    expect(localStorage.getItem(KEY)).toBe(stored);
-    first.unmount();
-    // The next arrival is open again.
-    localStorage.setItem(KEY, '1');
-    render(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-  });
-
-  it('from a folded project to a session with no project and back, without a remount', () => {
-    setViewportWidth(1440);
-    localStorage.setItem(KEY, '1');
-    const view = renderProjectDetail({ sessionId: 'sess-xyz' });
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    view.rerender(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse sessions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand sessions' }));
-    view.rerender(<ProjectDetail project={mockProject} agentStatus="idle" route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />);
-    // The project keeps what the user set for projects.
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    expect(localStorage.getItem(KEY)).toBe('1');
-    // And back into a project-less chat: open again.
-    view.rerender(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-  });
-
-  it('a phone has no session column, so there is nothing to collapse', () => {
-    setViewportWidth(390);
-    localStorage.setItem(KEY, '1');
-    renderProjectDetail();
-    expect(screen.queryByTestId('session-rail')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Collapse sessions' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Expand sessions' })).toBeNull();
-  });
-});
-
 // 2026-11-29: Settings comes back to where it was opened from (the context
 // page or the chat): a second click on the gear, or Esc.
 describe('ProjectDetail — back from Settings', () => {
   beforeEach(() => setViewportWidth(1440));
-
-  it('a second click on the gear goes back, keeping the session the route named', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({ page: 'settings', sessionId: undefined }, setRoute);
-    fireEvent.click(screen.getByRole('button', { name: 'Project settings' }));
-    expect(setRoute.mock.calls.at(-1)![0]).toMatchObject({ page: undefined, sessionId: undefined });
-  });
 
   it('Esc goes back from Settings, not from the chat', () => {
     const setRoute = vi.fn();
@@ -1718,14 +1052,92 @@ describe('ProjectDetail — the phone sheet\'s Tasks row', () => {
     expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
     expect(screen.queryByTestId('phone-session-sheet')).toBeNull();
   });
+});
 
-  it('desktop keeps its status line in the column, and has no sheet', () => {
-    setViewportWidth(1440);
-    queueMock.snapshot = { items: [{ state: 'queued' }] };
-    renderProjectDetail();
-    const line = within(screen.getByTestId('project-column')).getByTestId('trigger-summary');
-    expect(line).toHaveAttribute('data-tour', 'status-line');
-    expect(line.textContent).toContain('1 queued');
-    expect(screen.queryByTestId('phone-session-switcher')).toBeNull();
+// 2026-12-24: no session column on desktop. What its header held is handed to
+// the chat's top line (ProjectHeaderContext).
+describe('ProjectDetail — what the project hands to the top line (desktop)', () => {
+  beforeEach(() => setViewportWidth(1440));
+
+  it('draws the sheet alone: no column, rail or session list beside it', () => {
+    const { container } = renderWithHeader();
+    expect(container.firstElementChild).toBe(screen.getByTestId('project-main'));
+    expect(container.children).toHaveLength(1);
+    expect(screen.queryByTestId('session-sidebar')).toBeNull();
+  });
+
+  it('the breadcrumb’s project part opens the project’s page', () => {
+    const setRoute = vi.fn();
+    renderWithHeader({}, setRoute);
+    fireEvent.click(screen.getByRole('button', { name: 'Alpha Project' }));
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({
+      name: 'project', projectId: 'proj-42', sessionId: undefined, page: undefined,
+    }));
+  });
+
+  it('the project page gets a gear that opens Settings; a conversation gets neither gear nor automations', () => {
+    const setRoute = vi.fn();
+    renderWithHeader({ triggers: [makeTrigger()] }, setRoute);
+    const session = screen.getByTestId('probe-session');
+    expect(within(session).queryAllByRole('button')).toHaveLength(0);
+    fireEvent.click(within(screen.getByTestId('probe-page')).getByRole('button', { name: /project settings/i }));
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'settings', sessionId: 'sess-xyz' }));
+  });
+
+  it('automations: hidden at zero, else the count, left of the gear, opening the Automations pane', () => {
+    const { unmount } = renderWithHeader();
+    expect(screen.queryByTestId('project-automations')).toBeNull();
+    unmount();
+
+    const setRoute = vi.fn();
+    renderWithHeader({ triggers: [makeTrigger(), makeTrigger({ id: 'trg-2', enabled: false })] }, setRoute);
+    const link = screen.getByTestId('project-automations');
+    expect(link.textContent).toBe('2 automations');
+    // A paused one fails silently: the tip says how many are off.
+    expect(link).toHaveAttribute('data-tip', '2 automations · 1 off');
+    const buttons = within(screen.getByTestId('probe-page')).getAllByRole('button');
+    expect(buttons.indexOf(link)).toBeLessThan(buttons.indexOf(screen.getByRole('button', { name: /project settings/i })));
+    fireEvent.click(link);
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
+  });
+
+  it('the queue shows only while it holds something, and opens the Queue pane', () => {
+    const { unmount } = renderWithHeader();
+    expect(screen.queryByTestId('project-queue')).toBeNull();
+    unmount();
+    queueMock.snapshot = { items: [{ state: 'running' }, { state: 'queued' }, { state: 'queued' }, { state: 'done' }] };
+    const setRoute = vi.fn();
+    renderWithHeader({}, setRoute);
+    const queue = screen.getByTestId('project-queue');
+    expect(queue.textContent).toBe('1 running · 2 queued');
+    fireEvent.click(queue);
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'queue' }));
+  });
+
+  it('a budget that paused the queue shows on the page and in a conversation', () => {
+    queueMock.snapshot = { items: [], pause_reason: 'budget' } as never;
+    renderWithHeader();
+    expect(within(screen.getByTestId('probe-session')).getByTestId('project-spend')).toBeInTheDocument();
+    expect(within(screen.getByTestId('probe-page')).getByTestId('project-spend')).toBeInTheDocument();
+  });
+
+  it('below the dock threshold the panel button is on both; a session with no project has no project part', () => {
+    setViewportWidth(1000);
+    const { unmount } = renderWithHeader();
+    expect(screen.getAllByTestId('panel-open-button')).toHaveLength(2);
+    unmount();
+    renderWithHeader({ project: { ...mockProject, name: 'Quick Tasks', is_scratch: true } });
+    expect(screen.queryByRole('button', { name: /quick tasks|no project/i })).toBeNull();
+    expect(screen.getByTestId('probe-page').children).toHaveLength(0);
+    expect(within(screen.getByTestId('probe-session')).getByTestId('panel-open-button')).toBeInTheDocument();
+  });
+
+  it('opening Settings gives a maximized panel its docked width back', () => {
+    const panel = renderHook(() => usePanelState('proj-42', 'sess-xyz'));
+    act(() => { panel.result.current.expand(); panel.result.current.maximize(); });
+    expect(panel.result.current.maximized).toBe(true);
+    renderWithHeader();
+    act(() => { fireEvent.click(screen.getByRole('button', { name: /project settings/i })); });
+    expect(panel.result.current.maximized).toBe(false);
   });
 });

@@ -158,11 +158,10 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     expect(onSettings).toHaveBeenCalledOnce();
   });
 
-  it('desktop: the Workbench row is there beside To-do and Artifacts', () => {
+  it('with a handler the Workbench row is there beside To-do and Artifacts', () => {
     render(
       <Sidebar
         {...defaultProps}
-        hideScratch
         onSelectHome={vi.fn()}
         onSelectTodo={vi.fn()}
         onSelectArtifacts={vi.fn()}
@@ -632,76 +631,6 @@ describe('Sidebar — background import', () => {
     fireEvent.click(screen.getByTestId('sidebar-import-dismiss'));
     expect(onDismissImportFailure).toHaveBeenCalledTimes(1);
     expect(screen.queryByTestId('sidebar-import-spinner')).toBeNull();
-  });
-});
-
-// 2026-11-18 (restored 2026-11-30 with the edge strip): docked beside the
-// edge strip, the list's header carries the column's collapse chevron (same
-// look as the session column's). It exists only where collapsing does
-// something: App passes onCollapse only then.
-describe('Sidebar — the collapse chevron', () => {
-  it('is absent without onCollapse (Workbench, Settings, phone)', () => {
-    render(<Sidebar {...defaultProps} />);
-    expect(screen.queryByTestId('sidebar-collapse')).toBeNull();
-  });
-
-  it('sits in the wordmark row, outside every project row, and collapses the list', () => {
-    const onCollapse = vi.fn();
-    const onSelectProject = vi.fn();
-    render(<Sidebar {...defaultProps} onSelectProject={onSelectProject} narrow onCollapse={onCollapse} />);
-    const button = screen.getByRole('button', { name: 'Collapse projects' });
-    expect(button).toHaveAttribute('data-testid', 'sidebar-collapse');
-    // Hover label with its key (2026-12-19), never a native title.
-    expect(button).toHaveAttribute('data-tip', 'Collapse projects');
-    expect(button).toHaveAttribute('data-tip-keys', 'mod+b');
-    expect(button).not.toHaveAttribute('title');
-    expect(button).toHaveAttribute('aria-expanded', 'true');
-    const svg = button.querySelector('svg');
-    expect(svg).not.toBeNull();
-    // 2026-12-17: redrawn in the compose icon's thin line; 2026-12-21: the
-    // app's one icon weight, 1px drawn (24/16 on the grid).
-    expect(svg).toHaveAttribute('width', '16');
-    expect(Number(svg!.getAttribute('stroke-width')) * 16 / 24).toBeCloseTo(1, 5);
-    expect(button).toHaveClass('thin-ic');
-    expect(button.closest('nav')).toBeNull();
-    expect(button.parentElement?.parentElement?.textContent).toContain('Orbital');
-    fireEvent.click(button);
-    expect(onCollapse).toHaveBeenCalledTimes(1);
-    expect(onSelectProject).not.toHaveBeenCalled();
-  });
-
-  it('beside the edge strip the list is 248px wide; elsewhere the full 260', () => {
-    const { container, rerender } = render(<Sidebar {...defaultProps} />);
-    expect(container.querySelector('aside')).toHaveClass('w-[260px]');
-    rerender(<Sidebar {...defaultProps} narrow />);
-    expect(container.querySelector('aside')).toHaveClass('w-[248px]');
-  });
-});
-
-// 2026-11-29: on desktop the scratch project is no row; its sessions show
-// under 工作台, which reads as current while one of them is open.
-describe('Sidebar — sessions with no project (hideScratch)', () => {
-  const scratch: Project = { ...mockProject, project_id: 'scratch-1', name: 'Quick Tasks', is_scratch: true };
-
-  it('shows no row for the scratch project', () => {
-    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch />);
-    expect(screen.queryByText('No project')).toBeNull();
-    expect(screen.queryByTestId('pinned-projects')).toBeNull();
-    expect(screen.getByText(mockProject.name)).toBeInTheDocument();
-  });
-
-  it('2026-12-17: nothing in the list is current while a session with no project is open', () => {
-    const { container } = render(
-      <Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch
-        route={{ name: 'project', projectId: 'scratch-1', sessionId: 's1' }} />,
-    );
-    expect(screen.getByTestId('sidebar-workbench')).not.toHaveAttribute('aria-current');
-    expect(container.querySelector('.bg-nav-selected')).toBeNull();
-  });
-
-  it('the phone (no hideScratch) keeps the pinned row', () => {
-    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} />);
-    expect(screen.getByTestId('pinned-projects')).toHaveTextContent('No project');
   });
 });
 

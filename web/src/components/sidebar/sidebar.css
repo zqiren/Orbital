@@ -1,0 +1,98 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * The desktop sidebar (2026-12-24, the approved prototype's "weight + guide").
+ * One grid for every row: a 16px mark slot 16px in, the text 10px after it.
+ * An open project is told apart by its name's weight, 8px of space and one
+ * thin guide line: no panel, tint or shadow. */
+
+.side-col {
+  width: var(--sidebar-w); flex: none; height: 100%; min-width: 0;
+  display: flex; flex-direction: column;
+}
+.side-brand { display: flex; flex: none; align-items: center; gap: 8px; height: 44px; margin-top: 8px; padding: 0 16px 0 28px; }
+.side-brand .side-ib + .side-ib { margin-left: -4px; }
+.side-ib { display: inline-flex; flex: none; width: 28px; height: 28px; align-items: center; justify-content: center; border-radius: var(--r-small); }
+.side-ib.is-small { width: 24px; height: 24px; }
+.side-ib.is-filtering { color: var(--color-accent); }
+
+.side-body { position: relative; flex: 1; min-height: 0; }
+.side-scroll { height: 100%; overflow-y: auto; overflow-x: hidden; padding: 0 12px 10px; scrollbar-width: none; }
+.side-scroll::-webkit-scrollbar { display: none; }
+.side-body:has(.session-selbar) .side-scroll { padding-bottom: 52px; }
+.side-foot-slot { position: absolute; left: 6px; right: 6px; bottom: 0; }
+.side-label { display: flex; align-items: center; height: 28px; margin-top: 6px; padding: 0 4px 0 16px; }
+.side-foot { flex: none; margin: 0 8px; padding: 8px 4px 10px; border-top: 1px solid var(--color-chrome-line); }
+
+/* The connection dot and its word, on the rows' own grid. */
+.side-foot [data-testid="sidebar-connection"] { gap: 15px; padding-left: 21px; }
+
+.side-row {
+  position: relative; display: flex; width: 100%; height: 32px; align-items: center; gap: 10px;
+  padding: 0 6px 0 16px; border-radius: var(--r-small); text-align: left;
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); letter-spacing: var(--text-caption--letter-spacing);
+  color: var(--color-primary); user-select: none; -webkit-user-select: none; cursor: pointer; outline: none;
+}
+.side-row:hover { background: color-mix(in srgb, var(--color-chrome-chip) 65%, transparent); }
+.side-row.is-sel { background: var(--color-nav-selected); font-weight: 500; }
+.side-row:focus-visible, .side-row button:focus-visible, .side-ib:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 50%, transparent); outline-offset: -1px; }
+
+.side-ic { position: relative; display: grid; flex: none; width: 16px; height: 16px; place-items: center; color: var(--color-secondary); }
+.side-dot { position: absolute; right: -2px; top: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--color-accent); box-shadow: 0 0 0 1.5px var(--color-nav); }
+
+/* The mark and the fold chevron share the slot: hover swaps them in place. */
+.side-ic-rest, .side-ic-hover { display: grid; grid-area: 1 / 1; place-items: center; }
+.side-ic-hover { visibility: hidden; }
+.side-project:hover .side-ic-hover, .side-fold:focus-visible .side-ic-hover, .side-group:hover .side-ic-hover { visibility: visible; }
+.side-project:hover .side-ic-rest, .side-fold:focus-visible .side-ic-rest, .side-group:hover .side-ic-rest { visibility: hidden; }
+.side-fold:hover { color: var(--color-primary); }
+/* The whole start of the row folds, not just the 16px glyph. */
+.side-fold::after { content: ''; position: absolute; inset: -8px -5px -8px -16px; }
+.side-name { flex: 1; min-width: 0; height: 100%; margin-left: -5px; padding-left: 5px; text-align: left; border-radius: 4px; }
+.side-more { display: none; flex: none; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: var(--r-small); color: var(--color-secondary); }
+.side-more:hover { background: var(--color-chrome-hover); color: var(--color-primary); }
+.side-project:hover .side-more, .side-project:has(:focus-visible) .side-more, .side-project.has-menu .side-more { display: flex; }
+@media (hover: none) { .side-more { display: flex; } }
+
+.side-pin { padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid var(--color-chrome-line); }
+.side-open { margin: 8px 0; }
+
+/* A conversation: one 28px line, a step quieter than the names. */
+.side-conv { height: 28px; color: var(--color-secondary); }
+.side-conv.is-sel { color: var(--color-primary); }
+.side-conv.is-quiet { color: var(--color-muted); }
+.side-conv.is-quiet:hover { color: var(--color-primary); }
+.side-conv.is-nested { padding-left: 30px; }
+.side-conv .session-mark { display: grid; flex: none; width: 16px; height: 16px; place-items: center; }
+.side-conv .session-spin { width: 12px; height: 12px; }
+.side-conv .session-unread-dot { width: 7px; height: 7px; }
+.side-conv .session-line1 { align-items: center; }
+.side-conv .session-title { flex: 1; min-width: 0; }
+.side-conv [data-testid="session-time"], .side-conv [data-testid="session-group-count"] { padding-right: 4px; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+/* The ⋯ takes the time's place, so nothing moves when it shows. */
+.side-conv .session-dots { position: absolute; right: 6px; top: 4px; }
+.side-conv.has-dots [data-testid="session-time"] { visibility: hidden; }
+@media (hover: none) { .side-conv .session-line1 { padding-right: 24px; } .side-conv.has-dots [data-testid="session-time"] { visibility: visible; } }
+
+/* The guide: down the left of an open project's conversations, centred under
+ * its folder, broken around a mark. */
+.side-kids { --guide-c: rgb(14 17 22 / .11); }
+:root[data-theme="dark"] .side-kids { --guide-c: rgb(238 240 243 / .11); }
+.has-guide > .side-conv::before {
+  content: ''; position: absolute; left: 23.25px; top: 0; bottom: 0; width: 1.5px;
+  background: var(--guide-c); pointer-events: none;
+}
+.has-guide > .side-conv:first-child::before { top: -5px; }
+.has-guide > .side-conv:last-child::before { bottom: 5px; }
+.has-guide > .side-conv[data-mark]:not(.is-nested)::before {
+  background: linear-gradient(var(--guide-c) 0 0) top / 100% 5px no-repeat, linear-gradient(var(--guide-c) 0 0) bottom / 100% 5px no-repeat;
+}
+.has-guide > .side-conv[data-mark]:not(.is-nested):last-child::before { background: linear-gradient(var(--guide-c) 0 0) top / 100% 5px no-repeat; }
+
+.side-menu { position: fixed; z-index: 130; min-width: 180px; max-width: 260px; padding: 5px; }
+.side-menu button {
+  display: flex; width: 100%; min-height: 32px; align-items: center; gap: 10px; padding: 5px 8px; border-radius: var(--r-small);
+  text-align: left; font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--color-primary);
+}
+.side-menu button:hover, .side-menu button:focus-visible { background: var(--color-card-hover); outline: none; }

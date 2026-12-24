@@ -12,6 +12,24 @@ import { useWebSocket } from './useWebSocket';
 // and returns to one they've already loaded. Keyed by projectId.
 const sessionsCache = new Map<string, SessionListEntry[]>();
 
+/** The project's list as last loaded this visit, if it was. */
+export function cachedSessions(projectId: string): SessionListEntry[] | undefined {
+  return sessionsCache.get(projectId);
+}
+
+/** Read a project's session list (and keep it for the next mount). */
+export async function fetchSessions(projectId: string): Promise<SessionListEntry[]> {
+  const resp = await api<{ sessions?: SessionListEntry[] } | SessionListEntry[]>(
+    `/api/v2/projects/${encodeURIComponent(projectId)}/sessions`,
+  );
+  // The endpoint returns { project_id, sessions: [...] }. Unwrap it; also
+  // tolerate a bare array defensively so a shape change can't crash a list
+  // (sessions.filter) and blank the whole view.
+  const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
+  sessionsCache.set(projectId, data);
+  return data;
+}
+
 // Optimistic rows (2026-12-02). A session the user just started from the
 // project page is open before the daemon lists it: a send to a worker is not
 // listed until the worker has started (seconds), so the open chat had no row
@@ -139,14 +157,7 @@ export function useSessions(projectId: string | null) {
     setLoading(true);
     setError(null);
     try {
-      const resp = await api<{ sessions?: SessionListEntry[] } | SessionListEntry[]>(
-        `/api/v2/projects/${encodeURIComponent(projectId)}/sessions`,
-      );
-      // The endpoint returns { project_id, sessions: [...] }. Unwrap it; also
-      // tolerate a bare array defensively so a shape change can't crash the
-      // SessionSidebar (sessions.filter) and blank the whole project view.
-      const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
-      sessionsCache.set(projectId, data);
+      const data = await fetchSessions(projectId);
       setSessions(data);
       settleOptimisticSessions(projectId, data);
       return data;

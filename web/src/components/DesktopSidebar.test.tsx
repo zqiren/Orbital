@@ -1,0 +1,280 @@
+// Orbital — An operating system for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
+import type { Project, SessionListEntry } from '../types';
+import type { Route } from '../route';
+
+const store = vi.hoisted(() => ({ lists: {} as Record<string, unknown[]>, loading: false }));
+vi.mock('../hooks/useSessions', () => ({
+  useSessions: (id: string) => ({
+    sessions: store.lists[id] ?? [], loading: store.loading, error: null, refresh: vi.fn(),
+    renameSession: vi.fn(), pinSession: vi.fn(), deleteSession: vi.fn(async () => {}), moveSession: vi.fn(),
+  }),
+}));
+vi.mock('../hooks/useWebSocket', () => ({
+  useWebSocket: () => ({ on: vi.fn(), off: vi.fn(), connectionState: 'connected', subscribe: vi.fn() }),
+}));
+vi.mock('../config', () => ({ api: vi.fn(async () => ({})), isRemotePhone: false }));
+
+import DesktopSidebar, { type DesktopSidebarProps } from './DesktopSidebar';
+import { __resetCheckedMarks } from '../hooks/useSeenReplies';
+
+const at = (h: number) => new Date(Date.now() - h * 3600_000).toISOString();
+function sess(id: string, h: number, extra: Partial<SessionListEntry> = {}): SessionListEntry {
+  return {
+    session_id: id, session_uuid: id, status: 'idle', name: `Talk ${id}`, last_terminal_event: null,
+    last_activity_at: at(h), ...extra,
+  } as SessionListEntry;
+}
+const proj = (id: string, name: string, extra: Partial<Project> = {}) =>
+  ({ project_id: id, name, workspace: `/w/${id}`, ...extra }) as Project;
+const PROJECTS = [
+  proj('qt', 'Quick Tasks', { is_scratch: true }), proj('p1', 'Corner Shop'), proj('p2', '课程讲义'), proj('p3', 'Empty'),
+];
+
+const spies = {
+  onOpenProject: vi.fn(), onOpenSession: vi.fn(), onSessionDeleted: vi.fn(), onSessionMoved: vi.fn(),
+  onNewInProject: vi.fn(), onOpenAutomations: vi.fn(), onOpenProjectSettings: vi.fn(), onNewProject: vi.fn(),
+  onImportProjects: vi.fn(), onSearch: vi.fn(), onNewSession: vi.fn(),
+};
+function Harness({ start = { name: 'list' }, ...over }: { start?: Route } & Partial<DesktopSidebarProps>) {
+  const [route, setRoute] = useState<Route>(start);
+  return (
+    <>
+      <button type="button" onClick={() => setRoute({ name: 'project', projectId: 'p2', sessionId: 'c1' })}>elsewhere</button>
+      <DesktopSidebar
+        projects={PROJECTS} agentStatuses={{}} statusSummaries={{}} pendingApprovals={{}} subAgentsRunning={{}}
+        unreadCounts={{}} route={route} connectionState="connected" waiting={false} todoCount={0} todoNeedsYou={false}
+        importing={false} importFailed={false} onRetryImport={vi.fn()} onDismissImportFailure={vi.fn()}
+        onWorkbench={vi.fn()} onTodo={vi.fn()} onArtifacts={vi.fn()} onSettings={vi.fn()}
+        onReorderProjects={vi.fn(async () => {})}
+        {...spies}
+        onOpenProject={(projectId) => { spies.onOpenProject(projectId); setRoute({ name: 'project', projectId }); }}
+        onOpenSession={(projectId, sessionId) => {
+          spies.onOpenSession(projectId, sessionId); setRoute({ name: 'project', projectId, sessionId });
+        }}
+        {...over}
+      />
+    </>
+  );
+}
+const id = (x: string) => screen.getByTestId(x);
+const has = (x: string) => screen.queryByTestId(x) !== null;
+const isOpen = (p: string) => id(`sidebar-fold-${p}`).getAttribute('aria-expanded') === 'true';
+const selected = () => [...document.querySelectorAll('.is-sel')].map((e) => e.getAttribute('data-testid'));
+
+beforeEach(() => {
+  localStorage.clear();
+  __resetCheckedMarks();
+  Object.values(spies).forEach((f) => f.mockClear());
+  store.lists = {
+    p1: [sess('a1', 1), sess('a2', 2), sess('a3', 3), sess('a4', 4), sess('a5', 5), sess('a6', 400), sess('a7', 401)],
+    p2: [sess('c1', 1), sess('c2', 2)],
+    qt: [sess('q1', 1)],
+  };
+});
+
+describe('DesktopSidebar — projects open in place', () => {
+  it('nothing remembered: the first project is open, the rest and No project folded', () => {
+    render(<Harness />);
+    expect(['qt', 'p1', 'p2'].map(isOpen)).toEqual([false, true, false]);
+    expect(within(id('project-sessions-p1')).getAllByTestId(/^session-list-item-/)).toHaveLength(5);
+  });
+
+  it('the name opens the page and the row, and never folds it; the row is current', () => {
+    render(<Harness />);
+    fireEvent.click(id('sidebar-project-name-p2'));
+    expect(spies.onOpenProject).toHaveBeenCalledWith('p2');
+    expect(isOpen('p2')).toBe(true);
+    expect(isOpen('p1')).toBe(true); // several at once
+    expect(selected()).toEqual(['sidebar-project-p2']);
+    fireEvent.click(id('sidebar-project-name-p2'));
+    expect(isOpen('p2')).toBe(true);
+  });
+
+  it('the folder only folds and unfolds, says which, and is remembered', () => {
+    const { unmount } = render(<Harness />);
+    expect(id('sidebar-fold-p1')).toHaveAccessibleName('Collapse Corner Shop');
+    fireEvent.click(id('sidebar-fold-p1'));
+    fireEvent.click(id('sidebar-fold-p2'));
+    expect(spies.onOpenProject).not.toHaveBeenCalled();
+    expect(id('sidebar-fold-p1')).toHaveAccessibleName('Expand Corner Shop');
+    unmount();
+    render(<Harness />);
+    expect(['p1', 'p2'].map(isOpen)).toEqual([false, true]);
+  });
+
+  it('a conversation opens; folding its project moves the highlight to the project, unfolding moves it back', () => {
+    render(<Harness />);
+    fireEvent.click(id('session-list-item-a2'));
+    expect(spies.onOpenSession).toHaveBeenCalledWith('p1', 'a2');
+    expect(selected()).toEqual(['session-list-item-a2']);
+    fireEvent.click(id('sidebar-fold-p1'));
+    expect(isOpen('p1')).toBe(false); // it stays folded with its conversation open
+    expect(selected()).toEqual(['sidebar-project-p1']);
+    fireEvent.click(id('sidebar-fold-p1'));
+    expect(selected()).toEqual(['session-list-item-a2']);
+  });
+
+  it('a conversation reached from elsewhere opens its project', () => {
+    render(<Harness />);
+    act(() => screen.getByText('elsewhere').click());
+    expect(isOpen('p2')).toBe(true);
+    expect(selected()).toEqual(['session-list-item-c1']);
+  });
+
+  it('No project sits above the projects and opens in place; it has no page and no menu', () => {
+    render(<Harness />);
+    const order = screen.getAllByTestId(/^sidebar-project-(qt|p\d)$/).map((e) => e.getAttribute('data-testid'));
+    expect(order[0]).toBe('sidebar-project-qt');
+    expect(id('sidebar-project-qt')).toHaveTextContent('No project');
+    fireEvent.click(id('sidebar-project-name-qt'));
+    expect(has('session-list-item-q1')).toBe(true);
+    expect(spies.onOpenProject).not.toHaveBeenCalled();
+    expect(has('sidebar-project-more-qt')).toBe(false);
+    fireEvent.click(id('sidebar-project-name-qt'));
+    expect(isOpen('qt')).toBe(false);
+  });
+
+  it('a project with no conversations offers New session, and only that', () => {
+    render(<Harness />);
+    store.loading = true;
+    fireEvent.click(id('sidebar-fold-p3'));
+    expect(has('sidebar-new-in-p3')).toBe(false); // not known yet
+    store.loading = false;
+    act(() => screen.getByText('elsewhere').click());
+    fireEvent.click(id('sidebar-new-in-p3'));
+    expect(spies.onNewInProject).toHaveBeenCalledWith('p3');
+    expect(id('project-sessions-p3').querySelectorAll('button')).toHaveLength(1);
+  });
+});
+
+describe('DesktopSidebar — rows and marks', () => {
+  it('Show more reveals the rest and goes when nothing is left; refolding starts over', () => {
+    render(<Harness />);
+    fireEvent.click(id('sidebar-show-more-p1'));
+    expect(within(id('project-sessions-p1')).getAllByTestId(/^session-list-item-/)).toHaveLength(7);
+    expect(has('sidebar-show-more-p1')).toBe(false);
+    fireEvent.click(id('sidebar-fold-p1'));
+    fireEvent.click(id('sidebar-fold-p1'));
+    expect(has('sidebar-show-more-p1')).toBe(true);
+  });
+
+  it('the filter lists running and unread only, and is remembered', () => {
+    store.lists.p1 = [sess('a1', 1), sess('a2', 2, { status: 'running' }), sess('a3', 3, { last_reply_at: at(3), last_user_at: at(4) })];
+    const { unmount } = render(<Harness />);
+    expect(id('sidebar-filter')).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(id('sidebar-filter'));
+    const ids = () => screen.getAllByTestId(/^session-list-item-/).map((e) => e.getAttribute('data-testid'));
+    expect(ids()).toEqual(['session-list-item-a2', 'session-list-item-a3']);
+    unmount();
+    render(<Harness />);
+    expect(id('sidebar-filter')).toHaveAttribute('aria-pressed', 'true');
+    expect(ids()).toHaveLength(2);
+  });
+
+  it('a right-click on the filter keeps the column’s chats / automations choice', () => {
+    store.lists.p1 = [sess('a1', 1), sess('r1', 2, { trigger_type: 'schedule', name: "[Triggered by schedule 'Daily' (x)]" })];
+    render(<Harness />);
+    fireEvent.contextMenu(id('sidebar-filter'));
+    fireEvent.click(id('sidebar-filter-menu-automations'));
+    expect(screen.getAllByTestId(/^session-list-item-/).map((e) => e.getAttribute('data-testid'))).toEqual(['session-list-item-r1']);
+    expect(id('sidebar-filter')).toHaveAccessibleName('Unread and running only · Automations');
+  });
+
+  it('unread is the dot alone: the same weight and ink as a read row', () => {
+    store.lists.p1 = [sess('a1', 1), sess('a3', 3, { last_reply_at: at(3), last_user_at: at(4) })];
+    render(<Harness />);
+    const title = (s: string) => within(id(`session-list-item-${s}`)).getByTestId('session-name').className;
+    expect(within(id('session-list-item-a3')).getByTestId('session-unread-dot')).toBeInTheDocument();
+    expect(title('a3')).toBe(title('a1'));
+  });
+
+  it('an open project’s name: 600, or 500 for a Chinese one; folded names carry no weight', () => {
+    render(<Harness />);
+    fireEvent.click(id('sidebar-fold-p2'));
+    expect(id('sidebar-project-name-p1').style.fontWeight).toBe('600');
+    expect(id('sidebar-project-name-p2').style.fontWeight).toBe('500');
+    expect(id('sidebar-project-name-p3').style.fontWeight).toBe('');
+  });
+
+  it('folded, the corner shows the status first and else unread; open, its rows say it', () => {
+    render(<Harness unreadCounts={{ p1: 1, p2: 2, p3: 1 }} agentStatuses={{ p3: 'running' }} />);
+    expect(has('project-badge-p1')).toBe(false); // open
+    expect(id('project-badge-p2')).toHaveAttribute('data-state', 'unread');
+    expect(id('project-badge-p3')).toHaveAttribute('data-state', 'running');
+  });
+
+  it('an automation’s runs are one row that opens in place', () => {
+    const run = (s: string, h: number) => sess(s, h, { trigger_type: 'schedule', name: "[Triggered by schedule 'Daily' (x)]" });
+    store.lists.p1 = [sess('a1', 1), run('r1', 2), run('r2', 26), run('r3', 50)];
+    render(<Harness />);
+    expect(has('session-list-item-r1')).toBe(false);
+    const group = id('session-automation-group-toggle');
+    expect(group).toHaveTextContent('Daily');
+    fireEvent.click(group);
+    expect(screen.getAllByTestId(/^session-list-item-r/)).toHaveLength(3);
+  });
+
+  it('a live row keeps to one line; what it is doing is in its tip', () => {
+    store.lists.p1 = [sess('a1', 1, { status: 'pending_approval', needs_you: { kind: 'approval', text: 'rm -rf build' } } as Partial<SessionListEntry>)];
+    render(<Harness />);
+    expect(has('session-line2')).toBe(false);
+    expect(id('session-list-item-a1').getAttribute('title')).toContain('rm -rf build');
+  });
+});
+
+describe('DesktopSidebar — menus', () => {
+  it('a project’s … has Automations and Settings, and a right-click opens the same', () => {
+    render(<Harness />);
+    fireEvent.click(id('sidebar-project-more-p1'));
+    expect(within(id('sidebar-project-menu')).getAllByRole('menuitem').map((e) => e.textContent)).toEqual(['Automations', 'Settings']);
+    fireEvent.click(id('sidebar-project-menu-automations'));
+    expect(spies.onOpenAutomations).toHaveBeenCalledWith('p1');
+    expect(has('sidebar-project-menu')).toBe(false);
+    fireEvent.contextMenu(id('sidebar-project-p2'));
+    fireEvent.click(id('sidebar-project-menu-settings'));
+    expect(spies.onOpenProjectSettings).toHaveBeenCalledWith('p2');
+  });
+
+  it('+ offers New project and Import projects…; no import while one is out; Esc closes', () => {
+    const { unmount } = render(<Harness />);
+    fireEvent.click(id('sidebar-add'));
+    expect(screen.getAllByRole('menuitem').map((e) => e.textContent)).toEqual(['New project', 'Import projects…']);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(has('sidebar-add-menu')).toBe(false);
+    unmount();
+    render(<Harness onImportProjects={undefined} />);
+    fireEvent.click(id('sidebar-add'));
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+  });
+
+  it('a conversation keeps its own menu', () => {
+    render(<Harness />);
+    fireEvent.contextMenu(id('session-list-item-a1'));
+    const items = within(id('session-three-dot-dropdown')).getAllByRole('menuitem').map((e) => e.textContent);
+    expect(items).toEqual(['Pin to top', 'Rename', 'Mark as unread', 'Select', 'Move to project…', 'Delete']);
+  });
+
+  it('ticking conversations shows one bar at the column’s foot; ticking in another project starts over', () => {
+    render(<Harness />);
+    fireEvent.click(id('sidebar-fold-p2'));
+    const tick = (s: string) => {
+      fireEvent.contextMenu(id(`session-list-item-${s}`));
+      fireEvent.click(id('session-action-select'));
+    };
+    tick('a1');
+    expect(document.querySelectorAll('.session-selbar')).toHaveLength(1);
+    expect(document.querySelector('.side-foot-slot .session-selbar')).not.toBeNull();
+    fireEvent.click(id('session-list-item-a2')); // while selecting, a click ticks
+    expect(spies.onOpenSession).not.toHaveBeenCalled();
+    expect(document.querySelectorAll('.session-cbox.is-on')).toHaveLength(2);
+    tick('c1');
+    expect(document.querySelectorAll('.session-selbar')).toHaveLength(1);
+    expect(document.querySelectorAll('.session-cbox.is-on')).toHaveLength(1);
+  });
+});
