@@ -469,8 +469,8 @@ export const STRINGS = {
   "connect.signin.other": { en: "Try another account", zh: "换个账户" },
   "connect.signout": { en: "Sign out", zh: "退出登录" },
   "connect.haveKey": { en: "I have a key", zh: "已有密钥" },
-  "connect.wizard.intro": { en: "Connect a model for the Orbital agent. It orchestrates your other agents, keeps project context, and does work for you.", zh: "为 Orbital Agent 连接一个模型。它负责编排你的其他 Agent、维护项目上下文，并帮你干活。" },
-  "connect.wizard.introLabel": { en: "About the Orbital agent", zh: "关于 Orbital Agent" },
+  "connect.wizard.intro": { en: "Your agents can hand simple tasks to this model. Auto in the Workbench and automations need it too. Without it, you still talk to your agents directly.", zh: "你的 Agent 可以把简单任务交给这个模型。工作台的「自动」分配和自动化任务也需要它。不接入也可以直接和你的 Agent 对话。" },
+  "connect.wizard.introLabel": { en: "What this model is for", zh: "这个模型用来做什么" },
   "connect.cards.hint": { en: "One working setup: provider, endpoint, key and model.", zh: "一套可用配置：服务商、接口、密钥和模型。" },
   "connectors.access.all": { en: "All agents", zh: "所有 Agent" },
   "connectors.access.aria": { en: "Who can use {name}", zh: "谁可以使用 {name}" },
@@ -1875,7 +1875,7 @@ export const STRINGS = {
   "wizard.skipKey.failed": { en: "Couldn\u2019t save. Try again.", zh: "保存失败，请重试。" },
   "wizard.skipKey.hint": { en: "Add a key later in Settings.", zh: "之后可在设置中添加。" },
   "wizard.steps.agents": { en: "Agents", zh: "Agent" },
-  "wizard.steps.key": { en: "Orbital agent", zh: "Orbital Agent" },
+  "wizard.steps.key": { en: "Add a low-cost model", zh: "接入便宜的模型" },
 
   // workspace — the sidebar's Workspace zone (its one row is the Workbench)
   "workspace.zone.label": { en: "Workspace", zh: "工作区" },
