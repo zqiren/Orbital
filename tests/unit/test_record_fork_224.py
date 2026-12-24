@@ -34,6 +34,13 @@ SID = "sess-fork-0001"
 HANDLE = "claude-code"
 
 
+@pytest.fixture(autouse=True)
+def _by_tools(monkeypatch):
+    """These tests are about the fork itself, with the agent editing the
+    files; the record written in the reply is ``test_record_reply_1224.py``."""
+    monkeypatch.setattr(record_fork, "RECORD_VIA", record_fork.RECORD_BY_TOOLS)
+
+
 # ---------------------------------------------------------------------------
 # The boundary line in the record text
 # ---------------------------------------------------------------------------
