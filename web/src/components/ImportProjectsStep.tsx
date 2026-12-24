@@ -63,6 +63,7 @@ import {
   type ImportGroup,
   type ImportResult,
 } from '../utils/onboarding';
+import { noteImportAnswer } from '../utils/backgroundImport';
 import { sendTelemetry } from '../utils/telemetry';
 import type { OnboardingScan } from '../hooks/useOnboardingScan';
 import FolderBrowserPanel from './FolderBrowserPanel';
@@ -260,6 +261,7 @@ export default function ImportProjectsStep({
         created: Array.isArray(result?.created) ? result.created : [],
         skipped: Array.isArray(result?.skipped) ? result.skipped : [],
       };
+      noteImportAnswer(request, safe);
       onImported(safe, landingProjectId(safe, request, data));
     } catch {
       setImportError(true);

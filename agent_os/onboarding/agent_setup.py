@@ -365,7 +365,7 @@ def opened_text(workspace: str, created: bool, home: str | None = None) -> str:
 def import_text(*, workspace: str, created: int, already: int, unknown: list[int],
                 answering: str | None, answering_name: str | None, asked_agent: str | None,
                 pinned: bool, manager_ready: bool, folder_was_project: bool = False,
-                home: str | None = None) -> str:
+                closed: list[str] | None = None, home: str | None = None) -> str:
     """What the follow-up run prints."""
     name = os.path.basename(os.path.normpath(workspace)) or workspace
     here = f"{name} ({short_path(workspace, home)})"
@@ -373,9 +373,17 @@ def import_text(*, workspace: str, created: int, already: int, unknown: list[int
     if created:
         line = f"Brought {created} project{'s' if created != 1 else ''} into Orbital"
         line += f" ({already} {'was' if already == 1 else 'were'} already there)." if already else "."
-    else:
+    elif already or not closed:
         line = "Nothing new to bring in: those projects were already in Orbital."
-    out.append(line)
+    else:
+        line = ""
+    if line:
+        out.append(line)
+    if closed:
+        out.append(f"Not brought in, because this computer does not let Orbital read "
+                   f"{'it' if len(closed) == 1 else 'them'}: "
+                   f"{', '.join(short_path(p, home) for p in closed)}. The user can allow Orbital in the "
+                   "system's privacy settings, then use \"Import projects...\" in Orbital's sidebar.")
     if unknown:
         nums = ", ".join(str(n) for n in unknown)
         out.append(f"There is no project {nums} on the list, so {'it was' if len(unknown) == 1 else 'they were'} left out.")

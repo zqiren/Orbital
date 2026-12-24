@@ -900,6 +900,7 @@ export default function App() {
     onImportProjects: importShown.spinner ? undefined : () => setImportOpen(true),
     importing: importShown.spinner,
     importFailed: importShown.failed,
+    importLeft: importShown.left,
     onRetryImport: () => { void retryBackgroundImport(); },
     onDismissImportFailure: dismissBackgroundImport,
     onReorderProjects: reorderProjects,

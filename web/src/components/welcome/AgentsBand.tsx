@@ -333,6 +333,14 @@ export function AgentsSummary({ entries }: { entries: SubAgentListEntry[] | null
   const ready = installed.filter(isReady);
   const out = installed.filter((e) => agentStateOf(e) === 'out').length;
   const shown = ready.length ? ready : installed;
+  if (!entries) {
+    return (
+      <span className="flex min-w-0 items-center gap-2 text-body text-secondary" data-testid="welcome-agents-loading">
+        <Loader2 size={16} className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />
+        <span className="truncate">{t('wizard.agents.loading')}</span>
+      </span>
+    );
+  }
   return (
     <span className="flex min-w-0 items-center gap-2" data-testid="welcome-agents-summary">
       <span className="flex shrink-0 items-center gap-1">

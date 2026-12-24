@@ -153,6 +153,12 @@ const startBtn = () => screen.getByTestId('welcome-start') as HTMLButtonElement;
 const ticked = () => [...document.querySelectorAll('li [role=checkbox][aria-checked=true]')]
   .map((el) => el.getAttribute('data-testid')!.replace('import-check-', ''));
 const row = (path: string) => screen.getByTestId(`import-check-${path}`);
+const agentsHead = () => {
+  const el = screen.getByTestId('welcome-band-agents');
+  return (el.tagName === 'BUTTON' ? el : el.querySelector('button')!) as HTMLButtonElement;
+};
+/** The band starts folded when there are projects to pick: open it by hand. */
+const openAgents = () => fireEvent.click(agentsHead());
 const heading = (group: string) => screen.getByTestId(`agent-projects-${group}`).querySelector('button')!;
 /** The invariant: the button's number is the visible ticks. */
 function startSaysWhatIsTicked() {
@@ -187,6 +193,7 @@ describe('WelcomePage — Start gate', () => {
     mockApi({ agents: [READY, OUT] });
     render(<WelcomePage onComplete={vi.fn()} />);
     await waitFor(() => expect(startBtn().disabled).toBe(false));
+    openAgents();
     expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy();
   });
 
@@ -481,10 +488,11 @@ describe('WelcomePage — bands', () => {
     await waitFor(() => expect(expanded()).toBe('true'));
   });
 
-  it('with a ready agent the Orbital band is folded and opens by hand; Agents stays open', async () => {
+  it('with a ready agent the Orbital band is folded and opens by hand; Agents opened by hand stays open', async () => {
     mockApi({});
     render(<WelcomePage onComplete={vi.fn()} />);
     await waitFor(() => row('/Users/x/orbital-test'));
+    fireEvent.click(agentsHead());
     await waitFor(() => expect(screen.getByTestId('welcome-agent-list')).toBeTruthy());
     const orb = () => screen.getByTestId('welcome-band-orb').querySelector('button')!;
     await waitFor(() => expect(orb().getAttribute('aria-expanded')).toBe('false'));
@@ -493,6 +501,70 @@ describe('WelcomePage — bands', () => {
     fireEvent.click(orb());
     expect(orb().getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByTestId('welcome-agent-list')).toBeTruthy();
+  });
+});
+
+describe('WelcomePage — the Agents band folds when there are projects to pick (2026-12-24)', () => {
+  let watch: MutationObserver | undefined;
+  afterEach(() => { watch?.disconnect(); watch = undefined; });
+  /** Render with the two answers held back; every state the band was in. */
+  function staged(r: Routes) {
+    mockApi(r);
+    const base = apiMock.getMockImplementation()!;
+    const go: Record<string, () => void> = {};
+    const gates = Object.fromEntries(['agents', 'rows'].map((k) => [k, new Promise<void>((res) => { go[k] = res; })]));
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings/sub-agents') await gates.agents;
+      if (path === '/api/v2/onboarding/importable-projects') await gates.rows;
+      return base(path, o);
+    });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    const seen = [isOpen()];
+    const note = () => { if (screen.queryByTestId('welcome-band-agents') && seen[seen.length - 1] !== isOpen()) seen.push(isOpen()); };
+    watch = new MutationObserver(note);
+    watch.observe(document.body, { childList: true, subtree: true, attributes: true });
+    return { seen, answer: async (k: 'agents' | 'rows') => { await act(async () => { go[k](); }); note(); } };
+  }
+  const isOpen = () => agentsHead().getAttribute('aria-expanded') === 'true';
+
+  it.each([
+    ['agents', 'rows'], ['rows', 'agents'],
+  ] as const)('ready + projects: folded from the first paint, whichever answers first (%s)', async (a, b) => {
+    const p = staged({ agents: [READY, OUT, MISSING] });
+    await p.answer(a);
+    await p.answer(b);
+    await waitFor(() => row('/Users/x/orbital-test'));
+    expect(p.seen).toEqual([false]);
+    expect(screen.getByTestId('welcome-agents-summary').textContent).toContain('1');
+    fireEvent.click(agentsHead());
+    expect(isOpen()).toBe(true);
+    expect(screen.getByTestId('welcome-agent-list')).toBeTruthy();
+  });
+
+  it.each([
+    ['no agent ready', { agents: [OUT, MISSING] }],
+    ['nothing found', { importable: NO_PROJECTS }],
+    ['neither', { agents: [OUT], importable: NO_PROJECTS }],
+    ['the agent list failed', { agents: new Error('x') }],
+    ['the scan failed', { importable: new Error('x') }],
+  ])('%s: it opens once and stays open', async (_name, r) => {
+    const p = staged(r as Routes);
+    await p.answer('rows');
+    await p.answer('agents');
+    await waitFor(() => expect(isOpen()).toBe(true));
+    expect(p.seen).toEqual([false, true]);
+  });
+
+  it('signing in on the open tiles does not fold them away', async () => {
+    const routes: Routes = { agents: [OUT] };
+    mockApi(routes);
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => row('/Users/x/orbital-test'));
+    await waitFor(() => expect(isOpen()).toBe(true));
+    routes.agents = [{ ...OUT, auth_expired: false }];
+    await act(async () => { emit('login.complete', { slug: 'codex', job_id: 'j', kind: 'login' }); });
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    expect(isOpen()).toBe(true);
   });
 });
 
@@ -645,6 +717,7 @@ describe('WelcomePage — Antigravity (paste-the-code sign-in)', () => {
   it('not installed: behind "add another agent", with its locate chip', async () => {
     mockApi({ agents: [READY, AGY_MISSING] });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy());
     expect(screen.queryByTestId('welcome-agent-antigravity')).toBeNull();
     fireEvent.click(screen.getByTestId('welcome-agents-add'));
@@ -654,6 +727,7 @@ describe('WelcomePage — Antigravity (paste-the-code sign-in)', () => {
   it('signed in: a quiet check, and it opens Start on its own', async () => {
     mockApi({ agents: [AGY_IN, MISSING] });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-antigravity')).toBeTruthy());
     expect(startBtn().disabled).toBe(false);
   });
@@ -792,6 +866,7 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
       setup_actions: [{ action: 'install_agent', command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }],
     }] });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agents-add')));
     fireEvent.click(screen.getByTestId('welcome-locate-chip-antigravity'));
     expect(screen.getByTestId('sub-agent-install-command-antigravity').textContent)
@@ -819,6 +894,7 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
       return base(path, o);
     });
     render(<WelcomePage onComplete={vi.fn()} />);
+    openAgents();
     fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agents-add')));
     fireEvent.click(screen.getByTestId('welcome-locate-chip-antigravity'));
     expect(screen.getByTestId('sub-agent-not-detected-antigravity')).toBeTruthy();

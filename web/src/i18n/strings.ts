@@ -1601,6 +1601,8 @@ export const STRINGS = {
   "sidebar.conn.reconnecting": { en: "Reconnecting…", zh: "重新连接中…" },
   "sidebar.import.dismiss": { en: "Dismiss", zh: "关闭" },
   "sidebar.import.failed": { en: "Couldn't import projects", zh: "项目导入失败" },
+  "sidebar.import.failedSome.one": { en: "Couldn't import {n} project", zh: "{n} 个项目导入失败" },
+  "sidebar.import.failedSome.other": { en: "Couldn't import {n} projects", zh: "{n} 个项目导入失败" },
   "sidebar.import.running": { en: "Importing projects", zh: "正在导入项目" },
   "sidebar.project.unread.one": { en: "{n} unread", zh: "{n} 条未读" },
   "sidebar.project.unread.other": { en: "{n} unread", zh: "{n} 条未读" },

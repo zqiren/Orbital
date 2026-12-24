@@ -310,6 +310,16 @@ async def _create_imported(folder: str, members: list[dict],
         req, deferred_seed=True, extra_fields=extra)
 
 
+def _not_importable(path: str) -> str | None:
+    """``missing``; ``denied`` when the system does not let Orbital read the
+    folder (a project there could not work); else None. Blocking."""
+    from agent_os.onboarding.history_paths import can_read_folder, folder_state
+    state = folder_state(path)
+    if state == "folder":
+        return None if can_read_folder(path) else "denied"
+    return state
+
+
 def _merge_imported_members(project_id: str | None, members: list[dict]) -> None:
     """Add ``members`` to a project's stored ``imported_sessions`` (dedup)."""
     if not project_id or not members or _project_store is None:
@@ -353,11 +363,14 @@ async def import_projects(body: ImportBody):
         if not path or not os.path.isabs(path):
             skipped.append({"path": path, "reason": "invalid"})
             return
-        if not os.path.isdir(path):
-            skipped.append({"path": path, "reason": "missing"})
-            return
         if path_key(path) in taken:
             skipped.append({"path": path, "reason": "already_imported"})
+            return
+        # Off the event loop: macOS may ask the user about this folder now,
+        # and a cloud drive may have to fetch its listing.
+        closed = await asyncio.to_thread(_not_importable, path)
+        if closed:
+            skipped.append({"path": path, "reason": closed})
             return
         try:
             project = await _create_imported(path, members, next(slots), names.get(path_key(path)))
@@ -437,11 +450,13 @@ def _refused_folder(path: str) -> str | None:
     """Why ``path`` is not made a project, or None. Decidable only: not an
     absolute path to an existing folder, the filesystem root, or the home
     folder (the folder of everything, never one project)."""
+    from agent_os.onboarding.history_paths import folder_state
     from agent_os.onboarding.import_scanner import path_key
     if not path or not os.path.isabs(path):
         return "not an absolute path"
-    if not os.path.isdir(path):
-        return "no such folder"
+    state = folder_state(path)
+    if state != "folder":
+        return "Orbital is not allowed to read it" if state == "denied" else "no such folder"
     real = os.path.realpath(path)
     if os.path.dirname(real) == real:
         return "the filesystem root"
@@ -657,11 +672,13 @@ async def agent_setup_import(body: AgentImportBody):
         except Exception:
             logger.exception("agent setup: could not tell who answers in %s", pid)
     names = {e.get("slug"): e.get("name") for e in agents}
+    closed = [s["path"] for s in result["skipped"] if s.get("reason") == "denied"]
     already = sum(1 for s in result["skipped"]
                   if s.get("reason") in ("already_imported", "worktree_of_project"))
     shown = await _show(pid)
     text = setup.import_text(
         workspace=workspace, created=len(result["created"]), already=already, unknown=unknown,
+        closed=closed,
         answering=answering, answering_name=names.get(answering), asked_agent=body.agent or None,
         pinned=pinned, manager_ready=ready_manager, folder_was_project=bool(pid) and not created_here)
     if not pid:

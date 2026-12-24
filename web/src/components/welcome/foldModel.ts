@@ -9,10 +9,12 @@
  * Three bands: Agents, Projects (it never folds), the Orbital Agent. Folded,
  * a band is one line that says its value.
  *
+ *  - Agents starts folded when an agent is ready and there are projects to
+ *    pick (agentsStart), so the projects have the page.
  *  - Starting to work in the Orbital band (focusing the key field, picking a
  *    tile) folds Agents. A passing key never folds the Orbital band.
- *  - A band folded by hand stays folded until it is opened by hand. Opening
- *    a band by hand ends the focus that pushed it aside.
+ *  - The hand wins: a band folded by hand stays folded until it is opened by
+ *    hand, and one opened by hand is not folded again by any rule here.
  *  - With nothing ready (no signed-in agent, the Orbital Agent not
  *    connected) the bands that hold the way in never fold by themselves.
  */
@@ -23,6 +25,8 @@ export type Focus = null | 'orb';
 export interface FoldState {
   /** Folded by hand. */
   col: Record<FoldBand, boolean>;
+  /** Opened by hand. */
+  opened?: Partial<Record<FoldBand, boolean>>;
   focus: Focus;
 }
 
@@ -31,6 +35,22 @@ export interface FoldInputs {
   ready: number;
   /** The Orbital Agent passed its test or signed in. */
   connected: boolean;
+  /** How the Agents band starts; absent reads as `open`. */
+  agentsStart?: AgentsStart;
+}
+
+/** `wait`: the answer may still change; shown folded meanwhile, so the band
+ *  can open once but never opens and then folds. */
+export type AgentsStart = 'wait' | 'folded' | 'open';
+
+/** Folded when an agent is ready and the scan found projects to pick. With no
+ *  agent ready the tiles are the way in; with nothing found there is room.
+ *  The page keeps the first answer that is not `wait`. */
+export function agentsStart(i: { ready: number; checking: boolean; scanning: boolean; found: boolean }): AgentsStart {
+  if (i.checking) return 'wait';
+  if (i.ready === 0) return 'open';
+  if (i.found) return 'folded';
+  return i.scanning ? 'wait' : 'open';
 }
 
 export const INITIAL_FOLD: FoldState = { col: { agents: false, orb: false }, focus: null };
@@ -42,8 +62,10 @@ export function isLocked(band: FoldBand, inp: FoldInputs): boolean {
 
 export function isFolded(band: FoldBand, s: FoldState, inp: FoldInputs): boolean {
   if (s.col[band]) return true;
+  if (s.opened?.[band]) return false;
+  if (band === 'agents' && inp.agentsStart === 'wait') return true;
   if (isLocked(band, inp)) return false;
-  return band === 'agents' && s.focus === 'orb';
+  return band === 'agents' && (s.focus === 'orb' || (inp.agentsStart === 'folded' && inp.ready > 0));
 }
 
 /** A band header was clicked. */
@@ -52,11 +74,12 @@ export function toggleBand(s: FoldState, band: FoldBand, inp: FoldInputs): FoldS
     return {
       ...s,
       col: { ...s.col, [band]: true },
+      opened: { ...s.opened, [band]: false },
       focus: band === 'orb' && s.focus === 'orb' ? null : s.focus,
     };
   }
   // Opened by hand: it stays open, and the focus that pushed it aside ends.
-  return { col: { ...s.col, [band]: false }, focus: band === 'orb' ? s.focus : null };
+  return { col: { ...s.col, [band]: false }, opened: { ...s.opened, [band]: true }, focus: band === 'orb' ? s.focus : null };
 }
 
 /** The user started working in the Orbital band (key field, a tile). */

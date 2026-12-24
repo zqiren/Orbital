@@ -145,7 +145,7 @@ async def platform_teardown():
 @router.get("/folders")
 async def platform_folders():
     """Return list of grantable folders with access status."""
-    folders = _platform_provider.get_available_folders()
+    folders = await asyncio.to_thread(_platform_provider.get_available_folders)
     return {"status": "ok", "folders": [asdict(f) for f in folders]}
 
 
@@ -195,8 +195,10 @@ async def platform_folders_revoke(req: FolderRevokeRequest):
 
 
 @router.get("/browse")
-async def platform_browse(path: Optional[str] = None):
-    """List subdirectories of a given path for the folder picker UI."""
+def platform_browse(path: Optional[str] = None):
+    """List subdirectories of a given path for the folder picker UI. A plain
+    ``def``, so FastAPI runs it off the event loop: a cloud drive may have to
+    fetch its listing, and macOS may first ask the user."""
     home = Path.home()
     target = Path(path) if path else home
 
@@ -240,7 +242,7 @@ async def platform_browse(path: Optional[str] = None):
                     "has_children": has_children,
                 })
     except PermissionError:
-        pass
+        raise HTTPException(status_code=403, detail="This folder can't be opened")
 
     resolved = target.resolve()
     parent = str(resolved.parent) if resolved.parent != resolved else None

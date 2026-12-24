@@ -14,8 +14,11 @@ points only the Codex readers at a staging dir, as before.
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from dataclasses import dataclass, field
+
+from agent_os.utils import cloud_drives
 
 
 def history_home() -> str:
@@ -61,6 +64,31 @@ def _key(path: str) -> str:
     return _normcase(os.path.normpath(path))
 
 
+def folder_state(path: str) -> str:
+    """``folder``, ``missing`` (gone, or not a folder), or ``denied``: the
+    system does not let Orbital check it, so nobody can say it is gone. On
+    macOS, iCloud Drive and the other drives stay closed to an app until the
+    user allows it; ``stat`` is still answered there, so a folder that is
+    ``folder`` here may refuse to be read (:func:`can_read_folder`)."""
+    try:
+        return "folder" if stat.S_ISDIR(os.stat(path).st_mode) else "missing"
+    except PermissionError:
+        return "denied"
+    except (OSError, ValueError):
+        return "missing"
+
+
+def can_read_folder(path: str) -> bool:
+    """Orbital may list ``path``. macOS asks the user on the first such read
+    and holds the call until they answer: never on the event loop."""
+    try:
+        with os.scandir(path) as it:
+            next(it, None)
+        return True
+    except OSError:
+        return False
+
+
 _AGENT_MD_NAMES = ("AGENTS.md", "CLAUDE.md")
 
 
@@ -103,6 +131,9 @@ class HistoryEnv:
     # <root>/<YYYY-MM-DD>/<slug>, one folder per chat. The root and its day
     # folders are containers; a chat folder is a project only as a git repo.
     chat_roots: tuple[str, ...] = ()
+    # The parts of ~/Library that hold cloud drives: the user's own files,
+    # unlike the rest of it.
+    cloud_roots: tuple[str, ...] = ()
 
     @classmethod
     def for_home(cls, home: str | None = None, *,
@@ -133,19 +164,28 @@ class HistoryEnv:
             ".claude", ".codex", ".codebuddy", ".pi", ".kimi-code", ".minimax", ".agents"))
         chats = (_key(os.path.join(home, "Documents", "Codex")),)
         return cls(home=home, temp_roots=tuple(_key(r) for r in temp_roots),
-                   containers=containers, private_roots=private, chat_roots=chats)
+                   containers=containers, private_roots=private, chat_roots=chats,
+                   cloud_roots=tuple(_key(r) for r in cloud_drives.library_roots(home)))
 
     def is_temp(self, path: str | None) -> bool:
         if not path:
             return False
         p = _key(path)
-        return any(p == r or p.startswith(r.rstrip(os.sep) + os.sep) for r in self.temp_roots)
+
+        def under(root: str) -> bool:
+            return p == root or p.startswith(root.rstrip(os.sep) + os.sep)
+
+        library = _key(os.path.join(self.home, "Library"))
+        in_drive = any(under(r) for r in self.cloud_roots)
+        return any(under(r) for r in self.temp_roots if not (in_drive and r == library))
 
     def is_container(self, path: str | None) -> bool:
         if not path:
             return False
         p = _key(path)
-        return p in self.containers or self._chat_depth(p) in (0, 1)
+        home = _key(self.home).rstrip(os.sep) + os.sep
+        return (p in self.containers or self._chat_depth(p) in (0, 1)
+                or (p.startswith(home) and cloud_drives.is_drive_root(p[len(home):])))
 
     def is_chat_folder(self, path: str | None) -> bool:
         """Inside a Codex app chat folder (below a chat root's day folders)."""

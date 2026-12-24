@@ -15,7 +15,9 @@
  *                the request itself lives in the daemon).
  *  - `pending` — the request is out. The sidebar's 项目 header shows a quiet
  *                spinner and App polls the project list so rows appear.
- *  - `failed`  — it answered with an error or the daemon went away. The
+ *  - `failed`  — it answered with an error, the daemon went away, or it
+ *                answered but `left` of the projects did not come in (a
+ *                folder macOS keeps closed, a folder gone since). The
  *                sidebar shows a dismissible notice whose retry re-fires the
  *                SAME request (the daemon skips folders already imported).
  *
@@ -36,11 +38,14 @@ export interface BackgroundImportState {
   request: ImportRequest | null;
   /** Bumped on every answer (settled or failed). */
   finished: number;
+  /** `failed` with an answer: how many projects did not come in. */
+  left?: number;
 }
 
 export type BackgroundImportEvent =
   | { type: 'start'; request: ImportRequest }
   | { type: 'settled' }
+  | { type: 'incomplete'; request: ImportRequest; left: number }
   | { type: 'failed' }
   | { type: 'dismiss' };
 
@@ -56,6 +61,8 @@ export function importReducer(s: BackgroundImportState, e: BackgroundImportEvent
     case 'settled':
       if (s.status !== 'pending') return s;
       return { status: 'idle', request: s.request, finished: s.finished + 1 };
+    case 'incomplete':
+      return { status: 'failed', request: e.request, finished: s.finished + 1, left: e.left };
     case 'failed':
       if (s.status !== 'pending') return s;
       return { status: 'failed', request: s.request, finished: s.finished + 1 };
@@ -66,12 +73,21 @@ export function importReducer(s: BackgroundImportState, e: BackgroundImportEvent
 }
 
 /** What the sidebar's 项目 header and notice show for a state. */
-export function importIndicator(s: BackgroundImportState): { spinner: boolean; failed: boolean } {
-  return { spinner: s.status === 'pending', failed: s.status === 'failed' };
+export function importIndicator(s: BackgroundImportState): { spinner: boolean; failed: boolean; left?: number } {
+  return { spinner: s.status === 'pending', failed: s.status === 'failed', left: s.left };
 }
 
 export function isEmptyImport(r: ImportRequest | null | undefined): boolean {
   return !r || r.folders.length + r.groups.length === 0;
+}
+
+/** Skipped, but in Orbital all the same. */
+const ALREADY_IN = new Set(['already_imported', 'worktree_of_project']);
+
+/** How many of the projects the user asked for did not come in. */
+export function notImported(result: ImportResult | undefined): number {
+  const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+  return skipped.filter((s) => !ALREADY_IN.has(s.reason)).length;
 }
 
 // ── the store ──
@@ -102,7 +118,17 @@ export function startBackgroundImport(request: ImportRequest): Promise<void> {
   if (isEmptyImport(request) || state.status === 'pending') return Promise.resolve();
   dispatch({ type: 'start', request });
   return api<ImportResult>('/api/v2/onboarding/import', { method: 'POST', body: JSON.stringify(request) })
-    .then(() => dispatch({ type: 'settled' }), () => dispatch({ type: 'failed' }));
+    .then((result) => {
+      const left = notImported(result);
+      dispatch(left ? { type: 'incomplete', request, left } : { type: 'settled' });
+    }, () => dispatch({ type: 'failed' }));
+}
+
+/** The Import dialog's own answer: what did not come in is left in the same
+ *  notice, with the same Try again. */
+export function noteImportAnswer(request: ImportRequest, result: ImportResult): void {
+  const left = notImported(result);
+  if (left && state.status !== 'pending') dispatch({ type: 'incomplete', request, left });
 }
 
 /** Retry: the same selection again. */

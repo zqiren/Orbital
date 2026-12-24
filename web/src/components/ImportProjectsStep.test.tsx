@@ -25,6 +25,7 @@ vi.mock('./FolderBrowserPanel', () => ({
   ),
 }));
 
+import { getBackgroundImport, resetBackgroundImportForTests } from '../utils/backgroundImport';
 import ImportProjectsStep from './ImportProjectsStep';
 
 const DAY = 86_400_000;
@@ -310,6 +311,14 @@ describe('ImportProjectsStep — git repos keep arriving while the list is open 
 });
 
 describe('ImportProjectsStep — Import', () => {
+  it('a folder the daemon could not read is left in the sidebar notice, not dropped in silence', async () => {
+    importResponse = async () => ({ created: [], skipped: [{ path: '/Users/x/orbital-test', reason: 'denied' }] });
+    render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
+    await act(async () => { fireEvent.click(submit()); });
+    expect(getBackgroundImport()).toMatchObject({ status: 'failed', left: 1 });
+    resetBackgroundImportForTests();
+  });
+
   it('POSTs one import with the checked folders and groups, reports unchecks, and hands back the landing project', async () => {
     importResponse = async () => ({
       created: [

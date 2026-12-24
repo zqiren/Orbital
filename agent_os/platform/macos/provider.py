@@ -31,6 +31,7 @@ from agent_os.platform.types import (
     SetupResult,
 )
 from agent_os.platform.macos.sandbox import generate_profile
+from agent_os.utils.cloud_drives import library_drives
 
 logger = logging.getLogger("agent_os.platform.macos.provider")
 
@@ -415,6 +416,7 @@ class MacOSPlatformProvider(PlatformProvider):
             ("Desktop", "Desktop"),
             ("Documents", "Documents"),
             ("Downloads", "Downloads"),
+            *library_drives(home),
             ("Developer", "Developer"),
             ("Movies", "Movies"),
             ("Music", "Music"),
@@ -423,11 +425,11 @@ class MacOSPlatformProvider(PlatformProvider):
         ]
         return [
             FolderInfo(
-                path=os.path.join(home, dirname),
+                path=os.path.join(home, where),
                 display_name=display,
                 accessible=True,
             )
-            for dirname, display in well_known
+            for display, where in well_known
         ]
 
     # ------------------------------------------------------------------

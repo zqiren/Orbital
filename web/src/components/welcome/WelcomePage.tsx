@@ -9,7 +9,8 @@
  * Single column: a header, three bands that fold (see foldModel), and a
  * fixed footer with one button.
  *
- *  - Agents: every agent detected on this computer (AgentsBand).
+ *  - Agents: every agent detected on this computer (AgentsBand); starts as
+ *    its one-line summary when one is ready and there are projects to pick.
  *  - Projects: the user's projects by the agent they come from
  *    (AgentProjectsList), then 添加文件夹 (AddFolderLine), which is alone
  *    when the scan found nothing. Start imports exactly the ticks on screen.
@@ -51,7 +52,10 @@ import AgentProjectsList from './AgentProjectsList';
 import AgentGlyph from './AgentGlyph';
 import AutoHeight from './AutoHeight';
 import { AgentsBandBody, AgentsSummary } from './AgentsBand';
-import { canStart, engageOrb, INITIAL_FOLD, isFolded, toggleBand, type FoldInputs, type FoldState } from './foldModel';
+import {
+  agentsStart, canStart, engageOrb, INITIAL_FOLD, isFolded, toggleBand,
+  type AgentsStart, type FoldInputs, type FoldState,
+} from './foldModel';
 import { importCount, importRequestOf, readyAgentCount, welcomeRows } from './welcomeModel';
 
 /** The provider the Orbital band opens on (the prototype's, both languages). */
@@ -124,6 +128,9 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
 
   const [choices, setChoices] = useState<ImportChoices>(NO_CHOICES);
   const [fold, setFold] = useState<FoldState>(INITIAL_FOLD);
+  // The Agents band's start, kept once known: signing in on the open tiles
+  // must not fold them away.
+  const [startedAs, setStartedAs] = useState<AgentsStart>('wait');
   const [conn, setConn] = useState<ConnState>(NO_CONN);
   const [orbTouched, setOrbTouched] = useState(false);
   const submitRef = useRef<() => void>(() => {});
@@ -168,13 +175,16 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
   const nothingFound = scan.settled && !scan.error && !!data && !found;
   const showProjects = found || scan.error || !scan.settled || nothingFound;
   const ready = readyAgentCount(agents.entries);
-  const inputs: FoldInputs = { ready, connected: conn.connected };
+  const checkingAgents = agents.entries === null && !agents.error;
+  const agentsStarts = startedAs !== 'wait' ? startedAs
+    : agentsStart({ ready, checking: checkingAgents, scanning: !scan.settled, found: !!data && hasImportables(data) });
+  if (agentsStarts !== startedAs) setStartedAs(agentsStarts);
+  const inputs: FoldInputs = { ready, connected: conn.connected, agentsStart: agentsStarts };
   const agentsFolded = isFolded('agents', fold, inputs);
   // The Orbital band starts folded when there are projects to pick; it opens by
   // itself when it is the only way in, or when the scan found nothing. While
   // the agents are still being checked it stays folded, so the list does not
   // move when they answer.
-  const checkingAgents = agents.entries === null && !agents.error;
   const orbFolded = orbTouched
     ? isFolded('orb', fold, inputs)
     : (checkingAgents || ready > 0) && !nothingFound && !conn.connected;

@@ -34,7 +34,9 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from agent_os.onboarding.history_paths import HistoryEnv, codex_dir as _codex_dir, history_home
+from agent_os.onboarding.history_paths import (
+    HistoryEnv, codex_dir as _codex_dir, folder_state, history_home,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -60,8 +62,9 @@ def native_projects(home: str | None = None, *, codex_dir: str | None = None,
                     env: HistoryEnv | None = None) -> list[NativeProject]:
     """The live native projects, in the user's order, one per folder. Never
     raises. Dead folders, containers (home, Desktop, ...) and temp folders are
-    left out; a folder inside a git repo is NOT folded onto the repo (the
-    user's project is that folder)."""
+    left out, but not one Orbital may not look at (``folder_state``): the
+    agent's list vouches for it. A folder inside a git repo is NOT folded onto
+    the repo (the user's project is that folder)."""
     from agent_os.onboarding.import_scanner import path_key
 
     out: dict[str, NativeProject] = {}
@@ -73,7 +76,7 @@ def native_projects(home: str | None = None, *, codex_dir: str | None = None,
         for agent, (name, path) in found:
             path = os.path.normpath(path)
             real = os.path.realpath(path)
-            if not os.path.isdir(path) or any(
+            if folder_state(path) == "missing" or any(
                     env.is_container(p) or env.is_temp(p) for p in (path, real)):
                 continue
             key = path_key(path)

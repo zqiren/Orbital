@@ -90,6 +90,23 @@ describe('FolderBrowserPanel', () => {
     expect(browseCallCount()).toBe(1);
   });
 
+  it('a cloud drive is a shortcut under its own name; one that may not be read says so', async () => {
+    const drive = '/home/user/Library/Mobile Documents/com~apple~CloudDocs';
+    const base = apiFn.getMockImplementation()!;
+    apiFn.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path === '/api/v2/platform/folders') {
+        return { status: 'ok', folders: [{ path: drive, display_name: 'iCloud Drive', accessible: true, access_note: null }] };
+      }
+      if (path === `/api/v2/platform/browse?path=${encodeURIComponent(drive)}`) throw new MockApiError(403, 'x');
+      return base(path, init);
+    });
+    render(<FolderBrowserPanel onSelect={() => {}} />);
+    await settle();
+    fireEvent.click(screen.getByText('iCloud Drive'));
+    await settle();
+    expect(screen.getByText("Can't open this folder")).toBeTruthy();
+  });
+
   it('selects a leaf folder (no children) directly on click', async () => {
     const onSelect = vi.fn();
     render(<FolderBrowserPanel onSelect={onSelect} />);
