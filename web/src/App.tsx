@@ -445,10 +445,8 @@ export default function App() {
 
   // 2026-12-17: the compose icon / ⌘N opens the New session page, its chip on
   // the project being looked at (none from anywhere else). Pressed again on
-  // that page it keeps the draft and focuses the box (`focusNonce`); the 无项目
-  // column's New session row starts it over, empty (`newPageKey`).
+  // that page it keeps the draft and focuses the box (`focusNonce`).
   const [focusNonce, setFocusNonce] = useState(0);
-  const [newPageKey, setNewPageKey] = useState(0);
 
   // Spec 146: asks changed in a project. The sidebar badge, an open Workbench
   // and the composer's tray all listen for this window event already.
@@ -686,14 +684,12 @@ export default function App() {
   }
 
   // Deleting the open session moves to the project's most recent remaining
-  // one; with no project, to the New session page.
+  // one.
   function handleSessionDeleted(projectId: string, sessionId: string, remaining: SessionListEntry[]) {
     if (route.name !== 'project' || route.projectId !== projectId || route.sessionId !== sessionId) return;
     const nextId = remaining[0]?.session_id;
     persistActiveSession(projectId, nextId ?? null);
-    setRoute(projects.find((p) => p.project_id === projectId)?.is_scratch
-      ? { name: 'list' }
-      : { name: 'project', projectId, sessionId: nextId });
+    setRoute({ name: 'project', projectId, sessionId: nextId });
   }
 
   // The open session moved to another project: the view follows it.
@@ -719,10 +715,6 @@ export default function App() {
     }));
   }
   function handleNewInProject(projectId: string) {
-    if (projects.find((p) => p.project_id === projectId)?.is_scratch) {
-      handleFreshNewSession();
-      return;
-    }
     handleOpenProjectPage(projectId);
     requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
   }
@@ -764,13 +756,6 @@ export default function App() {
       const p = r.name === 'project' ? projects.find((x) => x.project_id === r.projectId) : undefined;
       return p && !p.is_scratch ? { name: 'list', newIn: p.project_id } : { name: 'list' };
     });
-  }
-
-  function handleFreshNewSession() {
-    setNewPageKey((n) => n + 1);
-    setFocusNonce((n) => n + 1);
-    setRoute({ name: 'list' });
-    setMobileView('content');
   }
 
   function handleNewProject() {
@@ -1112,7 +1097,6 @@ export default function App() {
             backdrop. */}
         {onHome && (
           <NewSessionPage
-            key={newPageKey}
             setRoute={setRoute}
             projects={projects}
             newIn={route.name === 'list' ? route.newIn : undefined}

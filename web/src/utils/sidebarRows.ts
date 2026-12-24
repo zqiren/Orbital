@@ -67,7 +67,7 @@ export function sidebarRows({
   return { rows, hidden: nodes.length - rows.length };
 }
 
-/** The one highlighted row under PROJECTS (and No project), or null. */
+/** The one highlighted row under PROJECTS, or null. */
 export type SidebarCurrent =
   | { kind: 'project'; projectId: string }
   | { kind: 'conversation'; projectId: string; sessionId: string };

@@ -79,9 +79,9 @@ beforeEach(() => {
 });
 
 describe('DesktopSidebar — projects open in place', () => {
-  it('nothing remembered: the first project is open, the rest and No project folded', () => {
+  it('nothing remembered: the first project is open, the rest folded', () => {
     render(<Harness />);
-    expect(['qt', 'p1', 'p2'].map(isOpen)).toEqual([false, true, false]);
+    expect(['p1', 'p2'].map(isOpen)).toEqual([true, false]);
     expect(within(id('project-sessions-p1')).getAllByTestId(/^session-list-item-/)).toHaveLength(5);
   });
 
@@ -127,17 +127,14 @@ describe('DesktopSidebar — projects open in place', () => {
     expect(selected()).toEqual(['session-list-item-c1']);
   });
 
-  it('No project sits above the projects and opens in place; it has no page and no menu', () => {
-    render(<Harness />);
-    const order = screen.getAllByTestId(/^sidebar-project-(qt|p\d)$/).map((e) => e.getAttribute('data-testid'));
-    expect(order[0]).toBe('sidebar-project-qt');
-    expect(id('sidebar-project-qt')).toHaveTextContent('No project');
-    fireEvent.click(id('sidebar-project-name-qt'));
-    expect(has('session-list-item-q1')).toBe(true);
-    expect(spies.onOpenProject).not.toHaveBeenCalled();
-    expect(has('sidebar-project-more-qt')).toBe(false);
-    fireEvent.click(id('sidebar-project-name-qt'));
-    expect(isOpen('qt')).toBe(false);
+  it('sessions with no project have no row here, also while one is open', () => {
+    render(<Harness start={{ name: 'project', projectId: 'qt', sessionId: 'q1' }} />);
+    expect(screen.getAllByTestId(/^sidebar-project-(qt|p\d)$/).map((e) => e.getAttribute('data-testid')))
+      .toEqual(['sidebar-project-p1', 'sidebar-project-p2', 'sidebar-project-p3']);
+    expect(id('app-sidebar')).not.toHaveTextContent(/No project|Quick Tasks/);
+    expect(has('session-list-item-q1')).toBe(false);
+    expect(selected()).toEqual([]);
+    expect(isOpen('p1')).toBe(true); // the first project's default is untouched
   });
 
   it('a project with no conversations offers New session, and only that', () => {
@@ -198,7 +195,7 @@ describe('DesktopSidebar — rows and marks', () => {
     render(<Harness />);
     const weight = (p: string) => id(`sidebar-project-name-${p}`).style.fontWeight;
     const isOpen = (p: string) => id(`sidebar-fold-${p}`).getAttribute('aria-expanded');
-    for (const [p, w] of [['p1', '600'], ['p2', '500'], ['p3', '600'], ['qt', '600']]) {
+    for (const [p, w] of [['p1', '600'], ['p2', '500'], ['p3', '600']]) {
       const before = isOpen(p);
       expect(weight(p)).toBe(w);
       fireEvent.click(id(`sidebar-fold-${p}`));

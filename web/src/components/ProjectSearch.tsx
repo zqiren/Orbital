@@ -12,7 +12,8 @@
  * project in the project list's order; typing keeps the projects whose name
  * or folder name contains the text, then every session of any project whose
  * title does, newest first (an automation's runs are one row, its newest
- * match). ↑/↓ move, Enter opens, Esc, a click outside or ⌘K again closes it
+ * match). Typing "No project" itself lists every session with no project:
+ * they have no row in the sidebar (2026-12-24). ↑/↓ move, Enter opens, Esc, a click outside or ⌘K again closes it
  * and gives focus back. Nothing matching lists nothing.
  *
  * The session lists are read when the box opens, a few projects at a time,
@@ -88,7 +89,8 @@ const MAX_SESSION_HITS = 100;
 /** Session lists read at once while the box is open. */
 const LIST_CONCURRENCY = 4;
 
-/** Every session of any project whose title contains `query`, newest first. */
+/** Every session of any project whose title contains `query`, newest first;
+ *  every session with no project when `query` is that label. */
 export function sessionSearchItems(
   projects: readonly Project[],
   lists: ReadonlyMap<string, readonly SessionListEntry[]>,
@@ -96,15 +98,21 @@ export function sessionSearchItems(
   t: (k: StringKey) => string,
 ): SearchItem[] {
   if (!query.trim()) return [];
+  const noProject = t('newSession.noProject');
+  const all = query.trim().toLocaleLowerCase() === noProject.toLocaleLowerCase();
   const at = (s: SessionListEntry) => Date.parse(s.last_activity_at ?? '') || 0;
-  return projects.flatMap((p) => searchSessions(lists.get(p.project_id) ?? [], query).map((session): SearchItem => ({
+  const hitsOf = (p: Project) => {
+    const list = lists.get(p.project_id) ?? [];
+    return all && p.is_scratch ? list.filter((s) => s.origin !== 'memory') : searchSessions(list, query);
+  };
+  return projects.flatMap((p) => hitsOf(p).map((session): SearchItem => ({
     kind: 'session',
     id: session.session_id,
     projectId: p.project_id,
     session,
-    label: sessionSearchTitle(session),
+    label: sessionSearchTitle(session) || t('workbench.card.untitled'),
     alias: '',
-    detail: p.is_scratch ? t('newSession.noProject') : projectDisplayName(p, t),
+    detail: p.is_scratch ? noProject : projectDisplayName(p, t),
   }))).sort((a, b) => at(b.session!) - at(a.session!)).slice(0, MAX_SESSION_HITS);
 }
 

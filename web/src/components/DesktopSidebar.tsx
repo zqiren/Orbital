@@ -11,9 +11,9 @@
  *
  * A project row: the name opens the project's page and opens the row; the
  * folder only folds and unfolds (on hover it turns into the chevron); "…" and
- * a right-click offer Automations and Settings; dragging reorders. "No
- * project" sits above them and opens in place like one; it has no page, so
- * its name folds too. Which conversations show, the highlight and the name's
+ * a right-click offer Automations and Settings; dragging reorders. Sessions
+ * with no project are not listed here: they are on the New session page and
+ * in the search. Which conversations show, the highlight and the name's
  * weight: utils/sidebarRows. What the device remembers: utils/sidebarState.
  *
  * Nothing folds the column by itself. ⌘B / Ctrl+B does (SidebarRail).
@@ -77,8 +77,7 @@ export interface DesktopSidebarProps {
   onImportProjects?: () => void;
   onReorderProjects: (orderedIds: string[]) => Promise<unknown>;
   onOpenProject: (projectId: string) => void;
-  /** The project's page with its composer focused (no project: the New
-   *  session page, empty). */
+  /** The project's page with its composer focused. */
   onNewInProject: (projectId: string) => void;
   onOpenAutomations: (projectId: string) => void;
   onOpenProjectSettings: (projectId: string) => void;
@@ -138,7 +137,6 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
     projects, agentStatuses, statusSummaries, pendingApprovals, subAgentsRunning, unreadCounts, route,
   } = props;
   const t = useT();
-  const scratch = projects.find((p) => p.is_scratch);
   const regular = useMemo(() => projects.filter((p) => !p.is_scratch), [projects]);
   const regularIds = useMemo(() => regular.map((p) => p.project_id), [regular]);
 
@@ -156,6 +154,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
   // Arriving at a project's page or at a conversation opens its project,
   // wherever the click was. Folding it afterwards holds until the next move.
   const here = route.name === 'project' && route.page === undefined
+    && regularIds.includes(route.projectId)
     ? { projectId: route.projectId, key: `${route.projectId}\u0000${route.sessionId ?? ''}` } : null;
   const arrivedRef = useRef<string | null>(null);
   useEffect(() => {
@@ -182,8 +181,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
   function renderProject(project: Project) {
     const id = project.project_id;
     const isOpen = open.has(id);
-    const isScratch = !!project.is_scratch;
-    const name = isScratch ? t('newSession.noProject') : projectDisplayName(project, t);
+    const name = projectDisplayName(project, t);
     const selected = current?.kind === 'project' && current.projectId === id;
     const status = projectMarkState(getProjectDotColor(id, agentStatuses, pendingApprovals, subAgentsRunning));
     // Open, its conversations carry their own marks. Folded, the corner says
@@ -193,9 +191,9 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
     const row = (
       <div
         data-testid={`sidebar-project-${id}`}
-        data-tour={isScratch ? 'quick-tasks-row' : selected ? 'project-header' : undefined}
+        data-tour={selected ? 'project-header' : undefined}
         className={`side-row side-project${selected ? ' is-sel' : ''}${menuHere ? ' has-menu' : ''}`}
-        onContextMenu={isScratch ? undefined : (e) => {
+        onContextMenu={(e) => {
           e.preventDefault();
           setMenu({ kind: 'project', projectId: id, anchor: { x: e.clientX, y: e.clientY } });
         }}
@@ -223,7 +221,6 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           aria-current={selected ? 'page' : undefined}
           title={[name, statusSummaries[id]].filter(Boolean).join('\n')}
           onClick={() => {
-            if (isScratch) { setOpen(id, !isOpen); return; }
             setOpen(id, true);
             props.onOpenProject(id);
           }}
@@ -232,23 +229,21 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
         >
           <span className="block truncate">{name}</span>
         </button>
-        {!isScratch && (
-          <button
-            type="button"
-            data-testid={`sidebar-project-more-${id}`}
-            aria-label={`${name} · ${t('sessionItem.more')}`}
-            aria-haspopup="menu"
-            aria-expanded={menuHere}
-            data-tip={menuHere ? undefined : t('sessionItem.more')}
-            onClick={(e) => {
-              const anchor = e.currentTarget;
-              setMenu(menuHere ? null : { kind: 'project', projectId: id, anchor });
-            }}
-            className="side-more"
-          >
-            <MoreHorizontal size={14} aria-hidden="true" />
-          </button>
-        )}
+        <button
+          type="button"
+          data-testid={`sidebar-project-more-${id}`}
+          aria-label={`${name} · ${t('sessionItem.more')}`}
+          aria-haspopup="menu"
+          aria-expanded={menuHere}
+          data-tip={menuHere ? undefined : t('sessionItem.more')}
+          onClick={(e) => {
+            const anchor = e.currentTarget;
+            setMenu(menuHere ? null : { kind: 'project', projectId: id, anchor });
+          }}
+          className="side-more"
+        >
+          <MoreHorizontal size={14} aria-hidden="true" />
+        </button>
       </div>
     );
     const conversations = isOpen && (
@@ -259,7 +254,6 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
         current={current?.kind === 'conversation' && current.projectId === id}
         activeOnly={activeOnly}
         kind={kind}
-        guide={!isScratch}
         onOpen={props.onOpenSession}
         onDeleted={props.onSessionDeleted}
         onMoved={props.onSessionMoved}
@@ -284,7 +278,6 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
       id, label: t(labelKey), checked: kind === id, onPick: () => { setKind(id); writeKind(id); },
     }));
 
-  const scratchRow = scratch && renderProject(scratch);
   const kindLabel = kind === 'all' ? null : t(KINDS.find((k) => k.id === kind)!.labelKey);
   const filterLabel = [t('sidebar.filterActive'), kindLabel].filter(Boolean).join(' · ');
 
@@ -389,12 +382,6 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
             onDismissImportFailure={props.onDismissImportFailure}
           />
 
-          {scratchRow && (
-            <div className="side-pin">
-              {scratchRow.row}
-              {scratchRow.conversations}
-            </div>
-          )}
           <ProjectReorder ids={regularIds} onReorder={props.onReorderProjects}>
             {regular.map((project) => {
               const { row, conversations, isOpen } = renderProject(project);

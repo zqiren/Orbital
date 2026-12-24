@@ -28,8 +28,6 @@ export interface ProjectConversationsProps {
   current: boolean;
   activeOnly: boolean;
   kind: SessionFilter;
-  /** The guide line down the left (a project's rows; not No project's). */
-  guide: boolean;
   onOpen: (projectId: string, sessionId: string) => void;
   onDeleted: (projectId: string, sessionId: string, remaining: SessionListEntry[]) => void;
   onMoved: (projectId: string, sessionId: string, toProjectId: string) => void;
@@ -42,7 +40,7 @@ export interface ProjectConversationsProps {
 }
 
 export default function ProjectConversations({
-  projectId, projects, openId, current, activeOnly, kind, guide,
+  projectId, projects, openId, current, activeOnly, kind,
   onOpen, onDeleted, onMoved, onNew, selectionHere, onSelectionStart, foot,
 }: ProjectConversationsProps) {
   const t = useT();
@@ -85,7 +83,7 @@ export default function ProjectConversations({
 
   return (
     <div data-testid={`project-sessions-${projectId}`}>
-      <div ref={listRef} className={guide ? 'side-kids has-guide' : 'side-kids'}>
+      <div ref={listRef} className="side-kids has-guide">
         {rows.map((n) => (n.type === 'session' ? renderRow(n.session) : renderGroup(n.group)))}
       </div>
       {none && (

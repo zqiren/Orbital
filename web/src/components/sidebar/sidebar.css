@@ -56,7 +56,6 @@
 .side-project:hover .side-more, .side-project:has(:focus-visible) .side-more, .side-project.has-menu .side-more { display: flex; }
 @media (hover: none) { .side-more { display: flex; } }
 
-.side-pin { padding-bottom: 4px; margin-bottom: 4px; border-bottom: 1px solid var(--color-chrome-line); }
 .side-open { margin: 8px 0; }
 
 /* A conversation: one 28px line, a step quieter than the names. */

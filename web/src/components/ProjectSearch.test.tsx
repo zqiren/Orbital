@@ -245,6 +245,22 @@ describe('ProjectSearch — sessions', () => {
     expect(screen.queryByTestId('project-search')).toBeNull();
   });
 
+  it('"No project" lists every session with no project, untitled ones too', async () => {
+    listing.lists = {
+      p1: [sess('a', 'Fix the header', 30)],
+      scratch: [sess('d', 'What is a header?', 5), sess('e', null as unknown as string, 900)],
+    };
+    const onOpenSession = vi.fn();
+    setup(vi.fn(), onOpenSession);
+    fireEvent.click(screen.getByText('icon'));
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    fireEvent.change(screen.getByTestId('project-search-input'), { target: { value: 'no project' } });
+    expect(rows()).toEqual(['session-search-row-d', 'session-search-row-e']);
+    expect(screen.getByTestId('session-search-row-e')).toHaveTextContent('Untitled task');
+    fireEvent.click(screen.getByTestId('session-search-row-e'));
+    expect(onOpenSession).toHaveBeenCalledWith('scratch', 'e');
+  });
+
   it('projects come before sessions, and an automation is one row, its newest run', async () => {
     const run = (id: string, h: number) => sess(id, "[Triggered by schedule 'Notes digest' (0 9 * * *)]", h, { trigger_type: 'schedule' });
     listing.lists = { p3: [run('r1', 50), run('r2', 3), run('r3', 20)] };
