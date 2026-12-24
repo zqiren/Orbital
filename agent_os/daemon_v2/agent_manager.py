@@ -7099,14 +7099,19 @@ class AgentManager:
             # in-memory rows; walk from the tail and stop once both are known.
             # Spec 154 §5.3: bookkeeping ``user`` rows (the record turn's ask)
             # are not the user's message.
-            last_user_at = last_reply_at = None
+            # Spec 228: ``first_reply_at`` is the first reply after the user's
+            # last message (None when the user spoke last).
+            last_user_at = last_reply_at = first_reply_at = None
             for rec in reversed(msgs):
                 if not isinstance(rec, dict):
                     continue
                 if last_user_at is None and is_user_row(rec):
                     last_user_at = rec.get("timestamp")
-                elif last_reply_at is None and is_reply_row(rec):
-                    last_reply_at = rec.get("timestamp")
+                elif is_reply_row(rec):
+                    if last_reply_at is None:
+                        last_reply_at = rec.get("timestamp")
+                    if last_user_at is None:
+                        first_reply_at = rec.get("timestamp") or first_reply_at
                 if last_user_at is not None and last_reply_at is not None:
                     break
             # Spec 154 §5.3: the asks this session opened, oldest first.
@@ -7152,6 +7157,7 @@ class AgentManager:
                 "last_activity_at": last_activity_at,
                 "last_user_at": last_user_at,
                 "last_reply_at": last_reply_at,
+                "first_reply_at": first_reply_at,
                 # Cross-project read scope (Spec 12 §2c) — the scope chip's
                 # canonical source is the dedicated GET endpoint, but the list
                 # entry carries it too so the sidebar can render it inline.
@@ -7250,6 +7256,7 @@ class AgentManager:
                 "last_activity_at": native.last_activity,
                 "last_user_at": None,
                 "last_reply_at": None,
+                "first_reply_at": None,
                 "scope": self.get_session_scope(project_id, sid),
             })
         return entries

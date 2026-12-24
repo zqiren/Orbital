@@ -46,7 +46,9 @@ INDEX_FILENAME = ".session-index.sqlite"
 #   "6": a pin to a retired slug reads as its successor (spec 193).
 #   "7": ``worktree`` on a session that works in a git worktree (2026-12-03).
 #   "8": ``_turn_end`` — how the last ended turn ended (spec 222 §5.4).
-INDEX_VERSION = "8"
+#   "9": ``first_reply_at`` — the first reply after the user's last message
+#        (spec 228 step 1); an autonomy note is no longer a reply.
+INDEX_VERSION = "9"
 
 # ``_kind`` tags of daemon bookkeeping rows (spec 112 A6, 124, 146). Some are
 # ``role: "user"`` (the record turn's [MEMORY] ask), but none is the user's
@@ -260,7 +262,8 @@ def is_reply_row(rec: dict) -> bool:
     The session list exposes the timestamp of the last such row as
     ``last_reply_at`` (spec 108): "the agent finished / needs you" after the
     user's last message. A row shape this does not know is not a reply —
-    a missed badge, never a false one.
+    a missed badge, never a false one. The client's twin is ``isReplyRow``
+    (web/src/utils/chatTransform.ts); ``replyRowFixtures.json`` pins both.
     """
     # Spec 112 A6: rows the end-of-run memory record turn produced (and the
     # row that asked for it) never answer the user — the reply before them
@@ -274,6 +277,11 @@ def is_reply_row(rec: dict) -> bool:
         meta = rec.get("_meta") or {}
         if isinstance(meta, dict) and meta.get("event") in REPLY_META_EVENTS:
             return True
+        # Changing the project's autonomy leaves a note for the model in every
+        # loaded session. It answers nobody and the chat does not draw it, so
+        # nothing could ever read it (spec 228).
+        if str(rec.get("content") or "").startswith("[autonomy changed to "):
+            return False
         # Task signal ("Task completed" / "Task blocked") or a management
         # notice that ends the turn (LLM error, cancelled).
         return rec.get("source") in ("queue_signal", "management")
@@ -310,6 +318,7 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
     last_real = None
     last_user_at = None  # timestamp of the last user row (spec 108)
     last_reply_at = None  # timestamp of the last reply-class row (spec 108)
+    first_reply_at = None  # first reply-class row after the last user row (spec 228)
     ask_ids: list[str] = []  # asks this session opened, in order (spec 154)
     turn_end = TurnEndTracker()  # the last ended turn (spec 222 §5.4)
     with open(path, "r", encoding="utf-8") as fh:
@@ -363,8 +372,10 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
                 if first_user_content is None:
                     first_user_content = rec.get("content")
                 last_user_at = rec.get("timestamp")
+                first_reply_at = None
             elif is_reply_row(rec):
                 last_reply_at = rec.get("timestamp")
+                first_reply_at = first_reply_at or last_reply_at
             last_real = rec
     if first_real is None or is_worker:
         return None
@@ -402,6 +413,9 @@ def derive_disk_entry(path: str, uuid: str) -> dict | None:
         # last showed; both are daemon-clock ISO strings.
         "last_user_at": last_user_at,
         "last_reply_at": last_reply_at,
+        # Spec 228: where the answer to the user's last message begins; the
+        # chat needs it to know whether the unread part is loaded.
+        "first_reply_at": first_reply_at,
     }
     if ask_ids:
         # Spec 154 §5.3: the link from a session to the asks it opened (the

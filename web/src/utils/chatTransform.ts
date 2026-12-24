@@ -47,7 +47,15 @@ export interface Activity {
   timestamp: string;
 }
 
-export type DisplayItem =
+/**
+ * One row of the drawn conversation. `reply_at` (spec 228) says which reply
+ * of the session file it shows: that row's own timestamp, as the session
+ * list's `last_reply_at` carries it. Only items built from stored history
+ * have it; one drawn live gets it when the end-of-turn refetch replaces it.
+ */
+export type DisplayItem = DisplayItemShape & { reply_at?: string };
+
+type DisplayItemShape =
   | { type: 'user_message'; content: string; timestamp: string; target?: string; isHistorical?: boolean }
   | {
       type: 'agent_message';
@@ -650,6 +658,8 @@ interface OpenCapsule {
   defaultExpanded: boolean;
   /** Spec 112: opened by a `_kind: "memory_record"` tool turn. */
   memoryRecord?: boolean;
+  /** A reply with no bubble of its own (its row's time) is a step here. */
+  replyAt?: string;
 }
 
 // [Sub-agent] lifecycle markers persisted to JSONL by the lifecycle observer.
@@ -761,6 +771,9 @@ function parseFanoutSummary(
   }
   return { fanoutId: header[1], statuses };
 }
+
+/** Orbital's calls that end a task; a `queue_signal` row follows each. */
+const MARK_TASK_TOOLS = new Set(['mark_task_complete', 'mark_task_blocked']);
 
 // Spec 134 Part B: background job groups reuse the fanout card. A
 // `shell(background=true)` result carries `_meta.background_job`; the
@@ -999,6 +1012,38 @@ function isWorkerResultMarker(msg: ChatMessage | undefined, delivery: ChatMessag
   return handle === delivery.target;
 }
 
+/** `_kind` tags of the daemon's own bookkeeping rows (never replies). */
+const BOOKKEEPING_KINDS = new Set(['memory_record', 'memory_tidy', 'ask_card']);
+/** `_meta.event` of the system rows that answer the user. */
+const REPLY_META_EVENTS = new Set([
+  'sub_agent_terminal', 'interaction_required', 'job_terminal', 'start_failed', 'sub_agent_dispatch_failed',
+]);
+
+/**
+ * Does this row answer the user? The twin of the daemon's `is_reply_row`
+ * (agent_os/daemon_v2/session_index.py), which decides `last_reply_at`;
+ * replyRowFixtures.json is read by both sides' tests. A worker run the /chat
+ * endpoint adds (`source: 'sub_agent'`) is not a row of the file.
+ */
+export function isReplyRow(msg: ChatMessage): boolean {
+  if (msg._kind && BOOKKEEPING_KINDS.has(msg._kind)) return false;
+  if (msg.source === 'sub_agent') return false;
+  if (msg.role === 'assistant') return !(msg.tool_calls && msg.tool_calls.length > 0);
+  if (msg.role === 'system') {
+    if (typeof msg._meta?.event === 'string' && REPLY_META_EVENTS.has(msg._meta.event)) return true;
+    if (typeof msg.content === 'string' && msg.content.startsWith('[autonomy changed to ')) return false;
+    return msg.source === 'queue_signal' || msg.source === 'management';
+  }
+  return false;
+}
+
+/** `item` shows this reply row; of two rows on one item the later one wins. */
+function stampReply(item: DisplayItem | undefined, msg: ChatMessage): void {
+  if (!item || !msg.timestamp || !isReplyRow(msg)) return;
+  if (item.reply_at && Date.parse(item.reply_at) >= Date.parse(msg.timestamp)) return;
+  item.reply_at = msg.timestamp;
+}
+
 /**
  * The worker bubble for a `sub_agent_terminal` completed row carrying
  * `_meta.reply`, or null when the row has no reply or the worker's bubble for
@@ -1032,19 +1077,21 @@ function terminalReplyBubble(msg: ChatMessage, items: DisplayItem[]): DisplayIte
 }
 
 /**
- * True when a bubble from `handle` (its reply, or its run capsule) has been
+ * The bubble from `handle` (its last message with text, else its run capsule)
  * drawn at or after `from` and since the user's last message: the worker's
  * finish is already on screen, so its "completed" line would only repeat it.
  */
-function workerSpokeSince(items: DisplayItem[], handle: string, from: number): boolean {
+function workerItemSince(items: DisplayItem[], handle: string, from: number): DisplayItem | undefined {
+  let run: DisplayItem | undefined;
   for (let k = items.length - 1; k >= from; k--) {
     const it = items[k];
-    if (it.type === 'user_message') return false;
-    if ((it.type === 'agent_message' || it.type === 'agent_run') && it.source === handle) {
-      return true;
-    }
+    if (it.type === 'user_message') break;
+    if (it.type !== 'agent_message' && it.type !== 'agent_run') continue;
+    if (it.source !== handle) continue;
+    if (it.type === 'agent_message' && it.content.trim()) return it;
+    run ??= it;
   }
-  return false;
+  return run;
 }
 
 function parseSubAgentSystemMessage(
@@ -1274,12 +1321,22 @@ export function transformChatHistory(
   // Where each worker's latest dropped "Message sent to" marker would have
   // stood in `items`: a completion looks for that dispatch's bubble after it.
   const lastSentAt = new Map<string, number>();
+  // Spec 228: the bubble of the latest mark_task_* call, for the "Task
+  // completed" / "Task blocked" row that follows it and draws nothing.
+  let signalItem: DisplayItem | undefined;
+
+  /** Draw a row as `item`, which then shows that row's reply. */
+  function pushRow(item: DisplayItem, msg: ChatMessage): void {
+    stampReply(item, msg);
+    items.push(item);
+  }
   function flushCompletionReplies(onlyId?: string): void {
     for (const [id, reply] of completionReplies) {
       if (onlyId !== undefined && id !== onlyId) continue;
       completionReplies.delete(id);
       finalizeCapsule();
-      items.push({ type: 'agent_message', content: reply.content, source: reply.source, timestamp: reply.timestamp });
+      signalItem = { type: 'agent_message', content: reply.content, source: reply.source, timestamp: reply.timestamp };
+      items.push(signalItem);
     }
   }
 
@@ -1310,6 +1367,7 @@ export function transformChatHistory(
         ended_at: status === 'running' ? null : currentCapsule.endedAtMs,
         ...(currentCapsule.defaultExpanded ? { defaultExpanded: true } : {}),
         ...(currentCapsule.memoryRecord ? { memory_record: true } : {}),
+        ...(currentCapsule.replyAt ? { reply_at: currentCapsule.replyAt } : {}),
       });
     }
     currentCapsule = null;
@@ -1524,7 +1582,7 @@ export function transformChatHistory(
       // Surface the boundary, drop the body: the content is the summary the
       // model reads, not something to paste into the transcript.
       finalizeCapsule();
-      items.push({ type: 'compaction_marker', timestamp: msg.timestamp });
+      pushRow({ type: 'compaction_marker', timestamp: msg.timestamp }, msg);
       i++;
       continue;
     }
@@ -1696,6 +1754,13 @@ export function transformChatHistory(
     }
 
     if (msg.role === 'system') {
+      if (msg.source === 'queue_signal') {
+        // Draws nothing: it closes the turn whose mark_task_* call said it.
+        flushCompletionReplies();
+        stampReply(signalItem, msg);
+        i++;
+        continue;
+      }
       // Spec 196 D2: "the user put these files back" is for the agent only
       // (the turn line's 已撤销 N 个 and the toast are the user's side). No
       // capsule finalize: a row deferred mid-run must not split the capsule.
@@ -1716,7 +1781,7 @@ export function transformChatHistory(
       }
       if (msg._meta?.approval_request) {
         finalizeCapsule();
-        items.push({
+        pushRow({
           type: 'approval_card',
           what: msg.content ?? '',
           tool_name: (msg._meta.tool_name as string) ?? '',
@@ -1725,7 +1790,7 @@ export function transformChatHistory(
           recent_activity: [],
           reasoning: msg._meta.reasoning as string | undefined,
           resolved: msg._meta.resolution as 'approved' | 'denied' | undefined,
-        });
+        }, msg);
         i++;
         continue;
       }
@@ -1761,12 +1826,12 @@ export function transformChatHistory(
           typeof msg._meta?.display_content === 'string'
             ? (msg._meta.display_content as string)
             : (msg.content ?? '');
-        items.push({
+        pushRow({
           type: 'fanout_summary',
           fanout_id: group?.group_id ?? '',
           content: displayContent,
           timestamp: msg.timestamp,
-        });
+        }, msg);
         i++;
         continue;
       }
@@ -1798,12 +1863,12 @@ export function transformChatHistory(
           typeof msg._meta?.display_content === 'string'
             ? (msg._meta.display_content as string)
             : (msg.content ?? '');
-        items.push({
+        pushRow({
           type: 'fanout_summary',
           fanout_id: fanoutSummary.fanoutId,
           content: displayContent,
           timestamp: msg.timestamp,
-        });
+        }, msg);
         i++;
         continue;
       }
@@ -1925,7 +1990,18 @@ export function transformChatHistory(
               endActivity.action === 'failed' ||
               endActivity.action === 'interrupted' ||
               (endActivity.action === 'stopped' && !!endActivity.count));
-          if (keepLine && endActivity) items.push(applyDispatchFailureReason(endActivity, markerMeta, tr));
+          if (keepLine && endActivity) {
+            pushRow(applyDispatchFailureReason(endActivity, markerMeta, tr), msg);
+          } else {
+            // The reply under this card (just placed or already there), else
+            // the card: never "the last item", which can be another worker's.
+            const under = items[items.lastIndexOf(card) + 1];
+            stampReply(
+              !card.folded && under?.type === 'agent_message' && under.source === card.handle && !under.isHeaderOnly
+                ? under : card,
+              msg,
+            );
+          }
           i++;
           continue;
         }
@@ -1939,7 +2015,7 @@ export function transformChatHistory(
       const replyBubble = terminalReplyBubble(msg, items);
       if (replyBubble) {
         finalizeCapsule();
-        items.push(replyBubble);
+        pushRow(replyBubble, msg);
         i++;
         continue;
       }
@@ -1958,14 +2034,14 @@ export function transformChatHistory(
       // no longer just ends mid-capsule (2026-11-11, E33).
       if (msg.content === CANCELLED_BY_USER) {
         finalizeCapsule();
-        items.push({ type: 'sub_agent_activity', action: 'stopped', handle: 'orbital', timestamp: msg.timestamp });
+        pushRow({ type: 'sub_agent_activity', action: 'stopped', handle: 'orbital', timestamp: msg.timestamp }, msg);
         i++;
         continue;
       }
       const managerFailure = managerFailureRow(msg);
       if (managerFailure) {
         finalizeCapsule();
-        items.push(managerFailure);
+        pushRow(managerFailure, msg);
         i++;
         continue;
       }
@@ -2006,17 +2082,17 @@ export function transformChatHistory(
       // A completion stays only when nothing else says the worker finished:
       // no bubble from it since its dispatch (an older row with no reply in
       // its _meta and no transcript join, or a turn that wrote no text).
-      if (
-        activity
-        && activity.action === 'completed'
-        && workerSpokeSince(items, activity.handle, lastSentAt.get(activity.handle) ?? 0)
-      ) {
+      const said = activity?.action === 'completed'
+        ? workerItemSince(items, activity.handle, lastSentAt.get(activity.handle) ?? 0)
+        : undefined;
+      if (said) {
+        stampReply(said, msg);
         i++;
         continue;
       }
       if (activity) {
         finalizeCapsule();
-        items.push(applyDispatchFailureReason(activity, msg._meta, tr));
+        pushRow(applyDispatchFailureReason(activity, msg._meta, tr), msg);
       }
       // Other system messages (ping-pong guard, etc.) remain dropped — they
       // are not user-facing.
@@ -2035,6 +2111,7 @@ export function transformChatHistory(
 
     if (msg.role === 'user') {
       flushCompletionReplies();
+      signalItem = undefined;
       finalizeCapsule();
       items.push({
         type: 'user_message',
@@ -2074,6 +2151,7 @@ export function transformChatHistory(
     }
 
     if (msg.role === 'assistant') {
+      signalItem = undefined;
       const rawText = msg.content && msg.content.trim() ? msg.content : null;
       const reasoning = (msg.reasoning_content ?? '').trim();
       const hasTools = !!(msg.tool_calls && msg.tool_calls.length > 0);
@@ -2092,12 +2170,14 @@ export function transformChatHistory(
       if (text) {
         // Visible text closes any open capsule, then emits inline.
         finalizeCapsule();
-        items.push({
+        const bubble: DisplayItem = {
           type: 'agent_message',
           content: text,
           source: msg.source,
           timestamp: msg.timestamp,
-        });
+        };
+        pushRow(bubble, msg);
+        if (msg.tool_calls?.some((tc) => MARK_TASK_TOOLS.has(tc.function.name))) signalItem = bubble;
       } else if (reasoning || hasTools) {
         // Silent assistant turn. If we're already inside a capsule with
         // prior items, insert an empty agent_message marker so the UI
@@ -2118,13 +2198,13 @@ export function transformChatHistory(
         // emit NOTHING — a silent permanent disappearance. Emit a minimal
         // header-only marker so the turn is always represented in the UI.
         finalizeCapsule();
-        items.push({
+        pushRow({
           type: 'agent_message',
           content: '',
           source: msg.source,
           timestamp: msg.timestamp,
           isHeaderOnly: true,
-        });
+        }, msg);
       }
 
       // Machinery (reasoning + tool_calls) flows into the capsule that
@@ -2154,6 +2234,8 @@ export function transformChatHistory(
           // Therefore never force-expand here — open collapsed.
           currentCapsule = openCapsuleAt(msg.timestamp, false);
         }
+        // A final reply with no bubble of its own is a step of this capsule.
+        if (!text && isReplyRow(msg)) currentCapsule.replyAt = msg.timestamp;
         // The reply's status opens its batch: the fold's step label.
         if (status) {
           currentCapsule.items.push({
