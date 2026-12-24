@@ -1050,6 +1050,9 @@ export interface AgentAvailability {
    *  account's snapshot (old clients); a client with `accounts` reads each
    *  account's own. */
   accounts?: AvailableAccount[];
+  /** Whether it got the tool that hands work to other agents, as its last
+   *  start at the top of a conversation showed. Absent = not known yet. */
+  can_dispatch?: boolean;
 }
 
 /** Spec 212 — one account of an agent in GET /api/v2/agents/available.

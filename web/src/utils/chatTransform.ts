@@ -16,6 +16,7 @@ import {
   type DispatchCardItem,
 } from './dispatchCards';
 import { isStatusOnly, statusOf } from './statusTag';
+import { sessionToolCall, type SessionToolCall } from './sessionTools';
 
 /**
  * Locale-aware translator for activity descriptions. Defaults to English so
@@ -93,6 +94,11 @@ export type DisplayItem =
        * message Orbital sent, straight from the tool call's arguments.
        */
       dispatch?: ToolCallDispatch;
+      /**
+       * A conversation search (Orbital's list_sessions / read_session, from
+       * any agent): drawn as its own line, not as a tool row.
+       */
+      session_tool?: SessionToolCall;
       isHistorical?: boolean;
     }
   | {
@@ -1334,6 +1340,7 @@ export function transformChatHistory(
     const toolCallRow = (row: SubAgentToolRow, r: number): CapsuleChild => {
       const name = row.name || 'tool';
       const hasResult = row.result_preview !== undefined;
+      const sessionTool = sessionToolCall(name, row.arguments);
       return {
         type: 'tool_call_row',
         tool_name: name,
@@ -1352,6 +1359,7 @@ export function transformChatHistory(
         ...(row.result_total_chars !== undefined && row.result_total_lines !== undefined
           ? { result_totals: { chars: row.result_total_chars, lines: row.result_total_lines } }
           : {}),
+        ...(sessionTool ? { session_tool: sessionTool } : {}),
       };
     };
     const reasoningBlock = (content: string, afterTool: number): CapsuleChild => ({
@@ -2191,6 +2199,7 @@ export function transformChatHistory(
             const dispatch = tc.function.name === 'agent_message'
               ? dispatchFromToolCall(tc.function.name, parseToolArgs(tc.function.arguments))
               : undefined;
+            const sessionTool = sessionToolCall(tc.function.name, parseToolArgs(tc.function.arguments));
             currentCapsule.items.push({
               type: 'tool_call_row',
               tool_name: activity.toolName,
@@ -2201,6 +2210,7 @@ export function transformChatHistory(
               result_content: null,
               result_status: 'pending',
               ...(dispatch ? { dispatch } : {}),
+              ...(sessionTool ? { session_tool: sessionTool } : {}),
             });
             currentCapsule.endedAtMs = msTime;
           }

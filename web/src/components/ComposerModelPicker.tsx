@@ -24,7 +24,7 @@
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, ChevronDown } from './icons';
+import { Check } from './icons';
 import ProviderLogo from './connect/ProviderLogo';
 import {
   labelFor,
@@ -533,7 +533,6 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
           </span>
         )}
         <span className="min-w-0 truncate">{text}</span>
-        <ChevronDown size={12} aria-hidden="true" className="shrink-0 text-muted" />
       </button>
       {open && (
         <div

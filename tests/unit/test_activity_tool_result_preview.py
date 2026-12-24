@@ -122,3 +122,47 @@ def test_tool_use_event_carries_the_tool_call_id():
     # The dispatch message already rides on the tool-use event's arguments.
     assert events[1]["arguments"]["message"] == "full brief"
     assert events[1]["arguments"]["agent"] == "claude-code"
+
+
+# 2026-12-24: a conversation search has its own capsule (how many, which), so
+# a cut list_sessions result is a digest in the tool's own shape, not the
+# first 500 characters of its JSON.
+
+def _listing(n, key="total_available", total=None):
+    return json.dumps({"sessions": [
+        {"session_id": f"s{i}", "session_uuid": f"x_{i}", "name": None if i else f"名字{i} " + "n" * 200,
+         "origin": "chat", "status": "idle", "last_activity_at": "2026-12-19T10:00:00Z",
+         "first_message": f"first {i}"} for i in range(n)],
+        key: n if total is None else total, "returned": n}, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("key", ["total_available", "matched"])
+def test_a_cut_session_list_is_a_digest_of_the_same_shape(key):
+    full = _listing(100, key, total=240)
+    event = _emit(_tool_row(full))
+    digest = json.loads(event["result_preview"])
+    assert digest[key] == 240
+    assert len(digest["sessions"]) == 20
+    assert digest["sessions"][1] == {
+        "session_id": "s1", "name": "first 1", "last_activity_at": "2026-12-19T10:00:00Z"}
+    assert digest["sessions"][0]["name"].startswith("名字0")
+    assert len(digest["sessions"][0]["name"]) == 80
+    assert event["result_total_chars"] == len(full)
+    assert len(json.dumps(event).encode("utf-8")) < 4096
+
+
+def test_the_mcp_envelope_around_a_session_list_is_opened():
+    from agent_os.daemon_v2.activity_translator import worker_display_meta
+    wrapped = json.dumps({"content": [{"type": "text", "text": _listing(12)}]})
+    out = worker_display_meta("tool_result", {"tool_call_id": "c", "content": wrapped})
+    assert json.loads(out["result_preview"])["total_available"] == 12
+
+
+@pytest.mark.parametrize("text", [
+    '{"sessions": "' + "x" * 600 + '"}',
+    '{"sessions": [], "note": "' + "x" * 600 + '"}',
+    'grep hit: "sessions" ' + "x" * 600,
+    "[" * 5000 + '"sessions"',
+])
+def test_other_text_that_mentions_sessions_is_cut_as_before(text):
+    assert _emit(_tool_row(text))["result_preview"] == text[:500]

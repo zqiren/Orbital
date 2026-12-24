@@ -76,3 +76,15 @@ async def test_available_agents_carries_beta(engine):
     assert {slug for slug, e in out.items() if e["beta"] is True} == BETA
     for slug in NOT_BETA:
         assert out[slug]["beta"] is False
+
+
+@pytest.mark.asyncio
+async def test_available_agents_says_who_can_dispatch_once_known(engine, monkeypatch):
+    class _Manager:
+        def seat_can_dispatch(self, slug):
+            return {"codex": True, "claude-code": False}.get(slug)
+    monkeypatch.setattr(agents_v2, "_sub_agent_manager", _Manager())
+    out = {e["slug"]: e for e in await agents_v2.available_agents()}
+    assert out["codex"]["can_dispatch"] is True
+    assert out["claude-code"]["can_dispatch"] is False
+    assert "can_dispatch" not in out["opencode"]

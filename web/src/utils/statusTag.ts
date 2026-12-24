@@ -157,7 +157,9 @@ export function statusSteps(capsule: AgentRun, opts: { running?: boolean } = {})
       steps.push(cur);
     }
     cur.children.push(child);
-    if (child.type === 'tool_call_row') {
+    // A conversation search has its own line under the fold; its tool name
+    // is not part of the step's breakdown.
+    if (child.type === 'tool_call_row' && !child.session_tool) {
       cur.tool_call_count_by_name[child.tool_name] = (cur.tool_call_count_by_name[child.tool_name] ?? 0) + 1;
     }
   }

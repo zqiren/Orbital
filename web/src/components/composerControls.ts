@@ -9,10 +9,15 @@
  * that tint on hover and while their menu is open. 32px tall on a desktop,
  * 44px targets on a phone.
  *
+ * 2026-12-24: the agent picker is the row's one choice that should catch the
+ * eye (tinted, with the other ready agents' logos beside the current one), so
+ * every other control is quiet at rest: muted ink, no chevron.
+ *
  * Narrow composers collapse labels in a fixed order, through container
  * queries on the composer box (`@container/composer` in ChatView):
- *   ≤520px  the agent name goes (its logo stays), the ring's inline offer goes
- *   ≤440px  the access label goes (its shield stays)
+ *   ≤600px  the access, mode and branch labels go (their icons stay)
+ *   ≤520px  the ring's inline offer goes
+ *   ≤400px  the agent name goes (its logo and the other agents' stay)
  *   always  the model name truncates last, with an ellipsis and a title.
  *
  * A phone (the viewport's max-md, not the container) keeps only +, the agent
@@ -26,10 +31,17 @@ const DD_BASE =
   'transition-colors duration-150 focus-visible:outline-none disabled:opacity-50 max-md:h-11 ';
 
 const DD_TONE =
-  'text-secondary hover:bg-card-hover/60 hover:text-primary focus-visible:bg-card-hover/60 ' +
+  'text-muted hover:bg-card-hover/60 hover:text-primary focus-visible:bg-card-hover/60 focus-visible:text-primary ' +
   '[&.is-open]:bg-card-hover/60 [&.is-open]:text-primary';
 
-/** A dropdown pill: icon, optional label, chevron. Add `is-open` while open. */
+/** The agent picker: logo, name, the other ready agents, chevron. */
+export const COMPOSER_SWITCH =
+  'relative inline-flex h-8 min-w-0 shrink-0 items-center gap-[7px] rounded-full bg-accent/10 pl-2 pr-2 ' +
+  'text-caption font-medium text-primary transition-colors duration-150 hover:bg-accent/[0.17] ' +
+  'focus-visible:bg-accent/[0.17] focus-visible:outline-none disabled:opacity-50 [&.is-open]:bg-accent/[0.17] ' +
+  'max-md:h-9 max-md:after:absolute max-md:after:inset-x-0 max-md:after:-inset-y-1';
+
+/** A dropdown pill: icon, optional label. Add `is-open` while open. */
 export const COMPOSER_DD = DD_BASE + 'shrink-0 ' + DD_TONE;
 
 /** The pill that gives way first (the model): it shrinks and its label
@@ -41,9 +53,13 @@ export const COMPOSER_DD_ON = DD_BASE + 'shrink-0 ' +
   'bg-accent/10 text-accent-text ring-1 ring-inset ring-accent/30 ' +
   'hover:bg-accent/15 focus-visible:bg-accent/15';
 
-/** The same pill in the warning tone (完全访问: the agent has your access). */
+/** The same pill for a level that gives the agent your access (完全访问).
+ *  Quiet at rest like the others (owner-approved prototype, 2026-12-24); the
+ *  warning tone comes on hover, focus and while its menu is open. To bring it
+ *  back at rest, change `text-muted` here to `text-error-text`. */
 export const COMPOSER_DD_DANGER = DD_BASE + 'shrink-0 ' +
-  'text-error-text hover:bg-error-surface focus-visible:bg-error-surface [&.is-open]:bg-error-surface';
+  'text-muted hover:bg-error-surface hover:text-error-text focus-visible:bg-error-surface focus-visible:text-error-text ' +
+  '[&.is-open]:bg-error-surface [&.is-open]:text-error-text';
 
 /** A round icon button (attach). */
 export const COMPOSER_ICON_BTN =

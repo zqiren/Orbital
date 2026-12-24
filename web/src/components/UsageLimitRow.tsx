@@ -7,13 +7,13 @@
  * when it hit its usage limit. It states the value, "[logo] Usage limit ·
  * back at 17:23", with the vendor's own sentence behind hover (tap on a
  * phone), and, while this conversation is still talking to the limited
- * agent, one logo button that switches it to the next agent that is not
- * limited. The button is the pin menu's own change; nothing is resent.
+ * agent, one button under it, "Continue with Codex", that switches it to the
+ * next agent that is not limited (ContinueWith). The button is the pin menu's
+ * own change; nothing is resent.
  *
  * Spec 212: when the agent has another account that is free, the button goes
- * there instead — the agent's logo and the account's short name, "Switch to
- * 林小舟". Only when every account is limited does it offer another agent
- * (logo only, as before), on that agent's account for this conversation.
+ * there instead, "Continue with 林小舟". Only when every account is limited
+ * does it offer another agent, on that agent's account for this conversation.
  */
 
 import { useEffect, useId, useRef, useState } from 'react';
@@ -21,7 +21,7 @@ import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import { formatResetTime } from '../utils/quotaDisplay';
 import AgentGlyph from './welcome/AgentGlyph';
-import AccountLabel from './AccountLabel';
+import ContinueWith from './ContinueWith';
 import type { AccountLabelValue } from '../utils/accounts';
 
 interface UsageLimitRowProps {
@@ -34,7 +34,7 @@ interface UsageLimitRowProps {
   vendorText: string;
   /** The agent the button switches to; null hides the button. Spec 212:
    *  `account` is the account to send with it (an agent with two or more);
-   *  on the limited agent itself the button shows its short label. */
+   *  on the limited agent itself the button names that account. */
   switchTo: {
     slug: string; name: string;
     account?: { id: string; label: AccountLabelValue; title: string };
@@ -42,8 +42,8 @@ interface UsageLimitRowProps {
   onSwitch: (slug: string, accountId?: string) => void;
 }
 
-// Both hints open upward: the row is usually the chat's last, right above
-// the composer, where a hint opening downward is cut off.
+// The hint opens upward: the row is usually the chat's last, right above
+// the composer, where one opening downward is cut off.
 const TIP =
   'absolute left-0 bottom-full z-30 mb-1.5 w-max max-w-[min(320px,calc(100vw-48px))] rounded-lg ' +
   'border border-border bg-sidebar px-2.5 py-1.5 text-left text-caption font-normal font-sans ' +
@@ -55,7 +55,6 @@ export default function UsageLimitRow({
   const t = useT();
   const { locale } = useLocale();
   const [open, setOpen] = useState(false);
-  const [switchTip, setSwitchTip] = useState(false);
   const tipId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<number | undefined>(undefined);
@@ -85,21 +84,17 @@ export default function UsageLimitRow({
   const hasTip = vendorText.trim().length > 0;
   // Same agent, another account: the account is the news, so it shows.
   const sameAgent = switchTo?.account && switchTo.slug === handle ? switchTo.account : null;
-  const switchLabel = switchTo
-    ? t('chat.limit.switchTo', { name: sameAgent ? sameAgent.title : switchTo.name })
-    : '';
 
   return (
     <div
       ref={rootRef}
       data-testid="usage-limit-row"
       data-handle={handle}
-      className="flex items-center gap-2 px-2 py-1 text-micro font-mono text-warning-text"
+      className="flex flex-col items-start gap-2 py-1 pl-9 pr-2"
     >
+    <div className="flex max-w-full items-center gap-2 text-caption text-warning-text">
       <AgentGlyph slug={handle} size={16} title={name} />
-      {/* The value outranks an account label: on a narrow row the button's
-          label gives way first (spec 212). */}
-      <span className={`relative ${sameAgent ? 'shrink-0' : 'min-w-0'}`}>
+      <span className="relative min-w-0">
         <span
           data-testid="usage-limit-value"
           tabIndex={hasTip ? 0 : undefined}
@@ -137,44 +132,18 @@ export default function UsageLimitRow({
           </span>
         )}
       </span>
-      {switchTo && (
-        <span className={`relative ${sameAgent ? 'flex min-w-0' : 'shrink-0'}`}>
-          <button
-            type="button"
-            data-testid="usage-limit-switch"
-            data-slug={switchTo.slug}
-            aria-label={switchLabel}
-            onPointerEnter={(e) => { if (e.pointerType !== 'touch') setSwitchTip(true); }}
-            onPointerLeave={() => setSwitchTip(false)}
-            onFocus={() => setSwitchTip(true)}
-            onBlur={() => setSwitchTip(false)}
-            onClick={() => {
-              setSwitchTip(false);
-              if (switchTo.account) onSwitch(switchTo.slug, switchTo.account.id);
-              else onSwitch(switchTo.slug);
-            }}
-            className={`ml-1 h-[26px] min-w-[26px] items-center justify-center gap-1.5 rounded-lg bg-card surface-float-nested
-                       ${sameAgent ? 'inline-flex min-w-0 max-w-[156px] pl-[5px] pr-[9px] font-sans text-micro font-medium text-primary' : 'grid w-[26px] place-items-center'}
-                       dark:bg-elevated hover:shadow-[0_0_0_2px_color-mix(in_srgb,var(--color-accent)_30%,transparent)]
-                       focus-visible:outline-2 focus-visible:outline-accent/45
-                       max-md:h-[32px] ${sameAgent ? '' : 'max-md:w-[32px]'} max-md:min-w-[32px] [-webkit-tap-highlight-color:transparent]`}
-          >
-            <AgentGlyph slug={switchTo.slug} size={16} />
-            {sameAgent && (
-              <span className="flex min-w-0 overflow-hidden"><AccountLabel label={sameAgent.label} /></span>
-            )}
-          </button>
-          {switchTip && (
-            <span
-              role="tooltip"
-              className="pointer-events-none absolute left-1/2 bottom-full z-30 mb-1.5 -translate-x-1/2 whitespace-nowrap
-                         rounded-md bg-primary px-2 py-1 text-micro font-sans font-medium text-card shadow-lg"
-            >
-              {switchLabel}
-            </span>
-          )}
-        </span>
-      )}
+    </div>
+    {switchTo && (
+      <ContinueWith
+        slug={switchTo.slug}
+        name={sameAgent ? sameAgent.title : switchTo.name}
+        testId="usage-limit-switch"
+        onClick={() => {
+          if (switchTo.account) onSwitch(switchTo.slug, switchTo.account.id);
+          else onSwitch(switchTo.slug);
+        }}
+      />
+    )}
     </div>
   );
 }

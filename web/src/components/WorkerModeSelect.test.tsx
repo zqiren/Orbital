@@ -113,6 +113,6 @@ describe('WorkerModeSelect', () => {
 
   it('the label collapses to the shield on a narrow composer', () => {
     render(<WorkerModeSelect modes={MODES} value={MODES[0]} onChange={vi.fn()} />);
-    expect(screen.getByTestId('composer-worker-mode-label').className).toContain('@max-[440px]/composer:hidden');
+    expect(screen.getByTestId('composer-worker-mode-label').className).toContain('@max-[600px]/composer:hidden');
   });
 });
