@@ -16,7 +16,7 @@ cache it across dispatches; freshness on layer-1 file paths matters.
 
 import os
 
-from agent_os.agent import memory_entries
+from agent_os.agent import agent_notes, memory_entries
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
@@ -28,6 +28,11 @@ from agent_os.utils.text_io import read_text_lenient
 # INDEX.md is not in it: it stays a path in the system prompt.
 START_MEMORY_BUDGETS: dict[str, int] = {
     "state": 2000, "decisions": 2000, "lessons": 2000}
+
+# The order they are sent in, after the notes other agents keep: least often
+# changed first, so two sessions started close together share the longest
+# possible beginning.
+START_MEMORY_ORDER = ("lessons", "decisions", "state")
 
 START_MEMORY_HEADER = (
     "Project memory (from Orbital): this project's recorded state, decisions "
@@ -96,19 +101,23 @@ def user_files_lines(global_preferences_path: str, user_memory_path: str) -> lis
         f"- {path}   — {label}" for path, label in user_files]
 
 
-def start_memory_block(workspace: str) -> str:
+def start_memory_block(workspace: str, handle: str = "") -> str:
     """The project's memory for a pinned worker's first message, or "" when
-    no file has anything in it: each file's newest entries
-    (``memory_entries.newest_view``). A pure function of the
-    file contents (no clock, no ids), because the text stays in the worker's
-    prompt cache for the life of its thread. Reads only."""
+    there is none: the notes that agents other than ``handle`` keep, with
+    what each holds (``agent_notes.section``), then each memory file's newest
+    entries (``memory_entries.newest_view``). A pure function of the files
+    (no clock, no ids), because the text stays in the worker's prompt cache
+    for the life of its thread. Writes nothing but the notes' lines it had
+    to make."""
     if not workspace:
         return ""
     paths = ProjectPaths(workspace)
     files = {"state": paths.project_state, "decisions": paths.decisions,
              "lessons": paths.lessons}
-    parts = []
-    for key, budget in START_MEMORY_BUDGETS.items():
+    notes = agent_notes.section(workspace, handle)
+    parts = [notes] if notes else []
+    for key in START_MEMORY_ORDER:
+        budget = START_MEMORY_BUDGETS[key]
         view = memory_entries.newest_view(
             read_text_lenient(files[key]), key, budget, files[key])
         # A new project's file holds its format line and headings at most:

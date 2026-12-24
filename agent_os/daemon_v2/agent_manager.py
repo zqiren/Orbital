@@ -3820,15 +3820,23 @@ class AgentManager:
         memory files. ``(the fork's outcome, whether the reply held a
         record)``. A write that fails raises: the turn stays unrecorded and
         the next record covers it (applying a record twice is harmless)."""
-        from agent_os.agent import record_reply
+        from agent_os.agent import agent_notes, record_reply
+        offered = await asyncio.to_thread(agent_notes.offer, workspace)
         dead = record_reply.dead_index_lines(asked.get("index_notes"))
-        text = await asyncio.to_thread(record_reply.build_text, workspace, changed, **asked)
+        text = await asyncio.to_thread(record_reply.build_text, workspace, changed,
+                                       notes=offered, **asked)
         outcome = await self._sub_agent_manager.run_record_fork(
             project_id, session_id, handle, text, workspace=workspace, store=store, cut=cut,
-            refuse_tools=True, again=record_reply.ask_again(workspace, dead_lines=dead))
+            refuse_tools=True, again=record_reply.ask_again(
+                workspace, dead_lines=dead, notes=offered))
         if not outcome.ok:
             return outcome, False
-        record = record_reply.parse(workspace, outcome.reply, dead_lines=dead)
+        record = record_reply.parse(workspace, outcome.reply, dead_lines=dead, notes=offered)
+        if offered:
+            lines = record.notes if record is not None else {}
+            await asyncio.to_thread(agent_notes.keep_lines, workspace, offered, lines, handle)
+            logger.info("memory record of %s/%s (%s): %d of %d notes got a line", project_id,
+                        session_id, handle, len(lines), len(offered))
         if record is None:
             logger.warning("memory record of %s/%s (%s): no record in the reply, asked twice; "
                            "using the file tools for this one", project_id, session_id, handle)

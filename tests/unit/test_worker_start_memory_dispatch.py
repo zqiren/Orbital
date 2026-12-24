@@ -97,11 +97,12 @@ async def _send(mgr, adapter, message, handle="codex", **kw):
 def test_the_block_holds_the_three_files_in_order(env):
     _write(env.ws, {"INDEX.md": "- secret-map — not sent\n"})
     path = lambda name: os.path.join(env.ws, "orbital", name)  # noqa: E731
+    # Least often changed first.
     assert start_memory_block(env.ws) == "\n\n".join([
         START_MEMORY_HEADER,
-        f"[{path('PROJECT_STATE.md')}]\n# State\n- Shipping the kite app.",
-        f"[{path('DECISIONS.md')}]\n# Decisions\n- Kites are blue.",
         f"[{path('LESSONS.md')}]\n# Lessons\n- Never fly in a storm.",
+        f"[{path('DECISIONS.md')}]\n# Decisions\n- Kites are blue.",
+        f"[{path('PROJECT_STATE.md')}]\n# State\n- Shipping the kite app.",
         START_MEMORY_FOOTER])
 
 
