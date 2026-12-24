@@ -4,9 +4,9 @@
 
 """Test --setup-sandbox and --teardown-sandbox CLI flag handling."""
 
-import os
 import subprocess
 import sys
+from unittest.mock import Mock
 
 import pytest
 
@@ -72,25 +72,49 @@ class TestTeardownSandboxFlag:
 class TestNormalLaunch:
     """Verify normal launch (no flags) doesn't accidentally run sandbox setup."""
 
-    def test_no_flag_does_not_run_setup(self, tmp_path):
-        """Without --setup-sandbox, the entry point should NOT print sandbox messages.
+    def test_no_flag_does_not_run_setup(self, monkeypatch):
+        """A plain launch goes to daemon boot, never to sandbox setup/teardown.
 
-        It will start the daemon (which we kill after a few seconds) — that's expected.
-        The daemon gets a scratch home: with the real one it wrote the desktop
-        data dir, reclaimed the machine-wide ``~/orbital/daemon.pid`` and
-        recorded an app_start telemetry event (batch 1026 Windows pass).
+        In-process with boot mocked: a real launch probes port 8000, opens a
+        window on whatever answers there and downloads Chromium, in a child
+        process that outlives a kill of the launcher.
         """
-        env = {**os.environ, "APPDATA": str(tmp_path), "HOME": str(tmp_path),
-               "USERPROFILE": str(tmp_path), "AGENT_OS_TELEMETRY_DISABLED": "1"}
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "agent_os.desktop.main"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-        )
-        try:
-            stdout, stderr = proc.communicate(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            stdout, stderr = proc.communicate()
-        combined = (stdout or "") + (stderr or "")
-        assert "Running sandbox setup" not in combined
-        assert "Sandbox setup completed" not in combined
+        from agent_os.desktop import main as desktop
+        from agent_os.desktop import migration
+
+        # Guards: what a real launch would do if a mock below went missing.
+        # Checked at the end too, because parts of the launch path swallow
+        # exceptions and would hide the raise.
+        guards = {}
+        for owner, name in (
+            (subprocess, "Popen"),
+            (migration, "provision_browsers_background"),
+            (desktop, "_local_opener"),  # the port 8000 probe
+            (desktop, "boot_daemon_with_retry"),
+            (desktop, "_show_boot_failure"),
+            (desktop, "open_window"),
+            (desktop, "_exit_app"),
+        ):
+            guards[name] = Mock(
+                side_effect=AssertionError(f"the launch test reached {name}"))
+            monkeypatch.setattr(owner, name, guards[name])
+
+        monkeypatch.setattr(sys, "argv", ["orbital"])
+        monkeypatch.setattr(migration, "run_migrations", lambda: None)
+        for name in ("_inherit_shell_path", "_disable_app_nap",
+                     "_prepare_bundled_ripgrep"):
+            monkeypatch.setattr(desktop, name, lambda: None)
+        monkeypatch.setattr(desktop, "_acquire_single_instance", lambda: True)
+        monkeypatch.setattr(desktop, "is_already_running", lambda port: False)
+        setup, teardown = Mock(), Mock()
+        boot = Mock(return_value=None)  # main() returns right after this
+        monkeypatch.setattr(desktop, "run_sandbox_setup", setup)
+        monkeypatch.setattr(desktop, "run_sandbox_teardown", teardown)
+        monkeypatch.setattr(desktop, "_boot_or_report", boot)
+
+        desktop.main()
+
+        setup.assert_not_called()
+        teardown.assert_not_called()
+        boot.assert_called_once()
+        assert [name for name, guard in guards.items() if guard.called] == []
