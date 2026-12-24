@@ -4967,6 +4967,29 @@ describe('ChatView: pending approval rehydrates on remount / session change', ()
     expect(hasCard()).toBe(true);
   });
 
+  it('a chat with no session yet never asks, so it cannot show another chat\'s card', async () => {
+    // An older daemon answers a session-less request with any chat's approval.
+    pendingApprovalResponder = () => UNSANDBOXED;
+    await renderChat({ agentStatus: 'pending_approval', sessionId: undefined });
+    await flushEffects();
+    await flushEffects();
+    expect(apiCalls.filter((p) => p.includes('/pending-approval'))).toEqual([]);
+    expect(hasCard()).toBe(false);
+  });
+
+  it('drops an answer that names another session, keeps the viewed one\'s', async () => {
+    pendingApprovalResponder = () => ({ ...UNSANDBOXED, session_id: 's2' });
+    await renderChat({ agentStatus: 'pending_approval', sessionId: 's1' });
+    await flushEffects();
+    await flushEffects();
+    expect(hasCard()).toBe(false);
+
+    await renderChat({ agentStatus: 'pending_approval', sessionId: 's2' });
+    await flushEffects();
+    await flushEffects();
+    expect(hasCard()).toBe(true);
+  });
+
   it('threads the daemon executable from the REST payload into the card', async () => {
     pendingApprovalResponder = (path) =>
       path.includes('session_id=s1')

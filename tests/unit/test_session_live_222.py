@@ -392,6 +392,41 @@ class TestWorkerWaits:
         adapter.alive = False
         assert mgr.user_waits(P) == {}
 
+    async def test_a_request_outliving_its_turn_still_waits(self):
+        """A background agent of the worker asked, then the main turn ended:
+        the adapter is idle, the request is still open and the chat still
+        shows its card, so the row must not read as resting."""
+        mgr = _manager()
+        t = _Transport()
+        _plant(mgr, _Adapter(t, idle=True))
+        assert mgr.user_waits(P) == {}
+        assert mgr.running_session_ids(P, published=True) == set()
+        fut = asyncio.get_running_loop().create_future()
+        t._pending_approvals["r1"] = fut
+        t._pending_approval_data["r1"] = {"request_id": "r1", "tool_name": "Bash",
+                                          "tool_input": {"command": "ls"}}
+        assert sl.needs_from_card(mgr.user_waits(P)[S], "manager") == {
+            "kind": "approval", "text": "ls", "source": H}
+        [entry] = mgr.list_active(P, session_id=S, published=True)
+        assert (entry["status"], entry["awaiting_approval"]) == ("running", True)
+        # The daemon's own busy logic keeps the real state.
+        [entry] = mgr.list_active(P, session_id=S)
+        assert entry["status"] == "idle"
+        fut.set_result(True)
+        assert mgr.user_waits(P) == {}
+
+    async def test_a_codex_request_left_by_an_ended_turn_is_not_waiting(self):
+        """Codex keeps a plain record, not a future, and nothing withdraws it
+        when the turn ends: on an idle worker it is a leftover."""
+        mgr = _manager()
+        t = _Transport()
+        adapter = _Adapter(t)
+        _plant(mgr, adapter)
+        t._pending_approvals["r1"] = {"rpc_id": 1, "method": "m"}
+        assert S in mgr.user_waits(P)
+        adapter.idle = True
+        assert mgr.user_waits(P) == {}
+
     async def test_approve_all_bypass_is_not_waiting(self):
         import time
         mgr = _manager()
@@ -672,6 +707,19 @@ async def app_env(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_managers_card_is_not_served_without_a_session(app_env, monkeypatch):
+    """The manager's own lookup reads no session as "the running one": the
+    route must not hand that session's card to a chat that has none."""
+    client, routes, pid, _ws = app_env
+    monkeypatch.setattr(routes._agent_manager, "get_pending_approval",
+                        lambda p, *, session_id=None: {"tool_call_id": "m1", "tool_name": "shell"})
+    url = f"/api/v2/agents/{pid}/pending-approval"
+    assert (await client.get(url)).json() == {"pending": False}
+    card = (await client.get(url, params={"session_id": "s9"})).json()
+    assert card["tool_call_id"] == "m1" and card["session_id"] == "s9"
+
+
+@pytest.mark.asyncio
 async def test_list_and_feed_carry_a_waiting_worker_and_a_failure(app_env):
     client, routes, pid, ws = app_env
     sessions = ws / "orbital" / "sessions"
@@ -703,6 +751,16 @@ async def test_list_and_feed_carry_a_waiting_worker_and_a_failure(app_env):
     assert rows["waiting1"]["needs_you"] == by["waiting1"]["needs_you"]
     for key in ("needs_you", "plan", "turn_started_at", "last_turn"):
         assert all(key in row for row in rows.values())
+
+    # The card itself is the owner's alone: a new chat (no session yet) and
+    # every other chat of the project get nothing.
+    url = f"/api/v2/agents/{pid}/pending-approval"
+    assert (await client.get(url)).json() == {"pending": False}
+    assert (await client.get(url, params={"session_id": ""})).json() == {"pending": False}
+    assert (await client.get(url, params={"session_id": "failed1"})).json() == {"pending": False}
+    card = (await client.get(url, params={"session_id": "waiting1"})).json()
+    assert card["pending"] is True and card["tool_call_id"] == "r1"
+    assert card["session_id"] == "waiting1"
 
     # Answered: the next list call shows it gone.
     t._pending_approvals["r1"].set_result(True)

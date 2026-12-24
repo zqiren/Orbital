@@ -2463,13 +2463,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
    * already present (dedup by tool_call_id). No-ops on network error.
    */
   const fetchPendingApproval = useCallback(() => {
-    // Scope the recovery to the viewed session. Without this, the backend
-    // resolves to the default-session sentinel and silently misses approvals
-    // pending in non-default sessions.
+    // An approval belongs to one session. A chat with no session yet has
+    // none, so it does not ask (an older daemon would answer with any chat's).
     const viewed = sessionIdRef.current;
-    const qs = viewed ? `?session_id=${encodeURIComponent(viewed)}` : '';
+    if (!viewed) return;
     api<{
       pending: boolean;
+      session_id?: string;
       tool_call_id?: string;
       tool_name?: string;
       tool_args?: Record<string, unknown>;
@@ -2481,23 +2481,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       executable?: string;
       reason?: string;
       source?: string;
-    }>(`/api/v2/agents/${encodeURIComponent(projectId)}/pending-approval${qs}`)
+    }>(`/api/v2/agents/${encodeURIComponent(projectId)}/pending-approval?session_id=${encodeURIComponent(viewed)}`)
       .then((result) => {
         if (!result.pending || !result.tool_call_id) return;
         // The viewed session changed while this request was in flight: the
         // answer belongs to the session we left, not the one on screen (the
         // switch already re-fetched for the new one).
         if (sessionIdRef.current !== viewed) return;
-        // Seam 3 / Phase 3 carryover: route this display path strictly by
-        // session_id, never by the holder. The fetch above is already scoped to
-        // the viewed session (?session_id=<viewed>), and the backend
-        // get_pending_approval resolves the (project, viewed) handle — it
-        // returns an approval ONLY when the viewed session itself is paused, and
-        // None for a non-holder viewed session. So a non-null result here
-        // already belongs to the viewed session; reading holderSessionId to gate
-        // display would be a latent cross-session leak (the old lenient
-        // null-holder branch could surface another session's card). Trust the
-        // session-scoped response.
+        // The answer names its owner (absent from an older daemon): another
+        // session's card is never shown here.
+        if (result.session_id && result.session_id !== viewed) return;
         setApprovals((prev) => {
           // Dedup: skip if a card already exists for this tool_call_id
           if (prev.has(result.tool_call_id!)) return prev;

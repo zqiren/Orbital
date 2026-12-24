@@ -254,6 +254,25 @@ async def test_sdk_permission_prompt_publishes_needs_you_and_its_answer_clears_i
 
 
 @pytest.mark.asyncio
+async def test_a_turn_ending_under_an_open_request_keeps_needs_you_until_answered():
+    from agent_os.agent.transports.sdk_transport import SDKTransport
+
+    transport = SDKTransport()
+    transport._alive = True
+    ws, _pm, mgr, adapter, _t = _rig(transport)
+    adapter._idle = False
+    asking = asyncio.create_task(
+        transport._handle_permission("Bash", {"command": "rm x"}, None))
+    await _until(lambda: _last(ws)["awaiting_approval"] is True)
+    adapter._idle = True  # turn_complete; a background agent's request is open
+    assert (_last(ws)["status"], _last(ws)["awaiting_approval"]) == ("running", True)
+    [request_id] = list(transport._pending_approvals)
+    assert await mgr.resolve_sub_agent_approval(P, request_id, approved=True, session_id=S)
+    await asyncio.wait_for(asking, 2.0)
+    assert (_last(ws)["status"], _last(ws)["awaiting_approval"]) == ("idle", False)
+
+
+@pytest.mark.asyncio
 async def test_sdk_cancelled_permission_prompt_clears_needs_you():
     from agent_os.agent.transports.sdk_transport import SDKTransport
 

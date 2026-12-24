@@ -124,7 +124,7 @@ class TestGetPendingSubAgentApproval:
         adapter = _make_mock_adapter(transport=transport)
         sam._adapters[("proj_x", "default")] = {"claude-code": adapter}
 
-        result = sam.get_pending_sub_agent_approval("proj_x")
+        result = sam.get_pending_sub_agent_approval("proj_x", session_id="default")
         assert result is not None
         assert result["tool_call_id"] == "req_001"
         assert result["tool_name"] == "Edit"
@@ -138,12 +138,12 @@ class TestGetPendingSubAgentApproval:
         adapter = _make_mock_adapter(transport=transport)
         sam._adapters[("proj_x", "default")] = {"claude-code": adapter}
 
-        result = sam.get_pending_sub_agent_approval("proj_x")
+        result = sam.get_pending_sub_agent_approval("proj_x", session_id="default")
         assert result is None
 
     def test_returns_none_for_unknown_project(self):
         sam = _make_sub_agent_manager()
-        result = sam.get_pending_sub_agent_approval("nonexistent")
+        result = sam.get_pending_sub_agent_approval("nonexistent", session_id="default")
         assert result is None
 
     def test_returns_none_when_adapter_has_no_transport(self):
@@ -151,7 +151,7 @@ class TestGetPendingSubAgentApproval:
         adapter = _make_mock_adapter(transport=None)
         sam._adapters[("proj_x", "default")] = {"legacy-agent": adapter}
 
-        result = sam.get_pending_sub_agent_approval("proj_x")
+        result = sam.get_pending_sub_agent_approval("proj_x", session_id="default")
         assert result is None
 
     def test_skips_adapters_without_pending(self):
@@ -170,7 +170,7 @@ class TestGetPendingSubAgentApproval:
             "agent-b": adapter_pending,
         }
 
-        result = sam.get_pending_sub_agent_approval("proj_x")
+        result = sam.get_pending_sub_agent_approval("proj_x", session_id="default")
         assert result is not None
         assert result["source"] == "agent-b"
         assert result["tool_name"] == "Bash"
@@ -186,7 +186,7 @@ class TestGetPendingSubAgentApproval:
         adapter = _make_mock_adapter(transport=transport)
         sam._adapters[("proj_x", "default")] = {"agent-c": adapter}
 
-        result = sam.get_pending_sub_agent_approval("proj_x")
+        result = sam.get_pending_sub_agent_approval("proj_x", session_id="default")
         assert result is not None
         assert result["tool_call_id"] == "req_003"
         assert result["tool_name"] == ""
