@@ -2565,17 +2565,19 @@ async def get_pending(project_id: str):
 @router.get("/agents/{project_id}/pending-approval")
 async def get_pending_approval(
     project_id: str,
-    session_id: str | None = Query(default=None, description="F1 session_id; omit for default session"),
+    session_id: str | None = Query(default=None, description="The chat's session_id; without it nothing is pending"),
 ):
-    """Return the current pending approval payload, if any.
+    """Return the session's pending approval payload, if any.
 
-    Used by mobile clients to recover approval cards missed via WebSocket.
+    Used by clients to recover approval cards missed via WebSocket.
 
-    ``session_id`` scopes the recovery to a specific session. Without it,
-    both the management-agent and sub-agent lookups resolve to the
-    default-session sentinel and silently miss approvals pending in
-    non-default sessions.
+    An approval belongs to one session, and only that session can answer it.
+    A request that names none comes from a chat with no session yet, so it
+    gets ``{"pending": false}``, never another chat's card. The payload names
+    its owner in ``session_id``.
     """
+    if not session_id:
+        return {"pending": False}
     approval = _agent_manager.get_pending_approval(project_id, session_id=session_id)
     if approval is None and _sub_agent_manager is not None:
         approval = _sub_agent_manager.get_pending_sub_agent_approval(
@@ -2583,7 +2585,7 @@ async def get_pending_approval(
         )
     if approval is None:
         return {"pending": False}
-    return {"pending": True, **approval}
+    return {"pending": True, **approval, "session_id": session_id}
 
 
 @router.get("/projects/{project_id}/sessions")

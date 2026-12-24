@@ -1959,10 +1959,10 @@ class SubAgentManager:
                 self._broadcast_connector_resolved(key[0], key[1], request_id)
 
     def _pending_connector_approval(self, project_id: str,
-                                    session_id: str | None) -> dict | None:
+                                    session_id: str) -> dict | None:
         for request_id, entry in self._connector_waits().items():
             pid, sid, handle = entry["key"]
-            if pid != project_id or (session_id is not None and sid != session_id):
+            if pid != project_id or sid != session_id:
                 continue
             if entry["future"].done():
                 continue
@@ -5359,14 +5359,16 @@ class SubAgentManager:
         pinned worker's memory record turn) reads as the status the worker
         had without it. The daemon's own busy logic (prompt slot, queue,
         steer, updater) keeps reading the real state. A hidden turn that
-        stops on an approval does show: the user has to answer it."""
+        stops on an approval does show: the user has to answer it. So does a
+        request still open after its turn ended (a background agent of the
+        worker asked): it reads running + awaiting until answered."""
+        if self._awaiting_approval(adapter, project_id, session_id, handle):
+            return "running", True
         status = self._adapter_status(adapter, project_id, session_id, handle)
-        awaiting = (status == "running" and self._awaiting_approval(
-            adapter, project_id, session_id, handle))
-        if (status == "running" and not awaiting
+        if (status == "running"
                 and self._hidden_turn_running(project_id, session_id, handle)):
             status = self._settled_status(adapter, project_id, session_id, handle)
-        return status, awaiting
+        return status, False
 
     def background_commands(self, project_id: str, session_id: str,
                             handle: str) -> list[str]:
@@ -5394,9 +5396,12 @@ class SubAgentManager:
 
     def _awaiting_approval(self, adapter, project_id: str, session_id: str,
                            handle: str) -> bool:
-        """The worker's open turn waits on a permission prompt the user has
-        to answer. A request the 10-minute "approve all" bypass is about to
-        answer, or one already answered (a done future), is not waiting."""
+        """The worker waits on a permission prompt the user has to answer. A
+        request the 10-minute "approve all" bypass is about to answer, or one
+        already answered (a done future), is not waiting. An idle worker can
+        still wait: its background agent asked and the main turn ended. Only
+        a future counts there, because the asker withdraws it; Codex's plain
+        records are not withdrawn, so on an idle worker they are leftovers."""
         key = (project_id, session_id, handle)
         if any(e["key"] == key and not e["future"].done()
                for e in self._connector_waits().values()):
@@ -5412,8 +5417,9 @@ class SubAgentManager:
         if self._permission_bypass_until.get(
                 (project_id, session_id, handle), 0.0) > time.monotonic():
             return False
+        idle = adapter.is_idle()
         return any(
-            not (isinstance(v, asyncio.Future) and v.done())
+            not v.done() if isinstance(v, asyncio.Future) else not idle
             for v in pending.values()
         )
 
@@ -5538,60 +5544,50 @@ class SubAgentManager:
         Used by the REST recovery endpoint so clients can fetch sub-agent
         approval card data when they miss the WebSocket event.
 
-        This is a LOOKUP/RECOVERY read (seam 3 / D1): ``session_id`` is
-        optional. The REST poll (``GET /agents/{pid}/pending-approval``) has no
-        session in hand, so it passes ``None`` — a legitimate "not yet known"
-        state, NOT a bug. None must therefore degrade GRACEFULLY (scan), never
-        hard-raise like the sub-agent lifecycle resolver. When ``session_id`` is
-        None we scan every adapter slate in the project (a pending approval is
-        unique to its transport, so a project-wide scan is unambiguous),
-        mirroring the None-tolerance of ``resolve_sub_agent_approval``. A
-        provided ``session_id`` narrows to that one slate.
+        No ``session_id`` means a chat that has no session yet: it owns no
+        approval, so the answer is None (never raises). It must not widen to
+        the project: sessions run in parallel, and another chat's card shown
+        there cannot be answered from there.
         """
+        if not session_id:
+            return None
         connector = self._pending_connector_approval(project_id, session_id)
         if connector is not None:
             return connector
         for interaction_id, entry in self._user_question_entries():
             pid, sid, _handle = entry["key"]
-            if pid != project_id or (session_id is not None and sid != session_id):
+            if pid != project_id or sid != session_id:
                 continue
             if self._open_user_question(interaction_id, entry) is not None:
                 return {k: v for k, v in entry["card"].items()
                         if k not in ("type", "project_id")}
-        if session_id is None:
-            slates = [
-                adapters for (pid, _sid), adapters in self._adapters.items()
-                if pid == project_id
-            ]
-        else:
-            slates = [self._adapters.get(make_session_key(project_id, session_id), {})]
-        for adapters in slates:
-            for handle, adapter in adapters.items():
-                transport = getattr(adapter, '_transport', None)
-                if transport is None:
-                    continue
-                pending = getattr(transport, '_pending_approvals', {})
-                if not pending:
-                    continue
-                # Get metadata from _pending_approval_data if available
-                approval_data = getattr(transport, '_pending_approval_data', {})
-                for request_id in pending:
-                    data = approval_data.get(request_id, {})
-                    raw_tool_args = data.get("tool_input", {})
-                    tool_args = (
-                        dict(raw_tool_args)
-                        if isinstance(raw_tool_args, dict)
-                        else {"input": raw_tool_args}
-                    )
-                    if data.get("options"):
-                        tool_args["permission_options"] = data["options"]
-                    return {
-                        "tool_call_id": data.get("request_id", request_id),
-                        "tool_name": data.get("tool_name", ""),
-                        "tool_args": tool_args,
-                        "what": f"Sub-agent {handle} requests approval: {data.get('tool_name', 'unknown')}",
-                        "source": handle,
-                    }
+        adapters = self._adapters.get(make_session_key(project_id, session_id), {})
+        for handle, adapter in adapters.items():
+            transport = getattr(adapter, '_transport', None)
+            if transport is None:
+                continue
+            pending = getattr(transport, '_pending_approvals', {})
+            if not pending:
+                continue
+            # Get metadata from _pending_approval_data if available
+            approval_data = getattr(transport, '_pending_approval_data', {})
+            for request_id in pending:
+                data = approval_data.get(request_id, {})
+                raw_tool_args = data.get("tool_input", {})
+                tool_args = (
+                    dict(raw_tool_args)
+                    if isinstance(raw_tool_args, dict)
+                    else {"input": raw_tool_args}
+                )
+                if data.get("options"):
+                    tool_args["permission_options"] = data["options"]
+                return {
+                    "tool_call_id": data.get("request_id", request_id),
+                    "tool_name": data.get("tool_name", ""),
+                    "tool_args": tool_args,
+                    "what": f"Sub-agent {handle} requests approval: {data.get('tool_name', 'unknown')}",
+                    "source": handle,
+                }
         return None
 
     async def _on_permission_request(
@@ -5961,8 +5957,8 @@ class SubAgentManager:
         return out
 
     def user_waits(self, project_id: str) -> dict[str, dict]:
-        """``{session_id: card}`` for each session where a worker's open turn
-        waits on the user: a permission prompt, a question the user answers
+        """``{session_id: card}`` for each session where a worker waits on
+        the user: a permission prompt, a question the user answers
         (spec 195) or a connector write. ``card`` is what
         ``get_pending_sub_agent_approval`` returns for the approval card.
         Read live from the pending structures; call on the event loop."""
@@ -5972,7 +5968,7 @@ class SubAgentManager:
                 continue
             for handle, adapter in list(adapters.items()):
                 try:
-                    if not adapter.is_alive() or adapter.is_idle():
+                    if not adapter.is_alive():
                         continue
                     if not self._awaiting_approval(adapter, pid, sid, handle):
                         continue

@@ -88,18 +88,19 @@ async def test_the_pending_card_is_recoverable_over_rest():
     mgr = _mgr()
     task = await _ask(mgr)
     tcid = _events(mgr, "approval.request")[0]["tool_call_id"]
-    for sid in (None, "s1"):
-        pending = mgr.get_pending_sub_agent_approval("p1", session_id=sid)
-        assert pending == {
-            "tool_call_id": tcid, "tool_name": "gmail.send_message",
-            "tool_args": {"to": "a@b.c", "body": "hi"},
-            "what": "Sub-agent codex requests approval: gmail.send_message",
-            "source": "codex",
-        }
-    assert mgr.get_pending_sub_agent_approval("p1", session_id="other") is None
+    pending = mgr.get_pending_sub_agent_approval("p1", session_id="s1")
+    assert pending == {
+        "tool_call_id": tcid, "tool_name": "gmail.send_message",
+        "tool_args": {"to": "a@b.c", "body": "hi"},
+        "what": "Sub-agent codex requests approval: gmail.send_message",
+        "source": "codex",
+    }
+    # Another chat, or one with no session yet, never gets this card.
+    for sid in (None, "other"):
+        assert mgr.get_pending_sub_agent_approval("p1", session_id=sid) is None
     await mgr.resolve_sub_agent_approval("p1", tcid, approved=False)
     await task
-    assert mgr.get_pending_sub_agent_approval("p1") is None
+    assert mgr.get_pending_sub_agent_approval("p1", session_id="s1") is None
 
 
 async def test_the_worker_reads_as_waiting_on_the_user():
@@ -149,6 +150,6 @@ async def test_a_call_abandoned_by_the_worker_takes_the_card_down():
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert mgr.get_pending_sub_agent_approval("p1") is None
+    assert mgr.get_pending_sub_agent_approval("p1", session_id="s1") is None
     resolved = _events(mgr, "approval.resolved")
     assert resolved[-1]["tool_call_id"] == tcid
