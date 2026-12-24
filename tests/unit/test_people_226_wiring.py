@@ -1,10 +1,13 @@
 """Spec 226: the tool's two doors and the before-Start lock, in the daemon."""
 
+import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
 from agent_os import people
 from agent_os.people import tool
@@ -139,3 +142,91 @@ def test_daemon_rows_are_not_the_person_typing():
     with daemon_rows.row_meta({"x": 1}):
         assert daemon_rows.current() == {"x": 1}
     assert daemon_rows.current() is None
+
+
+# ── the user wants it changed first ─────────────────────────────────────────
+
+NO = {"reason": "Denied by user", "session_id": "s1"}
+
+
+@pytest.fixture
+async def routes(monkeypatch):
+    """The deny route over a real sub-agent manager and a stand-in for the
+    built-in agent's, which takes any id, as it does with a live handle."""
+    from agent_os.api.routes import agents_v2
+    from tests.unit.test_connector_sharing_approval import _mgr as approvals
+    subs, own = approvals(), AsyncMock()
+    monkeypatch.setattr(agents_v2, "_sub_agent_manager", subs)
+    monkeypatch.setattr(agents_v2, "_agent_manager", own)
+    monkeypatch.setattr(agents_v2, "_ws_manager", MagicMock())
+    app = FastAPI()
+    app.include_router(agents_v2.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+        async def deny(tool_call_id, **body):
+            return await http.post("/api/v2/agents/p1/deny", json={"tool_call_id": tool_call_id, **NO, **body})
+        yield SimpleNamespace(deny=deny, subs=subs, own=own)
+
+
+@pytest.mark.parametrize("feedback, said", [
+    ("  改成周五  ", tool.revise_text("改成周五")),
+    (None, "Error: not sent. The user declined. Do not send it again unless they ask."),
+    ("   ", "Error: not sent. The user declined. Do not send it again unless they ask."),
+])
+async def test_worker_reads_what_to_change(served, routes, pair, monkeypatch, feedback, said):  # noqa: F811
+    client, sam = served
+    await pair.connect()
+    monkeypatch.setattr(people, "_installed", pair.a)
+    pair.a.host.projects["p1"] = pair.a.host.projects["boss"]
+    monkeypatch.setattr("agent_os.daemon_v2.dispatch_tools._holds_seat_now", lambda *a: True)
+    sam.request_connector_approval = routes.subs.request_connector_approval
+    call = {"name": tool.NAME, "arguments": {"to": "Wang", "message": "hi", "notes_for_my_side": "n"}}
+    for _ in range(2):                         # the revised call asks again
+        asked = asyncio.create_task(_rpc(client, "tools/call", call, "tok-plain"))
+        async with asyncio.timeout(5):
+            while not (card := routes.subs._pending_connector_approval("p1", "s1")):
+                await asyncio.sleep(0.01)
+        assert "feedback" not in card["tool_args"]
+        assert (await routes.deny(card["tool_call_id"], feedback=feedback)).status_code == 200
+        body = await asyncio.wait_for(asked, 5)
+        assert body["result"]["isError"] and body["result"]["content"][0]["text"] == said
+    assert pair.a.store.requests == {}
+    routes.own.deny.assert_not_called()
+
+
+async def test_a_connector_write_never_sees_feedback(routes):
+    from tests.unit.test_connector_sharing_approval import CTX
+    args = {"to": "a@b.c"}
+    task = asyncio.create_task(routes.subs.request_connector_approval(CTX, "gmail.send_message", args))
+    await asyncio.sleep(0)
+    [tcid] = routes.subs._connector_waits()
+    await routes.deny(tcid, feedback="shorter")
+    routes.own.deny.assert_awaited_once()      # asked first, as before
+    assert await routes.subs.resolve_sub_agent_approval("p1", tcid, False, feedback="shorter")
+    assert await task is False and args == {"to": "a@b.c"}
+
+
+async def test_route_hands_feedback_to_the_built_in_agent_only_when_given(routes):
+    await routes.deny("tc", feedback="改成周五")
+    assert routes.own.deny.call_args.kwargs == {"session_id": "s1", "feedback": "改成周五"}
+    await routes.deny("tc")
+    assert routes.own.deny.call_args.kwargs == {"session_id": "s1"}
+
+
+@pytest.mark.parametrize("name, feedback, said", [
+    (tool.NAME, "改成周五", tool.revise_text("改成周五")),
+    (tool.NAME, None, "DENIED by user. Reason: no"),
+    ("shell", "改成周五", "DENIED by user. Reason: no"),
+])
+async def test_built_in_agent_reads_what_to_change(name, feedback, said):
+    from agent_os.daemon_v2.agent_manager import AgentManager
+    session, interceptor = MagicMock(), MagicMock()
+    session.has_result_for.return_value = False
+    interceptor.get_pending.return_value = {"tool_name": name, "tool_args": {}}
+    mgr = AgentManager(project_store=MagicMock(), ws_manager=MagicMock(), sub_agent_manager=MagicMock(),
+                       activity_translator=MagicMock(), process_manager=MagicMock())
+    mgr._handles[("p1", "s1")] = SimpleNamespace(session=session, interceptor=interceptor, task=None,
+                                                 last_activity=0, config_snapshot={})
+    with patch.object(mgr, "_start_loop", new_callable=AsyncMock) as go:
+        await mgr.deny("p1", "tc", "no", session_id="s1", feedback=feedback)
+    session.append_tool_result.assert_called_once_with("tc", said)
+    go.assert_awaited_once()

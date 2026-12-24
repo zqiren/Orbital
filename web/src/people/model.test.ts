@@ -50,7 +50,7 @@ describe('light and state', () => {
     expect(waitsOnMe(request({ project_id: null, state: 'sent', direction: 'out' }))).toBe(false);
   });
   it('names who a waiting request waits for', () => {
-    expect(stateWord(request({ state: 'waiting', waiting_on: ['me', 'them'] }), zh)).toBe('等我确认');
+    expect(stateWord(request({ state: 'waiting', waiting_on: ['me', 'them'] }), zh)).toBe('待确认');
     expect(stateWord(request({ state: 'waiting', waiting_on: ['them'] }), zh)).toBe('等对方确认');
   });
 });

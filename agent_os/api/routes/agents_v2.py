@@ -359,6 +359,9 @@ class DenyRequest(BaseModel):
     # instead of the default decline (turn continues). Ignored by transports
     # without a decision vocabulary.
     stop_turn: bool = False
+    # What to change in a new request to a person before it is sent (spec 226).
+    # Only ``send_to_person`` reads it; a plain cancel leaves it out.
+    feedback: str | None = None
 
 
 class SessionScopedRequest(BaseModel):
@@ -3923,9 +3926,16 @@ async def approve(project_id: str, req: ApproveRequest):
 
 @router.post("/agents/{project_id}/deny")
 async def deny(project_id: str, req: DenyRequest):
+    feedback = (req.feedback or "").strip()
+    extra = {"feedback": feedback} if feedback else {}
     try:
+        if (_sub_agent_manager is not None
+                and _sub_agent_manager.is_worker_person_card(req.tool_call_id) is True):
+            # The manager's deny does not refuse an id it does not hold when
+            # the session has a handle; the worker would wait for ever.
+            raise KeyError(req.tool_call_id)
         await _agent_manager.deny(
-            project_id, req.tool_call_id, req.reason, session_id=req.session_id,
+            project_id, req.tool_call_id, req.reason, session_id=req.session_id, **extra,
         )
     except KeyError:
         # Try sub-agent approval path
@@ -3934,6 +3944,7 @@ async def deny(project_id: str, req: DenyRequest):
                 project_id, req.tool_call_id, approved=False,
                 session_id=req.session_id,
                 decision="cancel" if req.stop_turn else None,
+                **extra,
             )
             if not routed:
                 raise HTTPException(status_code=404, detail="No pending approval found")

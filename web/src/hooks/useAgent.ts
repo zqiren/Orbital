@@ -284,7 +284,7 @@ export function useAgent() {
   );
 
   const denyToolCall = useCallback(
-    async (projectId: string, toolCallId: string, reason: string, sessionId?: string, stopTurn?: boolean) => {
+    async (projectId: string, toolCallId: string, reason: string, sessionId?: string, stopTurn?: boolean, feedback?: string) => {
       return api<ActionResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/deny`,
         {
@@ -294,6 +294,8 @@ export function useAgent() {
             reason,
             ...(sessionId !== undefined && { session_id: sessionId }),
             ...(stopTurn && { stop_turn: true }),
+            // What to change in a request to a person before it is sent.
+            ...(feedback && { feedback }),
           }),
         },
       );

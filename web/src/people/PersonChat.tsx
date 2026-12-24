@@ -208,7 +208,7 @@ export function PersonRequestCard({ requestId, name: givenName, title: givenTitl
   const { session_id: sid, project_id: pid } = request ?? {};
   const open = onOpenSession && sid && pid ? () => onOpenSession(sid, pid) : undefined;
   return (
-    <div className="ml-9">
+    <div className="ml-9 mt-2">
       <button type="button" className="pp-card" data-testid="request-card" data-state={request?.state} disabled={!open} onClick={open}>
         <PersonMark name={name} size={28} />
         <span className="m">

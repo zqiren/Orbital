@@ -147,6 +147,12 @@ describe('a request', () => {
   });
 });
 
+it('what waits on me says To confirm, in the header and in a row', () => {
+  const r = fixture('accept');
+  render(<LocaleProvider><RequestHeader request={r} projects={PROJECTS} /><RequestRow request={r} projects={PROJECTS} show="person" onOpen={vi.fn()} /></LocaleProvider>);
+  expect(screen.getAllByRole('img', { name: 'To confirm' }).length).toBeGreaterThanOrEqual(2);
+});
+
 describe('PersonCallItem', () => {
   const item = (args: Record<string, unknown>, result: string | null, open = vi.fn()) => {
     render(<LocaleProvider><PersonCallItem call={personCall('send_to_person', args)!} result={result} timestamp="2026-12-24T10:00:00Z" agentName="Orbital" onOpenSession={open} /></LocaleProvider>);

@@ -6029,8 +6029,12 @@ class AgentManager:
         await self._start_loop(project_id, session_id=session_id)
 
     async def deny(self, project_id: str, tool_call_id: str, reason: str, *,
-                   session_id: str | None = None) -> None:
+                   session_id: str | None = None,
+                   feedback: str | None = None) -> None:
         """Deny a pending tool call.
+
+        ``feedback``: what the user wants changed in a new request to a
+        person before it is sent (spec 226); ignored for every other tool.
 
         ``session_id`` selects the chat session; defaults to the
         single-loop default session.
@@ -6072,7 +6076,9 @@ class AgentManager:
         elif not handle.session.has_result_for(tool_call_id):
             handle.session.append_tool_result(
                 tool_call_id,
-                f"DENIED by user. Reason: {reason}",
+                person_tool.revise_text(feedback)
+                if feedback and pending and pending.get("tool_name") == person_tool.NAME
+                else f"DENIED by user. Reason: {reason}",
             )
 
         handle.interceptor.remove_pending(tool_call_id)

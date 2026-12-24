@@ -1909,7 +1909,9 @@ class SubAgentManager:
         the worker as ``source``), answered through
         ``resolve_sub_agent_approval``. Blocks until answered. Orbital's
         ten-minute "approve all" for this worker counts as an answer, except
-        under ``always_ask`` (a new request to a person, spec 226)."""
+        under ``always_ask`` (a new request to a person, spec 226). When the
+        user wants that request changed first, their words are left in the
+        caller's own ``tool_input["feedback"]`` and the answer is False."""
         key = (ctx.project_id, ctx.session_id, ctx.handle)
         if not always_ask and self._permission_bypass_until.get(key, 0.0) > time.monotonic():
             return True
@@ -1934,7 +1936,10 @@ class SubAgentManager:
                 "recent_activity": [],
             })
         try:
-            return bool(await future)
+            approved = bool(await future)
+            if not approved and waits[request_id].get("feedback"):
+                tool_input["feedback"] = waits[request_id]["feedback"]
+            return approved
         except asyncio.CancelledError:
             # The worker gave up on the call (its MCP request closed): take
             # the card down, never leave an answer that runs nothing.
@@ -1953,6 +1958,12 @@ class SubAgentManager:
                 "session_id": session_id, "tool_call_id": request_id,
                 "resolution": "denied",
             })
+
+    def is_worker_person_card(self, tool_call_id: str) -> bool:
+        """Whether this id is a worker's new request to a person, waiting here."""
+        from agent_os.people.tool import NAME
+        entry = self._connector_waits().get(tool_call_id)
+        return entry is not None and entry["tool_name"] == NAME
 
     def _deny_connector_approvals(self, key: tuple) -> None:
         for request_id, entry in list(self._connector_waits().items()):
@@ -5646,7 +5657,8 @@ class SubAgentManager:
                                          reply_text: str | None = None,
                                          approve_all: bool = False,
                                          response_payload: str | None = None,
-                                         answers: dict | None = None) -> bool:
+                                         answers: dict | None = None,
+                                         feedback: str | None = None) -> bool:
         """Try to resolve a permission request on any sub-agent transport.
 
         Returns True if the approval was routed to a sub-agent, False if not found.
@@ -5670,7 +5682,8 @@ class SubAgentManager:
         a provider-persistent ``allow_always`` grant.
 
         A worker's connector write (``request_connector_approval``) is
-        answered here too, by the same id.
+        answered here too, by the same id. ``feedback`` (what to change
+        first) reaches only a worker's new request to a person.
 
         Spec 195: so is a question the user answers (a pinned or
         worker-dispatched turn asked it; ``LifecycleObserver`` put its card
@@ -5710,6 +5723,8 @@ class SubAgentManager:
                 self._permission_bypass_until[entry["key"]] = time.monotonic() + 600.0
             if entry["future"].done():
                 return False
+            if feedback and not approved and self.is_worker_person_card(tool_call_id):
+                entry["feedback"] = feedback
             entry["future"].set_result(bool(approved))
             return True
         if session_id is None:

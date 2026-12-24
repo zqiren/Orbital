@@ -49,11 +49,11 @@ export function DueText({ request }: { request: PersonRequest }) {
 }
 
 /** The date a message carries: what was said, never marked late. */
-export function DueLine({ due }: { due: string }) {
+export function DueLine({ due, className = 'pp-by' }: { due: string; className?: string }) {
   const t = useT();
   const { locale } = useLocale();
   const now = useMinute();
   const at = new Date(due);
   if (Number.isNaN(at.getTime())) return null;
-  return <div className="pp-by">{t('people.due.by', { when: momentWords(at, new Date(now), locale, t) })}</div>;
+  return <div className={className}>{t('people.due.by', { when: momentWords(at, new Date(now), locale, t) })}</div>;
 }

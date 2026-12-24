@@ -4,6 +4,7 @@
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { LocaleProvider } from '../i18n/LocaleContext';
 import ApprovalCard from './ApprovalCard';
 
 // useAgent reads BASE_URL + the websocket auth context; stub the methods we
@@ -407,28 +408,84 @@ describe('ApprovalCard — question kind (spec 195)', () => {
   });
 });
 
-describe('ApprovalCard — a message to a person (spec 226)', () => {
-  it('shows the text, the files and the due date that leave, not my notes, and approves one at a time', () => {
-    for (const tool_name of ['send_to_person', 'mcp__orbital__send_to_person']) {
-      const { unmount } = render(
-        <ApprovalCard
-          approval={{
-            ...baseApproval, tool_name,
-            tool_args: { to: '小王', title: '海报', message: '请起草', files: ['a/logo.png'], due: '2099-01-12', notes_for_my_side: 'PRIVATE' },
-          }}
-          projectId="p1"
-          sessionId="s1"
-        />,
-      );
-      expect(screen.getByText('Send to 小王')).toBeInTheDocument();
-      const what = screen.getByTestId('approval-person');
-      expect(what).toHaveTextContent('请起草');
-      expect(what).toHaveTextContent('logo.png');
-      expect(what).toHaveTextContent('Due Jan 12');
-      expect(document.body).not.toHaveTextContent('PRIVATE');
-      expect(screen.queryByRole('button', { name: /auto/i })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
-      unmount();
+describe('ApprovalCard — a new request to a person (spec 226)', () => {
+  const TOOL_ARGS = { to: '小王', title: '海报', message: '请起草\n\n两张', files: ['a/logo.png', 'copy.md'], due: '2099-01-12', notes_for_my_side: 'PRIVATE' };
+  const card = (over = {}, props = {}) => {
+    approveMock.mockReset().mockResolvedValue({});
+    denyMock.mockReset().mockResolvedValue({});
+    const onResolve = vi.fn();
+    render(<ApprovalCard approval={{ ...baseApproval, tool_name: 'send_to_person', tool_args: TOOL_ARGS, ...over }} projectId="p1" sessionId="s1" onResolve={onResolve} {...props} />);
+    return onResolve;
+  };
+  const names = () => screen.getAllByRole('button').map((b) => b.textContent);
+  const write = (value: string) => fireEvent.change(screen.getByRole('textbox', { name: 'What to change' }), { target: { value } });
+
+  it.each(['send_to_person', 'mcp__orbital__send_to_person'])('%s is a letter with exactly what leaves, and two buttons', (tool_name) => {
+    card({ tool_name });
+    const letter = screen.getByTestId('send-confirm');
+    for (const x of ['小王', '海报', '请起草', '两张', 'logo.png', 'copy.md', 'Due Jan 12']) expect(letter).toHaveTextContent(x);
+    expect(document.body).not.toHaveTextContent('PRIVATE');
+    expect(document.body).not.toHaveTextContent('a/logo.png');
+    expect(names()).toEqual(['Cancel', 'Send']);
+    expect(document.querySelector('.bg-warning-surface')).toBeNull();
+  });
+
+  it('is in the owner\'s words in Chinese', () => {
+    localStorage.setItem('orbital.locale', 'zh');
+    try {
+      render(<LocaleProvider><ApprovalCard approval={{ ...baseApproval, tool_name: 'send_to_person', tool_args: TOOL_ARGS }} projectId="p1" /></LocaleProvider>);
+      expect(names()).toEqual(['取消', '发送']);
+      const field = screen.getByPlaceholderText('要改哪里，写在这里');
+      fireEvent.change(field, { target: { value: '改成周五' } });
+      expect(names()).toEqual(['取消', '按此修改']);
+    } finally {
+      localStorage.removeItem('orbital.locale');
     }
+  });
+
+  it('Send approves this one; the request\'s own card takes over', async () => {
+    const onResolve = card();
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('call-1', 'approved'));
+    expect(approveMock.mock.calls).toEqual([['p1', 'call-1', undefined, undefined, 's1']]);
+    expect(denyMock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('send-confirm')).toBeNull();
+  });
+
+  it('words in the field turn Send into Revise, which hands them to the agent', async () => {
+    const onResolve = card();
+    write('  ');
+    expect(names()).toEqual(['Cancel', 'Send']);
+    write(' 改成周五 ');
+    expect(names()).toEqual(['Cancel', 'Revise']);
+    fireEvent.click(screen.getByRole('button', { name: 'Revise' }));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('call-1', 'denied'));
+    expect(denyMock.mock.calls).toEqual([['p1', 'call-1', '改成周五', 's1', undefined, '改成周五']]);
+    expect(approveMock).not.toHaveBeenCalled();
+    expect(screen.getByTestId('send-off')).toHaveTextContent('Not sent');
+  });
+
+  it('Cancel never carries feedback, with words in the field or without', async () => {
+    const onResolve = card();
+    write('改成周五');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(onResolve).toHaveBeenCalledWith('call-1', 'denied'));
+    expect(denyMock.mock.calls).toEqual([['p1', 'call-1', 'Denied by user', 's1']]);
+  });
+
+  it('a press that fails says so and keeps the letter and my words', async () => {
+    card();
+    denyMock.mockRejectedValue(new Error('x'));
+    write('改成周五');
+    fireEvent.click(screen.getByRole('button', { name: 'Revise' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Failed to submit');
+    expect(screen.getByTestId('send-note')).toHaveValue('改成周五');
+    expect(screen.getByRole('button', { name: 'Revise' })).toBeEnabled();
+  });
+
+  it('answered elsewhere, it goes', () => {
+    card({}, { resolved: 'denied' });
+    expect(screen.queryByTestId('send-confirm')).toBeNull();
+    expect(screen.getByTestId('send-off')).toBeInTheDocument();
   });
 });

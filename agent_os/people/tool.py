@@ -75,6 +75,12 @@ _READING = frozenset({"read", "glob", "grep", "list_sessions", "read_session", "
 MCP_READING = frozenset({"list_sessions", "read_session", NAME})
 
 
+def revise_text(feedback: str) -> str:
+    """What the agent reads when the user wants a new request changed first."""
+    return (f"Error: not sent. The user wants this changed first: {feedback}\n"
+            f"Revise it and call `{NAME}` again.")
+
+
 def needs_approval(project_id: str, session_id: str | None, args: dict) -> bool:
     """A new request to a person whose switch is off. A call that would be
     refused anyway is not worth a card."""
@@ -101,7 +107,8 @@ def read_only_guard(session_id: str):
 async def run(project_id: str, session_id: str | None, args: dict, *, agent: str | None = None,
               approve=None) -> str:
     """One call. ``approve(card) -> bool | None`` asks the user where the
-    caller has not already done so (workers)."""
+    caller has not already done so (workers); where they want it changed
+    first, their words come back in ``card["feedback"]``."""
     from agent_os.people.service import PeopleError, ToolError
     svc = people.current()
     if svc is None or not people.connected():
@@ -109,7 +116,10 @@ async def run(project_id: str, session_id: str | None, args: dict, *, agent: str
     try:
         plan = svc.plan(project_id, session_id, args)
         if plan.needs_approval and approve is not None:
-            ok = await approve(plan.card())
+            card = plan.card()
+            ok = await approve(card)
+            if ok is False and card.get("feedback"):
+                return revise_text(card["feedback"])
             if not ok:
                 return ("Error: not sent. " + ("The call ended before the user answered."
                         if ok is None else "The user declined. Do not send it again unless they ask."))
