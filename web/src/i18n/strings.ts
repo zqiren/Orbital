@@ -1220,6 +1220,7 @@ export const STRINGS = {
   "sessionItem.state.working": { zh: "进行中", en: "Working" },
   "sessionItem.todo.aria": { zh: "待办 {done}/{total}", en: "To-dos {done} of {total}" },
   "sessionItem.unpin": { en: "Unpin", zh: "取消置顶" },
+  "mark.half": { zh: "回复没看完", en: "Partly read" },
   "sessionItem.unread": { zh: "有新回复", en: "New reply since you last looked" },
   "sessionSelect.bring.one": { zh: "带上 {n} 个文件", en: "Bring {n} file" },
   "sessionSelect.bring.other": { zh: "带上 {n} 个文件", en: "Bring {n} files" },

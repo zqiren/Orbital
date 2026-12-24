@@ -257,7 +257,7 @@ class TestRestart:
         conn.close()
         third = SessionIndex(str(sessions))
         assert third.load_rows() == {}
-        assert INDEX_VERSION == "8"
+        assert INDEX_VERSION == "9"
 
 
 # --------------------------------------------------------------------------

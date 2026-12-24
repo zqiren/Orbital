@@ -241,6 +241,9 @@ export function useSessions(projectId: string | null) {
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // The project whose list has answered (or failed) since this hook asked:
+  // until then `sessions` may be the cached list of an earlier visit.
+  const [settledFor, setSettledFor] = useState<string | null>(null);
   const ws = useWebSocket();
   // Re-render when an optimistic row is added or settled.
   const [optimisticVersion, setOptimisticVersion] = useState(0);
@@ -290,6 +293,7 @@ export function useSessions(projectId: string | null) {
       return [];
     } finally {
       setLoading(false);
+      setSettledFor(projectId);
     }
   }, [projectId]);
 
@@ -408,7 +412,7 @@ export function useSessions(projectId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, sessions, optimisticVersion]);
 
-  return { sessions: shown, loading, error, refresh, renameSession, pinSession, pinAgent, deleteSession, moveSession };
+  return { sessions: shown, settled: projectId !== null && settledFor === projectId, loading, error, refresh, renameSession, pinSession, pinAgent, deleteSession, moveSession };
 }
 
 // Alias for consumers that prefer the more explicit name.

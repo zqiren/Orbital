@@ -85,7 +85,9 @@ import WeeklyUsageRing from './WeeklyUsageRing';
 import { useConversationModels } from '../hooks/useConversationModels';
 import { resolveCard } from '../hooks/useCredentialCards';
 import { useSessions } from '../hooks/useSessions';
-import { effectiveChecked, markChecked, resolveMarkedUnread, useUnreadFlags } from '../hooks/useSeenReplies';
+import { resolveMarkedUnread, resolveReading, useCheckedMarks, useReadingHolds, useUnreadFlags } from '../hooks/useSeenReplies';
+import { useReadState, type ShownHistory } from '../hooks/useReadState';
+import { laterOf } from '../utils/waitingOnYou';
 import { seenKey } from '../utils/sessionUnread';
 import ContextStrip from './ContextStrip';
 import AccessLevelSelect from './AccessLevelSelect';
@@ -1261,9 +1263,10 @@ interface ChatViewProps {
   onUndoTurn?: (turn: TurnRef | null) => void;
   /**
    * Workbench reading pane (2026-11-04): false = being on screen does not
-   * check the session's reply. The pane is a glance, not the desk: the card
-   * stays until ✓, and comes back to 等你 when a turn ends while the pane is
-   * open. Default true (the session's own page checks it).
+   * check the session's reply, nor keep where the user stopped. The pane is a
+   * glance, not the desk: the card stays until ✓, and comes back to 等你 when a
+   * turn ends while the pane is open. Default true: the session's own page
+   * checks a reply once its end has been in view (spec 228).
    */
   checksOnView?: boolean;
   /** Called once the user's own message went out (the pane moves its card
@@ -1557,36 +1560,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // immediately and keeps working for a brand-new session whose JSONL has
   // not materialized yet (the PATCH 404s until the first message lands —
   // handleSend re-persists the pin after a successful pinned send).
-  const { sessions: pinSessions, pinAgent } = useSessions(projectId);
-  // Spec 154 §5.1: viewing a session checks its reply, on every device. The
-  // project column's session list does the same on desktop; this covers the
-  // phone, which has no session list (markChecked dedupes the two).
-  // #207: a session marked unread is checked (and unmarked) only on the run
-  // that first finds it opened in this view; marked while it is open, it
-  // stays unread until the user leaves and opens it again.
-  const unreadFlags = useUnreadFlags();
-  const openedRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!sessionId || !checksOnView) {
-      openedRef.current = null;
-      return;
-    }
-    const row = pinSessions.find((s) => s.session_id === sessionId);
-    if (!row) return;
-    const opened = `${projectId}\u0000${sessionId}`;
-    const justOpened = openedRef.current !== opened;
-    openedRef.current = opened;
-    const key = seenKey(row);
-    if (resolveMarkedUnread(unreadFlags, projectId, key, row.marked_unread)) {
-      if (justOpened) void markChecked(projectId, key, row.last_reply_at ?? null, true);
-      return;
-    }
-    if (!row.last_reply_at) return;
-    const checked = effectiveChecked(projectId, key, row.checked_reply_at);
-    if (!checked || Date.parse(row.last_reply_at) > Date.parse(checked)) {
-      void markChecked(projectId, key, row.last_reply_at);
-    }
-  }, [projectId, sessionId, pinSessions, checksOnView, unreadFlags]);
+  const { sessions: pinSessions, settled: listSettled, pinAgent } = useSessions(projectId);
   // Keyed by the viewed session; `sessionId: undefined` is the project with no
   // session minted yet (the choice is the project's sticky pin then).
   const [localPin, setLocalPin] = useState<{ sessionId: string | undefined; slug: string | null } | null>(null);
@@ -1620,6 +1594,21 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       (s) => s.session_id === sessionId || s.session_uuid === sessionId,
     );
   }, [pinSessions, sessionId]);
+  // The same entry as the read state reads it: the daemon's, with what this
+  // client just wrote on top.
+  const checkedMarks = useCheckedMarks();
+  const unreadFlags = useUnreadFlags();
+  const readingHolds = useReadingHolds();
+  const readRow = useMemo(() => {
+    if (!viewedEntry) return undefined;
+    const key = seenKey(viewedEntry);
+    return {
+      ...viewedEntry,
+      checked_reply_at: laterOf(viewedEntry.checked_reply_at, checkedMarks.get(`${projectId}\u0000${key}`)),
+      marked_unread: resolveMarkedUnread(unreadFlags, projectId, key, viewedEntry.marked_unread),
+      reading: resolveReading(readingHolds, projectId, key, viewedEntry.reading),
+    };
+  }, [viewedEntry, projectId, checkedMarks, unreadFlags, readingHolds]);
   // The session's own pin record; undefined = no record yet.
   const recordedPin = viewedEntry?.pinned_target;
   // Session worktree (2026-12-03): a started session's working folder is
@@ -2066,6 +2055,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const itemsSessionRef = useRef<string | undefined>(undefined);
+  // Spec 228: which load the raw rows are, and which one is DRAWN. History
+  // reaches the screen in two commits (raw rows, then `items`), a cached page
+  // can come before the fetched one and the seed below can be skipped, so a
+  // read check asks `shown`, never `historyFor`.
+  const [loaded, setLoaded] = useState<ShownHistory | null>(null);
+  const [shown, setShown] = useState<ShownHistory | null>(null);
+  const revisionRef = useRef(0);
+  /** This session has no history: nothing will be seeded. */
+  const showEmpty = useCallback((session: string) => {
+    const none: ShownHistory = { session, revision: ++revisionRef.current, source: 'empty' };
+    setLoaded(none);
+    setShown(none);
+  }, []);
   // Seam 3 / Phase 3: live WS events are routed STRICTLY by session_id. Every
   // live event now carries the canonical session_id (Phases 1+2), so a handler
   // renders an event into the viewed conversation iff
@@ -2223,6 +2225,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
     itemsSessionRef.current = sessionIdRef.current;
     setItems(historyItems);
+    // The commit that draws these rows is the one that says which they are
+    // (`loaded` is from the render that made historyItems).
+    if (loaded) setShown(loaded);
     setExpandedCapsules((prev) => {
       let changed = false;
       const next = new Set(prev);
@@ -2234,7 +2239,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       }
       return changed ? next : prev;
     });
-  }, [historyItems]);
+  }, [historyItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
    * REST fallback: fetch the latest assistant message from the REST API.
@@ -2380,6 +2385,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           return;
         }
         setRawMessages(data);
+        setLoaded({ session: sid, revision: ++revisionRef.current, source: 'fetched' });
         setTotalMessages(total);
         setLoadedOffset(nextOffset);
         // Commit the window to the refs now, so a refresh fired before the
@@ -2419,6 +2425,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     showJumpButton,
     reset: resetAutoScroll,
     followIfPinned,
+    landAt,
   } = useAutoScroll(scrollRef);
 
   // The phone composer floats over the bottom of the chat (it is `fixed`
@@ -2867,6 +2874,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // Clearing rawMessages re-seeds `items` to [] via the history memo.
       setRawMessages([]);
       setItems([]);
+      setShown(null);
       streamBufferRef.current?.discard();
       setStream(null);
       setApprovals(new Map());
@@ -2906,6 +2914,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (consumeFreshSession(projectId, sessionId)) {
       setRawMessages([]);
       setItems([]);
+      showEmpty(sessionId);
       streamBufferRef.current?.discard();
       setStream(null);
       setApprovals(new Map());
@@ -2917,6 +2926,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       return;
     }
 
+    const sid = sessionId;
     async function loadData() {
       // Bug #48 (fix C): on a cache hit, paint the last-known transcript
       // immediately and revalidate in the background — no skeleton flash on
@@ -2951,6 +2961,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       const paintCached = cached !== undefined && cached.messages.length > 0 && !turnInFlight;
       if (paintCached) {
         setRawMessages(cached.messages);
+        setLoaded({ session: sid, revision: ++revisionRef.current, source: 'cached' });
         setTotalMessages(cached.total);
         setLoadedOffset(cached.loadedOffset);
         setLoading(false);
@@ -2998,9 +3009,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           // FE-1: store RAW messages; the transform-once memo turns them into
           // DisplayItems and seeds `items`. No per-page transform here.
           setRawMessages(messages);
+          setLoaded({ session: sid, revision: ++revisionRef.current, source: 'fetched' });
           // Empty history: seed effect is gated on non-empty, so clear `items`
           // here explicitly. Non-empty history is seeded by the effect.
-          if (messages.length === 0) setItems([]);
+          if (messages.length === 0) {
+            setItems([]);
+            showEmpty(sid);
+          }
           setTotalMessages(total);
           setLoadedOffset(targetLimit);
           chatHistoryCache.set(cacheKey, {
@@ -3017,6 +3032,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           // transcript instead of blanking it.
           setRawMessages([]);
           setItems([]);
+          showEmpty(sid);
+        } else {
+          // The cached page stays; nothing better is coming.
+          const revision = ++revisionRef.current;
+          setShown((prev) => (prev?.session === sid ? { ...prev, revision, source: 'failed' } : prev));
         }
         // Pending-input queue (spec 006 §3h): after the session's history is
         // loaded, rebuild the pending overlay + re-append the kept optimistic
@@ -3037,7 +3057,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       cancelled = true;
       controller.abort();
     };
-  }, [projectId, sessionId, project.workspace, reconcilePending]);
+  }, [projectId, sessionId, project.workspace, reconcilePending, showEmpty]);
 
   const hasMore = totalMessages > loadedOffset;
 
@@ -3350,11 +3370,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     !loading && hasMore && !loadingMore && sessionId !== undefined && historyFor === sessionId,
     () => { void loadOlderMessages(); },
   );
-  const handleChatScroll = useCallback(() => {
-    handleScroll();
-    handleTopReach();
-  }, [handleScroll, handleTopReach]);
-
   // Per-session composer draft (§4). Live mirror of inputText for synchronous
   // reads in the swap effect. Set during render (not in an effect) so the swap
   // effect — which runs in the same commit when sessionId changes — always
@@ -4600,6 +4615,35 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
   }, [items, scrollToBottom]);
 
+  // Spec 228: where the session opens and when its reply counts as read.
+  // After the prepend compensation above, so it measures the settled view.
+  const earliestAt = useMemo(
+    () => rawMessages.find((m) => !Number.isNaN(Date.parse(m.timestamp ?? '')))?.timestamp ?? null,
+    [rawMessages],
+  );
+  const { check: checkRead, touch: touchView } = useReadState({
+    projectId,
+    sessionId,
+    enabled: checksOnView,
+    row: readRow,
+    rowKey: readRow && seenKey(readRow),
+    listSettled,
+    working: isTurnInFlight(agentStatus, subAgentStatus.agents),
+    shown,
+    items,
+    earliestAt,
+    hasOlder: hasMore,
+    scrollRef,
+    composerRef,
+    landAt,
+    onLanded: () => { lastItemKeyRef.current = lastItemKey(items[items.length - 1]); },
+  });
+  const handleChatScroll = useCallback(() => {
+    handleScroll();
+    handleTopReach();
+    checkRead();
+  }, [handleScroll, handleTopReach, checkRead]);
+
   /** Fit the composer to its text; see `fitComposerHeight`. */
   function adjustTextareaHeight({ reset = true }: { reset?: boolean } = {}) {
     const ta = textareaRef.current;
@@ -5085,6 +5129,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (!likelyQueued) paint();
     // The user's own send always re-arms auto-follow and jumps to the bottom,
     // even if they had scrolled up to read history before sending.
+    touchView();
     scrollToBottom({ force: true });
 
     const loading = target ? { sessionId: sid, target } : null;
@@ -5479,6 +5524,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       <div
         ref={scrollRef}
         onScroll={handleChatScroll}
+        // The reader's own hand on the transcript: a landing still waiting
+        // for its page no longer moves the view.
+        onWheel={touchView}
+        onTouchMove={touchView}
+        onPointerDown={touchView}
+        onKeyDown={touchView}
         data-chat-state={!loading && (items.length > 0 || stream) ? 'open' : undefined}
         className={`flex-1 overflow-y-auto ${READ_COL_MSGS} py-5 max-md:pb-[calc(var(--composer-h,160px)_+_16px)] flex flex-col gap-4 ${showLanding ? 'hidden' : ''}`}
       >
@@ -5827,6 +5878,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 <div
                   key={`compact-${index}`}
                   data-testid="compaction-marker"
+                  data-reply-at={item.reply_at}
                   className="flex items-center gap-3 px-2 opacity-50"
                 >
                   <div className="flex-1 border-t border-border" />
@@ -6010,6 +6062,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             }
 
             if (!rendered) return null;
+            // A reply that is not a message (an error line, a worker's card, a
+            // step capsule): the row says which one it is, as ChatMessage does.
+            if (item.reply_at && item.type !== 'agent_message' && item.type !== 'sub_agent_message') {
+              rendered = (
+                <div key={`reply-${index}`} data-reply-at={item.reply_at} className="flex flex-col">
+                  {rendered}
+                </div>
+              );
+            }
 
             return historical ? (
               <div key={`hist-${index}`} className="opacity-50">
@@ -6118,7 +6179,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       {showJumpButton && (
         <button
           type="button"
-          onClick={() => scrollToBottom({ force: true })}
+          onClick={() => { touchView(); scrollToBottom({ force: true }); }}
           aria-label={t('chat.jumpToLatest')}
           data-tip={t('chat.jumpToLatest')}
           data-tip-side="top"

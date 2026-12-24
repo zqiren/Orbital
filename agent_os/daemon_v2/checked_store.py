@@ -42,6 +42,25 @@ no reply yet or one older than the window:
     entries are not strings, keeps ``{}`` and so drops the flags; every
     project's checked times load as before.
 
+Reading (spec 228): where the user stopped in a reply they opened and left
+before its end. Opening a session clears nothing any more; the mark clears
+when the end of the reply has been on screen (``mark``), so this is the
+state in between:
+
+    "reading": {project_id: {session_key: {"reply_at", "stop_at", "block"}}}
+
+``reply_at`` is the newest reply when the user left, ``stop_at`` the reply
+they stopped in, ``block`` the paragraph of it at the top of their view.
+
+  * ``mark`` removes the entry, and so does marking the session unread again.
+  * A write for a reply that is already checked is ignored, so a late write
+    from one device never undoes the other (a session marked unread by hand
+    is the exception: it is unread although its reply is checked).
+  * An entry is dropped once its ``reply_at`` leaves the window.
+  * Downgrade: a v0.29.0 daemon reads ``reading`` as a project with no valid
+    entries and keeps ``{}``. The stop positions are lost; every checked time
+    and marked-unread flag survives, so those sessions show a full dot.
+
 App state, not a project asset: it is not under the user's ``orbital/``. A
 v0.20.0 daemon never reads this file (downgrade-safe); its own per-device
 localStorage map is left in place by the new client.
@@ -61,6 +80,8 @@ logger = logging.getLogger(__name__)
 CHECKED_FILENAME = "checked.json"
 # The top-level key of the marked-unread flags (#207); never a project id.
 MARKED_KEY = "marked_unread"
+# The top-level key of the reading positions (spec 228); never a project id.
+READING_KEY = "reading"
 WINDOW_DAYS = 14
 # A session in one of these states is producing its reply now; the seed
 # leaves it unchecked (a run's end-of-run record step keeps it ``running``
@@ -82,6 +103,17 @@ def _parse(value) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+def _valid_reading(value) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    reply_at, stop_at, block = (value.get(k) for k in ("reply_at", "stop_at", "block"))
+    if _parse(reply_at) is None or _parse(stop_at) is None:
+        return None
+    if not isinstance(block, int) or isinstance(block, bool) or block < 0:
+        return None
+    return {"reply_at": reply_at, "stop_at": stop_at, "block": block}
+
+
 def session_key(row: dict) -> str | None:
     """The store key of a session-list row (spec 108's ``seenKey``)."""
     key = row.get("session_uuid") or row.get("session_id")
@@ -97,6 +129,7 @@ class CheckedStore:
         self._lock = threading.Lock()
         self._data: dict[str, dict[str, str]] | None = None  # lazy-loaded mirror
         self._marked: dict[str, set[str]] = {}  # loaded with ``_data``
+        self._reading: dict[str, dict[str, dict]] = {}  # loaded with ``_data``
 
     @classmethod
     def in_dir(cls, data_dir: str, **kw) -> "CheckedStore":
@@ -109,6 +142,7 @@ class CheckedStore:
             return self._data
         data: dict[str, dict[str, str]] = {}
         marked: dict[str, set[str]] = {}
+        reading: dict[str, dict[str, dict]] = {}
         try:
             with open(self.path, "r", encoding="utf-8") as fh:
                 raw = json.load(fh)
@@ -123,6 +157,15 @@ class CheckedStore:
                                 if found:
                                     marked[mpid] = found
                     continue
+                if pid == READING_KEY:
+                    if isinstance(entries, dict):
+                        for rpid, items in entries.items():
+                            if isinstance(items, dict):
+                                kept = {k: v for k, v in (
+                                    (k, _valid_reading(v)) for k, v in items.items()) if v}
+                                if kept:
+                                    reading[rpid] = kept
+                    continue
                 if isinstance(pid, str) and isinstance(entries, dict):
                     data[pid] = {k: v for k, v in entries.items()
                                  if isinstance(k, str) and isinstance(v, str)}
@@ -133,8 +176,10 @@ class CheckedStore:
                            self.path, exc_info=True)
             data = {}
             marked = {}
+            reading = {}
         self._data = data
         self._marked = marked
+        self._reading = reading
         return data
 
     def _save(self, data: dict[str, dict[str, str]]) -> None:
@@ -143,6 +188,12 @@ class CheckedStore:
         marked = {pid: sorted(keys) for pid, keys in self._marked.items() if keys}
         if marked:
             out[MARKED_KEY] = marked
+        self._reading = {
+            pid: kept for pid, kept in (
+                (pid, {k: v for k, v in items.items() if self._in_window(v["reply_at"])})
+                for pid, items in self._reading.items()) if kept}
+        if self._reading:
+            out[READING_KEY] = self._reading
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             with open(tmp, "w", encoding="utf-8") as fh:
@@ -193,13 +244,46 @@ class CheckedStore:
             self._load()
             return set(self._marked.get(project_id, ()))
 
+    def _drop_reading(self, project_id: str, key: str) -> bool:
+        return self._reading.get(project_id, {}).pop(key, None) is not None
+
+    def readings(self, project_id: str) -> dict[str, dict]:
+        """Where the user stopped, per session key (inside the window)."""
+        with self._lock:
+            self._load()
+            return {k: dict(v) for k, v in self._reading.get(project_id, {}).items()
+                    if self._in_window(v["reply_at"])}
+
+    def set_reading(self, project_id: str, key: str, reply_at: str,
+                    stop_at: str, block: int) -> bool:
+        """The user left this session before the end of its newest reply.
+        Never seeds the project. Returns whether anything stored changed."""
+        entry = _valid_reading({"reply_at": reply_at, "stop_at": stop_at, "block": block})
+        if entry is None:
+            raise ValueError("a reading needs two ISO-8601 times and a block index")
+        with self._lock:
+            data = self._load()
+            checked = _parse((data.get(project_id) or {}).get(key))
+            if (checked is not None and checked >= _parse(reply_at)
+                    and key not in self._marked.get(project_id, ())):
+                return False
+            if not self._in_window(reply_at):
+                return False
+            items = self._reading.setdefault(project_id, {})
+            if items.get(key) == entry:
+                return False
+            items[key] = entry
+            self._save(data)
+            return True
+
     def mark_unread(self, project_id: str, key: str) -> bool:
         """Put the unread dot back on this session (#207): a flag, kept until
         the next check. Never seeds the project. Returns whether it changed."""
         with self._lock:
             data = self._load()
             keys = self._marked.setdefault(project_id, set())
-            if key in keys:
+            dropped = self._drop_reading(project_id, key)
+            if key in keys and not dropped:
                 return False
             keys.add(key)
             self._save(data)
@@ -207,7 +291,8 @@ class CheckedStore:
 
     def mark(self, project_id: str, key: str, reply_at: str | None) -> bool:
         """Record that the user checked this session: ``reply_at`` (when
-        given; the later time is kept), and any marked-unread flag clears.
+        given; the later time is kept); any marked-unread flag and any reading
+        position clear.
         Returns whether anything stored changed."""
         if reply_at is not None and _parse(reply_at) is None:
             raise ValueError("reply_at must be an ISO-8601 time")
@@ -219,10 +304,11 @@ class CheckedStore:
                 keys.discard(key)
                 if not keys:
                     del self._marked[project_id]
+            cleared = self._drop_reading(project_id, key) or unmarked
             if reply_at is None:
-                if unmarked:
+                if cleared:
                     self._save(data)
-                return unmarked
+                return cleared
             entries = self._pruned(data.get(project_id) or {})
             prev = entries.get(key)
             prev_at = _parse(prev)
@@ -231,16 +317,18 @@ class CheckedStore:
                 entries[key] = reply_at
             data[project_id] = entries
             self._save(data)
-            return changed or unmarked
+            return changed or cleared
 
     def annotate(self, project_id: str, rows: list[dict]) -> list[dict]:
-        """Add ``checked_reply_at`` and ``marked_unread`` to each row
+        """Add ``checked_reply_at``, ``marked_unread`` and ``reading`` to each row
         (seeding the project first when it has no entry). One dict lookup
         per row; mutates and returns ``rows``."""
         entries = self.seed_if_absent(project_id, rows)
         marked = self.marked(project_id)
+        readings = self.readings(project_id)
         for row in rows:
             key = session_key(row)
             row["checked_reply_at"] = entries.get(key) if key else None
             row["marked_unread"] = bool(key) and key in marked
+            row["reading"] = readings.get(key) if key else None
         return rows

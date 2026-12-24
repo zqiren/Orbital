@@ -5,7 +5,7 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup, within, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, cleanup, within, fireEvent, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { SessionListEntry } from '../types';
 
@@ -938,31 +938,44 @@ describe('SessionSidebar — unread badge (spec 108 on the daemon checked state)
     expect(localStorage.getItem(SEEN_KEY)).toBe(JSON.stringify({ b: at(20) }));
   });
 
-  it('a non-selected row with a new reply renders the dot; the selected one never does', () => {
-    resetMocks();
-    mockSessions = [replied('a', at(10)), replied('b', at(20))];
-    render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    expect(dotIn('a')).toBeNull();
-    expect(dotIn('b')).not.toBeNull();
-    // Viewing "a" checked its reply in the daemon.
-    expect(checkedPosts()).toEqual([{ project_id: 'proj-1', session_id: 'a', reply_at: at(10) }]);
-  });
-
-  it('selecting the badged row clears its dot at once and checks it in the daemon', () => {
+  it('opening a row clears nothing: the open one keeps its dot until the chat reads it (spec 228)', () => {
     resetMocks();
     mockSessions = [replied('a', at(10)), replied('b', at(20))];
     const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(dotIn('a')).not.toBeNull();
     expect(dotIn('b')).not.toBeNull();
     rerender(<SessionSidebar projectId="proj-1" selectedSessionId="b" />);
+    expect(dotIn('b')).not.toBeNull();
+    expect(checkedPosts()).toEqual([]);
+  });
+
+  it('a reply the chat has read clears its dot at once, ahead of the refetch', async () => {
+    resetMocks();
+    mockSessions = [replied('a', at(10)), replied('b', at(20))];
+    render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    const { markChecked } = await import('../hooks/useSeenReplies');
+    await act(async () => { await markChecked('proj-1', 'a', at(10)); });
+    expect(dotIn('a')).toBeNull();
+    expect(dotIn('b')).not.toBeNull();
+  });
+
+  it('left halfway: the half mark; a newer reply makes it a full dot again', async () => {
+    resetMocks();
+    const half = { ...replied('b', at(20)), reading: { reply_at: at(20), stop_at: at(20), block: 3 } };
+    const halfIn = (id: string) =>
+      within(screen.getByTestId(`session-list-item-${id}`)).queryByTestId('session-half-mark');
+    mockSessions = [replied('a', at(10)), half];
+    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    expect(halfIn('b')).toHaveAttribute('aria-label', 'Partly read');
     expect(dotIn('b')).toBeNull();
-    // Going back to "a": "b" stays read (the optimistic mark holds until the
-    // refetch carries the daemon's checked_reply_at).
+    mockSessions = [replied('a', at(10)), { ...half, last_reply_at: at(40) }];
     rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    expect(dotIn('b')).toBeNull();
-    expect(checkedPosts()).toEqual([
-      { project_id: 'proj-1', session_id: 'a', reply_at: at(10) },
-      { project_id: 'proj-1', session_id: 'b', reply_at: at(20) },
-    ]);
+    expect(halfIn('b')).toBeNull();
+    expect(dotIn('b')).not.toBeNull();
+    // This client's own leave shows at once, before the list is fetched again.
+    const { markReading } = await import('../hooks/useSeenReplies');
+    await act(async () => { await markReading('proj-1', 'a', { reply_at: at(10), stop_at: at(10), block: 0 }); });
+    expect(halfIn('a')).not.toBeNull();
   });
 
   it('a reply checked on another device clears the dot here', () => {
@@ -976,14 +989,14 @@ describe('SessionSidebar — unread badge (spec 108 on the daemon checked state)
     expect(dotIn('b')).toBeNull();
   });
 
-  it("a refetch that advances the SELECTED row's reply never shows a dot, and checks it", () => {
+  it("a refetch that advances the open row's reply lights it, and the list checks nothing", () => {
     resetMocks();
     mockSessions = [replied('a', at(10), at(0), at(10))];
     const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
     mockSessions = [replied('a', at(40), at(0), at(10))];
     rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    expect(dotIn('a')).toBeNull();
-    expect(checkedPosts()).toEqual([{ project_id: 'proj-1', session_id: 'a', reply_at: at(40) }]);
+    expect(dotIn('a')).not.toBeNull();
+    expect(checkedPosts()).toEqual([]);
   });
 
   it("a refetch that advances a NON-selected row's reply lights it", () => {
@@ -1490,58 +1503,23 @@ describe('SessionSidebar — mark as unread (#207)', () => {
     expect(within(row).queryByTestId('session-action-mark-unread')).toBeNull();
   });
 
-  it('a row the daemon carries as marked shows the dot; opening it clears the flag', async () => {
+  it('a row the daemon carries as marked shows the dot, and opening it in the list clears nothing', () => {
     resetMocks();
     mockSessions = [checkedRow('a'), checkedRow('b', true)];
     const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
     expect(dotIn('b')).not.toBeNull();
     rerender(<SessionSidebar projectId="proj-1" selectedSessionId="b" />);
-    expect(dotIn('b')).toBeNull();
-    await waitFor(() =>
-      expect(posts('/api/v2/workbench/checked')).toEqual([
-        { project_id: 'proj-1', session_id: 'b', reply_at: at(10) },
-      ]),
-    );
+    expect(dotIn('b')).not.toBeNull();
+    expect(posts('/api/v2/workbench/checked')).toEqual([]);
   });
 
-  it('marking the session being viewed keeps it unread until it is left and opened again', async () => {
+  it('marking the session being viewed shows its dot at once', async () => {
     resetMocks();
     mockSessions = [checkedRow('a'), checkedRow('b')];
-    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
+    render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
     markFromMenu('a');
     expect(dotIn('a')).not.toBeNull();
-    // The refetch carries the daemon's flag; the view stays on "a".
-    mockSessions = [checkedRow('a', true), checkedRow('b')];
-    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
     await waitFor(() => expect(posts('/api/v2/workbench/unread')).toHaveLength(1));
-    expect(dotIn('a')).not.toBeNull();
     expect(posts('/api/v2/workbench/checked')).toEqual([]);
-    // A new reply landing while it is viewed does not clear it either.
-    mockSessions = [{ ...checkedRow('a', true), last_reply_at: at(40), last_activity_at: at(40) }, checkedRow('b')];
-    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    expect(dotIn('a')).not.toBeNull();
-    expect(posts('/api/v2/workbench/checked')).toEqual([]);
-    // Left, then opened again: cleared.
-    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="b" />);
-    expect(dotIn('a')).not.toBeNull();
-    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    expect(dotIn('a')).toBeNull();
-    await waitFor(() =>
-      expect(posts('/api/v2/workbench/checked')).toEqual([
-        { project_id: 'proj-1', session_id: 'a', reply_at: at(40) },
-      ]),
-    );
-  });
-
-  it('a marked session with no reply yet is cleared with no reply time', async () => {
-    resetMocks();
-    mockSessions = [checkedRow('a'), makeSession({ session_id: 'n', session_uuid: 'n', name: 'n', marked_unread: true })];
-    const { rerender } = render(<SessionSidebar projectId="proj-1" selectedSessionId="a" />);
-    expect(dotIn('n')).not.toBeNull();
-    rerender(<SessionSidebar projectId="proj-1" selectedSessionId="n" />);
-    expect(dotIn('n')).toBeNull();
-    await waitFor(() =>
-      expect(posts('/api/v2/workbench/checked')).toEqual([{ project_id: 'proj-1', session_id: 'n' }]),
-    );
   });
 });

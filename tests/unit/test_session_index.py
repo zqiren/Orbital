@@ -470,7 +470,56 @@ def test_index_version_is_bumped_for_the_reply_fields():
     # "6" (spec 193): a pin to a retired slug reads as its successor.
     # "7" (2026-12-03): worktree on a session that works in a git worktree.
     # "8" (spec 222 §5.4): _turn_end, how the last ended turn ended.
-    assert si.INDEX_VERSION == "8"
+    # "9" (spec 228): first_reply_at.
+    assert si.INDEX_VERSION == "9"
+
+
+_FIXTURES = os.path.join(os.path.dirname(__file__), "..", "..", "web", "src", "utils",
+                         "replyRowFixtures.json")
+
+
+def test_is_reply_row_matches_the_clients_twin():
+    """One file, read here and by chatTransform.replyAt.test.ts: a rule that
+    drifts would leave a mark nothing in the chat can clear."""
+    with open(_FIXTURES, encoding="utf-8") as fh:
+        for case in json.load(fh):
+            assert si.is_reply_row(case["row"]) is case["reply"], case["name"]
+
+
+_FIRST_REPLY_CASES = {
+    "nothing answered": ([("user",)], None),
+    "one answer": ([("user",), ("tool",), ("reply",)], 3),
+    "two answers to one message": ([("user",), ("reply",), ("reply",)], 2),
+    "starts again after each message": ([("user",), ("reply",), ("user",), ("tool",), ("reply",), ("reply",)], 5),
+    "the user spoke last": ([("user",), ("reply",), ("user",)], None),
+    "a session with no user message": ([("reply",), ("reply",)], 1),
+    "the record turn's own rows do not count": (
+        [("user",), ("reply",), ("record_ask",), ("record_text",)], 2),
+}
+
+
+@pytest.mark.parametrize("name", list(_FIRST_REPLY_CASES))
+def test_first_reply_at_is_the_same_from_disk_and_from_memory(tmp_path, name):
+    kinds, want = _FIRST_REPLY_CASES[name]
+    shape = {
+        "user": {"role": "user", "content": "go", "source": "user"},
+        "tool": {"role": "assistant", "content": "", "source": "management", "tool_calls": [{"id": "c"}]},
+        "reply": {"role": "assistant", "content": "done", "source": "management"},
+        "record_ask": {"role": "user", "content": "[MEMORY]", "_kind": "memory_record"},
+        "record_text": {"role": "assistant", "content": "nothing", "_kind": "memory_record"},
+    }
+    rows = [_row(i, **shape[k]) for i, (k,) in enumerate(kinds, 1)]
+    expected = _T.format(want) if want else None
+    assert _derive(tmp_path, rows)["first_reply_at"] == expected
+
+    store = MagicMock()
+    store.get_project.return_value = {"workspace": str(tmp_path / "none"), "is_scratch": True}
+    mgr = _make_manager(tmp_path, store)
+    session = MagicMock(_messages=rows, session_uuid="live", _paused_for_approval=False, worktree=None)
+    session.is_stopped.return_value = False
+    mgr._handles[("proj", "live")] = MagicMock(session=session, task=None)
+    live = {e["session_id"]: e for e in mgr.list_sessions("proj")}["live"]
+    assert live["first_reply_at"] == expected
 
 
 def test_worktree_rides_the_row_only_when_present(tmp_path):

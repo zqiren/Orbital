@@ -1308,6 +1308,12 @@ body {
   display: block; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%;
   background: var(--color-accent);
 }
+/* The same dot, half filled: left before the end of the reply. */
+.session-half-mark {
+  display: block; box-sizing: border-box; flex-shrink: 0; width: 10px; height: 10px; border-radius: 50%;
+  border: 1.5px solid var(--color-accent);
+  background: linear-gradient(to right, var(--color-accent) 50%, transparent 50%) border-box;
+}
 
 /* A row: one line unless live. A two-line row centres its mark on the title
    line; its second line is muted and never wraps. */

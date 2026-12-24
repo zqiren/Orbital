@@ -93,4 +93,13 @@ describe('sessionRowState — a limit whose reset has passed', () => {
     expect(sessionRowState(e({ last_turn: { kind: 'limited', resets_at: '2026-12-15T09:00:00Z' } }), false, now).kind).toBe('idle');
     expect(sessionRowState(e({ last_turn: { kind: 'limited', resets_at: '2026-12-15T11:00:00Z' } }), false, now).kind).toBe('limited');
   });
+
+  it('unread and left before its end is half, until a newer reply; read or working it is not', () => {
+    const reading = { reply_at: '2026-12-24T08:00:00Z', stop_at: '2026-12-24T07:00:00Z', block: 1 };
+    const row = { status: 'idle' as const, last_terminal_event: null, last_reply_at: reading.reply_at, reading };
+    expect(sessionRowState(row, true)).toEqual({ kind: 'half' });
+    expect(sessionRowState({ ...row, last_reply_at: '2026-12-24T09:00:00Z' }, true)).toEqual({ kind: 'unread' });
+    expect(sessionRowState(row, false)).toEqual({ kind: 'idle' });
+    expect(sessionRowState({ ...row, status: 'running' }, true).kind).toBe('working');
+  });
 });

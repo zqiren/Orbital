@@ -128,35 +128,10 @@ export function useSessionRows({
     useSessions(projectId);
   const t = useT();
 
-  // Spec 108: the per-device "which reply have I shown" map. The row being
-  // viewed is marked seen whenever the list carries a newer reply for it, so
-  // a reply that lands while the user is looking never badges later.
-  // #207: a session marked unread is checked (and unmarked) only on the run
-  // that first finds it opened; while it stays the viewed one it is left
-  // alone, so marking the viewed session holds until it is left and reopened.
-  const { seenAt, markSeen, isMarked } = useSeenReplies(projectId, sessions);
-  const openedRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!selectedSessionId) {
-      openedRef.current = null;
-      return;
-    }
-    const row = sessions.find((s) => s.session_id === selectedSessionId);
-    if (!row) return;
-    const opened = `${projectId}\u0000${selectedSessionId}`;
-    const justOpened = openedRef.current !== opened;
-    openedRef.current = opened;
-    const key = seenKey(row);
-    if (isMarked(row)) {
-      if (justOpened) markSeen(key, row.last_reply_at ?? null, true);
-      return;
-    }
-    if (!row.last_reply_at) return;
-    const seen = seenAt(key);
-    if (seen === undefined || Date.parse(row.last_reply_at) > Date.parse(seen)) {
-      markSeen(key, row.last_reply_at);
-    }
-  }, [projectId, selectedSessionId, sessions, seenAt, markSeen, isMarked]);
+  // Which replies the user has read, from the daemon with this client's own
+  // writes on top. Opening a row clears nothing here (spec 228): the chat does,
+  // once the end of the reply has been in view.
+  const { seenAt, isMarked, readingOf } = useSeenReplies(projectId, sessions);
 
   /** The row as the unread predicate reads it: checked time and flag applied. */
   const effective = useCallback(
@@ -164,8 +139,9 @@ export function useSessionRows({
       ...s,
       checked_reply_at: seenAt(seenKey(s)) ?? null,
       marked_unread: isMarked(s),
+      reading: readingOf(s),
     }),
-    [seenAt, isMarked],
+    [seenAt, isMarked, readingOf],
   );
 
   // One unified list of ALL sessions: pinned rows first (spec 067), then
@@ -192,15 +168,11 @@ export function useSessionRows({
     [sessions],
   );
 
-  // Spec 108/154: a row's unread answer, as its dot shows it. The viewed row
-  // is never unread (its reply is checked the moment the list learns of it),
-  // unless the user marked it unread (#207).
+  // Spec 108/154: a row's unread answer, as its dot shows it. The open row is
+  // no exception (spec 228): it keeps its mark until it is read.
   const unreadOf = useCallback(
-    (s: SessionListEntry): boolean => {
-      const row = effective(s);
-      return (selectedSessionId !== s.session_id || !!row.marked_unread) && isUnchecked(row);
-    },
-    [effective, selectedSessionId],
+    (s: SessionListEntry): boolean => isUnchecked(effective(s)),
+    [effective],
   );
 
   // Spec 222: what a working session is doing and its to-do list, live, from
@@ -419,15 +391,15 @@ export function useSessionRows({
     order.push(session.session_id);
     const current = selectedSessionId === session.session_id;
     const a = liveOf(session);
+    // The row's own object unless this client knows better, so the memo holds.
+    const reading = readingOf(session);
+    const shown = reading === (session.reading ?? null) ? session : { ...session, reading };
     return (
       <SessionListItem
         key={session.session_uuid ?? session.session_id}
-        session={session}
+        session={shown}
         hideKindChip={inGroup}
         selected={current}
-        // The viewed row is never unread (its marker is written by the
-        // effect above, one commit later — this keeps the dot from flashing
-        // in between), unless the user marked it unread (#207).
         unread={unreadOf(session)}
         activity={a?.summary ?? a?.step ?? null}
         livePlan={a?.plan ?? null}

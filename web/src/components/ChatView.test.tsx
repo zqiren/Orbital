@@ -6141,6 +6141,68 @@ describe('ChatView: changed-files line (spec 065)', () => {
 // because it is on screen (the card has to stay, and come back to 等你 when
 // a turn ends while the pane is open), and it tells the pane when the user
 // sent, so the card moves to 进行中 at once.
+
+/** Spec 228: a chat whose last row is the reply at 08:05 (REPLIED, ROW). */
+function readChat(reply: string) {
+  return {
+    data: [
+      { role: 'user', source: 'user', content: 'go', timestamp: '2026-11-04T08:00:00Z' },
+      { role: 'assistant', source: 'management', content: reply, timestamp: '2026-11-04T08:05:00Z' },
+    ],
+    total: 2,
+  };
+}
+
+/** jsdom lays nothing out: a 500px transcript whose rows stack at 100px each,
+ *  or 2000px when they say LONG, and move with its scrollTop. */
+async function withReadLayout(run: (scroller: () => HTMLElement) => Promise<void>) {
+  const rectOf = HTMLElement.prototype.getBoundingClientRect;
+  const tops = new WeakMap<Element, number>();
+  const scroller = () => container.querySelector('div.overflow-y-auto') as HTMLElement;
+  const height = (el: Element) => ((el.textContent ?? '').includes('LONG') ? 2000 : 100);
+  const box = (top: number, h: number) => ({ top, bottom: top + h, height: h, left: 0, right: 0, width: 0 }) as DOMRect;
+  HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+    const sc = scroller();
+    if (this === sc) return box(0, 500);
+    if (!sc || !sc.contains(this)) return box(0, 0);
+    let rowEl: Element = this;
+    while (rowEl.parentElement !== sc) rowEl = rowEl.parentElement!;
+    let y = -(tops.get(sc) ?? 0);
+    for (const c of Array.from(sc.children)) {
+      if (c === rowEl) break;
+      y += height(c);
+    }
+    return box(y, height(rowEl));
+  };
+  const define = (k: string, d: PropertyDescriptor) => {
+    const was = Object.getOwnPropertyDescriptor(HTMLElement.prototype, k);
+    Object.defineProperty(HTMLElement.prototype, k, { configurable: true, ...d });
+    return () => {
+      if (was) Object.defineProperty(HTMLElement.prototype, k, was);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[k];
+    };
+  };
+  const total = (el: Element) => Array.from(el.children).reduce((n, c) => n + height(c), 0);
+  const undo = [
+    define('scrollHeight', { get(this: HTMLElement) { return this === scroller() ? Math.max(500, total(this)) : 0; } }),
+    define('clientHeight', { get(this: HTMLElement) { return this === scroller() ? 500 : 0; } }),
+    define('scrollTop', {
+      get(this: HTMLElement) { return tops.get(this) ?? 0; },
+      set(this: HTMLElement, v: number) {
+        tops.set(this, this === scroller() ? Math.max(0, Math.min(v, Math.max(500, total(this)) - 500)) : 0);
+      },
+    }),
+  ];
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  try {
+    await run(scroller);
+  } finally {
+    HTMLElement.prototype.getBoundingClientRect = rectOf;
+    undo.forEach((fn) => fn());
+    focus.mockRestore();
+  }
+}
+
 describe('ChatView: embedded in the Workbench pane', () => {
   const REPLIED = {
     session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null,
@@ -6154,22 +6216,32 @@ describe('ChatView: embedded in the Workbench pane', () => {
     __resetCheckedMarks();
   });
 
-  it('by default, viewing a session checks its reply (unchanged)', async () => {
+  it('by default, the session\'s own page reads a reply it shows whole', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-11-04T12:00:00Z') });
     sessionsListResponse = [REPLIED];
-    await renderChat({ sessionId: 's1' });
-    await flushEffects();
+    chatInitialResponse = readChat('Short.');
+    await withReadLayout(async () => {
+      await renderChat({ sessionId: 's1' });
+      await flushEffects();
+    });
+    vi.useRealTimers();
     expect(checkedPosts().length).toBe(1);
   });
 
   it('checksOnView={false}: viewing does not check the reply', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-11-04T12:00:00Z') });
     sessionsListResponse = [REPLIED];
-    await act(async () => {
-      root.render(
-        <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={[]}
-          sessionId="s1" checksOnView={false} />,
-      );
+    chatInitialResponse = readChat('Short.');
+    await withReadLayout(async () => {
+      await act(async () => {
+        root.render(
+          <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={[]}
+            sessionId="s1" checksOnView={false} />,
+        );
+      });
+      await flushEffects();
     });
-    await flushEffects();
+    vi.useRealTimers();
     expect(checkedPosts().length).toBe(0);
   });
 
@@ -8524,57 +8596,119 @@ describe('Chat history window: scrolling to the top loads older messages', () =>
   });
 });
 
-// #207 — Mark as unread. Opening a marked session clears the flag through the
-// same check-on-open (POST /workbench/checked); marking the session that is
-// being viewed does not get cleared by this view until it is left and opened
-// again (the phone has no session list, so this view is the one that checks).
-describe('ChatView: a session marked unread', () => {
+// Spec 228 step 1 — a session opens at its unread reply, and only seeing the
+// end of that reply (or sending) clears its mark. The rules are tested in
+// useReadState.test.ts; here, that this view feeds them the right facts.
+describe('ChatView: reading an unread reply', () => {
   const ROW = {
     session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null,
     pinned_target: null, last_user_at: '2026-11-04T08:00:00Z', last_reply_at: '2026-11-04T08:05:00Z',
-    checked_reply_at: '2026-11-04T08:05:00Z',
+    first_reply_at: '2026-11-04T08:05:00Z', checked_reply_at: null as string | null,
   };
   const checkedPosts = () => apiCalls.filter((p) => p === '/api/v2/workbench/checked');
+  const readingPosts = () => apiCalls.filter((p) => p === '/api/v2/workbench/reading');
+  // Its own project per test: the list and history caches are module-wide.
+  const view = (pid: string, sessionId: string, agentStatus = 'idle') => act(async () => {
+    root.render(
+      <ChatView projectId={pid} project={project} agentStatus={agentStatus as never} agents={[]} sessionId={sessionId} />,
+    );
+  });
+  const settle = async () => { await flushEffects(); await flushEffects(); };
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-11-04T12:00:00Z') });
     const { __resetCheckedMarks } = await import('../hooks/useSeenReplies');
     __resetCheckedMarks();
   });
+  afterEach(() => { vi.useRealTimers(); chatResponder = null; });
 
-  it('opening it clears the mark', async () => {
-    sessionsListResponse = [{ ...ROW, marked_unread: true }];
-    await renderChat({ sessionId: 's1' });
-    await flushEffects();
-    expect(checkedPosts().length).toBe(1);
-    const { effectiveMarkedUnread } = await import('../hooks/useSeenReplies');
-    expect(effectiveMarkedUnread('p1', 's1', true)).toBe(false);
-  });
-
-  it('marked while it is open, it stays unread until left and opened again', async () => {
-    // Its own project: the session-list cache is per project and module-wide.
-    const view = (sessionId: string) => act(async () => {
-      root.render(
-        <ChatView projectId="p-open" project={project} agentStatus={'idle' as never} agents={[]} sessionId={sessionId} />,
-      );
+  it('a long reply opens at its start and stays unread; leaving keeps the place; its end reads it', async () => {
+    sessionsListResponse = [ROW, { ...ROW, session_id: 's2', session_uuid: 's2', checked_reply_at: ROW.last_reply_at }];
+    chatResponder = () => readChat('LONG');
+    await withReadLayout(async (scroller) => {
+      await view('p-long', 's1');
+      await settle();
+      expect(scroller().scrollTop).toBe(100 - 72);
+      expect(checkedPosts()).toEqual([]);
+      await view('p-long', 's2');
+      await settle();
+      expect(readingPosts()).toHaveLength(1);
+      expect(checkedPosts()).toEqual([]);
+      await view('p-long', 's1');
+      await settle();
+      vi.setSystemTime(Date.now() + 1000);
+      scroller().scrollTop = 1e6;
+      await act(async () => { scroller().dispatchEvent(new Event('scroll', { bubbles: true })); });
+      expect(checkedPosts()).toHaveLength(1);
     });
-    sessionsListResponse = [ROW, { ...ROW, session_id: 's2', session_uuid: 's2' }];
-    await view('s1');
-    await flushEffects();
-    expect(checkedPosts().length).toBe(0);
-    const { markUnread, effectiveMarkedUnread } = await import('../hooks/useSeenReplies');
-    await act(async () => { await markUnread('p-open', 's1'); });
-    await flushEffects();
-    expect(checkedPosts().length).toBe(0);
-    expect(effectiveMarkedUnread('p-open', 's1', false)).toBe(true);
-    await view('s2');
-    await flushEffects();
-    expect(checkedPosts().length).toBe(0);
-    await view('s1');
-    await flushEffects();
-    expect(checkedPosts().length).toBe(1);
-    expect(effectiveMarkedUnread('p-open', 's1', false)).toBe(false);
   });
 
+  it('a short reply is read once it is on screen, not by the click', async () => {
+    sessionsListResponse = [ROW];
+    chatResponder = () => readChat('Short.');
+    let release = () => {};
+    chatResponseGate = new Promise<void>((r) => { release = r; });
+    await withReadLayout(async () => {
+      await view('p-short', 's1');
+      await settle();
+      expect(checkedPosts()).toEqual([]);
+      await act(async () => { release(); });
+      await settle();
+      expect(checkedPosts()).toHaveLength(1);
+    });
+    chatResponseGate = null;
+  });
+
+  it('a session that is working opens at the bottom and reads nothing', async () => {
+    sessionsListResponse = [{ ...ROW, status: 'running' }];
+    chatResponder = () => readChat('LONG');
+    await withReadLayout(async (scroller) => {
+      await view('p-live', 's1', 'running');
+      await settle();
+      await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+      const sc = scroller();
+      expect(sc.scrollTop).toBe(sc.scrollHeight - 500);
+      expect(sc.scrollTop).toBeGreaterThan(1500);
+      expect(checkedPosts()).toEqual([]);
+    });
+  });
+
+  it('marked unread by hand: opening one with a whole reply clears it; marked while open, it holds', async () => {
+    const READ = { ...ROW, checked_reply_at: ROW.last_reply_at };
+    sessionsListResponse = [{ ...READ, marked_unread: true }, { ...READ, session_id: 's2', session_uuid: 's2' }];
+    chatResponder = () => readChat('Short.');
+    const { markUnread, effectiveMarkedUnread } = await import('../hooks/useSeenReplies');
+    await withReadLayout(async () => {
+      await view('p-mark', 's1');
+      await settle();
+      expect(checkedPosts()).toHaveLength(1);
+      expect(effectiveMarkedUnread('p-mark', 's1', true)).toBe(false);
+      await act(async () => { await markUnread('p-mark', 's1'); });
+      await settle();
+      expect(checkedPosts()).toHaveLength(1);
+      await view('p-mark', 's2');
+      await settle();
+      expect(checkedPosts()).toHaveLength(1);
+      await view('p-mark', 's1');
+      await settle();
+      expect(checkedPosts()).toHaveLength(2);
+      expect(effectiveMarkedUnread('p-mark', 's1', false)).toBe(false);
+    });
+  });
+
+  it('a reply that is not a message says which one it is too', async () => {
+    chatInitialResponse = {
+      data: [
+        { role: 'user', source: 'user', content: 'go', timestamp: '2026-11-04T08:00:00Z' },
+        { role: 'system', source: 'management', content: '[cancelled by user]', timestamp: '2026-11-04T08:01:00Z' },
+      ],
+      total: 2,
+    };
+    await view('p-line', 's1');
+    await settle();
+    const line = container.querySelector('[data-testid="sub-agent-activity"]')!;
+    expect(line.closest('[data-reply-at]')!.getAttribute('data-reply-at')).toBe('2026-11-04T08:01:00Z');
+  });
 });
 
 // ─── 1214 A: the phone composer's measured height pads the transcript ──────

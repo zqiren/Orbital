@@ -607,6 +607,7 @@ export default function ChatMessage({
       className="group flex gap-[10px]"
       title={message.timestamp}
       data-testid={isHeaderOnly ? 'agent-header' : 'agent-message'}
+      data-reply-at={message.reply_at}
     >
       <MessageAvatar variant="agent" agentHandle={isSubAgent ? message.source : undefined} />
       <div className="relative flex-1 min-w-0">

@@ -278,7 +278,8 @@ async def test_checked_rejects_bad_input(tmp_path, world):
 def test_annotate_without_store_is_additive():
     wb.configure(FakeStore([]), FakeManager({}), None, now_fn=lambda: NOW)
     rows = wb.annotate_checked("p", [{"session_id": "a"}])
-    assert rows == [{"session_id": "a", "checked_reply_at": None, "marked_unread": False}]
+    assert rows == [{"session_id": "a", "checked_reply_at": None, "marked_unread": False,
+                     "reading": None}]
 
 
 # -- #207: mark as unread ----------------------------------------------------
@@ -506,3 +507,39 @@ def test_an_import_read_that_died_on_a_rejected_key_is_a_card_with_its_cause(tmp
                                    reply=entry["last_reply_at"])], NOW)
     assert [r["session_id"] for r in out] == ["s_scan"]
     assert out[0]["stop"] is not None and out[0]["stop"]["cause"] == "network_auth"
+
+
+# -- Spec 228 step 1: where the user stopped --------------------------------
+
+@pytest.mark.asyncio
+async def test_reading_is_stored_broadcast_and_on_the_feed_row(tmp_path):
+    p = _project(tmp_path, "p1")
+    _write_session(p, "s", [])
+    client, store, ws = _client(tmp_path, [p], {"p1": [_row("s", first_reply_at=T_REPLY)]})
+    store.seed_if_absent("p1", [])
+    body = {"project_id": "p1", "session_id": "s", "reply_at": T_REPLY, "stop_at": T_REPLY, "block": 4}
+    r = await client.post("/api/v2/workbench/reading", json=body)
+    assert r.status_code == 200 and r.json()["changed"] is True
+    assert [e["type"] for _, e in ws.events] == ["workbench.changed"]
+    # The same place again says nothing new.
+    assert (await client.post("/api/v2/workbench/reading", json=body)).json()["changed"] is False
+    assert len(ws.events) == 1
+    (row,) = (await client.get("/api/v2/workbench/feed")).json()["rows"]
+    assert row["reading"] == {"reply_at": T_REPLY, "stop_at": T_REPLY, "block": 4}
+    assert row["first_reply_at"] == T_REPLY
+    assert row["checked_reply_at"] is None  # still unread
+    # Reading to the end clears it, and a late write from another device is ignored.
+    await client.post("/api/v2/workbench/checked",
+                      json={"project_id": "p1", "session_id": "s", "reply_at": T_REPLY})
+    assert (await client.post("/api/v2/workbench/reading", json=body)).json()["changed"] is False
+    assert (await client.get("/api/v2/workbench/feed")).json()["rows"] == []
+
+
+@pytest.mark.asyncio
+async def test_reading_refuses_bad_input(tmp_path):
+    p = _project(tmp_path, "p1")
+    client, _store, _ws = _client(tmp_path, [p], {"p1": []})
+    body = {"project_id": "p1", "session_id": "s", "reply_at": "soon", "stop_at": T_REPLY, "block": 0}
+    assert (await client.post("/api/v2/workbench/reading", json=body)).status_code == 400
+    assert (await client.post("/api/v2/workbench/reading",
+                              json={**body, "project_id": "nope", "reply_at": T_REPLY})).status_code == 404

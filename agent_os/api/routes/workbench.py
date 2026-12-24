@@ -41,6 +41,7 @@ from pydantic import BaseModel, field_validator
 from agent_os.agent import asks, memory_entries, workbench_cards
 from agent_os.daemon_v2 import session_live
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.daemon_v2.checked_store import session_key as checked_session_key
 from agent_os.api.routes.agents_v2 import InjectAttachment as _InjectAttachment
 
 logger = logging.getLogger(__name__)
@@ -510,13 +511,14 @@ _LIVE_STATUSES = frozenset({"running", "waiting", "queued"})
 
 
 def annotate_checked(project_id: str, rows: list[dict]) -> list[dict]:
-    """Add ``checked_reply_at`` and ``marked_unread`` (#207) to session-list
-    rows from the daemon's checked store, seeding the project once on its
+    """Add ``checked_reply_at``, ``marked_unread`` (#207) and ``reading``
+    (spec 228) to session-list rows from the daemon's checked store, seeding the project once on its
     first read. Additive: without a store every row reads ``None`` / False."""
     if _checked_store is None:
         for row in rows:
             row.setdefault("checked_reply_at", None)
             row.setdefault("marked_unread", False)
+            row.setdefault("reading", None)
         return rows
     try:
         return _checked_store.annotate(project_id, rows)
@@ -525,6 +527,7 @@ def annotate_checked(project_id: str, rows: list[dict]) -> list[dict]:
         for row in rows:
             row.setdefault("checked_reply_at", None)
             row.setdefault("marked_unread", False)
+            row.setdefault("reading", None)
         return rows
 
 
@@ -715,9 +718,12 @@ def feed_project(
             "routed_by": row.get("routed_by") or None,
             "last_user_at": row.get("last_user_at"),
             "last_reply_at": row.get("last_reply_at"),
+            "first_reply_at": row.get("first_reply_at"),
             "last_activity_at": row.get("last_activity_at"),
             "checked_reply_at": row.get("checked_reply_at"),
             "marked_unread": bool(row.get("marked_unread")),
+            # Spec 228: where the user stopped in the unread reply, or None.
+            "reading": row.get("reading"),
             "ask": ask,
             "result_line": result_line,
             "stop": stop,
@@ -740,8 +746,8 @@ def feed_project(
             "project_id": project_id, "session_id": None, "session_uuid": None,
             "name": None, "agent": None, "status": "idle", "worker_running": False,
             "trigger_type": None, "routed_by": None, "last_user_at": None,
-            "last_reply_at": None, "last_activity_at": None, "checked_reply_at": None,
-            "marked_unread": False,
+            "last_reply_at": None, "first_reply_at": None, "last_activity_at": None,
+            "checked_reply_at": None, "marked_unread": False, "reading": None,
             "ask": _feed_ask(project_id, a, tz, now), "result_line": None, "stop": None,
             "source": None, "worktree": None,
             "needs_you": {"kind": "ask", "text": session_live.one_line(a.text),
@@ -1033,8 +1039,8 @@ class CheckedRequest(BaseModel):
 
 @router.post("/checked")
 async def post_checked(req: CheckedRequest):
-    """The user checked this session's reply (✓ on a card, or viewing the
-    session). Keeps the later time and clears a marked-unread flag (#207);
+    """The user checked this session's reply (✓ on a card, or its end was on
+    screen: spec 228; opening the session alone checks nothing). Keeps the later time and clears a marked-unread flag (#207);
     broadcasts ``workbench.changed`` so the other device's cards, strip dot
     and counts update."""
     project = _require_project(req.project_id)
@@ -1062,7 +1068,7 @@ class UnreadRequest(BaseModel):
 @router.post("/unread")
 async def post_unread(req: UnreadRequest):
     """Mark as unread (#207): the session shows as waiting on the user again,
-    on every device, until it is checked (viewed, or ✓). A flag, not a
+    on every device, until it is checked (read to its end, answered, or ✓). A flag, not a
     rewind of the checked time. Broadcasts ``workbench.changed``."""
     project = _require_project(req.project_id)
     if _checked_store is None:
@@ -1072,6 +1078,67 @@ async def post_unread(req: UnreadRequest):
     if changed:
         _announce_change(project)
     return {"status": "ok", "marked_unread": True, "changed": changed}
+
+
+class ReadingRequest(BaseModel):
+    project_id: str
+    session_id: str
+    reply_at: str
+    stop_at: str
+    block: int = 0
+
+
+@router.post("/reading")
+async def post_reading(req: ReadingRequest):
+    """The user left a session before the end of its unread reply (spec 228):
+    remember where they stopped. Ignored for a reply already checked.
+    Broadcasts ``workbench.changed``."""
+    project = _require_project(req.project_id)
+    if _checked_store is None:
+        raise HTTPException(status_code=503, detail="Checked state not available")
+    try:
+        changed = await asyncio.to_thread(
+            _checked_store.set_reading, req.project_id, req.session_id,
+            req.reply_at, req.stop_at, req.block)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if changed:
+        _announce_change(project)
+    return {"status": "ok", "changed": changed}
+
+
+async def latest_reply(project_id: str, session_id: str | None) -> tuple[str, str | None] | None:
+    """``(store key, last_reply_at)`` of a session, for ``mark_read``
+    (spec 228), or None when there is nothing to check. A send asks BEFORE it
+    goes out: a reply that lands while it is in flight stays unread. Never
+    raises: a send must not fail over a read mark."""
+    if _checked_store is None or _agent_manager is None or not session_id:
+        return None
+    try:
+        if _checked_store.project(project_id) is None:
+            # Seed first, as ``/checked`` does.
+            rows = await _project_sessions(project_id)
+        else:
+            rows = await asyncio.to_thread(_agent_manager.list_sessions, project_id)
+        for row in rows:
+            if session_id in (row.get("session_id"), row.get("session_uuid")):
+                key = checked_session_key(row)
+                return (key, row.get("last_reply_at")) if key else None
+    except Exception:
+        logger.warning("read state: could not read the latest reply of %s", session_id, exc_info=True)
+    return None
+
+
+async def mark_read(project_id: str, seen: tuple[str, str | None] | None) -> None:
+    """Everything up to ``seen`` is read (the user answered it). The
+    marked-unread flag and the reading position clear with it. Never raises."""
+    if seen is None or _checked_store is None:
+        return
+    try:
+        if await asyncio.to_thread(_checked_store.mark, project_id, *seen):
+            _announce_change({"project_id": project_id})
+    except Exception:
+        logger.warning("read state: could not mark %s read", seen[0], exc_info=True)
 
 
 # ── Routing (spec 154 §5.4) ─────────────────────────────────────────────
