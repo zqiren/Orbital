@@ -8,7 +8,6 @@
  */
 
 import { isSignedIn, type SubAgentListEntry } from '../../hooks/useSubAgentList';
-import { getAgentIcon } from '../../utils/agentIcons';
 import {
   buildImportRequest, defaultFolderTick, withAdded, withLateRowsUnchecked,
   type ImportCandidate, type ImportChoices, type ImportableResponse, type ImportRequest,
@@ -56,28 +55,6 @@ export function welcomeRows(raw: ImportableResponse | null): ImportableResponse 
 export function rowGroup(c: ImportCandidate): string {
   if (c.group && c.group !== 'other') return c.group;
   return defaultFolderTick(c) ? c.source : 'other';
-}
-
-/** The heading each row of the list is under: `added` for a folder added with
- *  Add folder (1219), else rowGroup. */
-export function headingOf(choices: ImportChoices): (c: ImportCandidate) => string {
-  const added = new Set((choices.added ?? []).flatMap((a) => a.rows.map((r) => r.key ?? r.path)));
-  return (c) => (added.has(c.key ?? c.path) ? 'added' : rowGroup(c));
-}
-
-/** The agents whose headings hold a ticked project, in the list's order, one
- *  per mark (Claude Code and Claude Cowork share theirs). */
-export function tickedAgents(data: ImportableResponse | null, choices: ImportChoices): string[] {
-  const on = new Set(importRequestOf(data, choices).folders);
-  const heading = headingOf(choices);
-  const marks = new Map<string, string>();
-  for (const c of withAdded(data, choices.added)?.candidates ?? []) {
-    const g = heading(c);
-    if (!on.has(c.path) || g === 'added' || g === 'other') continue;
-    const mark = getAgentIcon(g).src ?? g;
-    if (!marks.has(mark)) marks.set(mark, g);
-  }
-  return [...marks.values()];
 }
 
 /** What Start would import: the ticked rows of `data` (welcomeRows), folders

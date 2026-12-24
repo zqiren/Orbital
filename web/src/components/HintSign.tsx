@@ -9,7 +9,7 @@
  * elsewhere closes it. Same behaviour as AutonomyScopeHint, but generic.
  */
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Info, type LucideIcon } from './icons';
 
 interface HintSignProps {
@@ -19,9 +19,6 @@ interface HintSignProps {
   children: ReactNode;
   /** Which edge of the sign the bubble lines up with. */
   align?: 'left' | 'right';
-  /** Move the bubble left when the box around it would cut its right side:
-   *  for a sign whose place on the line depends on the words before it. */
-  keepInside?: boolean;
   testId?: string;
   /** The sign's glyph (default ⓘ) — a clock on a waiting message (spec 195). */
   icon?: LucideIcon;
@@ -29,22 +26,11 @@ interface HintSignProps {
   iconSize?: number;
 }
 
-export default function HintSign({ label, children, align = 'left', keepInside = false, testId, icon: Icon = Info, iconSize = 14 }: HintSignProps) {
+export default function HintSign({ label, children, align = 'left', testId, icon: Icon = Info, iconSize = 14 }: HintSignProps) {
   const [open, setOpen] = useState(false);
   const popId = useId();
   const closeTimer = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLSpanElement>(null);
-  const popRef = useRef<HTMLSpanElement>(null);
-
-  useLayoutEffect(() => {
-    const pop = popRef.current;
-    if (!open || !keepInside || !pop) return;
-    let box = pop.parentElement;
-    while (box && ['', 'visible'].includes(getComputedStyle(box).overflowX)) box = box.parentElement;
-    const edge = box ? box.getBoundingClientRect().right : window.innerWidth;
-    const over = pop.getBoundingClientRect().right - (edge - 8);
-    if (over > 0) pop.style.marginLeft = `${-over}px`;
-  }, [open, keepInside]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,7 +83,6 @@ export default function HintSign({ label, children, align = 'left', keepInside =
       </button>
       {open && (
         <span
-          ref={popRef}
           id={popId}
           role="tooltip"
           onPointerEnter={() => window.clearTimeout(closeTimer.current)}

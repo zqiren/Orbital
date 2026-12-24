@@ -99,44 +99,6 @@ describe('the Agents band folds when there are projects to pick (2026-12-24)', (
   });
 });
 
-describe('the Projects band folds by hand only', () => {
-  const states: FoldInputs[] = [
-    READY, NOTHING, { ...READY, connected: true },
-    { ...READY, agentsStart: 'wait' }, { ...READY, agentsStart: 'folded' }, { ...NOTHING, agentsStart: 'open' },
-  ];
-
-  it('starts open, and no rule folds it', () => {
-    for (const inp of states) {
-      expect(isFolded('projects', INITIAL_FOLD, inp)).toBe(false);
-      expect(isFolded('projects', engageOrb(INITIAL_FOLD), inp)).toBe(false);
-      expect(isFolded('projects', toggleBand(INITIAL_FOLD, 'agents', inp), inp)).toBe(false);
-    }
-  });
-
-  it('folded by hand it stays folded until opened by hand', () => {
-    let s = toggleBand(INITIAL_FOLD, 'projects', READY);
-    for (const inp of states) expect(isFolded('projects', s, inp)).toBe(true);
-    s = toggleBand(toggleBand(engageOrb(s), 'agents', READY), 'orb', READY);
-    s = toggleBand(toggleBand(s, 'agents', READY), 'orb', READY);
-    for (const inp of states) expect(isFolded('projects', s, inp)).toBe(true);
-    s = toggleBand(s, 'projects', READY);
-    for (const inp of states) expect(isFolded('projects', s, inp)).toBe(false);
-  });
-
-  it('folding or opening it never moves another band', () => {
-    for (const start of [INITIAL_FOLD, engageOrb(INITIAL_FOLD)]) {
-      for (const inp of states) {
-        const folded = toggleBand(start, 'projects', inp);
-        const opened = toggleBand(folded, 'projects', inp);
-        for (const band of ['agents', 'orb'] as const) {
-          expect(isFolded(band, folded, inp)).toBe(isFolded(band, start, inp));
-          expect(isFolded(band, opened, inp)).toBe(isFolded(band, start, inp));
-        }
-      }
-    }
-  });
-});
-
 describe('Start gate', () => {
   it('needs a ready agent or a connected Orbital Agent', () => {
     expect(canStart({ ready: 0, connected: false })).toBe(false);

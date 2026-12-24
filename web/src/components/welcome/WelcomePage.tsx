@@ -13,8 +13,7 @@
  *    its one-line summary when one is ready and there are projects to pick.
  *  - Projects: the user's projects by the agent they come from
  *    (AgentProjectsList), then 添加文件夹 (AddFolderLine), which is alone
- *    when the scan found nothing. Start imports exactly the ticks; folded by
- *    hand, the band's line says how many and from which agents.
+ *    when the scan found nothing. Start imports exactly the ticks on screen.
  *  - The Orbital Agent: optional, folded while an agent is ready and there
  *    are projects to pick. The connect screen (ConnectPanel, embedded) with
  *    DeepSeek preselected.
@@ -41,7 +40,7 @@ import type { CredentialCard } from '../../types';
 import { useT } from '../../i18n/useT';
 import { useLocale } from '../../i18n/LocaleContext';
 import { LOCALES } from '../../i18n/locales';
-import { agentDisplayName, hasImportables, NO_CHOICES, uncheckedCount, withAdded, withAddedFolder, type ImportChoices } from '../../utils/onboarding';
+import { hasImportables, NO_CHOICES, uncheckedCount, withAdded, withAddedFolder, type ImportChoices } from '../../utils/onboarding';
 import { isEmptyImport, startBackgroundImport } from '../../utils/backgroundImport';
 import { sendTelemetry } from '../../utils/telemetry';
 import ConnectPanel, { type ConnectFooterCtx } from '../connect/ConnectPanel';
@@ -52,13 +51,12 @@ import AddFolderLine from './AddFolderLine';
 import AgentProjectsList from './AgentProjectsList';
 import AgentGlyph from './AgentGlyph';
 import AutoHeight from './AutoHeight';
-import { glideFrom } from './glide';
 import { AgentsBandBody, AgentsSummary } from './AgentsBand';
 import {
   agentsStart, canStart, engageOrb, INITIAL_FOLD, isFolded, toggleBand,
   type AgentsStart, type FoldInputs, type FoldState,
 } from './foldModel';
-import { importCount, importRequestOf, readyAgentCount, tickedAgents, welcomeRows } from './welcomeModel';
+import { importCount, importRequestOf, readyAgentCount, welcomeRows } from './welcomeModel';
 
 /** The provider the Orbital band opens on (the prototype's, both languages). */
 const DEFAULT_PROVIDER = 'deepseek';
@@ -196,18 +194,6 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
     setFold((s) => toggleBand(s, 'orb', inputs));
   };
   const n = importCount(data, choices);
-  // Only a list can be folded; scanning, an error and Add folder alone cannot.
-  const projectsFolded = found && isFolded('projects', fold, inputs);
-  const projectsRef = useRef<HTMLDivElement>(null);
-  const projectsFromRef = useRef<number | null>(null);
-  const toggleProjects = () => {
-    projectsFromRef.current = projectsRef.current?.getBoundingClientRect().height ?? null;
-    setFold((s) => toggleBand(s, 'projects', inputs));
-  };
-  useLayoutEffect(() => {
-    if (projectsRef.current && projectsFromRef.current !== null) glideFrom(projectsRef.current, projectsFromRef.current);
-    projectsFromRef.current = null;
-  }, [projectsFolded]);
   const gateOpen = canStart(inputs) && agents.entries !== null;
   const noneInstalled = agents.entries !== null && !agents.error && !agents.entries.some((e) => e.installed);
 
@@ -320,40 +306,15 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
   );
 
   const scanning = !scan.settled;
-  const from = projectsFolded ? tickedAgents(data, choices) : [];
   const projectsBand = showProjects && (
-    <div
-      ref={projectsRef}
-      data-testid="welcome-band-projects"
-      className={found && !projectsFolded ? 'flex min-h-[260px] shrink flex-col' : 'shrink-0'}
-    >
+    <div data-testid="welcome-band-projects" className={found ? 'flex min-h-[260px] shrink flex-col' : 'shrink-0'}>
       {found && (
-        // One button in both states, so the keyboard focus stays on it.
-        <button
-          type="button"
-          className={projectsFolded ? foldedRow : `${bandHead} shrink-0`}
-          onClick={toggleProjects}
-          aria-expanded={!projectsFolded}
-        >
-          <span className="flex min-w-0 flex-1 items-center gap-2">
-            <span className="truncate text-body font-medium text-primary">
-              {projectsFolded && n > 0
-                ? t(n === 1 ? 'importProjects.import.one' : 'importProjects.import.other', { n })
-                : t('welcome.projects.title')}
-            </span>
-            {from.length > 0 && (
-              <span className="flex shrink-0 items-center gap-1">
-                {from.slice(0, 4).map((a) => <AgentGlyph key={a} slug={a} size={18} title={agentDisplayName(a)} />)}
-                {from.length > 4 && <span className="text-caption text-secondary">+{from.length - 4}</span>}
-              </span>
-            )}
-            {scanning && !projectsFolded && <Loader2 size={14} aria-label={t('importProjects.scanning')} className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />}
-          </span>
-          <Chevron open={!projectsFolded} />
-        </button>
+        <div className="flex h-9 shrink-0 items-center gap-2">
+          <span className="truncate text-body font-medium text-primary">{t('welcome.projects.title')}</span>
+          {scanning && <Loader2 size={14} aria-label={t('importProjects.scanning')} className="h-3.5 w-3.5 shrink-0 animate-spin text-secondary" />}
+        </div>
       )}
-      {/* Mounted while folded: the open "other folders" and the folder picker keep their place. */}
-      <div className={`surface-float-static surface-float-nested ${projectsFolded ? 'hidden' : found ? 'mt-2 min-h-0 overflow-y-auto' : ''}`}>
+      <div className={`surface-float-static surface-float-nested ${found ? 'mt-2 min-h-0 overflow-y-auto' : ''}`}>
         {scan.error && !found ? (
           <div className="flex h-12 items-center gap-2 px-3.5 text-body" role="alert" data-testid="welcome-projects-error">
             <span className="min-w-0 flex-1 truncate text-secondary">{t('importProjects.error')}</span>
@@ -418,7 +379,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
             <span className="truncate text-body font-medium text-primary">{t('wizard.steps.key')}</span>
             {optionalTag}
           </button>
-          <HintSign label={t('connect.wizard.introLabel')} keepInside testId="welcome-orb-hint">
+          <HintSign label={t('connect.wizard.introLabel')} testId="welcome-orb-hint">
             {t('connect.wizard.intro')}
           </HintSign>
           <button
