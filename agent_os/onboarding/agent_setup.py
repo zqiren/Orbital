@@ -16,9 +16,9 @@ words.
 
 The default list is exactly what the Welcome page pre-ticks: the rows of
 the importable-projects payload with ``preticked`` set
-(``import_scanner.apply_default_ticks``: real folders and groups worked on in
-the last 30 days, else the three most recently active folders), groups only
-when they have a folder. The rest is counted, never listed. The agent's own
+(``import_scanner.apply_default_ticks``: the projects of the agents' own
+lists, else the three most recently active conversation folders). The rest is
+counted, never listed. The agent's own
 folder is never numbered: it is always brought in, however old.
 
 Numbers are stable: each folder keeps the number it was first printed with,
@@ -79,8 +79,8 @@ def default_rows(importable: dict, workspace: str) -> tuple[list[dict], int, dic
     Returns ``(rows, more, workspace_group)``: ``rows`` are
     ``{"kind": "folder"|"group", "path", "name", "group_id"}`` in the
     Welcome list's order (folders as ranked, then groups); ``more`` counts
-    what Welcome leaves unticked (rows without ``preticked``: older or minor
-    folders, older groups, groups with no folder);
+    what Welcome leaves unticked (rows without ``preticked``: folders known
+    only from conversations, vaults, groups);
     ``workspace_group`` is a group whose folder is the agent's folder (its
     conversations come in with it)."""
     want = _key(workspace)
@@ -291,7 +291,7 @@ def _row_line(row: dict, home: str | None) -> str:
 def _more_line(more: int) -> str:
     if more <= 0:
         return ""
-    why = "not worked on in the last 30 days, little history, or no folder"
+    why = "known only from past conversations, or an Obsidian vault"
     what = f"1 more that Orbital found but leaves out by default ({why})" \
         if more == 1 else f"{more} more that Orbital found but leaves out by default ({why})"
     return (f"  Not listed: {what}. The user can bring "

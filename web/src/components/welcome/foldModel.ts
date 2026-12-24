@@ -6,14 +6,9 @@
  * The Welcome page's folding and its Start gate (batch 1123), kept pure so
  * the rules can be tested without a DOM.
  *
- * Three bands: Agents, Projects (Add folder alone when the scan found nothing),
- * the Orbital Agent. Everything starts open. Folded, a band is one line that
- * says its value; the Projects band's line is the import line itself, so it
- * has no folded form of its own — "查看全部 / Review" turns it into the
- * working area instead.
+ * Three bands: Agents, Projects (it never folds), the Orbital Agent. Folded,
+ * a band is one line that says its value.
  *
- *  - Review takes the room: Agents and the Orbital Agent fold while it is
- *    open, and closing it (完成, its header, Esc) puts back what was there.
  *  - Starting to work in the Orbital band (focusing the key field, picking a
  *    tile) folds Agents. A passing key never folds the Orbital band.
  *  - A band folded by hand stays folded until it is opened by hand. Opening
@@ -23,14 +18,12 @@
  */
 
 export type FoldBand = 'agents' | 'orb';
-export type Focus = null | 'orb' | 'review';
+export type Focus = null | 'orb';
 
 export interface FoldState {
   /** Folded by hand. */
   col: Record<FoldBand, boolean>;
   focus: Focus;
-  /** What review replaced, restored when it closes. */
-  prevFocus: Focus;
 }
 
 export interface FoldInputs {
@@ -38,26 +31,19 @@ export interface FoldInputs {
   ready: number;
   /** The Orbital Agent passed its test or signed in. */
   connected: boolean;
-  /** The Projects band is on screen. */
-  hasProjects: boolean;
 }
 
-export const INITIAL_FOLD: FoldState = { col: { agents: false, orb: false }, focus: null, prevFocus: null };
+export const INITIAL_FOLD: FoldState = { col: { agents: false, orb: false }, focus: null };
 
 /** Nothing can work yet: these bands hold the way in. */
 export function isLocked(band: FoldBand, inp: FoldInputs): boolean {
   return inp.ready === 0 && !inp.connected && (band === 'agents' || band === 'orb');
 }
 
-export function isReviewing(s: FoldState, inp: FoldInputs): boolean {
-  return s.focus === 'review' && inp.hasProjects;
-}
-
 export function isFolded(band: FoldBand, s: FoldState, inp: FoldInputs): boolean {
   if (s.col[band]) return true;
   if (isLocked(band, inp)) return false;
-  if (band === 'agents') return isReviewing(s, inp) || s.focus === 'orb';
-  return isReviewing(s, inp);
+  return band === 'agents' && s.focus === 'orb';
 }
 
 /** A band header was clicked. */
@@ -70,28 +56,12 @@ export function toggleBand(s: FoldState, band: FoldBand, inp: FoldInputs): FoldS
     };
   }
   // Opened by hand: it stays open, and the focus that pushed it aside ends.
-  let focus = s.focus;
-  let prevFocus = s.prevFocus;
-  if (focus === 'review') { focus = null; prevFocus = null; }
-  if (focus === 'orb' && band !== 'orb') focus = null;
-  return { col: { ...s.col, [band]: false }, focus, prevFocus };
+  return { col: { ...s.col, [band]: false }, focus: band === 'orb' ? s.focus : null };
 }
 
 /** The user started working in the Orbital band (key field, a tile). */
 export function engageOrb(s: FoldState): FoldState {
   return s.focus === null ? { ...s, focus: 'orb' } : s;
-}
-
-/** 查看全部 / 完成 / the Projects header. */
-export function toggleReview(s: FoldState, inp: FoldInputs): FoldState {
-  if (isReviewing(s, inp)) return closeReview(s);
-  return { ...s, prevFocus: s.focus, focus: 'review' };
-}
-
-/** Esc, 完成: put back what was there before. */
-export function closeReview(s: FoldState): FoldState {
-  if (s.focus !== 'review') return s;
-  return { ...s, focus: s.prevFocus === 'orb' ? 'orb' : null, prevFocus: null };
 }
 
 /**

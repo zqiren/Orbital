@@ -18,7 +18,6 @@ read:
   goals, gets one tail row naming the folder's own notes (paths only).
 * C (the router's doc head) is tested in ``test_router_doc_head_1114.py``,
   kept apart so it can be merged or left out on its own.
-* E. Git repos found on disk join the import list, ticked.
 """
 
 from __future__ import annotations
@@ -26,14 +25,12 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import threading
 import time
 from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_os.onboarding import import_scanner
 from agent_os.onboarding.history import clear_git_cache
 from agent_os.onboarding.history_paths import HistoryEnv
 
@@ -318,195 +315,6 @@ async def test_no_pointer_row_in_quick_tasks(tmp_path, monkeypatch):
     loop._context_manager._base_ctx.is_scratch = True
     await loop.run()
     assert _pointer_rows(session) == []
-
-
-# ---------------------------------------------------------------------------
-# E. Git repos on disk
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def disk(tmp_path):
-    home = tmp_path / "home"
-    home.mkdir()
-    clear_git_cache()
-    return home
-
-
-def _rel(path, root) -> str:
-    return os.path.relpath(path, root).replace(os.sep, "/")
-
-
-def _scan(home, **kw):
-    return {_rel(c.path, home): c for c in
-            import_scanner.scan_git_repos(str(home), env=HistoryEnv.for_home(str(home)), **kw)}
-
-
-def test_repos_under_desktop_documents_downloads_and_to_depth_five(disk):
-    for rel in ("Desktop/site", "Documents/thesis", "Downloads/clone",
-                "a/b/c/d/five", "a/b/c/d/e/six", "code/app"):
-        _git_init(disk / rel)
-    got = _scan(disk)
-    assert set(got) == {"Desktop/site", "Documents/thesis", "Downloads/clone",
-                        "a/b/c/d/five", "code/app"}
-    c = got["code/app"]
-    assert c.source == "git" and c.is_git and not c.minor and c.session_count == 0
-    assert c.by_agent == {} and c.last_activity is not None
-
-
-def test_a_repo_is_not_walked_into_and_a_worktree_folds_onto_its_repo(disk):
-    repo = disk / "code" / "app"
-    _git_init(repo)
-    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t",
-                    "commit", "-q", "--allow-empty", "-m", "x"], check=True)
-    _git_init(repo / "vendor" / "nested")          # inside a repo: never seen
-    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q",
-                    str(disk / "wt" / "app-feature")], check=True)
-    assert set(_scan(disk)) == {"code/app"}
-
-
-def test_skipped_names_dot_folders_symlinks_and_a_dotfiles_home(disk, tmp_path):
-    _git_init(disk)                                  # a dotfiles repo in ~
-    for rel in ("Library/x", "node_modules/y", ".config/z", "Pictures/p", "AppData/q",
-                "real/r"):
-        _git_init(disk / rel)
-    outside = tmp_path / "outside" / "linked"
-    _git_init(outside)
-    try:
-        os.symlink(tmp_path / "outside", disk / "link", target_is_directory=True)
-    except OSError:
-        pass  # Windows without the symlink privilege: nothing to follow anyway
-    assert set(_scan(disk)) == {"real/r"}
-
-
-@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
-                    reason="POSIX permissions as a normal user")
-def test_an_unreadable_folder_is_skipped_silently(disk):
-    _git_init(disk / "ok" / "repo")
-    locked = disk / "locked"
-    _git_init(locked / "hidden")
-    os.chmod(locked, 0)
-    try:
-        assert set(_scan(disk)) == {"ok/repo"}
-    finally:
-        os.chmod(locked, 0o755)
-
-
-def test_the_folder_cap_returns_what_was_found(disk):
-    for i in range(30):
-        (disk / f"empty{i:02d}").mkdir()
-    _git_init(disk / "zz" / "repo")
-    assert _scan(disk, max_dirs=5) == {}
-    assert set(_scan(disk)) == {"zz/repo"}
-
-
-def test_a_hanging_folder_cannot_hold_the_list_past_the_deadline(disk, monkeypatch):
-    _git_init(disk / "aa" / "repo")
-    (disk / "zz-hang").mkdir()
-    release = threading.Event()
-    real = os.scandir
-
-    def scandir(path):
-        if str(path).endswith("zz-hang"):
-            release.wait(10)
-        return real(path)
-
-    monkeypatch.setattr(import_scanner.os, "scandir", scandir)
-    t0 = time.monotonic()
-    got = _scan(disk, deadline_s=0.5)
-    elapsed = time.monotonic() - t0
-    release.set()
-    assert elapsed < 2.0
-    assert set(got) == {"aa/repo"}
-
-
-def test_windows_walks_every_fixed_drive_but_not_its_users_folder_twice(tmp_path, monkeypatch):
-    # Windows' DirEntry.stat has no st_dev: the volume check must not run
-    # there (it would skip every folder); junctions are skipped instead.
-    monkeypatch.setattr(import_scanner, "_WINDOWS", True)
-    home = tmp_path / "C" / "Users" / "me"
-    _git_init(home / "Documents" / "proj")
-    _git_init(tmp_path / "C" / "work" / "tool")
-    _git_init(tmp_path / "C" / "Users" / "other" / "theirs")
-    _git_init(tmp_path / "C" / "Windows" / "sys")
-    _git_init(tmp_path / "D" / "code" / "game")
-    drives = [str(tmp_path / "C"), str(tmp_path / "D")]
-    assert import_scanner.walk_starts(str(home), platform="win32", drives=drives) == [
-        (str(home), import_scanner.WALK_HOME_DEPTH),
-        (drives[0], import_scanner.WALK_DRIVE_DEPTH),
-        (drives[1], import_scanner.WALK_DRIVE_DEPTH)]
-    assert import_scanner.walk_starts(str(home), platform="darwin") == [
-        (str(home), import_scanner.WALK_HOME_DEPTH)]
-    clear_git_cache()
-    found = {os.path.relpath(c.path, tmp_path) for c in import_scanner.scan_git_repos(
-        str(home), env=HistoryEnv.for_home(str(home)), platform="win32", drives=drives)}
-    assert found == {os.path.join("C", "Users", "me", "Documents", "proj"),
-                     os.path.join("C", "work", "tool"), os.path.join("D", "code", "game")}
-
-
-def test_orbitals_own_data_dir_is_never_offered(disk):
-    _git_init(disk / "orbital" / "scratch" / "repo")
-    _git_init(disk / "code" / "app")
-    got = import_scanner.scan_git_repos(str(disk), env=HistoryEnv.for_home(str(disk)),
-                                        exclude=[str(disk / "orbital")])
-    assert [_rel(c.path, disk) for c in got] == ["code/app"]
-
-
-def test_repos_merge_under_history_rows_and_are_ticked(disk):
-    from types import SimpleNamespace
-
-    from agent_os.onboarding.history_types import HistorySession
-
-    _git_init(disk / "code" / "app")
-    _git_init(disk / "code" / "new")
-    session = HistorySession(agent="claude-code", native_id="s1", path="x",
-                             cwd=str(disk / "code" / "app"))
-    session.ended_at = "2026-11-10T10:00:00+00:00"
-    analysis = SimpleNamespace(projects={str(disk / "code" / "app"): SimpleNamespace(
-        sessions=[session], is_git=True, has_agent_md=False, minor=False)})
-    repos = import_scanner.scan_git_repos(str(disk), env=HistoryEnv.for_home(str(disk)))
-    rows = import_scanner.candidates_from_analysis(
-        analysis, existing_workspaces=[str(disk / "code" / "new")], repos=repos)
-    by = {os.path.basename(c.path): c for c in rows}
-    assert by["app"].source == "claude-code" and by["app"].by_agent == {"claude-code": 1}
-    assert by["new"].source == "git" and by["new"].minor is False
-    assert by["new"].already_imported is True
-
-
-def test_the_list_carries_git_rows_once_the_history_is_ready(tmp_path, monkeypatch):
-    from fastapi import FastAPI
-    from agent_os.api.routes import onboarding as onboarding_routes
-    from agent_os.daemon_v2.project_store import ProjectStore
-    from agent_os.onboarding.history import HistoryScanner
-    from agent_os.onboarding.sources import claude_code
-
-    home = tmp_path / "home"
-    _git_init(home / "Desktop" / "side")
-    clear_git_cache()
-    monkeypatch.setenv("ORBITAL_HISTORY_HOME", str(home))
-    store = ProjectStore(str(tmp_path / "data"))
-    scanner = HistoryScanner(str(tmp_path / "data"), home=str(home),
-                             sources=[claude_code.SOURCE], env=HistoryEnv.for_home(str(home)))
-    onboarding_routes.configure(project_store=store, scanner=scanner, data_dir=str(tmp_path / "data"))
-    onboarding_routes._reset_repo_walk()
-    app = FastAPI()
-    app.include_router(onboarding_routes.router)
-    client = TestClient(app)
-    try:
-        deadline = time.time() + 10
-        while client.get("/api/v2/onboarding/history").json()["status"] != "ready":
-            assert time.time() < deadline
-            time.sleep(0.05)
-        # Batch 1115: the walk runs in the background; the list says
-        # scanning until it is done, then carries the repo.
-        while (body := client.get("/api/v2/onboarding/importable-projects").json())["status"] != "ready":
-            assert time.time() < deadline
-            time.sleep(0.05)
-        (row,) = body["candidates"]
-        assert row["source"] == "git" and row["path"] == str(home / "Desktop" / "side")
-        assert row["minor"] is False and row["is_git"] is True and row["by_agent"] == {}
-    finally:
-        onboarding_routes.configure()
 
 
 # ---------------------------------------------------------------------------

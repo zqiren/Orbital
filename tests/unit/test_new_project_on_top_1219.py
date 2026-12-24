@@ -53,13 +53,11 @@ def env(tmp_path, monkeypatch):
     scanner = HistoryScanner(str(tmp_path / "data"), home=str(home), sources=[],
                              env=HistoryEnv.for_home(str(home)))
     onboarding_routes.configure(project_store=store, scanner=scanner)
-    onboarding_routes._reset_repo_walk()
     app = FastAPI()
     app.include_router(agents_v2.router)
     app.include_router(onboarding_routes.router)
     yield SimpleNamespace(client=TestClient(app), store=store, root=tmp_path / "ws")
     onboarding_routes.configure()
-    onboarding_routes._reset_repo_walk()
 
 
 def _folder(env, name: str) -> str:
