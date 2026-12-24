@@ -13,6 +13,7 @@ lines, offered places, goals card, author in the version history, worktrees).
 
 from __future__ import annotations
 
+import ntpath
 import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -106,8 +107,9 @@ def test_the_message_carries_the_state_view_and_the_headings_only(ws):
 def test_a_worktree_message_names_the_project_folder_but_not_inside_the_memory(ws):
     with open(os.path.join(ws, "orbital", "PROJECT_STATE.md"), "a", encoding="utf-8") as fh:
         fh.write("- See orbital/notes.md\n")
-    base = os.path.join(ws, "orbital")
-    text = build_text(ws, [], memory_dir=base)
+    text = build_text(ws, [], memory_dir=os.path.join(ws, "orbital"))
+    # Forward slashes on Windows too: the message is one spelling throughout.
+    base = os.path.join(ws, "orbital").replace("\\", "/")
     assert f'<add path="{base}/PROJECT_STATE.md">' in text
     assert f"--- headings in {base}/DECISIONS.md ---" in text
     assert "- See orbital/notes.md" in text                 # the file's own words
@@ -166,6 +168,74 @@ def test_bad_blocks_are_skipped_and_named_and_the_good_one_stays(ws):
     assert len(record.skipped) == 5
     apply(ws, record)
     assert _file(ws, D) == DECISIONS
+
+
+def test_a_project_folder_with_an_apostrophe_in_its_path(tmp_path, ws):
+    ws = str((tmp_path / "ws").rename(tmp_path / "O'Brien's"))
+    base = os.path.join(ws, "orbital").replace("\\", "/")
+    assert f'<add path="{base}/PROJECT_STATE.md">' in build_text(ws, [], memory_dir=base)
+    _apply(ws, _form(("add", f"{base}/PROJECT_STATE.md", "## Next\n- One"),
+                     ("remove", f"{base}/PROJECT_STATE.md", "- Tests are red")))
+    assert "- One" in _file(ws, S) and "- Tests are red" not in _file(ws, S)
+
+
+# Windows paths, read with ``ntpath`` so any machine runs these. What only a
+# Windows disk knows (short names, links) is not covered by them.
+WIN = "C:\\Users\\Pat O'Brien\\My ws"
+WIN_FWD = "C:/Users/Pat O'Brien/My ws"
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    monkeypatch.setattr(record_reply, "_PATH", ntpath)
+
+
+@pytest.mark.parametrize("rel", record_reply.FILES)
+@pytest.mark.parametrize("memory_dir", [WIN + "\\orbital", WIN + "\\orbital\\", WIN_FWD + "/orbital"])
+def test_a_windows_worktree_message_names_paths_the_reply_can_use(ws, windows, memory_dir, rel):
+    text = build_text(ws, [], memory_dir=memory_dir, goals_missing=True)
+    shown = f"{WIN_FWD}/{rel}"
+    assert shown in text and "\\" not in text
+    record = parse(WIN, _form(("add", shown, "## Next\n- One")))
+    assert [b.rel for b in record.blocks] == [rel]
+    if rel == S:
+        apply(ws, record)
+        assert "- One" in _file(ws, S)
+
+
+@pytest.mark.parametrize("path", [
+    WIN + "\\orbital\\PROJECT_STATE.md", WIN + "\\orbital/PROJECT_STATE.md",
+    "c:/users/pat o'brien/my ws/Orbital/project_state.md",
+    WIN_FWD + "/orbital/PROJECT_STATE.md/", WIN_FWD + "//orbital/./PROJECT_STATE.md",
+    (WIN + "\\orbital\\PROJECT_STATE.md").replace("\\", "\\\\"),        # escaped
+    "\\\\?\\" + WIN + "\\orbital\\PROJECT_STATE.md",
+    "/c/Users/Pat O'Brien/My ws/orbital/PROJECT_STATE.md",              # Git Bash
+    "/mnt/c/Users/Pat O'Brien/My ws/orbital/PROJECT_STATE.md",          # WSL
+    "orbital\\PROJECT_STATE.md", ".\\orbital\\PROJECT_STATE.md", "orbital\\\\PROJECT_STATE.md",
+    "Orbital/project_state.md", "PROJECT_STATE.md", ".\\Project_State.md"])
+def test_every_windows_spelling_of_a_memory_file_is_that_file(windows, path):
+    for workspace in (WIN, WIN_FWD, WIN + "\\"):
+        assert [b.rel for b in parse(workspace, _form(("add", path, "- x"))).blocks] == [S]
+
+
+@pytest.mark.parametrize("workspace, path", [
+    ("\\\\nas\\team\\ws", "//nas/team/ws/orbital/PROJECT_STATE.md"),
+    ("\\\\nas\\team\\ws", "\\\\?\\UNC\\nas\\team\\ws\\orbital\\PROJECT_STATE.md"),
+    ("\\\\?\\" + WIN, WIN_FWD + "/orbital/PROJECT_STATE.md")])
+def test_a_windows_network_or_long_path_project(windows, workspace, path):
+    assert [b.rel for b in parse(workspace, _form(("add", path, "- x"))).blocks] == [S]
+
+
+@pytest.mark.parametrize("path", [
+    WIN + "\\PROJECT_STATE.md", WIN + "\\orbital\\ASKS.md", WIN + "\\orbital",
+    WIN + "\\orbital\\PROJECT_STATE.md:hidden", WIN + "\\orbital\\backups\\PROJECT_STATE.md",
+    WIN + "\\orbital\\..\\PROJECT_STATE.md", "D" + WIN[1:] + "\\orbital\\PROJECT_STATE.md",
+    "/d" + WIN_FWD[2:] + "/orbital/PROJECT_STATE.md", "C:orbital\\PROJECT_STATE.md",
+    "\\orbital\\PROJECT_STATE.md", "..\\orbital\\PROJECT_STATE.md",
+    "orbital\\..\\PROJECT_STATE.md", "src\\PROJECT_STATE.md", "orbital\\project_goals.md"])
+def test_no_other_windows_path_is_a_memory_file(windows, path):
+    record = parse(WIN, _form(("add", path, "- x"), ("add", S, "- ok")))
+    assert [b.lines for b in record.blocks] == [["- ok"]] and len(record.skipped) == 1
 
 
 # -- applying it ------------------------------------------------------------

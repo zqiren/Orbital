@@ -434,6 +434,26 @@ def test_the_record_carries_the_newest_notes_within_its_caps(ws, by_record, monk
     assert "note" not in plain.split("Reply with only this form")[1].split("nothing to record")[0]
 
 
+def test_a_windows_spelling_of_an_offered_note_is_that_note(monkeypatch):
+    import ntpath
+    monkeypatch.setattr(record_reply, "_PATH", ntpath)
+    ws = "C:\\Users\\Pat O'Brien\\ws"
+    outside = "C:/Users/Pat O'Brien/.claude/projects/C--ws/memory/a.md"
+    offered = [an.Offer(an.Note(p, p, "x"), "text") for p in (f"{WB}/a.md", outside)]
+
+    def got(path):
+        return record_reply.parse(ws, f'<orbit-record><note path="{path}">x</note></orbit-record>',
+                                  notes=offered).notes
+    win = f"{WB}/a.md".replace("/", "\\")
+    for path in (f"{WB}/a.md", win, ".\\" + win, f"{ws}\\{win}", f"c:/users/pat o'brien/ws/{WB}/a.md",
+                 f"/c/Users/Pat O'Brien/ws/{WB}/a.md"):
+        assert got(path) == {f"{WB}/a.md": "x"}, path
+    for path in (outside, outside.replace("/", "\\"), "c" + outside[1:], "/c" + outside[2:]):
+        assert got(path) == {outside: "x"}, path
+    for path in (f"{WB}/b.md", f"..\\{win}", f"D:/ws/{WB}/a.md"):
+        assert got(path) == {}, path
+
+
 def test_only_offered_paths_and_short_lines_are_taken(ws, by_record):
     for n in "abc":
         _put(ws, f"{WB}/{n}.md")

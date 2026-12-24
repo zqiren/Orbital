@@ -73,10 +73,13 @@ STATE_TOKENS = 2 * memory_entries.FILE_BUDGETS["state"]["hard"]
 #: decision that replaces one of them could not name it (``supersedes:``).
 NEWEST_ENTRIES = {"decisions": 6, "lessons": 3}
 
+#: The rules paths are compared by; ``ntpath`` in the tests of Windows ones.
+_PATH = os.path
+
 _WRAPPER_RE = re.compile(r"<orbit-record\s*>(.*?)</orbit-record\s*>", re.S | re.I)
 _WRAPPER_OPEN_RE = re.compile(r"<orbit-record\b", re.I)
 _BLOCK_RE = re.compile(
-    r"<(add|remove)\s+path\s*=\s*[\"']([^\"'\n]+)[\"']\s*>(.*?)</\1\s*>", re.S | re.I)
+    r"<(add|remove)\s+path\s*=\s*([\"'])((?:(?!\2)[^\n])+)\2\s*>(.*?)</\1\s*>", re.S | re.I)
 _BLOCK_OPEN_RE = re.compile(r"<(?:add|remove)\b[^>\n]*>?", re.I)
 _NOTE_RE = re.compile(r"<note\s+path\s*=\s*([\"'])([^\n]+?)\1\s*>(.*?)</note\s*>", re.S | re.I)
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -293,25 +296,40 @@ def _says_nothing(reply: str) -> bool:
     return bool(lines) and plain(lines[-1]) == "nothing to record"
 
 
+def _plain_path(path: str) -> str:
+    """``path`` without what a Windows agent may write around the same path:
+    escaped backslashes, the ``\\\\?\\`` prefix, Git Bash's ``/c/`` or WSL's
+    ``/mnt/c/`` for ``C:/``. Any other system's path stays as it is."""
+    if _PATH.sep != "\\":
+        return path
+    p = path.replace("\\", "/")
+    p = p[:1] + re.sub("/+", "/", p[1:])      # two at the start: a network path
+    p = re.sub(r"^//[?.]/(UNC/)?", lambda m: "//" if m.group(1) else "", p, flags=re.I)
+    return re.sub(r"^/(?:(?:mnt|cygdrive)/)?([a-z])/", r"\1:/", p, flags=re.I)
+
+
+def _path_key(workspace: str, path: str) -> str:
+    """Equal for two spellings of one file; a relative one is the project's."""
+    full = _PATH.join(_plain_path(workspace), _plain_path(path))
+    return _PATH.normcase(_PATH.realpath(full))
+
+
 def _target(workspace: str, path: str) -> str | None:
     """The form's name for ``path`` (relative, absolute under the project's
     folder, or a bare memory file name); None for any other file."""
-    p = path.strip().replace("\\", "/")
-    if os.path.isabs(path.strip()):
-        real = os.path.normcase(os.path.realpath(path.strip()))
-        for rel in FILES:
-            if os.path.normcase(os.path.realpath(
-                    os.path.join(workspace, *rel.split("/")))) == real:
-                return rel
+    p = _plain_path(path.strip())
+    if _PATH.isabs(p):
+        key = _path_key(workspace, p)
+        return next((rel for rel in FILES if _path_key(workspace, rel) == key), None)
+    p = p.replace("\\", "/")
+    if ".." in p.split("/"):
         return None
-    while p.startswith("./"):
-        p = p[2:]
-    if p in FILES:
-        return p
-    for rel in (STATE, DECISIONS, LESSONS, INDEX):
-        if p == os.path.basename(rel):
-            return rel
-    return None
+
+    def name(rel: str) -> str:
+        return _PATH.normcase(_PATH.normpath(rel))
+    names = {name(rel): rel for rel in FILES}
+    names.update({name(os.path.basename(rel)): rel for rel in (STATE, DECISIONS, LESSONS, INDEX)})
+    return names.get(name(p))
 
 
 def _clean(content: str) -> list[str]:
@@ -334,11 +352,12 @@ def _note_lines(workspace: str, body: str, offered, record: Record) -> bool:
     was any. One for a path the message did not offer, or whose text is no
     short single line, is skipped and named."""
     paths = {o.note.path for o in offered}
-    base = workspace.replace("\\", "/").rstrip("/") + "/"
+    by_key = {_path_key(workspace, p): p for p in paths}
     found = _NOTE_RE.findall(body)
     for _q, path, text in found:
-        p = path.strip().replace("\\", "/")
-        p = p if p in paths else p.removeprefix(base).removeprefix("./")
+        p = path.strip()
+        if p not in paths:
+            p = by_key.get(_path_key(workspace, p.replace("\\", "/")), p)
         line = " ".join(_BULLET_RE.sub("", text.strip(), count=1).split())
         if p not in paths:
             record.skipped.append(f"note {path.strip()[:200]}: not a note the message offered")
@@ -371,7 +390,7 @@ def parse(workspace: str, reply: str | None, *, dead_lines=(), notes=()) -> Reco
     for tag in _BLOCK_OPEN_RE.findall(_BLOCK_RE.sub("", body)):
         if wrapped or found:
             record.skipped.append(f"{tag.strip()}: the block has no path or no end")
-    for verb, path, content in found:
+    for verb, _q, path, content in found:
         verb, lines, rel = verb.lower(), _clean(content), _target(workspace, path)
         what = f"{verb} {path.strip()}"
         if rel is None:
