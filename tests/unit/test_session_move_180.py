@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import threading
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -611,6 +612,107 @@ def test_move_route_contract(two):
     assert {A, B} <= pids
     # The moved session carries no mark.
     assert mgr.list_sessions(B)[0]["routed_by"] is None
+
+
+# ---------------------------------------------------------------------------
+# 8b. A move keeps the session's read state (checked time + marked unread)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def read_world(two, tmp_path):
+    """The real move route over the real checked store. ``row(pid)`` reads the
+    moved session as the session list and the Workbench do."""
+    from agent_os.api.routes import workbench as wb
+    from agent_os.daemon_v2.checked_store import CheckedStore
+    a_ws, b_ws = two
+    now = datetime.now(timezone.utc)
+    ago = lambda minutes: (now - timedelta(minutes=minutes)).isoformat()
+
+    def chat(ws, stem):
+        s = Session.new(stem, ws, session_id=stem)
+        s.append({"role": "user", "content": "go", "source": "user", "timestamp": ago(60)})
+        s.append({"role": "assistant", "content": "done", "source": "management",
+                  "timestamp": ago(50)})
+
+    chat(a_ws, STEM)
+    chat(b_ws, "projb_old00001")
+    mgr = _manager(a_ws, b_ws)
+    store = CheckedStore.in_dir(str(tmp_path / "data"))
+    wb_names = ("_project_store", "_agent_manager", "_calendar_hub", "_now_fn", "_ws_manager",
+                "_checked_store", "_sub_agent_manager")
+    wb_saved = {k: getattr(wb, k) for k in wb_names}
+    wb.configure(mgr._project_store, mgr, None, checked_store=store,
+                 sub_agent_manager=mgr._sub_agent_manager)
+    client, saved, _ws = _client(mgr)
+
+    def unread(pid):
+        rows = client.get(f"/api/v2/projects/{pid}/sessions").json()["sessions"]
+        return {r["session_id"]: wb.is_unchecked(r, now) for r in rows}
+
+    def move(src, dst):
+        return client.post(f"/api/v2/agents/{src}/sessions/{STEM}/move",
+                           json={"to_project_id": dst})
+
+    try:
+        yield SimpleNamespace(store=store, unread=unread, move=move, reply_at=ago(50))
+    finally:
+        _restore(saved)
+        for k, v in wb_saved.items():
+            setattr(wb, k, v)
+
+
+def test_read_session_stays_read_in_a_seeded_project_and_back(read_world):
+    w = read_world
+    assert w.unread(A) == {STEM: False}  # the first read seeds: checked
+    assert w.unread(B) == {"projb_old00001": False}
+    assert w.move(A, B).status_code == 200
+    assert w.unread(B) == {STEM: False, "projb_old00001": False}
+    assert STEM not in w.store.project(A)
+    assert w.move(B, A).status_code == 200
+    assert w.unread(A) == {STEM: False}
+
+
+def test_marked_unread_session_stays_marked_across_a_move_and_back(read_world):
+    w = read_world
+    w.unread(A), w.unread(B)
+    w.store.mark_unread(A, STEM)
+    assert w.move(A, B).status_code == 200
+    assert w.unread(B)[STEM] is True
+    assert w.store.marked(A) == set()
+    assert w.move(B, A).status_code == 200
+    assert w.unread(A) == {STEM: True}
+    assert w.store.marked(B) == set()
+
+
+def test_unread_session_stays_unread_in_a_project_never_listed(read_world):
+    w = read_world
+    w.store.seed_if_absent(A, [])  # A was seeded before the reply landed
+    assert w.unread(A) == {STEM: True}
+    assert w.store.project(B) is None
+    assert w.move(A, B).status_code == 200
+    assert w.unread(B) == {STEM: True, "projb_old00001": False}
+
+
+def test_a_refused_move_changes_no_read_state(read_world):
+    w = read_world
+    w.unread(A)
+    w.store.mark_unread(A, STEM)
+    assert w.move(A, "nope").status_code == 400
+    assert w.unread(A) == {STEM: True}
+    assert w.store.project("nope") is None
+
+
+def test_a_checked_store_failure_does_not_fail_the_move(read_world, monkeypatch):
+    w = read_world
+    w.unread(A), w.unread(B)
+
+    def boom(*_a, **_k):
+        raise OSError("disk")
+    monkeypatch.setattr(w.store, "carry", boom)
+    res = w.move(A, B)
+    assert res.status_code == 200 and res.json()["project_id"] == B
+    assert STEM in w.unread(B)
 
 
 # ---------------------------------------------------------------------------

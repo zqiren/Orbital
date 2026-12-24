@@ -61,6 +61,9 @@ they stopped in, ``block`` the paragraph of it at the top of their view.
     entries and keeps ``{}``. The stop positions are lost; every checked time
     and marked-unread flag survives, so those sessions show a full dot.
 
+Moved sessions: a move to another project keeps the session's key, so its
+checked time, flag and reading position move with it (``carry``).
+
 App state, not a project asset: it is not under the user's ``orbital/``. A
 v0.20.0 daemon never reads this file (downgrade-safe); its own per-device
 localStorage map is left in place by the new client.
@@ -318,6 +321,32 @@ class CheckedStore:
             data[project_id] = entries
             self._save(data)
             return changed or cleared
+
+    def carry(self, from_project: str, to_project: str, key: str) -> None:
+        """A session moved to another project (its key does not change): its
+        checked time, marked-unread flag and reading position move with it.
+        The destination may hold a time from an earlier stay; the later one is
+        kept, as in ``mark``. Never seeds the destination (an unseeded one
+        takes no reading either: seeding will mark the reply checked)."""
+        with self._lock:
+            data = self._load()
+            checked = data.get(from_project, {}).pop(key, None)
+            entries = data.get(to_project)
+            if checked is not None and entries is not None:
+                prev_at = _parse(entries.get(key))
+                if prev_at is None or _parse(checked) > prev_at:
+                    entries[key] = checked
+            source = self._marked.get(from_project, set())
+            if key in source:
+                source.discard(key)
+                self._marked.setdefault(to_project, set()).add(key)
+            else:
+                self._marked.get(to_project, set()).discard(key)
+            reading = self._reading.get(from_project, {}).pop(key, None)
+            self._reading.get(to_project, {}).pop(key, None)
+            if reading is not None and entries is not None:
+                self._reading.setdefault(to_project, {})[key] = reading
+            self._save(data)
 
     def annotate(self, project_id: str, rows: list[dict]) -> list[dict]:
         """Add ``checked_reply_at``, ``marked_unread`` and ``reading`` to each row

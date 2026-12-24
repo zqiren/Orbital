@@ -326,3 +326,44 @@ def test_v0_29_0_opens_and_rewrites_a_file_with_readings(tmp_path):
     assert back.marked("q") == {"z"}
     assert back.project("reading") is None
     assert back.annotate("p", [{"session_id": "a"}])[0]["reading"] is None
+
+
+def test_carry_moves_the_reading_position(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.seed_if_absent("q", [])
+    st.set_reading("p", "a", LATER, LATER, 4)
+    st.carry("p", "q", "a")
+    fresh = _store(tmp_path)  # as written to disk
+    assert (fresh.readings("p"), fresh.readings("q")) == ({}, {"a": _reading(block=4)})
+    st.carry("q", "r", "a")  # an unseeded destination takes none
+    assert _store(tmp_path).readings("r") == {}
+
+
+def test_carry_moves_the_checked_time_and_the_flag(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.seed_if_absent("q", [])
+    st.mark_unread("p", "a")
+    st.carry("p", "q", "a")
+    fresh = _store(tmp_path)  # as written to disk
+    assert (fresh.project("p"), fresh.project("q")) == ({}, {"a": RECENT})
+    assert (fresh.marked("p"), fresh.marked("q")) == (set(), {"a"})
+
+
+def test_carry_keeps_the_later_time_and_the_source_flag(tmp_path):
+    """The destination may hold an entry from an earlier stay."""
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.seed_if_absent("q", [{"session_id": "a", "last_reply_at": LATER}])
+    st.mark_unread("q", "a")
+    st.carry("p", "q", "a")
+    assert st.project("q") == {"a": LATER}
+    assert st.marked("q") == set()
+
+
+def test_carry_never_seeds_the_destination(tmp_path):
+    st = _store(tmp_path)
+    st.seed_if_absent("p", [{"session_id": "a", "last_reply_at": RECENT}])
+    st.carry("p", "q", "a")
+    assert st.project("q") is None
