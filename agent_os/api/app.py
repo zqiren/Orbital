@@ -1033,6 +1033,12 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     phone_push_routes.configure(phone_push)
     app.include_router(phone_push_routes.router)
 
+    # The desktop app's own banners, on the same events. Silent until the
+    # desktop shell registers a way to show one (never in a dev daemon).
+    from agent_os.desktop.notify import DesktopNotify
+    app.state.desktop_notify = DesktopNotify(project_store)
+    ws_manager.add_broadcast_hook(app.state.desktop_notify.on_event)
+
     # 8. WebSocket endpoint
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):

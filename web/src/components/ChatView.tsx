@@ -56,6 +56,7 @@ import AttachmentChip from './AttachmentChip';
 import SkillChip from './SkillChip';
 import { isPastedChip, pastedTexts, useAttachments } from '../hooks/useAttachments';
 import { appendPastedBlocks, splitPastedBlocks } from '../lib/pasted-text';
+import { pageNotifications } from '../lib/systemNotify';
 import { useAnnotations } from '../hooks/useAnnotations';
 import {
   annotationFilename,
@@ -3931,16 +3932,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         return next;
       });
 
-      if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification(`Orbital: ${project.name} needs your approval`, {
+      const notifications = pageNotifications();
+      if (document.hidden && notifications?.permission === 'granted') {
+        new notifications(`Orbital: ${project.name} needs your approval`, {
           body: e.what,
         });
-      } else if (
-        document.hidden &&
-        'Notification' in window &&
-        Notification.permission === 'default'
-      ) {
-        Notification.requestPermission();
+      } else if (document.hidden && notifications?.permission === 'default') {
+        notifications.requestPermission();
       }
 
       scrollToBottom();
@@ -4168,8 +4166,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       ]);
 
       // Browser notification for high/normal urgency
-      if (e.urgency !== 'low' && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification(e.title, { body: e.body });
+      const notifications = pageNotifications();
+      if (e.urgency !== 'low' && notifications?.permission === 'granted') {
+        new notifications(e.title, { body: e.body });
       }
 
       scrollToBottom();

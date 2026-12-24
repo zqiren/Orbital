@@ -121,9 +121,13 @@ def launch_url(base_url: str, project_id: str | None) -> str:
         path=parts.path or "/", query=urllib.parse.urlencode(query)))
 
 
-def open_project_js(project_id: str) -> str:
-    """The script a shown window runs to switch the loaded SPA to a project."""
-    detail = json.dumps({"projectId": project_id})
+def open_project_js(project_id: str, session_id: str | None = None) -> str:
+    """The script a shown window runs to switch the loaded SPA to a project
+    (and one of its sessions)."""
+    target = {"projectId": project_id}
+    if session_id:
+        target["sessionId"] = session_id
+    detail = json.dumps(target)
     return f"window.dispatchEvent(new CustomEvent('{EVENT}', {{detail: {detail}}}))"
 
 
@@ -175,10 +179,24 @@ class Reveal:
             else:
                 self._window.evaluate_js(open_project_js(project_id))
                 self._window.show()
-            try:
-                self._activate()
-            except Exception:
-                logger.debug("agent setup: activate failed", exc_info=True)
+            self._forward()
+
+    def open_session(self, project_id: str, session_id: str | None) -> None:
+        """A click on a system notification (``agent_os.desktop.notify``).
+        Switched in place even when the window was closed: its page is live,
+        and a reload would drop what the user was typing."""
+        with self._lock:
+            self._ever_loaded.wait(self._first_load_s)
+            self._window.evaluate_js(open_project_js(project_id, session_id))
+            self._mark_shown()
+            self._window.show()
+            self._forward()
+
+    def _forward(self) -> None:
+        try:
+            self._activate()
+        except Exception:
+            logger.debug("agent setup: activate failed", exc_info=True)
 
 
 # ---------------------------------------------------------------------------

@@ -65,6 +65,44 @@ def hide_tray() -> None:
         logger.debug("Tray icon hide failed (ignored)", exc_info=True)
 
 
+# The tray icon's callback message in pystray, and what Windows puts in its
+# lParam when the user clicks the balloon (WM_USER + 5). pystray handles only
+# the mouse buttons, so the click is read in front of its handler.
+_WM_TRAY = 0x0400 + 11
+_NIN_BALLOONUSERCLICK = 0x0400 + 5
+
+#: What a click on the balloon does: the newest balloon's.
+_balloon_click = None
+
+
+def _hook_balloon_click(icon) -> None:
+    handlers = icon._message_handlers
+    inner = handlers[_WM_TRAY]
+
+    def on_message(wparam, lparam):
+        if lparam == _NIN_BALLOONUSERCLICK:
+            if _balloon_click is not None:
+                _balloon_click()
+            return 0
+        return inner(wparam, lparam)
+
+    handlers[_WM_TRAY] = on_message
+
+
+def show_balloon(title: str, body: str, on_click) -> None:
+    """A system notification from the tray icon (Windows 10 and 11 draw it as
+    one). Nothing while there is no icon. Never raises."""
+    global _balloon_click
+    icon = _icon
+    if icon is None:
+        return
+    try:
+        _balloon_click = on_click
+        icon.notify(body, title)
+    except Exception:
+        logger.warning("Tray balloon failed", exc_info=True)
+
+
 def start_tray(port: int, open_window_fn, shutdown_fn, confirm_quit_fn=None):
     """``confirm_quit_fn() -> bool`` (spec 134 Part B): False keeps Orbital
     running — asked before the icon goes away."""
@@ -101,6 +139,11 @@ def start_tray(port: int, open_window_fn, shutdown_fn, confirm_quit_fn=None):
                 pystray.MenuItem("Quit Orbital", on_quit),
             ),
         )
+        if sys.platform == "win32":
+            try:
+                _hook_balloon_click(icon)
+            except Exception:
+                logger.warning("Tray balloon clicks unavailable", exc_info=True)
         _icon = icon
         icon.run()
     except Exception:

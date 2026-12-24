@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Which events buzz the phone, and with what words (spec 211).
+"""Which events buzz the phone, and with what words (spec 211). The desktop
+app's own banners (``agent_os.desktop.notify``) follow the same choice.
 
 Copied from ``RelayClient._should_push`` (the old ``agent_os/relay/client.py``
 before spec 211 rewrote it as a byte pipe; the relay-era push path that never
@@ -152,6 +153,23 @@ class EventChoice:
         if what:
             return str(what)[:100]
         return str(event.get("tool_args", ""))[:100]
+
+
+def message_for(projects, project_id: str, payload: dict, chosen: dict) -> dict:
+    """``{title, body, data}`` as shown: the project's name before the title,
+    and in ``data`` what a tap or click opens. The phone's and the desktop's
+    (``agent_os.desktop.notify``)."""
+    name = ""
+    if projects is not None:
+        try:
+            name = (projects.get_project(project_id) or {}).get("name") or ""
+        except Exception:
+            name = ""
+    data = {"project_id": project_id}
+    if payload.get("session_id"):
+        data["session_id"] = payload["session_id"]
+    return {"title": f"{name} · {chosen['title']}" if name else chosen["title"],
+            "body": chosen.get("body") or "", "data": data}
 
 
 def _out(title: str, body: str, urgency: str = "normal") -> dict:

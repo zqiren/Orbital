@@ -28,7 +28,7 @@ import logging
 import os
 
 from agent_os.phone_push import webpush
-from agent_os.phone_push.choice import EventChoice
+from agent_os.phone_push.choice import EventChoice, message_for
 
 logger = logging.getLogger(__name__)
 
@@ -88,21 +88,12 @@ class PhonePush:
             logger.warning("phone_push: event hook failed", exc_info=True)
 
     def _message(self, project_id: str, payload: dict, chosen: dict) -> bytes:
-        name = ""
-        if self._projects is not None:
-            try:
-                name = (self._projects.get_project(project_id) or {}).get("name") or ""
-            except Exception:
-                name = ""
-        title = f"{name} · {chosen['title']}" if name else chosen["title"]
-        data = {"project_id": project_id}
-        if payload.get("session_id"):
-            data["session_id"] = payload["session_id"]
-        body = json.dumps({"title": title, "body": chosen.get("body") or "", "data": data},
-                          ensure_ascii=False).encode("utf-8")
+        message = message_for(self._projects, project_id, payload, chosen)
+        body = json.dumps(message, ensure_ascii=False).encode("utf-8")
         if len(body) > 3000:
-            body = json.dumps({"title": title[:200], "body": (chosen.get("body") or "")[:200],
-                               "data": data}, ensure_ascii=False).encode("utf-8")
+            body = json.dumps({**message, "title": message["title"][:200],
+                               "body": message["body"][:200]},
+                              ensure_ascii=False).encode("utf-8")
         return body
 
     async def _send(self, phone_id: str, sub: dict, message: bytes, urgency: str) -> None:

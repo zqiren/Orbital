@@ -75,6 +75,7 @@ import { useT } from './i18n/useT';
 import { api, isRemotePhone } from './config';
 import PhoneOffer from './components/PhoneOffer';
 import ComputerAway from './components/ComputerAway';
+import { pageNotifications } from './lib/systemNotify';
 import { readNotificationTarget, withoutNotificationTarget } from './phone/phonePush';
 import {
   SUB_AGENTS_RUNNING_EVENTS,
@@ -519,10 +520,11 @@ export default function App() {
       if (!document.hasFocus()) {
         const project = projects.find((p) => p.project_id === e.project_id);
         const name = project?.name ?? t('app.notify.fallbackName');
-        if (Notification.permission === 'granted') {
-          new Notification(t('app.notify.approval', { name }));
-        } else if (Notification.permission !== 'denied') {
-          Notification.requestPermission();
+        const notifications = pageNotifications();
+        if (notifications?.permission === 'granted') {
+          new notifications(t('app.notify.approval', { name }));
+        } else if (notifications && notifications.permission !== 'denied') {
+          notifications.requestPermission();
         }
       }
     },

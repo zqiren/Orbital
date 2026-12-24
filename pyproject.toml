@@ -67,6 +67,9 @@ macos = [
     # degrades gracefully when it is absent, so this stays optional and is
     # never installed in CI / on non-macOS.
     "pyobjc-framework-EventKit>=10.0",
+    # The desktop app's own notifications (agent_os/desktop/notify.py);
+    # without it the app shows none.
+    "pyobjc-framework-UserNotifications>=10.0",
 ]
 desktop = [
     "pywebview>=5.0",

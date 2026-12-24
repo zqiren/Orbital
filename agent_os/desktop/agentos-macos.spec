@@ -66,6 +66,8 @@ a = Analysis(
         # macOS EventKit calendar source (spec 011) — pyobjc framework is
         # imported lazily at runtime, so PyInstaller needs the explicit hint.
         'EventKit',
+        # The app's own notifications (agent_os/desktop/notify.py), the same.
+        'UserNotifications',
         'uvicorn.logging',
         'uvicorn.loops',
         'uvicorn.loops.auto',
