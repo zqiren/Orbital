@@ -444,6 +444,27 @@ export async function moveSession(
   }
 }
 
+/**
+ * A session renamed, moved or deleted (`null`) from its row's menu: the feed's
+ * own copy follows at once; the refetch after it is the daemon's word (these
+ * routes announce nothing to the feed).
+ */
+export function patchFeedSession(
+  projectId: string, sessionId: string, patch: { name?: string; project_id?: string } | null,
+): void {
+  const here = (r: { project_id: string; session_id: string | null }) =>
+    r.project_id === projectId && r.session_id === sessionId;
+  const { name, project_id } = patch ?? {};
+  const moved = project_id !== undefined ? { project_id } : {};
+  set(patch === null
+    ? { rows: state.rows.filter((r) => !here(r)), recent: state.recent.filter((r) => !here(r)) }
+    : {
+      rows: state.rows.map((r) => (here(r) ? { ...r, ...moved, ...(name !== undefined ? { name } : {}) } : r)),
+      recent: state.recent.map((r) => (here(r) ? { ...r, ...moved, ...(name !== undefined ? { title: name } : {}) } : r)),
+    });
+  void refreshFeed();
+}
+
 /** Spec 225: a to-do's stable id across projects. */
 export function todoKey(projectId: string, askId: string): string {
   return `${projectId}/${askId}`;

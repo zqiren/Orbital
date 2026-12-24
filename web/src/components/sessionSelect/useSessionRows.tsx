@@ -40,10 +40,9 @@ import {
   type Selection,
 } from './selection';
 import SelectionBar from './SelectionBar';
-import NewProjectSheet, { type NewProjectValues } from './NewProjectSheet';
+import SessionsToProjectSheet from './SessionsToProjectSheet';
 import { AnchoredProjectPicker, type Placement } from '../workbench/ProjectPicker';
-import { fetchCreatedFileCount, httpDeps, moveEach, sessionsToProject } from './toProject';
-import { OPEN_PROJECT_EVENT } from '../../utils/launchProject';
+import { moveEach } from './toProject';
 import './sessionSelect.css';
 
 /** Runs an opened automation group shows before its own "Show older (n)"
@@ -416,54 +415,6 @@ export function useSessionRows({
     settle(failed);
   }, [projectId, rowsOf, moveSession, onSessionMoved, settle]);
 
-  // The sheet's count: files the sessions created (no project only).
-  const [fileCount, setFileCount] = useState(0);
-  const sheetIds = flow?.kind === 'sheet' ? flow.ids.join('\u0000') : null;
-  useEffect(() => {
-    setFileCount(0);
-    if (sheetIds === null || !isScratch || !projectId) return;
-    let live = true;
-    fetchCreatedFileCount(projectId, rowsOf(sheetIds.split('\u0000')))
-      .then((n) => { if (live) setFileCount(n); })
-      .catch(() => { /* no box: the files stay where they are */ });
-    return () => { live = false; };
-  }, [sheetIds, isScratch, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const createFromFlow = useCallback(async (values: NewProjectValues) => {
-    const f = flowRef.current;
-    if (!f || !projectId) return;
-    const rows = rowsOf(f.ids);
-    const ids = rows.map((s) => s.session_id);
-    const base = httpDeps((id, to) => moveSession(id, to, 0));
-    const res = await sessionsToProject(
-      { fromProjectId: projectId, sessions: rows, folder: values.folder, name: values.name,
-        bring: values.bring, fromScratch: isScratch, openId: selectedSessionId },
-      {
-        ...base,
-        // The project exists: the sheet's work is done; the rows fold out.
-        findProject: async (folder) => {
-          const p = await base.findProject(folder);
-          if (p && p.project_id !== projectId) { setFlow(null); setLeaving(new Set(ids)); }
-          return p;
-        },
-        createProject: async (req) => {
-          const p = await base.createProject(req);
-          setFlow(null);
-          setLeaving(new Set(ids));
-          return p;
-        },
-      },
-    );
-    settle(res.failed, res.copyFailed ? t('sessionSelect.copyFailed') : null);
-    // Open the project on the session that was open, else the most recent
-    // one that moved (App lists the projects again, then routes).
-    if (res.openId) {
-      window.dispatchEvent(new CustomEvent(OPEN_PROJECT_EVENT, {
-        detail: { projectId: res.project.project_id, sessionId: res.openId },
-      }));
-    }
-  }, [projectId, rowsOf, moveSession, isScratch, selectedSessionId, settle, t]);
-
   function renderRow(session: SessionListEntry, inGroup = false, q = '') {
     order.push(session.session_id);
     const current = selectedSessionId === session.session_id;
@@ -695,12 +646,17 @@ export function useSessionRows({
           testId="session-select-picker"
         />
       )}
-      {flow?.kind === 'sheet' && (
-        <NewProjectSheet
+      {flow?.kind === 'sheet' && projectId && (
+        <SessionsToProjectSheet
           anchor={flow.anchor}
           placement={flow.placement}
-          fileCount={fileCount}
-          onCreate={createFromFlow}
+          projectId={projectId}
+          fromScratch={isScratch}
+          sessions={() => rowsOf(flow.ids)}
+          openId={selectedSessionId}
+          move={(id, to) => moveSession(id, to, 0)}
+          onStarted={(ids) => { setFlow(null); setLeaving(new Set(ids)); }}
+          onSettled={(failed, copyFailed) => settle(failed, copyFailed ? t('sessionSelect.copyFailed') : null)}
           onClose={() => setFlow(null)}
         />
       )}

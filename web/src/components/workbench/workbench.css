@@ -444,13 +444,33 @@ button.wb-slot:not([aria-disabled="true"]):hover .wb-cv, .wb-slot[aria-expanded=
 .wb-rlabel { margin: 0 0 6px; padding: 0 4px; font-size: var(--text-caption); line-height: var(--text-caption--line-height); letter-spacing: var(--text-caption--letter-spacing); font-weight: 400; color: var(--color-secondary); }
 .wb-rlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .wb-rrow { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; text-align: left; color: var(--color-primary); transition: background .12s; min-width: 0; }
-.wb-rrow:hover, .wb-rrow:focus-visible { background: rgb(83 154 248 / .08); outline: none; }
-:root[data-theme="dark"] .wb-rrow:hover, :root[data-theme="dark"] .wb-rrow:focus-visible { background: rgb(83 154 248 / .14); }
+.wb-rrow:hover, .wb-ritem:hover .wb-rrow, .wb-rrow:focus-visible { background: rgb(83 154 248 / .08); outline: none; }
+:root[data-theme="dark"] .wb-rrow:hover, :root[data-theme="dark"] .wb-ritem:hover .wb-rrow, :root[data-theme="dark"] .wb-rrow:focus-visible { background: rgb(83 154 248 / .14); }
 .wb-rproj { flex: 0 0 24%; min-width: 0; max-width: 220px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); }
 .wb-rtitle { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-body); line-height: var(--text-body--line-height); }
-.wb-rtime { flex: none; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+.wb-rtime { flex: none; min-width: 20px; text-align: right; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
 .wb-phone .wb-rproj { flex-basis: 30%; }
 .wb-rproj.none { color: var(--color-muted); }
+/* The row's menu (SessionMenu): the ⋯ takes the time's place, as in the
+ * sidebar; a touch screen shows it beside the time, always. */
+.wb-ritem { position: relative; }
+.wb-ritem .session-dots { position: absolute; right: 12px; top: 50%; margin-top: -10px; }
+.wb-ritem.has-menu:hover .session-dots { visibility: visible !important; }
+.wb-ritem.has-menu:is(:hover, .is-on) .wb-rtime { visibility: hidden; }
+@media (hover: none) {
+  .wb-ritem .wb-rrow { padding-right: 40px; }
+  .wb-ritem.has-menu:is(:hover, .is-on) .wb-rtime { visibility: visible; }
+}
+.wb-rmark { flex: none; display: flex; align-items: center; }
+/* Renaming: the field sits on the title's own line, so the row keeps its height. */
+.wb-rname {
+  flex: 1; min-width: 0; height: var(--text-body--line-height); margin: 0 0 0 -5px; padding: 0 5px; border: 0; outline: 0; border-radius: 4px;
+  font: inherit; font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--color-primary);
+  background: var(--color-card); box-shadow: 0 0 0 1px var(--color-border);
+}
+.wb-rmore { font-size: var(--text-caption); line-height: var(--text-body--line-height); color: var(--color-muted); }
+.wb-rmore:hover, .wb-rmore:focus-visible { color: var(--color-primary); }
+.wb-rmore > span { flex: none; width: 16px; }
 
 /* Phone: the app header above home takes the wash's top colour, so the
  * header and the page read as one surface. */

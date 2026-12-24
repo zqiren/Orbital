@@ -13,6 +13,17 @@ import { useWebSocket } from './useWebSocket';
 // and returns to one they've already loaded. Keyed by projectId.
 const sessionsCache = new Map<string, SessionListEntry[]>();
 
+// Every list on screen shows the same rows: a change made in one place (the
+// sidebar, the New session page's Recent) is in all of them at once.
+const listListeners = new Set<(projectId: string) => void>();
+function publish(projectId: string, rows: SessionListEntry[]): void {
+  sessionsCache.set(projectId, rows);
+  listListeners.forEach((l) => l(projectId));
+}
+function patchRows(projectId: string, fn: (rows: SessionListEntry[]) => SessionListEntry[]): void {
+  publish(projectId, fn(sessionsCache.get(projectId) ?? []));
+}
+
 /** The project's list as last loaded this visit, if it was. */
 export function cachedSessions(projectId: string): SessionListEntry[] | undefined {
   return sessionsCache.get(projectId);
@@ -27,7 +38,7 @@ export async function fetchSessions(projectId: string): Promise<SessionListEntry
   // tolerate a bare array defensively so a shape change can't crash a list
   // (sessions.filter) and blank the whole view.
   const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
-  sessionsCache.set(projectId, data);
+  publish(projectId, data);
   noteSessionList(data);
   return data;
 }
@@ -81,6 +92,106 @@ function settleOptimisticSessions(projectId: string, listed: SessionListEntry[])
 export function __resetOptimisticSessions(): void {
   optimisticRows.clear();
   notifyOptimistic();
+}
+
+const sessionPath = (projectId: string, sessionId: string) =>
+  `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`;
+
+/** Show a change to one row now, then PATCH it; a failure refetches the
+ *  daemon's own state (never undone locally) and rejects. */
+async function patchSession(
+  projectId: string, sessionId: string, shown: Partial<SessionListEntry>, body: object = shown,
+): Promise<void> {
+  patchRows(projectId, (rows) => rows.map((s) => (s.session_id === sessionId ? { ...s, ...shown } : s)));
+  try {
+    await api(sessionPath(projectId, sessionId), { method: 'PATCH', body: JSON.stringify(body) });
+  } catch (e) {
+    fetchSessions(projectId).catch(() => { /* the next listing decides */ });
+    throw e;
+  }
+}
+
+function dropRow(projectId: string, sessionId: string): void {
+  dropOptimisticSession(projectId, sessionId);
+  patchRows(projectId, (rows) => rows.filter((s) => s.session_id !== sessionId));
+}
+
+/**
+ * What a session row's menu does, for a session of any project. `useSessions`
+ * binds these to its project; the New session page's Recent, whose rows come
+ * from several, calls them directly.
+ */
+export const sessionOps = {
+  /** Display label only. Resolves to the new name. */
+  async rename(projectId: string, sessionId: string, name: string): Promise<string> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('name must not be empty');
+    await patchSession(projectId, sessionId, { name: trimmed });
+    return trimmed;
+  },
+  /** Pin/unpin to the top of the project's list (spec 067). */
+  async pin(projectId: string, sessionId: string, pinned: boolean): Promise<boolean> {
+    await patchSession(projectId, sessionId, { pinned });
+    return pinned;
+  },
+  /** Removes the JSONL on disk; the row leaves on success. Rejects on failure
+   *  (409 for a running session), the lists untouched. `removeWorktree`: the
+   *  user ticked "Also delete this worktree" (the daemon removes the session's
+   *  Orbital-made worktree even with unfinished work). */
+  async remove(projectId: string, sessionId: string, opts?: { removeWorktree?: boolean }): Promise<void> {
+    const query = opts?.removeWorktree ? '?remove_worktree=true' : '';
+    await api(`${sessionPath(projectId, sessionId)}${query}`, { method: 'DELETE' });
+    dropRow(projectId, sessionId);
+  },
+  /** Spec 180: move to another project (the id does not change). The row
+   *  leaves on success; rejects (lists untouched) on failure. `minMs`:
+   *  resolve no sooner, so the row's fold-out plays to its end. */
+  async move(
+    projectId: string, sessionId: string, toProjectId: string, minMs = 0,
+  ): Promise<{ project_id: string; session_id: string }> {
+    const [res] = await Promise.all([
+      api<{ project_id?: string; session_id?: string }>(
+        `${sessionPath(projectId, sessionId)}/move`,
+        { method: 'POST', body: JSON.stringify({ to_project_id: toProjectId }) },
+      ),
+      new Promise((r) => setTimeout(r, minMs)),
+    ]);
+    dropRow(projectId, sessionId);
+    return { project_id: res?.project_id || toProjectId, session_id: res?.session_id || sessionId };
+  },
+};
+
+/**
+ * One listed session of each `(project, session)` asked for, from the
+ * projects' lists as every other list shows them. Reads a project's list on
+ * mount, and again when a session asked for is not in it (it is newer).
+ */
+export function useListedSessions(
+  wanted: ReadonlyArray<{ projectId: string; sessionId: string }>,
+): (projectId: string, sessionId: string) => SessionListEntry | undefined {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const onChange = () => bump((n) => n + 1);
+    listListeners.add(onChange);
+    return () => { listListeners.delete(onChange); };
+  }, []);
+  const readRef = useRef(new Set<string>());
+  const find = (projectId: string, sessionId: string) =>
+    sessionsCache.get(projectId)?.find((s) => s.session_id === sessionId);
+  const key = wanted.map((w) => `${w.projectId}\u0000${w.sessionId}`).join('\n');
+  useEffect(() => {
+    const ask = new Set<string>();
+    for (const { projectId, sessionId } of wanted) {
+      const row = `${projectId}\u0000${sessionId}`;
+      if (!readRef.current.has(projectId) || (!find(projectId, sessionId) && !readRef.current.has(row))) ask.add(projectId);
+      readRef.current.add(row);
+    }
+    for (const id of ask) {
+      readRef.current.add(id);
+      fetchSessions(id).catch(() => { /* the row keeps no menu */ });
+    }
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return find;
 }
 
 // WS events that can change the session list's shape or a row's status.
@@ -138,6 +249,16 @@ export function useSessions(projectId: string | null) {
     optimisticListeners.add(onChange);
     return () => { optimisticListeners.delete(onChange); };
   }, []);
+
+  // A change published by any list of this project shows here at once.
+  useEffect(() => {
+    if (!projectId) return;
+    const onChange = (id: string) => {
+      if (id === projectId) setSessions(sessionsCache.get(projectId) ?? []);
+    };
+    listListeners.add(onChange);
+    return () => { listListeners.delete(onChange); };
+  }, [projectId]);
 
   // Keep a stable ref to the latest projectId for use in WS handler.
   const projectIdRef = useRef(projectId);
@@ -243,151 +364,38 @@ export function useSessions(projectId: string | null) {
     };
   }, [projectId, coalescedRefresh, ws]);
 
-  // Rename a session (display label only). Optimistically updates the local
-  // list + cache so the new name shows immediately, then PATCHes the backend.
-  // Resolves to the new name; rejects (and reverts) on API failure.
+  // The row's actions (sessionOps), bound to this project.
+  const mustHave = useCallback((): string => {
+    if (!projectId) throw new Error('No project selected');
+    return projectId;
+  }, [projectId]);
   const renameSession = useCallback(
-    async (sessionId: string, name: string): Promise<string> => {
-      if (!projectId) throw new Error('No project selected');
-      const trimmed = name.trim();
-      if (!trimmed) throw new Error('name must not be empty');
-      // Optimistic update.
-      setSessions((prev) => {
-        const next = prev.map((s) =>
-          s.session_id === sessionId ? { ...s, name: trimmed } : s,
-        );
-        sessionsCache.set(projectId, next);
-        return next;
-      });
-      try {
-        await api(
-          `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ name: trimmed }),
-          },
-        );
-        return trimmed;
-      } catch (e) {
-        // Revert by refetching authoritative state.
-        void refresh();
-        throw e;
-      }
-    },
-    [projectId, refresh],
-  );
-
-  // Pin/unpin a session to the top of the sidebar (spec 067). Same optimistic
-  // shape as renameSession — the row jumps immediately, then the PATCH lands;
-  // a failure reverts by refetching authoritative state rather than trying to
-  // undo locally, so the list can never disagree with the file on disk.
+    async (sessionId: string, name: string) => sessionOps.rename(mustHave(), sessionId, name), [mustHave]);
   const pinSession = useCallback(
-    async (sessionId: string, pinned: boolean): Promise<boolean> => {
-      if (!projectId) throw new Error('No project selected');
-      setSessions((prev) => {
-        const next = prev.map((s) =>
-          s.session_id === sessionId ? { ...s, pinned } : s,
-        );
-        sessionsCache.set(projectId, next);
-        return next;
-      });
-      try {
-        await api(
-          `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify({ pinned }),
-          },
-        );
-        return pinned;
-      } catch (e) {
-        void refresh();
-        throw e;
-      }
-    },
-    [projectId, refresh],
-  );
+    async (sessionId: string, pinned: boolean) => sessionOps.pin(mustHave(), sessionId, pinned), [mustHave]);
+  const deleteSession = useCallback(
+    async (sessionId: string, opts?: { removeWorktree?: boolean }) => sessionOps.remove(mustHave(), sessionId, opts),
+    [mustHave]);
+  const moveSession = useCallback(
+    async (sessionId: string, toProjectId: string, minMs = 0) =>
+      sessionOps.move(mustHave(), sessionId, toProjectId, minMs),
+    [mustHave]);
 
   // Pin the session to a sub-agent (spec 074): the composer's "Talking to"
   // dropdown. `slug` pins/retargets; `null` unpins (explicit null in the
   // PATCH body — the backend treats absence as "leave untouched"). Same
-  // optimistic shape as pinSession; a failure refetches authoritative state.
+  // optimistic shape as a rename.
+  // Spec 212: `accountId` (an agent with two or more accounts) rides the
+  // same PATCH, valid only with a non-null pin.
   const pinAgent = useCallback(
-    // Spec 212: `accountId` (an agent with two or more accounts) rides the
-    // same PATCH, valid only with a non-null pin.
     async (sessionId: string, slug: string | null, accountId?: string): Promise<string | null> => {
-      if (!projectId) throw new Error('No project selected');
-      setSessions((prev) => {
-        const next = prev.map((s) =>
-          s.session_id === sessionId ? { ...s, pinned_target: slug } : s,
-        );
-        sessionsCache.set(projectId, next);
-        return next;
-      });
-      try {
-        await api(
-          `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}`,
-          {
-            method: 'PATCH',
-            body: JSON.stringify(slug !== null && accountId !== undefined
-              ? { pinned_target: slug, account_id: accountId }
-              : { pinned_target: slug }),
-          },
-        );
-        return slug;
-      } catch (e) {
-        void refresh();
-        throw e;
-      }
+      await patchSession(mustHave(), sessionId, { pinned_target: slug },
+        slug !== null && accountId !== undefined
+          ? { pinned_target: slug, account_id: accountId }
+          : { pinned_target: slug });
+      return slug;
     },
-    [projectId, refresh],
-  );
-
-  // Delete a session (removes its JSONL on disk). Removes the row from the
-  // local list + cache on success. Rejects on failure (e.g. 409 for a running
-  // session) so the caller can surface an error without mutating the list.
-  // `removeWorktree`: the user ticked "Also delete this worktree" (the daemon
-  // removes the session's Orbital-made worktree even with unfinished work).
-  const deleteSession = useCallback(
-    async (sessionId: string, opts?: { removeWorktree?: boolean }): Promise<void> => {
-      if (!projectId) throw new Error('No project selected');
-      const query = opts?.removeWorktree ? '?remove_worktree=true' : '';
-      await api(
-        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}${query}`,
-        { method: 'DELETE' },
-      );
-      dropOptimisticSession(projectId, sessionId);
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.session_id !== sessionId);
-        sessionsCache.set(projectId, next);
-        return next;
-      });
-    },
-    [projectId],
-  );
-
-  // Spec 180: move a session to another project (its id does not change).
-  // The row leaves this list on success; rejects (list untouched) on failure.
-  // `minMs`: resolve no sooner, so the row's fold-out plays to its end.
-  const moveSession = useCallback(
-    async (sessionId: string, toProjectId: string, minMs = 0): Promise<{ project_id: string; session_id: string }> => {
-      if (!projectId) throw new Error('No project selected');
-      const [res] = await Promise.all([
-        api<{ project_id?: string; session_id?: string }>(
-          `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/move`,
-          { method: 'POST', body: JSON.stringify({ to_project_id: toProjectId }) },
-        ),
-        new Promise((r) => setTimeout(r, minMs)),
-      ]);
-      dropOptimisticSession(projectId, sessionId);
-      setSessions((prev) => {
-        const next = prev.filter((s) => s.session_id !== sessionId);
-        sessionsCache.set(projectId, next);
-        return next;
-      });
-      return { project_id: res?.project_id || toProjectId, session_id: res?.session_id || sessionId };
-    },
-    [projectId],
+    [mustHave],
   );
 
   // The listed rows plus the optimistic ones no listing carries yet.

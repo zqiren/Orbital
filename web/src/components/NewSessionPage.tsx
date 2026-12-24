@@ -33,7 +33,8 @@
  * Batch 1123: one headline above the composer for everyone (今天做什么？),
  * keyless too, and the composer has no placeholder. Under the live list sits
  * 最近 / Recent (recentModel): the latest sessions across projects that are
- * not live, flat rows that open the session. A row is in one place only. With
+ * not live, flat rows that open the session, with the sidebar rows' menu;
+ * "Show more" goes on with the sessions that have no project (RecentList). With
  * no project of their own and no history, 最近 is absent and the three example
  * prompts show under the composer instead (a click fills it, never sends).
  *
@@ -97,9 +98,8 @@ import Starters from './Starters';
 import { startersFor } from '../utils/starters';
 import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import { useAgentAvailability } from '../hooks/useAgentAvailability';
-import { formatRelativeTime } from '../utils/relativeTime';
 import { buildRecent } from './workbench/recentModel';
-import AgentGlyph from './welcome/AgentGlyph';
+import RecentList from './workbench/RecentList';
 import AgentErrorNotice from './AgentErrorNotice';
 import { chatReadingWidth } from '../utils/readingWidth';
 import './workbench/workbench.css';
@@ -489,36 +489,15 @@ export default function NewSessionPage({
               </div>
             </>
           )}
-          {recent.length > 0 && (
-            <section
-              className={`wb-recent${items.length > 0 ? ' is-after' : ''}`}
-              aria-labelledby="wb-recent-label"
-              data-testid="workbench-recent"
-            >
-              <h2 id="wb-recent-label" className="wb-rlabel">{t('workbench.recent')}</h2>
-              <ul className="wb-rlist">
-                {recent.map((r) => (
-                  <li key={r.key}>
-                    <button
-                      type="button"
-                      className="wb-rrow"
-                      data-testid={`workbench-recent-${r.sessionId}`}
-                      onClick={() => setRoute({ name: 'project', projectId: r.projectId, sessionId: r.sessionId })}
-                    >
-                      <AgentGlyph slug={r.agent ?? 'orbital'} size={16} title={r.agent ? agentName(r.agent) : 'Orbital'} />
-                      {r.projectId === scratch?.project_id ? (
-                        <span className="wb-rproj none" title={t('newSession.noProject')}>{t('newSession.noProject')}</span>
-                      ) : (
-                        <span className="wb-rproj" title={r.projectName}>{r.projectName}</span>
-                      )}
-                      <span className="wb-rtitle" title={r.title ?? undefined}>{r.title || t('workbench.card.untitled')}</span>
-                      <span className="wb-rtime">{formatRelativeTime(r.time, t)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
+          <RecentList
+            recent={recent}
+            projects={projects}
+            scratch={scratch}
+            agentName={agentName}
+            after={items.length > 0}
+            onOpen={(projectId, sessionId) => setRoute({ name: 'project', projectId, sessionId })}
+            onNotice={setOpenError}
+          />
         </div>
       </div>
       {paneRow && paneProject && selected && (

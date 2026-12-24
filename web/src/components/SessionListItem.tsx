@@ -33,7 +33,7 @@
  *     sessions carry no mark, so the mark alone identifies the row; "Imported"
  *     lives in the accessible label and the mark's tooltip, never as a text
  *     chip (at 260 px a chip left the name ~55 px).
- *   - Hover-revealed three-dot menu: Pin, Rename, Mark as unread (#207: only
+ *   - Hover-revealed three-dot menu (SessionMenu): Pin, Rename, Mark as unread (#207: only
  *     on a row not already showing as unread, so it never does nothing),
  *     Move, Delete.
  *
@@ -57,7 +57,6 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { createPortal } from 'react-dom';
 import { Check, Clock, FolderSearch, ICON_STROKE_STRONG, ListOrdered, type LucideIcon } from './icons';
 import type { Project, SessionListEntry, SessionPlan } from '../types';
-import { AnchoredProjectPicker } from './workbench/ProjectPicker';
 import { SessionMark } from './SessionStatusGlyph';
 import { formatElapsed, formatResetTime, sessionRowState, type RowState } from './sessionStatus';
 import { leadStarts, matchRange } from '../utils/sessionGroups';
@@ -67,7 +66,8 @@ import { useT } from '../i18n/useT';
 import { formatRelativeTime, formatShortTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
 import { agentDisplayName } from '../utils/onboarding';
-import { SessionDeleteDialog } from './SessionDeleteDialog';
+import SessionMenu from './SessionMenu';
+import SessionRenameInput from './SessionRenameInput';
 import { BranchMark } from './WorktreeToggle';
 import { isToggleClick } from './sessionSelect/selection';
 import './sessionSelect/sessionSelect.css';
@@ -161,12 +161,6 @@ export interface SessionListItemProps {
   nested?: boolean;
 }
 
-/** The menu of a row near the foot of the list opens below its edge: bring
- *  it into view. */
-function scrollMenuIntoView(el: HTMLElement | null): void {
-  el?.scrollIntoView?.({ block: 'nearest' });
-}
-
 /** i18n key for each machine-session chip; attachment/plain render no chip. */
 const KIND_CHIP_KEY: Partial<Record<SessionKind, StringKey>> = {
   queue: 'sessionItem.kind.queue',
@@ -213,13 +207,9 @@ function SessionListItemBase({
   const [focused, setFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState('');
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [gone, setGone] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const t = useT();
   // The column folds this row out while it moves with the selection (from
   // its own height, as a single move does); back in place if it failed.
@@ -286,52 +276,6 @@ function SessionListItemBase({
   const dotsShown = hovered || menuOpen || moveOpen || (dense ? focused : selected);
   const ariaLabel = [importedText, chipText, label].filter(Boolean).join(' ').trim() || label;
 
-  // Focus the rename input when editing starts.
-  useEffect(() => {
-    if (editing && inputRef.current) {
-      inputRef.current.focus();
-      inputRef.current.select();
-    }
-  }, [editing]);
-
-  // Close the menu on outside click / Escape.
-  useEffect(() => {
-    if (!menuOpen) return;
-    function onDocMouseDown(e: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    }
-    function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setMenuOpen(false);
-    }
-    document.addEventListener('mousedown', onDocMouseDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDocMouseDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
-
-  function startRename() {
-    setMenuOpen(false);
-    setDraft(label);
-    setEditing(true);
-  }
-
-  function commitRename() {
-    const trimmed = draft.trim();
-    setEditing(false);
-    if (trimmed && trimmed !== label) {
-      void onRename?.(session.session_id, trimmed);
-    }
-  }
-
-  function cancelRename() {
-    setEditing(false);
-    setDraft('');
-  }
-
   async function moveTo(toProjectId: string) {
     setMoveOpen(false);
     if (!onMove || toProjectId === projectId) return;
@@ -348,12 +292,6 @@ function SessionListItemBase({
       setGone(false);
       if (rowRef.current) rowRef.current.style.height = '';
     }
-  }
-
-  function confirmDelete(removeWorktree: boolean) {
-    setConfirmingDelete(false);
-    if (removeWorktree) void onDelete?.(session.session_id, { removeWorktree: true });
-    else void onDelete?.(session.session_id);
   }
 
   return (
@@ -462,27 +400,10 @@ function SessionListItemBase({
           </span>
         )}
         {editing ? (
-          <input
-            ref={inputRef}
-            type="text"
-            data-testid="session-rename-input"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onClick={(e) => e.stopPropagation()}
-            onBlur={commitRename}
-            onKeyDown={(e) => {
-              e.stopPropagation();
-              // Enter that commits an IME (e.g. Pinyin) candidate must not
-              // commit the rename — it belongs to the input method.
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitRename();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                cancelRename();
-              }
-            }}
+          <SessionRenameInput
+            name={label}
+            onRename={(name) => void onRename?.(session.session_id, name)}
+            onClose={() => setEditing(false)}
             className="flex-1 min-w-0 text-caption text-primary bg-card border border-border rounded px-1 py-0.5"
           />
         ) : (
@@ -493,7 +414,7 @@ function SessionListItemBase({
               className={`session-title text-caption truncate${dense ? (selected ? ' text-primary' : ' text-secondary') : ` text-primary${strong ? ' font-medium' : ''}`}`}
               onDoubleClick={menus ? (e) => {
                 e.stopPropagation();
-                startRename();
+                setEditing(true);
               } : undefined}
             />
             {/* Session worktree: a small branch mark (the name on hover). */}
@@ -525,159 +446,29 @@ function SessionListItemBase({
       </span>
 
       {/* Three-dot menu — shown only on hover (or when selected/open) */}
-      {!editing && menus && (
-        <div
-          ref={menuRef}
-          className="session-dots relative"
-          data-testid="session-three-dot-menu"
-          style={{ visibility: dotsShown ? 'visible' : 'hidden' }}
-          aria-hidden={!dotsShown}
-        >
-          <button
-            type="button"
-            aria-label={t('sessionItem.optionsAria', { label: ariaLabel })}
-            data-tip={t('sessionItem.more')}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            data-testid="session-three-dot-trigger"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen((v) => !v);
-            }}
-            className="flex items-center justify-center w-5 h-5 rounded text-secondary hover:text-primary hover:bg-chrome-hover transition-colors"
-            style={{ fontSize: '14px', lineHeight: 1 }}
-          >
-            ⋯
-          </button>
-
-          {menuOpen && (
-            <div
-              role="menu"
-              data-testid="session-three-dot-dropdown"
-              ref={dense ? scrollMenuIntoView : undefined}
-              className="absolute right-0 top-full mt-1 z-50 min-w-[140px] surface-float-pop overflow-hidden py-1"
-            >
-              {/* Pin leads the menu: it is the action taken most often and the
-                  only one that is reversible with no consequence. */}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="session-action-pin"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuOpen(false);
-                  void onPin?.(session.session_id, !session.pinned);
-                }}
-                className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-              >
-                {session.pinned ? t('sessionItem.unpin') : t('sessionItem.pin')}
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="session-action-rename"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  startRename();
-                }}
-                className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-              >
-                {t('sessionItem.rename')}
-              </button>
-              {onMarkUnread && !unread && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="session-action-mark-unread"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    onMarkUnread(session.session_id);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-                >
-                  {t('sessionItem.markUnread')}
-                </button>
-              )}
-              {/* 2026-12-17: 选择 starts a selection with this row ticked,
-                  just above Move. */}
-              {canTick && !checked && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="session-action-select"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    onTick!(session.session_id, 'toggle');
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-                >
-                  {t('sessionSelect.select')}
-                </button>
-              )}
-              {/* A worktree session stays in its repository's project: moving
-                  it elsewhere would leave its work behind (the daemon refuses).
-                  With 新建项目… in the picker there is somewhere to go even
-                  when this is the only project. */}
-              {onMove && moveProjects && (moveProjects.length > 1 || !!onNewProject) && !session.worktree?.path && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-testid="session-action-move"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setMenuOpen(false);
-                    if (checked && onMoveSelection && rowRef.current) onMoveSelection(rowRef.current);
-                    else setMoveOpen(true);
-                  }}
-                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
-                >
-                  {t('sessionItem.moveTo')}
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="session-action-delete"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenuOpen(false);
-                  setConfirmingDelete(true);
-                }}
-                className="w-full text-left px-3 py-1.5 text-body text-error-text hover:bg-error-surface"
-              >
-                {t('sessionItem.delete')}
-              </button>
-            </div>
-          )}
-        </div>
-      )}
-
-      {moveOpen && moveProjects && (
-        <AnchoredProjectPicker
-          anchor={rowRef.current}
-          placement="side"
-          projects={moveProjects}
-          selectedId={projectId}
-          onPick={(id) => void moveTo(id)}
-          onNewProject={onNewProject ? () => {
-            setMoveOpen(false);
-            if (rowRef.current) onNewProject(session.session_id, rowRef.current);
-          } : undefined}
-          onClose={() => setMoveOpen(false)}
-          testId="session-move-picker"
-        />
-      )}
-
-      {/* Delete confirmation dialog */}
-      {confirmingDelete && (
-        <SessionDeleteDialog
+      {menus && (
+        <SessionMenu
+          session={session}
+          label={ariaLabel}
+          shown={dotsShown}
+          hidden={editing}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          moveOpen={moveOpen}
+          onMoveOpenChange={setMoveOpen}
+          anchorRef={rowRef}
+          intoView={dense}
+          unread={unread}
           projectId={projectId}
-          sessionId={session.session_id}
-          worktree={session.worktree}
-          onCancel={() => setConfirmingDelete(false)}
-          onConfirm={confirmDelete}
+          onPin={onPin}
+          onRename={() => setEditing(true)}
+          onMarkUnread={onMarkUnread}
+          onSelect={canTick && !checked ? () => onTick!(session.session_id, 'toggle') : undefined}
+          onMove={onMove ? (id) => void moveTo(id) : undefined}
+          moveProjects={moveProjects}
+          onMoveSelection={checked ? onMoveSelection : undefined}
+          onNewProject={onNewProject}
+          onDelete={onDelete}
         />
       )}
     </div>

@@ -51,6 +51,8 @@ vi.mock('./FilePreview', () => ({
   ),
 }));
 
+vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ on: vi.fn(), off: vi.fn(), connectionState: 'connected' }) }));
+
 const uploadMock = vi.hoisted(() => vi.fn());
 vi.mock('../lib/attachment-upload', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/attachment-upload')>();
