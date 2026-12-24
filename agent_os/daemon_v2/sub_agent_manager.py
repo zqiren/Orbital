@@ -3819,7 +3819,8 @@ class SubAgentManager:
             project = store.get_project(project_id) or {}
             if project.get("is_scratch"):
                 return True, ""
-            return True, _sap.start_memory_block(project.get("workspace") or "")
+            return True, _sap.start_memory_block(
+                project.get("workspace") or "", handle)
 
         try:
             return await asyncio.to_thread(build)

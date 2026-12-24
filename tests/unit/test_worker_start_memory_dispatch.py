@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from agent_os.agent import memory_entries, skills as skills_mod, sub_agent_prompt
+from agent_os.agent import agent_notes, memory_entries, skills as skills_mod, sub_agent_prompt
 from agent_os.agent.session import Session
 from agent_os.agent.sub_agent_prompt import (
     START_MEMORY_BUDGETS, START_MEMORY_FOOTER, START_MEMORY_HEADER,
@@ -97,12 +97,23 @@ async def _send(mgr, adapter, message, handle="codex", **kw):
 def test_the_block_holds_the_three_files_in_order(env):
     _write(env.ws, {"INDEX.md": "- secret-map — not sent\n"})
     path = lambda name: os.path.join(env.ws, "orbital", name)  # noqa: E731
-    assert start_memory_block(env.ws) == "\n\n".join([
-        START_MEMORY_HEADER,
-        f"[{path('PROJECT_STATE.md')}]\n# State\n- Shipping the kite app.",
-        f"[{path('DECISIONS.md')}]\n# Decisions\n- Kites are blue.",
+    # Least often changed first.
+    files = [
         f"[{path('LESSONS.md')}]\n# Lessons\n- Never fly in a storm.",
-        START_MEMORY_FOOTER])
+        f"[{path('DECISIONS.md')}]\n# Decisions\n- Kites are blue.",
+        f"[{path('PROJECT_STATE.md')}]\n# State\n- Shipping the kite app."]
+    assert start_memory_block(env.ws) == "\n\n".join(
+        [START_MEMORY_HEADER, *files, START_MEMORY_FOOTER])
+
+    # The notes other agents keep come before them.
+    notes_dir = os.path.join(env.ws, ".workbuddy", "memory")
+    os.makedirs(notes_dir)
+    with open(os.path.join(notes_dir, "2026-11-05.md"), "w", encoding="utf-8") as f:
+        f.write("- The kite's string is forty metres long.\n")
+    notes = agent_notes.section(env.ws, "codex")
+    assert "string is forty metres" in notes
+    assert start_memory_block(env.ws, "codex") == "\n\n".join(
+        [START_MEMORY_HEADER, notes, *files, START_MEMORY_FOOTER])
 
 
 def test_identical_files_give_byte_identical_text(env):
