@@ -93,7 +93,8 @@ export function rowDisplayStatus(
  * mark in the glyph slot, the second line and the time slot are all drawn
  * from this, so a row can never print a state its mark already shows.
  *
- * Precedence: needs you → working → failed → limited → unread → idle.
+ * Precedence: needs you → working → failed → limited → unread (whole or
+ * half) → idle.
  * Working sits above failed/limited (the spec's table lists them first):
  * `last_turn` clears only when a later turn ENDS well, so while the retry
  * runs the row would otherwise still say "Failed" over a session that is
@@ -110,16 +111,22 @@ export type RowState =
   | { kind: 'failed' }
   | { kind: 'limited'; resetsAt: string | null }
   | { kind: 'unread' }
+  /** Unread, opened, and left before its end (spec 228). */
+  | { kind: 'half' }
   | { kind: 'idle' };
 
 export function sessionRowState(
   entry: Pick<
     SessionListEntry,
     'status' | 'worker_running' | 'needs_you' | 'plan' | 'turn_started_at' | 'last_turn' | 'last_terminal_event'
+    | 'reading' | 'last_reply_at'
   >,
   unread: boolean,
   now: number = Date.now(),
 ): RowState {
+  // Left before its end; a newer reply since makes it a full dot again.
+  const half = !!entry.reading && entry.reading.reply_at === entry.last_reply_at;
+  const rest: RowState = { kind: !unread ? 'idle' : half ? 'half' : 'unread' };
   if (entry.needs_you) {
     return { kind: 'need', text: entry.needs_you.text?.trim() || null, about: entry.needs_you.kind };
   }
@@ -133,14 +140,14 @@ export function sessionRowState(
     // No event fires when a limit lifts: a reset in the past reads as over.
     const reset = entry.last_turn.resets_at ? Date.parse(entry.last_turn.resets_at) : NaN;
     if (Number.isNaN(reset) || reset > now) return { kind: 'limited', resetsAt: entry.last_turn.resets_at ?? null };
-    return unread ? { kind: 'unread' } : { kind: 'idle' };
+    return rest;
   }
   if (entry.last_turn?.kind === 'failed') return { kind: 'failed' };
   // An older daemon has no last_turn: the manager's error is the only signal.
   if (entry.last_turn === undefined && (entry.last_terminal_event?.type === 'error' || shown === 'error')) {
     return { kind: 'failed' };
   }
-  return unread ? { kind: 'unread' } : { kind: 'idle' };
+  return rest;
 }
 
 /** Elapsed working time, short: "12s", "2m", "1h" (zh "12 秒"…). */

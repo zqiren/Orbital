@@ -470,3 +470,31 @@ describe('useAutoScroll: the chat area changes size', () => {
     expect(ro.observed.size).toBe(0);
   });
 });
+
+describe('useAutoScroll: a queued pin after the view changed hands (spec 228)', () => {
+  it('a pin queued before a reset or a landing does nothing', () => {
+    const queued: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame')
+      .mockImplementation((cb: FrameRequestCallback) => { queued.push(cb); return queued.length; });
+    const el = makeEl({ scrollHeight: 1000, clientHeight: 500 });
+    const ref = { current: el as unknown as HTMLElement };
+    const { result } = renderHook(() => useAutoScroll(ref));
+    act(() => result.current.scrollToBottom());
+    act(() => result.current.reset());
+    queued[0](0);
+    expect(el.scrollTop).toBe(0);
+    queued[1](0);
+    expect(el.scrollTop).toBe(1000);
+
+    act(() => result.current.scrollToBottom());
+    const node = document.createElement('div');
+    node.getBoundingClientRect = () => ({ top: 200 - el.scrollTop }) as DOMRect;
+    act(() => { expect(result.current.landAt(() => node, 50)).toBe(true); });
+    expect(el.scrollTop).toBe(150);
+    queued[2](0);
+    expect(el.scrollTop).toBe(150);
+    expect(result.current.isAtBottom).toBe(false);
+    expect(result.current.landAt(() => null, 50)).toBe(false);
+    raf.mockRestore();
+  });
+});

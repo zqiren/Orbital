@@ -7,7 +7,8 @@
  *
  * Renders (spec 222 §4.2: one state per row, see sessionRowState):
  *   - The mark in the 14px slot (SessionMark): green spinner working,
- *     accent "?" needs you, the 10px blue unread dot (finished, not seen),
+ *     accent "?" needs you, the 10px blue unread dot (finished, not seen;
+ *     half filled once opened and left before its end, spec 228),
  *     amber "!" failed, grey hourglass limited, else the pin on a pinned row.
  *   - One line unless live: a session that needs the user or is working gets
  *     a second muted line (what is asked / what it is doing).
@@ -253,7 +254,7 @@ function SessionListItemBase({
         ? activity || state.plan?.current || agentDisplayName(session.pinned_target ?? null)
         : null;
   const line2 = dense ? null : liveLine;
-  const strong = state.kind === 'need' || state.kind === 'unread';
+  const strong = state.kind === 'need' || state.kind === 'unread' || state.kind === 'half';
 
   const labelInfo = useMemo(
     () => classifySessionName(session.name, session.origin),

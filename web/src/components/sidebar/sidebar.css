@@ -67,7 +67,8 @@
 .side-conv.is-nested { padding-left: 30px; }
 .side-conv .session-mark { display: grid; flex: none; width: 16px; height: 16px; place-items: center; }
 .side-conv .session-spin { width: 12px; height: 12px; }
-.side-conv .session-unread-dot { width: 7px; height: 7px; }
+.side-conv :is(.session-unread-dot, .session-half-mark) { width: 7px; height: 7px; }
+.side-conv .session-half-mark { border-width: 1.2px; }
 .side-conv .session-line1 { align-items: center; }
 .side-conv .session-title { flex: 1; min-width: 0; }
 .side-conv [data-testid="session-time"], .side-conv [data-testid="session-group-count"] { padding-right: 4px; color: var(--color-muted); font-variant-numeric: tabular-nums; }

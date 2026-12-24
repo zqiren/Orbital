@@ -8,7 +8,7 @@
  *
  * The daemon keeps one checked store for every device (`checked.json`); each
  * session-list and Workbench row carries its `checked_reply_at`. Checking a
- * reply (viewing the session, or ✓ on a Workbench card) POSTs
+ * reply (its end was in view, or ✓ on a Workbench card) POSTs
  * `/api/v2/workbench/checked`, and the daemon broadcasts `workbench.changed`
  * so the other device updates.
  *
@@ -25,6 +25,11 @@
  * after which the row's own value stands again (another device may have
  * changed it since).
  *
+ * Reading (spec 228): where the user stopped in a reply they left halfway
+ * (`POST /api/v2/workbench/reading`, carried on each row as `reading`). Held
+ * locally like the flag, so going straight back lands in the right place. An
+ * older daemon answers 404: the hold drops and the row keeps its full dot.
+ *
  * Retired (spec 154): the per-device map in
  * `localStorage['orbital:seenReplies:<pid>']`. It is no longer read or
  * written, and it is left in place, so a downgrade finds its old state.
@@ -32,7 +37,7 @@
 
 import { useCallback, useSyncExternalStore } from 'react';
 import { api } from '../config';
-import type { SessionListEntry } from '../types';
+import type { SessionListEntry, SessionReading } from '../types';
 import { seenKey } from '../utils/sessionUnread';
 import { laterOf } from '../utils/waitingOnYou';
 
@@ -52,6 +57,14 @@ export interface UnreadFlag {
 }
 export type UnreadFlags = ReadonlyMap<string, UnreadFlag>;
 let flags: UnreadFlags = new Map();
+
+/** A local reading position: null = cleared by a check. */
+interface ReadingHold {
+  value: SessionReading | null;
+  at: number;
+}
+export type ReadingHolds = ReadonlyMap<string, ReadingHold>;
+let readings: ReadingHolds = new Map();
 
 /** How long a local flag outranks the row's own `marked_unread`. */
 export const FLAG_HOLD_MS = 15_000;
@@ -77,11 +90,55 @@ function flagSnapshot(): UnreadFlags {
   return flags;
 }
 
+function readingSnapshot(): ReadingHolds {
+  return readings;
+}
+
 function setFlag(k: string, flag: UnreadFlag | undefined): void {
   const next = new Map(flags);
   if (flag === undefined) next.delete(k);
   else next.set(k, flag);
   flags = next;
+}
+
+function setReading(k: string, hold: ReadingHold | undefined): void {
+  const next = new Map(readings);
+  if (hold === undefined) next.delete(k);
+  else next.set(k, hold);
+  readings = next;
+}
+
+/** Pure: a row's reading position, a local one younger than FLAG_HOLD_MS first. */
+export function resolveReading(
+  local: ReadingHolds,
+  projectId: string,
+  key: string,
+  serverValue: SessionReading | null | undefined,
+  now: number = Date.now(),
+): SessionReading | null {
+  const hold = local.get(markKey(projectId, key));
+  if (hold && now - hold.at < FLAG_HOLD_MS) return hold.value;
+  return serverValue ?? null;
+}
+
+/** The user left this session before the end of its reply: keep the place. */
+export async function markReading(projectId: string, key: string, reading: SessionReading): Promise<void> {
+  const k = markKey(projectId, key);
+  const hold: ReadingHold = { value: reading, at: Date.now() };
+  setReading(k, hold);
+  emit();
+  try {
+    await api('/api/v2/workbench/reading', {
+      method: 'POST',
+      // The page may be going away (hidden, closed): let the write finish.
+      keepalive: true,
+      body: JSON.stringify({ project_id: projectId, session_id: key, ...reading }),
+    });
+  } catch {
+    if (readings.get(k) !== hold) return; // a later check or position stands
+    setReading(k, undefined);
+    emit();
+  }
 }
 
 /**
@@ -117,6 +174,7 @@ export async function markUnread(projectId: string, key: string): Promise<boolea
   const k = markKey(projectId, key);
   const prev = flags.get(k);
   setFlag(k, { value: true, at: Date.now() });
+  setReading(k, { value: null, at: Date.now() }); // it starts over
   emit();
   try {
     await api('/api/v2/workbench/unread', {
@@ -165,8 +223,7 @@ export async function markChecked(
   const prevFlag = flags.get(k);
   const timeKnown = replyAt === null || prev === replyAt;
   if (!unmark && timeKnown) return true;
-  // The column and the chat both check on open: the second unmark of the
-  // same reply is already in flight (or done).
+  // A second unmark of the same reply is already in flight (or done).
   if (unmark && timeKnown && prevFlag?.value === false && Date.now() - prevFlag.at < FLAG_HOLD_MS) {
     return true;
   }
@@ -176,6 +233,8 @@ export async function markChecked(
     marks = next;
   }
   if (unmark) setFlag(k, { value: false, at: Date.now() });
+  const prevReading = readings.get(k);
+  setReading(k, { value: null, at: Date.now() });
   emit();
   try {
     await api('/api/v2/workbench/checked', {
@@ -193,6 +252,7 @@ export async function markChecked(
     else back.set(k, prev);
     marks = back;
     if (unmark) setFlag(k, prevFlag);
+    setReading(k, prevReading);
     emit();
     return false;
   }
@@ -208,10 +268,16 @@ export function useUnreadFlags(): UnreadFlags {
   return useSyncExternalStore(subscribe, flagSnapshot, flagSnapshot);
 }
 
+/** Re-render on every local reading position (spec 228). */
+export function useReadingHolds(): ReadingHolds {
+  return useSyncExternalStore(subscribe, readingSnapshot, readingSnapshot);
+}
+
 /** Test seam. */
 export function __resetCheckedMarks(): void {
   marks = new Map();
   flags = new Map();
+  readings = new Map();
   emit();
 }
 
@@ -220,9 +286,10 @@ export function useSeenReplies(
   sessions: readonly SessionListEntry[],
 ): {
   seenAt: (key: string) => string | undefined;
-  markSeen: (key: string, replyAt: string | null, unmark?: boolean) => void;
   /** #207: is this row marked unread (its own flag, or a local one)? */
   isMarked: (s: SessionListEntry) => boolean;
+  /** Spec 228: where the user stopped in it (its own, or a local one). */
+  readingOf: (s: SessionListEntry) => SessionReading | null;
 } {
   const current = useCheckedMarks();
   const localFlags = useUnreadFlags();
@@ -235,17 +302,16 @@ export function useSeenReplies(
     },
     [projectId, sessions, current],
   );
-  const markSeen = useCallback(
-    (key: string, replyAt: string | null, unmark = false) => {
-      if (!projectId) return;
-      void markChecked(projectId, key, replyAt, unmark);
-    },
-    [projectId],
-  );
   const isMarked = useCallback(
     (s: SessionListEntry) =>
       !!projectId && resolveMarkedUnread(localFlags, projectId, seenKey(s), s.marked_unread),
     [projectId, localFlags],
   );
-  return { seenAt, markSeen, isMarked };
+  const holds = useReadingHolds();
+  const readingOf = useCallback(
+    (s: SessionListEntry) =>
+      projectId ? resolveReading(holds, projectId, seenKey(s), s.reading) : null,
+    [projectId, holds],
+  );
+  return { seenAt, isMarked, readingOf };
 }

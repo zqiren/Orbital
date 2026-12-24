@@ -10,12 +10,12 @@ import { useT } from '../i18n/useT';
  * The session mark (spec 222 §4.2 + §9.1): what sits in a session row's
  * 14px glyph slot. One colour rule on every surface that shows session
  * state: green spinner = working, accent "?" = needs you, blue dot = finished
- * and not seen, amber = failed. A usage limit is a quiet grey hourglass. An
+ * and not seen (half filled = opened and left before its end, spec 228), amber = failed. A usage limit is a quiet grey hourglass. An
  * idle row shows its pin when pinned, else nothing; an unread pinned row
  * shows the blue dot instead of the pin.
  *
  * The marks are CSS-drawn where they can be (index.css: `.session-spin`,
- * `.session-unread-dot`), so the Workbench cards and the project list's tree
+ * `.session-unread-dot`, `.session-half-mark`), so the Workbench cards and the project list's tree
  * draw the same ones.
  */
 export function NeedMark({ size = 13 }: { size?: number }) {
@@ -82,6 +82,10 @@ export function SessionMark({ state, pinned = false, detail }: SessionMarkProps)
           aria-label={t('sessionItem.unread')}
           className="session-unread-dot"
         />
+      );
+    case 'half':
+      return (
+        <span data-testid="session-half-mark" role="img" aria-label={t('mark.half')} className="session-half-mark" />
       );
     default:
       return pinned ? (

@@ -21,7 +21,7 @@ vi.mock('../config', () => ({
 }));
 
 import {
-  __resetCheckedMarks, effectiveChecked, effectiveMarkedUnread, markChecked, markUnread,
+  __resetCheckedMarks, effectiveChecked, effectiveMarkedUnread, markChecked, markReading, markUnread,
   resolveMarkedUnread, seenRepliesStorageKey, useSeenReplies,
 } from './useSeenReplies';
 import type { SessionListEntry } from '../types';
@@ -53,10 +53,10 @@ describe('useSeenReplies — daemon-backed', () => {
     expect(result.current.seenAt('b')).toBeUndefined();
   });
 
-  it('markSeen POSTs to the daemon and marks at once', async () => {
+  it('markChecked POSTs to the daemon and marks at once', async () => {
     const list = [entry('a', '2026-10-01T00:00:10Z')];
     const { result } = renderHook(() => useSeenReplies('proj-1', list));
-    act(() => result.current.markSeen('a', '2026-10-01T00:00:10Z'));
+    act(() => { void markChecked('proj-1', 'a', '2026-10-01T00:00:10Z'); });
     expect(result.current.seenAt('a')).toBe('2026-10-01T00:00:10Z');
     expect(apiFn).toHaveBeenCalledWith('/api/v2/workbench/checked', {
       method: 'POST',
@@ -69,7 +69,7 @@ describe('useSeenReplies — daemon-backed', () => {
     const list = [entry('a', '2026-10-01T00:00:10Z')];
     const { result } = renderHook(() => useSeenReplies('proj-1', list));
     expect(result.current.seenAt('a')).toBeUndefined();
-    act(() => result.current.markSeen('a', '2026-10-01T00:00:10Z'));
+    act(() => { void markChecked('proj-1', 'a', '2026-10-01T00:00:10Z'); });
     // Left exactly as it was, for a downgrade.
     expect(JSON.parse(localStorage.getItem(seenRepliesStorageKey('proj-1'))!)).toEqual({ a: '2026-10-01T00:00:10Z' });
     expect(localStorage.length).toBe(1);
@@ -163,5 +163,19 @@ describe('mark as unread', () => {
     expect(result.current.isMarked(list[1])).toBe(false);
     await act(async () => { await markUnread('proj-1', 'b'); });
     expect(result.current.isMarked(list[1])).toBe(true);
+  });
+
+  it('a reading position is held at once, cleared by a check, and dropped when the daemon has no route', async () => {
+    const reading = { reply_at: '2026-10-01T00:00:10Z', stop_at: '2026-10-01T00:00:10Z', block: 2 };
+    const { result } = renderHook(() => useSeenReplies('proj-1', []));
+    const of = (r: typeof reading | null) => result.current.readingOf({ ...entry('a', null), reading: r });
+    expect(of(reading)).toEqual(reading);
+    await act(async () => { await markReading('proj-1', 'a', reading); });
+    expect(of(null)).toEqual(reading);
+    await act(async () => { await markChecked('proj-1', 'a', reading.reply_at); });
+    expect(of(reading)).toBeNull();
+    apiFn.mockRejectedValueOnce(new Error('404')); // an older daemon
+    await act(async () => { await markReading('proj-1', 'a', { ...reading, block: 5 }); });
+    expect(of(null)).toBeNull();
   });
 });

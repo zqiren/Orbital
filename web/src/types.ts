@@ -663,6 +663,17 @@ export interface LastTerminalEvent {
   details: string | null;
 }
 
+/** Spec 228: where the user stopped in a session's unread reply. */
+export interface SessionReading {
+  /** The newest reply when the user left. */
+  reply_at: string;
+  /** The reply they stopped in. */
+  stop_at: string;
+  /** The paragraph of it at the top of their view (a direct child of the
+   *  message's markdown element). */
+  block: number;
+}
+
 export interface SessionListEntry {
   session_id: string;
   status: AgentRunStatus;
@@ -684,9 +695,16 @@ export interface SessionListEntry {
   checked_reply_at?: string | null;
   /**
    * #207: the user marked this session unread; it counts as unread until it
-   * is checked again (opened, or ✓). Absent on an older daemon = not marked.
+   * is checked again (read to its end, answered, or ✓). Absent on an older
+   * daemon = not marked.
    */
   marked_unread?: boolean;
+  /** Spec 228: set while the user has opened the unread reply and not
+   *  reached its end. null = never left halfway; absent on an older daemon. */
+  reading?: SessionReading | null;
+  /** Spec 228: the first reply after the user's last message (null when the
+   *  user spoke last); absent on an older daemon. */
+  first_reply_at?: string | null;
   /** Ids of the asks this session opened, oldest first (spec 154 §5.3);
    * absent when it opened none. */
   ask_ids?: string[];
@@ -2007,6 +2025,9 @@ export interface WorkbenchFeedRow {
   checked_reply_at: string | null;
   /** #207: marked unread by the user (absent on an older daemon). */
   marked_unread?: boolean;
+  /** Spec 228, as on a session-list row. */
+  reading?: SessionReading | null;
+  first_reply_at?: string | null;
   ask: WorkbenchFeedAsk | null;
   /** First line of the last reply (finished rows only). */
   result_line: string | null;

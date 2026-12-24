@@ -73,6 +73,15 @@ export interface UseAutoScrollResult {
    * moves neither the container's box nor any child's.
    */
   followIfPinned: () => void;
+  /**
+   * Put the element `find` returns `offset` px below the top of the view and
+   * stop following the bottom (spec 228: a session opens at its unread reply,
+   * not at its end). Any queued bottom pin is dead. Until the reader scrolls
+   * the element holds that place while content above it changes height; `find`
+   * is asked again each time, because a redraw can replace the element.
+   * Returns false when there is nothing to land on.
+   */
+  landAt: (find: () => Element | null, offset: number) => boolean;
 }
 
 interface ReadingAnchor {
@@ -137,6 +146,11 @@ export function useAutoScroll(
   const lastTopRef = useRef(0);
   // Scrolled up only: what the reader is looking at, kept for a width change.
   const anchorRef = useRef<ReadingAnchor | null>(null);
+  // A queued pin runs in a later frame. Whoever moves the view meanwhile (a
+  // session switch, a landing) raises this, and the older pin does nothing.
+  const pinGenRef = useRef(0);
+  // Where `landAt` put the view, until the reader moves it.
+  const landedRef = useRef<{ find: () => Element | null; offset: number; top: number } | null>(null);
   // The container's last observed box (-1 until the first observation).
   const widthRef = useRef(-1);
   const heightRef = useRef(-1);
@@ -184,6 +198,10 @@ export function useAutoScroll(
     const prevTop = lastTopRef.current;
     lastTopRef.current = top;
     if (Date.now() < programmaticUntilRef.current) return;
+    if (landedRef.current) {
+      if (Math.abs(top - landedRef.current.top) < 1) return; // our own landing's late event
+      landedRef.current = null;
+    }
     if (isAtBottomRef.current) {
       // Pinned: only a move up can leave the bottom. The late event of our
       // own pin, or the engine re-anchoring downward, keeps the pin; the
@@ -215,11 +233,13 @@ export function useAutoScroll(
     }
     isAtBottomRef.current = true;
     anchorRef.current = null;
+    landedRef.current = null;
     setIsAtBottom(true);
     setHasNewContent(false);
+    const gen = pinGenRef.current;
     requestAnimationFrame(() => {
       const e = scrollRef.current;
-      if (e) pinNow(e);
+      if (e && gen === pinGenRef.current) pinNow(e);
     });
   }, [scrollRef, pinNow]);
 
@@ -239,8 +259,41 @@ export function useAutoScroll(
   }, [scrollRef, pinToBottom]);
 
   const reset = useCallback(() => {
+    pinGenRef.current += 1;
     pinToBottom(true);
   }, [pinToBottom]);
+
+  /** Scroll so `node` sits `offset` px under the container's top. */
+  const placeAt = useCallback((el: HTMLElement, node: Element, offset: number) => {
+    const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - offset;
+    if (Math.abs(delta) >= 1) el.scrollTop += delta;
+    lastTopRef.current = el.scrollTop;
+    pinnedTopRef.current = null;
+  }, []);
+
+  const landAt = useCallback((find: () => Element | null, offset: number): boolean => {
+    const el = scrollRef.current;
+    const node = el && find();
+    if (!el || !node) return false;
+    pinGenRef.current += 1;
+    programmaticUntilRef.current = Date.now() + PROGRAMMATIC_SCROLL_GUARD_MS;
+    placeAt(el, node, offset);
+    // A reply that ends the conversation and fits leaves the view at the very
+    // bottom: that is following, and the next message should follow too.
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 1;
+    isAtBottomRef.current = atEnd;
+    setIsAtBottom(atEnd);
+    setHasNewContent(false);
+    if (atEnd) {
+      landedRef.current = null;
+      anchorRef.current = null;
+    } else {
+      const at = node.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      anchorRef.current = { node, offset: at };
+      landedRef.current = { find, offset: at, top: el.scrollTop };
+    }
+    return true;
+  }, [scrollRef, placeAt]);
 
   const followIfPinned = useCallback(() => {
     const el = scrollRef.current;
@@ -278,6 +331,17 @@ export function useAutoScroll(
       if (gap >= 1) pinNow(el);
       return;
     }
+    const landed = landedRef.current;
+    if (landed) {
+      const node = Date.now() < interactionUntilRef.current ? null : landed.find();
+      if (node) {
+        placeAt(el, node, landed.offset);
+        landed.top = el.scrollTop;
+        anchorRef.current = { node, offset: landed.offset };
+        return;
+      }
+      landedRef.current = null;
+    }
     const anchor = anchorRef.current;
     if (widthChanged && anchor && anchor.node.isConnected) {
       // Correct only what is left after the engine's own scroll anchoring,
@@ -290,7 +354,7 @@ export function useAutoScroll(
       }
     }
     recordAnchor(el);
-  }, [scrollRef, pinNow, recordAnchor]);
+  }, [scrollRef, pinNow, recordAnchor, placeAt]);
 
   const markInteraction = useCallback(() => {
     interactionUntilRef.current = Date.now() + INTERACTION_WINDOW_MS;
@@ -361,6 +425,7 @@ export function useAutoScroll(
     onScroll,
     reset,
     followIfPinned,
+    landAt,
   };
 }
 
