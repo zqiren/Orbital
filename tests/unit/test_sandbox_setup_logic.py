@@ -99,8 +99,13 @@ class TestRunSandboxSetup:
         assert exc_info.value.code == 1
 
 
+@pytest.mark.usefixtures("scratch_user_home")
 class TestRunSandboxTeardown:
-    """Test run_sandbox_teardown() logic with mocked provider."""
+    """Test run_sandbox_teardown() logic with mocked provider.
+
+    Only the provider is mocked: the credential cleanup after it runs for
+    real, hence the scratch home.
+    """
 
     @patch("agent_os.platform.create_platform_provider")
     def test_null_provider_exits_0(self, mock_create):

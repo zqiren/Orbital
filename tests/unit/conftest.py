@@ -15,6 +15,10 @@ profile under ``$DSH_HOME`` and reads keys from its credentials file there, so
 every unit test gets an empty ``DSH_HOME`` instead of the developer's ``~/.dsh``.
 """
 
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -87,3 +91,49 @@ def _no_real_worker_model_probes(monkeypatch):
     monkeypatch.setattr(settings_routes, "_acp_live_options", _none)
     monkeypatch.setattr(acp_model_lists, "_store", None)
     yield
+
+
+@pytest.fixture
+def scratch_user_home(tmp_path, monkeypatch):
+    """A throwaway user account for code that deletes the user's own data.
+
+    ``--teardown-sandbox`` (the uninstaller's cleanup) deletes the saved API
+    key and every saved website login: from the OS keychain and from the
+    user's data folder. ``AGENT_OS_NO_SANDBOX`` does not turn that off. Any
+    test that reaches it, in this process or in a child that inherits
+    ``os.environ``, must use this fixture. Without it, running the unit suite
+    erased a developer's real saved logins.
+
+    Covers both kinds: the environment for child processes, and the values
+    this process computed from the real home at import.
+    """
+    import keyring.core
+    from keyring.backends.null import Keyring as NullKeyring
+
+    from agent_os.desktop import migration
+
+    home = tmp_path / "home"
+    appdata = home / "AppData" / "Roaming"
+    data_dir = {
+        "win32": appdata / "Orbital",
+        "darwin": home / "Library" / "Application Support" / "Orbital",
+    }.get(sys.platform, home / ".orbital")
+    data_dir.mkdir(parents=True)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("LOCALAPPDATA", str(home / "AppData" / "Local"))
+    monkeypatch.setenv("AGENT_OS_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
+    # Set, it would skip the API key deletion and hide a missing keyring guard.
+    monkeypatch.delenv("AGENT_OS_API_KEY", raising=False)
+
+    monkeypatch.setattr(keyring.core, "_keyring_backend", NullKeyring())
+    monkeypatch.setattr(migration, "DATA_DIR", migration._get_data_dir())
+
+    # Stop here, before any teardown, if the data folder is ever derived from
+    # something this fixture does not redirect.
+    assert Path(migration.DATA_DIR) == data_dir
+    assert Path(os.path.expanduser("~")) == home
+    return SimpleNamespace(home=home, data_dir=data_dir)
