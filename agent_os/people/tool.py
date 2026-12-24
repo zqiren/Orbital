@@ -24,6 +24,7 @@ NAME = "send_to_person"
 DESCRIPTION = (
     "Send a request to another person who uses Orbital, or write inside a request that is "
     "already open. Use it when the user wants to give a named person work or ask them something. "
+    "If they name no one, give `to` a word for the kind of work to see who does it. "
     "First read what this project's files say about it. Their agent answers yours; the user "
     "confirms what leaves before a new request is sent. To "
     "start one, give `to`, `title`, `message` and `notes_for_my_side`. Inside a request, choose "

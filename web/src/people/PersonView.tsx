@@ -87,16 +87,19 @@ export default function PersonView({ contact, requests, projects, onBack, onOpen
           <ChevronLeft size={16} aria-hidden="true" />
         </button>
         <PersonMark name={contact.name} size={28} />
-        <input
-          className="nm"
-          value={name}
-          readOnly={gone}
-          aria-label={t('people.contact.name')}
-          data-testid="person-name"
-          onChange={(e) => setName(e.target.value)}
-          onBlur={saveName}
-          onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
-        />
+        <div className="pp-who">
+          <input
+            className="nm"
+            value={name}
+            readOnly={gone}
+            aria-label={t('people.contact.name')}
+            data-testid="person-name"
+            onChange={(e) => setName(e.target.value)}
+            onBlur={saveName}
+            onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
+          />
+          {contact.does && <span className="pp-does is-full" data-testid="person-does">{contact.does}</span>}
+        </div>
         {contact.state === 'outgoing' && <span className="pp-note">{t('people.contact.outgoing')}</span>}
         {gone && <span className="pp-note">{t('people.contact.disconnected')}</span>}
       </div>

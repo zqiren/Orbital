@@ -47,7 +47,8 @@ class ContactPatch(BaseModel):
 
 
 class MeBody(BaseModel):
-    name: str
+    name: str | None = None
+    does: str | None = None
 
 
 class PlaceBody(BaseModel):
@@ -119,7 +120,12 @@ async def accept_contact(contact_id: str):
 
 @router.patch("/people/me")
 async def edit_me(body: MeBody):
-    return {"me": _svc().set_my_name(body.name)}
+    svc = _svc()
+    if body.name is not None:
+        svc.set_my_name(body.name)
+    if body.does is not None:
+        svc.set_my_does(body.does)
+    return {"me": svc.overview()["me"]}
 
 
 @router.patch("/people/{contact_id}")

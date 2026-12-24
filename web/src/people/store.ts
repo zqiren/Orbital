@@ -13,7 +13,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useWebSocket } from '../hooks/useWebSocket';
 import {
   actOnRequest, fetchPeople, fetchRequestMessages, fetchRequests, patchContact, placeRequest, pressError,
-  renameMe, type ContactPatch, type PressError,
+  patchMe, type ContactPatch, type PressError,
 } from './api';
 import type { Contact, PeopleMe, PersonRequest, PersonRequestMark, RequestAction, RequestMessage } from './types';
 
@@ -123,10 +123,10 @@ async function press(work: Promise<PersonRequest>): Promise<PressError | null> {
 export const decideRequest = (id: string, action: RequestAction) => press(actOnRequest(id, action));
 export const putInProject = (id: string, projectId: string) => press(placeRequest(id, projectId));
 
-/** My own name, as the people I am connected to see it. */
-export async function updateMyName(name: string): Promise<boolean> {
+/** My own name and line, as the people I am connected to see them. */
+export async function updateMe(patch: Parameters<typeof patchMe>[0]): Promise<boolean> {
   try {
-    set({ ...state, me: await renameMe(name) });
+    set({ ...state, me: await patchMe(patch) });
     return true;
   } catch {
     await refreshPeople();

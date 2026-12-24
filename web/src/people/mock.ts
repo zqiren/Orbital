@@ -72,15 +72,15 @@ export function peopleFixture(projectIds: string[], now = Date.now()): PeopleAns
     req({ id: 'past', state: 'closed', contact_id: 'c_gone', contact_name: '许晴', title: '核对交接清单' }),
   ];
   const contacts = [
-    contact({ id: 'c_in', name: '赵敏', state: 'incoming' }),
+    contact({ id: 'c_in', name: '赵敏', does: '短视频拍摄和剪辑', state: 'incoming' }),
     contact({ id: 'c_in2', name: `${LONG} II`, state: 'incoming' }),
-    contact({ id: 'c_xw', name: '小王', projects: [a, b].filter((x, i, l) => l.indexOf(x) === i), open: { from_me: 5, to_me: 3 } }),
-    contact({ id: 'c_long', name: LONG, open: { from_me: 0, to_me: 2 } }),
+    contact({ id: 'c_xw', name: '小王', does: '平面设计，海报和品牌物料', projects: [a, b].filter((x, i, l) => l.indexOf(x) === i), open: { from_me: 5, to_me: 3 } }),
+    contact({ id: 'c_long', name: LONG, does: '合同审阅、供应商谈判和采购流程，也管仓库盘点'.repeat(4).slice(0, 80), open: { from_me: 0, to_me: 2 } }),
     contact({ id: 'c_out', name: '陈师傅', state: 'outgoing' }),
     contact({ id: 'c_gone', name: '许晴', state: 'disconnected', projects: [a] }),
     ...['周雯', '吴磊', 'Priya Raman', '郑浩', 'Tom', '孙悦', '钱进', '冯涛'].map((name, i) => contact({ id: `c_${i}`, name })),
   ];
-  return { me: { name: '林达', reachable: false }, contacts, requests };
+  return { me: { name: '林达', does: '门店运营和活动排期', reachable: false }, contacts, requests };
 }
 
 type Answer = [number, unknown];
@@ -91,7 +91,11 @@ export function peopleBackend(db: ReturnType<typeof peopleFixture>) {
   return (method: string, path: string, body: Record<string, unknown>): Answer => {
     const p = path.split('?')[0].replace(/^\/api\/v2\/people\/?/, '').split('/').map(decodeURIComponent);
     if (p[0] === '') return [200, { me: { ...db.me }, contacts: db.contacts }];
-    if (p[0] === 'me') { db.me.name = String(body.name ?? '').trim() || 'linda'; return [200, { me: { ...db.me } }]; }
+    if (p[0] === 'me') {
+      if (body.name !== undefined) db.me.name = String(body.name).trim() || 'linda';
+      if (body.does !== undefined) db.me.does = String(body.does).trim();
+      return [200, { me: { ...db.me } }];
+    }
     if (p[0] === 'invites') {
       const team = body.team === true;
       return [200, { line: `orbital-invite:${'bXktbWFjaGluZS1jYXJk'.repeat(9)}`, code: 'K7QM-4XWD', expires_at: iso(Date.now() + (team ? 168 : 24) * HOUR), code_expires_at: iso(Date.now() + HOUR / 6) }];

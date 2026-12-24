@@ -19,7 +19,7 @@ import { useT } from '../i18n/useT';
 import HintSign from '../components/HintSign';
 import { NeedMark } from '../components/SessionStatusGlyph';
 import { acceptContact, joinError, joinInvite, parseInvite, removeContact, type JoinError } from './api';
-import { dropContact, putContact, refreshPeople, updateMyName, usePeople } from './store';
+import { dropContact, putContact, refreshPeople, updateMe, usePeople } from './store';
 import { isFinished, waitsOnMe } from './model';
 import { PersonMark } from './marks';
 import InviteCard from './InviteCard';
@@ -82,14 +82,19 @@ function PeopleList({ contacts, requests, onOpen }: {
         {me && (
           <>
             <PersonMark name={me.name} size={28} />
-            <MyName key={me.name} name={me.name} />
-            {!me.reachable && (
-              <span className="pp-off" data-testid="people-offline">
-                <i aria-hidden="true" />
-                <span>{t('people.me.offline')}</span>
-                <HintSign label={t('people.me.offline')}>{t('people.me.offlineHint')}</HintSign>
-              </span>
-            )}
+            <div className="pp-who">
+              <div className="pp-whotop">
+                <MyName key={me.name} name={me.name} />
+                {!me.reachable && (
+                  <span className="pp-off" data-testid="people-offline">
+                    <i aria-hidden="true" />
+                    <span>{t('people.me.offline')}</span>
+                    <HintSign label={t('people.me.offline')}>{t('people.me.offlineHint')}</HintSign>
+                  </span>
+                )}
+              </div>
+              <MyLine key={`does:${me.does ?? ''}`} does={me.does ?? ''} />
+            </div>
           </>
         )}
         <button
@@ -126,7 +131,7 @@ function MyName({ name }: { name: string }) {
   async function save() {
     const next = text.trim();
     if (next === name) { setText(name); return; }
-    if (!(await updateMyName(next))) setText(name);
+    if (!(await updateMe({ name: next }))) setText(name);
   }
   return (
     <span className="pp-fit" data-text={text}>
@@ -143,6 +148,33 @@ function MyName({ name }: { name: string }) {
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
       />
     </span>
+  );
+}
+
+/** What I do, in my own words: one line under my name. */
+function MyLine({ does }: { does: string }) {
+  const t = useT();
+  const [text, setText] = useState(does);
+  async function save() {
+    const next = text.trim();
+    if (next === does) { setText(does); return; }
+    if (!(await updateMe({ does: next }))) setText(does);
+  }
+  return (
+    <input
+      className="pp-does"
+      value={text}
+      maxLength={80}
+      placeholder={t('people.me.does')}
+      aria-label={t('people.me.does')}
+      title={text || undefined}
+      autoComplete="off"
+      spellCheck={false}
+      data-testid="people-does"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => void save()}
+      onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur(); }}
+    />
   );
 }
 
@@ -243,7 +275,10 @@ function ContactRow({ contact, open, need, onOpen }: {
       }}
     >
       <PersonMark name={contact.name} size={28} />
-      <span className="pp-name" title={contact.name}>{contact.name}</span>
+      <span className="pp-who">
+        <span className="pp-name" title={contact.name}>{contact.name}</span>
+        {contact.does && <span className="pp-does" title={contact.does} data-testid="person-does">{contact.does}</span>}
+      </span>
       {contact.state === 'outgoing' && <span className="pp-note">{t('people.contact.outgoing')}</span>}
       {gone && <span className="pp-note">{t('people.contact.disconnected')}</span>}
       {gone ? (

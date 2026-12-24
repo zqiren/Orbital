@@ -53,11 +53,19 @@
 
 /* ── the page ── */
 .pp-me { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 36px; padding: 0 0 0 4px; margin: 0 0 18px; }
+/* A name, and under it what the person does, in their own words. */
+.pp-who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.pp-whotop { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pp-does { display: block; min-width: 0; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-does.is-full { white-space: normal; overflow-wrap: anywhere; }
+input.pp-does { width: 100%; border: 0; outline: 0; padding: 0; background: transparent; }
+input.pp-does::placeholder { color: var(--color-muted); }
+input.pp-does:focus { box-shadow: 0 1px 0 var(--color-accent); }
 .pp-me .nm {
   flex: 0 1 auto; min-width: 0; font-size: var(--text-title); line-height: var(--text-title--line-height); font-weight: 600;
   color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.pp-me input.nm { flex: 1 1 0; border: 0; outline: 0; padding: 0; background: transparent; }
+.pp-me input.nm { flex: none; border: 0; outline: 0; padding: 0; background: transparent; }
 .pp-me input.nm:focus { box-shadow: 0 1px 0 var(--color-accent); }
 /* An input as wide as its text: the same text, unseen, sets the width. */
 .pp-fit { flex: 0 1 auto; min-width: 24px; display: inline-grid; overflow: hidden; font-size: var(--text-title); line-height: var(--text-title--line-height); font-weight: 600; }
@@ -77,9 +85,9 @@
 .pp-person { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 52px; padding: 8px 14px; border-radius: 6px; cursor: pointer; transition: background-color .12s; }
 .pp-person:hover { background: var(--wb-tint); }
 .pp-person:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: -2px; }
-.pp-name { flex: 1; min-width: 0; font-size: var(--text-body); line-height: var(--td-lh); font-weight: 500; color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-name { min-width: 0; font-size: var(--text-body); line-height: var(--td-lh); font-weight: 500; color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* They removed me: there, but no longer in use. */
-.pp-person[data-state="disconnected"] > :is(.pp-av, .pp-name, .pp-note), .pp-me.is-gone > :is(.pp-av, .nm, .pp-note) { opacity: .55; }
+.pp-person[data-state="disconnected"] > :is(.pp-av, .pp-who, .pp-note), .pp-me.is-gone > :is(.pp-av, .pp-who, .pp-note) { opacity: .55; }
 .pp-count { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
 
 .td-card.pp-invite { flex-direction: column; align-items: stretch; gap: 14px; margin: 0 0 14px; cursor: default; }
@@ -230,5 +238,6 @@
   .pp-off { flex: 0 1 auto; }
   .pp-send { margin-left: 0; padding: 16px 16px 12px; }
   .pp-send .note { font-size: 16px; height: 36px; }
+  input.pp-does { font-size: 16px; line-height: 24px; }
 }
 @media (prefers-reduced-motion: reduce) { .pp-card, .pp-fold svg, .pp-btn, .pp-ic { transition: none; } }

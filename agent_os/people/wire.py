@@ -4,7 +4,8 @@
 
 """Cards, invites, short codes and signed requests: the pure parts.
 
-* **Card** ``{v, name, key, url?}``: a person's machine key and name. The
+* **Card** ``{v, name, key, does?, url?}``: a person's machine key, name and
+  their own line about what they do ("" = none, absent = not said). The
   address is always derived from the key. ``url`` is the development override
   and is read only by a daemon that itself runs with
   ``AGENT_OS_PEOPLE_BASE_URL``, so a card can never point a normal install at
@@ -39,6 +40,7 @@ from agent_os.sources.framing import clean_line
 
 INVITE_PREFIX = "orbital-invite:"
 NAME_CAP = 60
+DOES_CAP = 80
 MAX_SKEW_S = 300
 
 H_KEY = "x-orbital-peer-key"
@@ -82,8 +84,13 @@ def clean_name(name) -> str:
     return clean_line(name if isinstance(name, str) else "", NAME_CAP)
 
 
-def make_card(name: str, public_raw: bytes) -> dict:
-    card = {"v": 1, "name": clean_name(name), "key": b64(public_raw)}
+def clean_does(text) -> str:
+    """What a person says they do: one short plain line, mine or another's."""
+    return clean_line(text[:1000] if isinstance(text, str) else "", DOES_CAP)
+
+
+def make_card(name: str, public_raw: bytes, does: str = "") -> dict:
+    card = {"v": 1, "name": clean_name(name), "key": b64(public_raw), "does": clean_does(does)}
     url = dev_base_url()
     if url:
         card["url"] = url
@@ -91,7 +98,8 @@ def make_card(name: str, public_raw: bytes) -> dict:
 
 
 def read_card(raw) -> dict:
-    """``{id, name, key, url}`` from a card, or InviteError("invalid")."""
+    """``{id, name, key, does, url}`` from a card, or InviteError("invalid").
+    ``does`` is None when the card does not say."""
     try:
         key = unb64(raw["key"])
         ident = address_id(key)
@@ -103,7 +111,8 @@ def read_card(raw) -> dict:
     url = raw.get("url") if dev_base_url() else None
     if not (isinstance(url, str) and url.startswith(("http://", "https://"))):
         url = None
-    return {"id": ident, "name": name, "key": b64(key), "url": url and url.rstrip("/")}
+    does = clean_does(raw["does"]) if isinstance(raw.get("does"), str) else None
+    return {"id": ident, "name": name, "key": b64(key), "does": does, "url": url and url.rstrip("/")}
 
 
 # ── invites ─────────────────────────────────────────────────────────────────

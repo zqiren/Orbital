@@ -1821,6 +1821,7 @@ export const STRINGS = {
   "people.kind.result": { en: "Result", zh: "成果" },
   "people.kind.stuck": { en: "Open points", zh: "待定事项" },
   "people.me": { en: "My name", zh: "我的名字" },
+  "people.me.does": { en: "What I do", zh: "我负责什么" },
   "people.me.offline": { en: "Can't be reached", zh: "他人无法连接" },
   "people.me.offlineHint": { en: "Turn on “Reach this computer from anywhere” in Settings › Phone Pairing", zh: "在“设置 › 手机配对”中开启“随时随地访问这台电脑”" },
   "people.msg.notes": { en: "Notes (not sent)", zh: "备注（未发送）" },

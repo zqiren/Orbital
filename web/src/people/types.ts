@@ -17,6 +17,8 @@ export interface ContactSwitches {
 export interface Contact {
   id: string;
   name: string;
+  /** What they do, in their own words; an older daemon does not send it. */
+  does?: string;
   state: ContactState;
   added_at: string;
   /** Project ids this person's requests may reach. */
@@ -28,6 +30,8 @@ export interface Contact {
 
 export interface PeopleMe {
   name: string;
+  /** What I do, in my own words. */
+  does?: string;
   /** false: other people's computers cannot reach this one. */
   reachable: boolean;
 }

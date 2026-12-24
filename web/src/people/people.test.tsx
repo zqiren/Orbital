@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../types';
 import { LocaleProvider } from '../i18n/LocaleContext';
@@ -132,6 +132,31 @@ describe('PeoplePage', () => {
     fireEvent.blur(input);
     await waitFor(() => expect(calls).toEqual([['PATCH', '/api/v2/people/me', { name: '林达（门店）' }]]));
     expect(screen.getByTestId('people-me')).toHaveValue('林达（门店）');
+  });
+
+  it('what I do is mine to write, and to clear', async () => {
+    page();
+    const input = () => screen.getByTestId('people-does');
+    fireEvent.blur(input());
+    expect(calls).toHaveLength(0);
+    for (const does of ['活动排期', '']) {
+      fireEvent.change(input(), { target: { value: ` ${does} ` } });
+      fireEvent.blur(input());
+      await waitFor(() => expect(calls.at(-1)).toEqual(['PATCH', '/api/v2/people/me', { does }]));
+      await waitFor(() => expect(input()).toHaveValue(does));
+    }
+    expect(input()).toHaveAttribute('placeholder', 'What I do');
+    expect(screen.getByTestId('people-me')).toHaveValue('林达');
+  });
+
+  it('what a person does is under their name, and nothing when they wrote none', () => {
+    page();
+    const row = (id: string) => within(screen.getAllByTestId('person-row').find((r) => r.dataset.id === id)!);
+    expect(row('c_xw').getByTestId('person-does')).toHaveTextContent('平面设计，海报和品牌物料');
+    expect(row('c_out').queryByTestId('person-does')).toBeNull();
+    cleanup();
+    page('c_xw');
+    expect(screen.getByTestId('person-does')).toHaveTextContent('平面设计，海报和品牌物料');
   });
 
   it('removing asks first', async () => {

@@ -27,8 +27,9 @@ export const joinInvite = (body: { line: string } | { code: string }) =>
 
 export const acceptContact = (id: string) =>
   api<{ contact: Contact }>(`${BASE}/${enc(id)}/accept`, json('POST')).then((r) => r.contact);
-/** My name as others see it; empty = the computer account's name again. */
-export const renameMe = (name: string) => api<{ me: PeopleMe }>(`${BASE}/me`, json('PATCH', { name })).then((r) => r.me);
+/** My name (empty = the computer account's again) and what I do, as others see them. */
+export const patchMe = (patch: Partial<Pick<PeopleMe, 'name' | 'does'>>) =>
+  api<{ me: PeopleMe }>(`${BASE}/me`, json('PATCH', patch)).then((r) => r.me);
 export const removeContact = (id: string) => api<unknown>(`${BASE}/${enc(id)}`, json('DELETE'));
 
 export type ContactPatch = Partial<Pick<Contact, 'name' | 'projects' | 'fixed_project'>> & {

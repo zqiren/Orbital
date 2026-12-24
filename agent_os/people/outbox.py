@@ -47,13 +47,20 @@ class Outbox:
             names = [n for n in names if n.split(".")[1] == contact_id]
         return names
 
-    def add(self, contact_id: str, path: str, body: dict, *, to: dict | None = None) -> asyncio.Future:
+    def add(self, contact_id: str, path: str, body: dict, *, to: dict | None = None,
+            latest: str = "") -> asyncio.Future:
         """Queue one message. The future answers True when it was taken.
         ``to`` is the address of someone who is no longer a contact here (the
-        word that I removed them): it must outlive the contact's own row."""
+        word that I removed them): it must outlive the contact's own row.
+        ``latest`` names a kind of which only the newest matters: one still
+        waiting is dropped."""
         os.makedirs(self.folder, mode=0o700, exist_ok=True)
+        end = f".{latest}.json" if latest else ".json"
+        for old in self._files(contact_id) if latest else []:
+            if old.endswith(end):
+                self._done(old, False)
         self._seq += 1
-        name = f"{time.time_ns():020d}-{self._seq:04d}.{contact_id}.json"
+        name = f"{time.time_ns():020d}-{self._seq:04d}.{contact_id}{end}"
         atomic_write_text(os.path.join(self.folder, name), json.dumps(
             {"contact_id": contact_id, "path": path, "body": body, "at": time.time(),
              **({"to": to} if to else {})},

@@ -68,6 +68,7 @@ class PeopleStore:
         self._requests_path = os.path.join(self.data_dir, REQUESTS_FILE)
         people = _load(self._contacts_path)
         self.my_name: str = people.get("my_name") or ""     # "" = the computer account's
+        self.my_does: str = people.get("my_does") or ""     # my own line: what I do
         self.contacts: dict[str, dict] = {c["id"]: c for c in people.get("contacts") or []}
         self.invites: dict[str, dict] = {i["id"]: i for i in people.get("invites") or []}
         self.requests: dict[str, dict] = {
@@ -96,6 +97,8 @@ class PeopleStore:
         cur["state"] = state
         if card.get("url"):
             cur["url"] = card["url"]
+        if card.get("does") is not None:        # theirs to say, never mine to edit
+            cur["does"] = card["does"]
         self.save_contacts()
         return cur
 
@@ -107,7 +110,8 @@ class PeopleStore:
     def save_contacts(self) -> None:
         now = time.time()
         self.invites = {k: v for k, v in self.invites.items() if v["exp"] > now}
-        _save(self._contacts_path, {"v": 1, "my_name": self.my_name, "contacts": list(self.contacts.values()),
+        _save(self._contacts_path, {"v": 1, "my_name": self.my_name, "my_does": self.my_does,
+                                    "contacts": list(self.contacts.values()),
                                     "invites": list(self.invites.values())})
 
     # requests
