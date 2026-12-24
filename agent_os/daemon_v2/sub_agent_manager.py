@@ -3622,6 +3622,7 @@ class SubAgentManager:
                           if getattr(prompt, "hidden", False) else {}))
         self._note_turn_owner(prompt)
         self._note_hidden_turn(prompt, project_id, session_id, handle)
+        carries_start_memory = False
         self._process_manager.set_active_dispatch(
             project_id, handle, prompt.dispatch_id, session_id=session_id)
         if self._sends_alone(prompt):
@@ -3656,6 +3657,10 @@ class SubAgentManager:
                 adapter, project_id, session_id, handle)
             user_files = await self._worker_user_files_note(
                 adapter, project_id, session_id, handle)
+            carries_start_memory, start_memory = await self._worker_start_memory(
+                adapter, prompt, project_id, session_id, handle)
+            if start_memory:
+                preamble = f"{start_memory}\n\n{preamble}"
             if user_files:
                 preamble = f"{user_files}\n\n{preamble}"
             if skills_note:
@@ -3674,6 +3679,8 @@ class SubAgentManager:
             self._process_manager.clear_dispatch(
                 project_id, handle, prompt.dispatch_id, session_id=session_id)
             raise
+        if carries_start_memory:
+            self._mark_start_memory_sent(adapter, (project_id, session_id, handle))
 
         if self._lifecycle_observer:
             await self._lifecycle_observer.on_message_routed(
@@ -3769,6 +3776,66 @@ class SubAgentManager:
                            project_id, handle, exc_info=True)
             return ""
         return self._note_due(adapter, "user_files", (project_id, session_id, handle), note)
+
+    async def _worker_start_memory(self, adapter, prompt: _QueuedPrompt,
+                                   project_id: str, session_id: str,
+                                   handle: str) -> tuple[bool, str]:
+        """The project's memory for a pinned worker's first message:
+        ``(this is that message, the block or "")``.
+
+        That message is the user's first ordinary one to this worker's thread
+        in a session pinned to it. Never Orbital's own dispatches (its brief
+        covers them), a queue item or automation, or a turn the daemon sent.
+        Unlike the skills note it is never sent again when the files change:
+        it is part of the thread's cached prefix. A project with nothing
+        recorded has its first message too, so files written later are not
+        sent mid-thread.
+
+        A resumed thread already had that message when this process sent it,
+        or when the chat log holds an earlier direct message to this worker
+        (its dispatch marker), so a daemon restart never sends it twice.
+        Never raises: a failure dispatches without it."""
+        if (prompt.initiator != "user_pinned" or prompt.daemon_turn
+                or getattr(prompt, "hidden", False)
+                or getattr(adapter, "_start_memory_primed", None) is True):
+            return False, ""
+        resolver = getattr(self, "_session_resolver", None)
+        store = self._project_store
+        if resolver is None or store is None:
+            return False, ""
+        status = getattr(adapter, "_resume_status", None)
+        fresh = isinstance(status, tuple) and bool(status) and status[0] == "fresh"
+        key = (project_id, session_id, handle)
+        sent = key in self.__dict__.get("_start_memory_sent", ())
+
+        def build() -> tuple[bool, str]:
+            from agent_os.agent import sub_agent_prompt as _sap
+            from agent_os.daemon_v2.recap import had_direct_message
+            session = resolver(project_id, session_id)
+            if session is None or getattr(session, "pinned_target", None) != handle:
+                return False, ""
+            if not fresh and (sent or had_direct_message(session.get_messages(), handle)):
+                return True, ""
+            project = store.get_project(project_id) or {}
+            if project.get("is_scratch"):
+                return True, ""
+            return True, _sap.start_memory_block(project.get("workspace") or "")
+
+        try:
+            return await asyncio.to_thread(build)
+        except Exception:
+            logger.warning("project memory block failed for %s/%s — dispatching without",
+                           project_id, handle, exc_info=True)
+            return False, ""
+
+    def _mark_start_memory_sent(self, adapter, key: tuple) -> None:
+        """The worker's first pinned message went out (called only after the
+        dispatch succeeded, so a failed send leaves the block due)."""
+        self.__dict__.setdefault("_start_memory_sent", set()).add(key)
+        try:
+            adapter._start_memory_primed = True
+        except Exception:
+            pass
 
     def _note_due(self, adapter, kind: str, key: tuple, note: str) -> str:
         """``note`` if it is due at this worker session ``key``, else "".
