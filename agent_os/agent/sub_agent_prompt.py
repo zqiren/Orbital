@@ -16,7 +16,24 @@ cache it across dispatches; freshness on layer-1 file paths matters.
 
 import os
 
+from agent_os.agent import memory_entries
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.utils.text_io import read_text_lenient
+
+# What a pinned worker's first message carries of the project's memory, in
+# this order, and the most each file may weigh (tokens). Starts at the
+# built-in agent's own budgets; lower a number here to send workers less.
+# INDEX.md is not in it: it stays a path in the system prompt.
+START_MEMORY_BUDGETS: dict[str, int] = {
+    key: memory_entries.FILE_BUDGETS[key]["hard"]
+    for key in ("state", "decisions", "lessons")
+}
+
+START_MEMORY_HEADER = (
+    "Project memory (from Orbital): this project's recorded state, decisions "
+    "and lessons as of the start of this session. The files on disk, named "
+    "above each part, are the current version.")
+START_MEMORY_FOOTER = "--- end of project memory ---"
 
 
 # MEMORY.md header for newly created sub-agent memory files. Used by the
@@ -77,6 +94,31 @@ def user_files_lines(global_preferences_path: str, user_memory_path: str) -> lis
     return ["The user's own preferences, the same in every project. "
             "Read them; they apply to you:"] + [
         f"- {path}   — {label}" for path, label in user_files]
+
+
+def start_memory_block(workspace: str) -> str:
+    """The project's memory for a pinned worker's first message, or "" when
+    no file has anything in it: each file through the built-in agent's own
+    injected view (``memory_entries.inject_view``). A pure function of the
+    file contents (no clock, no ids), because the text stays in the worker's
+    prompt cache for the life of its thread. Reads only."""
+    if not workspace:
+        return ""
+    paths = ProjectPaths(workspace)
+    files = {"state": paths.project_state, "decisions": paths.decisions,
+             "lessons": paths.lessons}
+    parts = []
+    for key, budget in START_MEMORY_BUDGETS.items():
+        view = memory_entries.inject_view(read_text_lenient(files[key]), key, budget)
+        view = (view or "").strip()
+        # A new project's file holds its format line and headings at most:
+        # nothing recorded yet.
+        if any(ln.strip() and not ln.startswith("#")
+               for ln in memory_entries.strip_format_header(view).splitlines()):
+            parts.append(f"[{files[key]}]\n{view}")
+    if not parts:
+        return ""
+    return "\n\n".join([START_MEMORY_HEADER, *parts, START_MEMORY_FOOTER])
 
 
 def _pinned_dropped_asks(workspace: str) -> list[str]:
