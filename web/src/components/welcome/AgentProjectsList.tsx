@@ -20,7 +20,7 @@ import {
   withTicksChange, type ImportCandidate, type ImportChoices, type ImportableResponse,
 } from '../../utils/onboarding';
 import AgentGlyph from './AgentGlyph';
-import { rowGroup } from './welcomeModel';
+import { headingOf } from './welcomeModel';
 
 function Box({ state }: { state: 'all' | 'some' | 'none' }) {
   return (
@@ -49,11 +49,10 @@ export default function AgentProjectsList({ data, choices: [choices, setChoices]
   const [kept, setKept] = useState<readonly string[]>([]);
   const shown = withAdded(data, choices.added);
   const ticks = withLateRowsUnchecked(shown, choices.ticks, choices.offered);
-  const addedKeys = new Set((choices.added ?? []).flatMap((a) => a.rows.map((r) => r.key ?? r.path)));
   const rows = shown.candidates;
-  const groupOf = (c: ImportCandidate) => (addedKeys.has(c.key ?? c.path) ? 'added' : rowGroup(c));
+  const groupOf = headingOf(choices);
   const order = [...new Set(rows.map(groupOf))].filter((g) => g !== 'other' && g !== 'added');
-  if (addedKeys.size > 0) order.unshift('added');
+  if (rows.some((c) => groupOf(c) === 'added')) order.unshift('added');
   const other = rows.filter((c) => groupOf(c) === 'other');
   const isOn = (c: ImportCandidate) => isFolderChecked(c, ticks);
   const otherShown = otherOpen ? other : other.filter((c) => isOn(c) || kept.includes(c.path));

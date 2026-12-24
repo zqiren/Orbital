@@ -6,11 +6,13 @@
  * The Welcome page's folding and its Start gate (batch 1123), kept pure so
  * the rules can be tested without a DOM.
  *
- * Three bands: Agents, Projects (it never folds), the Orbital Agent. Folded,
- * a band is one line that says its value.
+ * Three bands: Agents, Projects, the Orbital Agent. Folded, a band is one
+ * line that says its value.
  *
  *  - Agents starts folded when an agent is ready and there are projects to
  *    pick (agentsStart), so the projects have the page.
+ *  - Projects starts open and folds only by hand: no rule here touches it, and
+ *    it moves no other band.
  *  - Starting to work in the Orbital band (focusing the key field, picking a
  *    tile) folds Agents. A passing key never folds the Orbital band.
  *  - The hand wins: a band folded by hand stays folded until it is opened by
@@ -19,7 +21,7 @@
  *    connected) the bands that hold the way in never fold by themselves.
  */
 
-export type FoldBand = 'agents' | 'orb';
+export type FoldBand = 'agents' | 'projects' | 'orb';
 export type Focus = null | 'orb';
 
 export interface FoldState {
@@ -53,7 +55,7 @@ export function agentsStart(i: { ready: number; checking: boolean; scanning: boo
   return i.scanning ? 'wait' : 'open';
 }
 
-export const INITIAL_FOLD: FoldState = { col: { agents: false, orb: false }, focus: null };
+export const INITIAL_FOLD: FoldState = { col: { agents: false, projects: false, orb: false }, focus: null };
 
 /** Nothing can work yet: these bands hold the way in. */
 export function isLocked(band: FoldBand, inp: FoldInputs): boolean {
@@ -78,8 +80,8 @@ export function toggleBand(s: FoldState, band: FoldBand, inp: FoldInputs): FoldS
       focus: band === 'orb' && s.focus === 'orb' ? null : s.focus,
     };
   }
-  // Opened by hand: it stays open, and the focus that pushed it aside ends.
-  return { col: { ...s.col, [band]: false }, opened: { ...s.opened, [band]: true }, focus: band === 'orb' ? s.focus : null };
+  // Opened by hand: it stays open. For Agents, the focus that pushed it aside ends.
+  return { col: { ...s.col, [band]: false }, opened: { ...s.opened, [band]: true }, focus: band === 'agents' ? null : s.focus };
 }
 
 /** The user started working in the Orbital band (key field, a tile). */

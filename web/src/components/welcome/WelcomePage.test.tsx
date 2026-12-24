@@ -689,6 +689,114 @@ describe('WelcomePage — the projects by agent (2026-12-23)', () => {
   });
 });
 
+describe('WelcomePage — the Projects band folds by hand', () => {
+  const p = (path: string, group: string, over: Record<string, unknown> = {}) => ({
+    source: group === 'other' ? 'codex' : group, name: path.split('/').pop(), path, key: path, session_count: 5, last_activity: null,
+    already_imported: false, minor: false, by_agent: {}, preticked: true, group, ...over,
+  });
+  const LIST = { status: 'ready', groups: [], candidates: [
+    p('/w/desk', 'codex'), p('/w/shop', 'codex'), p('/w/tax', 'claude-cowork'),
+    p('/w/notes', 'pi', { preticked: false }), p('/w/tiny', 'other', { preticked: false }),
+  ] };
+  const band = () => screen.getByTestId('welcome-band-projects');
+  const head = () => band().querySelector('button')!;
+  const marks = () => [...head().querySelectorAll('[data-agent]')].map((e) => e.getAttribute('data-agent'));
+  const folded = () => head().getAttribute('aria-expanded') === 'false';
+  /** The number on the folded line is the one on Start. */
+  function lineMatchesStart(n: number) {
+    expect(head().textContent).toMatch(new RegExp(`^Import ${n} projects?$`));
+    expect(startBtn().textContent).toBe(`Import ${n} project${n === 1 ? '' : 's'} and start`);
+  }
+  async function show(importable: unknown = LIST, agents?: Agent[]) {
+    mockApi({ importable, agents });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => row('/w/desk'));
+    return onComplete;
+  }
+
+  it('starts open; folded it says what Start imports, with the marks of the agents ticked', async () => {
+    await show();
+    expect(head().textContent).toBe('Your projects');
+    expect(folded()).toBe(false);
+    fireEvent.click(head());
+    expect(folded()).toBe(true);
+    lineMatchesStart(3);
+    expect(marks()).toEqual(['codex', 'claude-cowork']);
+  });
+
+  it('ticks survive folding and are what Start imports while folded', async () => {
+    const onComplete = await show();
+    fireEvent.click(row('/w/shop'));
+    fireEvent.click(row('/w/tax'));
+    fireEvent.click(head());
+    lineMatchesStart(1);
+    expect(marks()).toEqual(['codex']);
+    fireEvent.click(head());
+    expect(folded()).toBe(false);
+    expect(ticked()).toEqual(['/w/desk']);
+    fireEvent.click(head());
+    expect(await importedBy(onComplete)).toEqual([{ folders: ['/w/desk'], groups: [] }]);
+  });
+
+  it('nothing ticked: the title alone', async () => {
+    await show();
+    fireEvent.click(heading('codex'));
+    fireEvent.click(heading('claude-cowork'));
+    fireEvent.click(head());
+    expect(head().textContent).toBe('Your projects');
+    expect(marks()).toEqual([]);
+    expect(startBtn().textContent).toBe('Start');
+  });
+
+  it('at most 4 marks then "+k"; one mark for two agents that share it', async () => {
+    await show({ ...LIST, candidates: ['codex', 'claude-code', 'claude-cowork', 'pi', 'opencode', 'cursor', 'antigravity']
+      .map((g, i) => p(i === 0 ? '/w/desk' : `/w/${g}`, g)) });
+    fireEvent.click(head());
+    expect(marks()).toEqual(['codex', 'claude-code', 'pi', 'opencode']);
+    expect(head().textContent).toBe('Import 7 projects+2');
+  });
+
+  it('a ticked "other" folder and an added one count, without a mark', async () => {
+    await show();
+    fireEvent.click(screen.getByTestId('agent-projects-other').querySelector('button')!);
+    fireEvent.click(row('/w/tiny'));
+    fireEvent.click(heading('codex'));
+    fireEvent.click(screen.getByTestId('welcome-add-folder'));
+    await act(async () => { fireEvent.click(screen.getByTestId('fake-browser')); });
+    await waitFor(() => row('/tmp/af/projects/a'));
+    fireEvent.click(head());
+    lineMatchesStart(5);
+    expect(marks()).toEqual(['claude-cowork']);
+  });
+
+  it('stays folded when the other bands move', async () => {
+    await show();
+    fireEvent.click(head());
+    fireEvent.click(agentsHead());
+    const orb = () => screen.getByTestId('welcome-band-orb').querySelector('button')!;
+    fireEvent.click(orb());
+    expect(orb().getAttribute('aria-expanded')).toBe('true');
+    expect(folded()).toBe(true);
+    fireEvent.click(orb());
+    fireEvent.click(agentsHead());
+    expect(folded()).toBe(true);
+    lineMatchesStart(3);
+  });
+
+  it.each([
+    ['scanning', { status: 'scanning', candidates: [], groups: [] }, 'welcome-projects-scanning'],
+    ['nothing found', NO_PROJECTS, 'welcome-add-folder'],
+    ['the scan failed', new Error('x'), 'welcome-projects-error'],
+  ])('%s: no fold control', async (_name, importable, shown) => {
+    mockApi({ importable });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => screen.getByTestId(shown));
+    expect(band().querySelector('[aria-expanded]:not([data-testid=welcome-add-folder])')).toBeNull();
+    expect(band().textContent).not.toContain('Your projects');
+  });
+});
+
 describe('WelcomePage — the sign-in link can be copied (spec 204)', () => {
   it('a running sign-in shows the link and a copy button outside the truncated link', async () => {
     Object.defineProperty(navigator, 'clipboard', {
