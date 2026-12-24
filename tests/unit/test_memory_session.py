@@ -831,6 +831,30 @@ async def test_run_memory_turn_appends_the_task_runs_one_turn_and_reports(tmp_pa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("how, ended", [("crash", "error"), ("cancel", "cancelled")])
+async def test_run_memory_turn_reports_a_crashed_or_cancelled_task_as_such(tmp_path, how, ended):
+    """The loop's stats then still name the last whole iteration."""
+    from agent_os.daemon_v2.agent_manager import ProjectHandle, make_session_key
+    mgr = _manager(tmp_path)
+    mgr._abuild_agent_config_from_project = AsyncMock(return_value=MagicMock())
+
+    async def body():
+        if how == "crash":
+            raise RuntimeError("boom")
+        raise asyncio.CancelledError()
+
+    async def fake_start(project_id, config, **kw):
+        loop = MagicMock()
+        loop.last_run_stats = {"llm_calls": 2, "ended": "tool_continue"}
+        mgr._handles[make_session_key(project_id, kw["session"].session_uuid)] = ProjectHandle(
+            session=kw["session"], loop=loop, provider=MagicMock(), registry=MagicMock(),
+            context_manager=MagicMock(), interceptor=MagicMock(), task=asyncio.create_task(body()))
+    mgr.start_agent = fake_start
+    result = await mgr.run_memory_turn("p1", "Tidy.", trigger="over_budget")
+    assert result.ended == ended and result.ended in E.FAILED_TURN_ENDS
+
+
+@pytest.mark.asyncio
 async def test_the_pass_waits_for_the_triggering_runs_first_call(tmp_path):
     """The prefix exists provider-side only once the triggering run's first
     call was served, so the turn waits for it (bounded) and then adopts that

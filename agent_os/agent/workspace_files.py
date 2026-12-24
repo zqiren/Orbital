@@ -601,14 +601,16 @@ async def run_session_end_routine(
       with a user turn); the files stay dirty;
     - ``"trimmed"`` — no model run was due or possible, and the rules (the
       PROJECT_STATE trim, the INDEX floor) changed something;
-    - ``"backstop_only"`` — the turn failed (model error, timeout); only
-      the floor ran;
+    - ``"backstop_only"`` — the turn failed (model error, usage limit,
+      timeout); only the floor ran. The next automatic try waits
+      ``EDITOR_RETRY_AFTER_FAILURE_S``;
     - ``"no_delta"`` — no live file changed since the last pass;
     - ``"not_needed"`` — nothing is over its soft budget and the pass was not
       explicitly requested;
     - ``"no_model"`` — a file is over budget and there is no model to run;
     - ``"too_soon"`` — a file is over budget, but the project's last model
-      run is less than ``EDITOR_AUTO_INTERVAL_S`` old;
+      run is less than ``EDITOR_AUTO_INTERVAL_S`` old, or a failed one less
+      than ``EDITOR_RETRY_AFTER_FAILURE_S``;
     - ``"in_flight"`` — another pass on this project is running;
     - ``"skipped_idempotent"`` — this session already completed its pass.
 
@@ -661,9 +663,8 @@ async def run_session_end_routine(
                     ", ".join(over))
         no_run = "no_delta"
     elif not force and not memory_editor.model_run_due(workspace_files.dir):
-        logger.info("memory pass: %s over budget, but the last model run is under %d minutes old; "
-                    "no model run (project=%s)", ", ".join(over),
-                    memory_editor.EDITOR_AUTO_INTERVAL_S // 60, project_id)
+        logger.info("memory pass: %s over budget, but the last model run is too recent; "
+                    "no model run (project=%s)", ", ".join(over), project_id)
         no_run = "too_soon"
     if no_run is not None:
         return _run_rules_only(workspace_files, over, project_id=project_id) or no_run
@@ -696,6 +697,8 @@ async def run_session_end_routine(
             # retry.
             memory_editor.write_marker(workspace_files.dir, editor_ran_at=started,
                                        outcome=result.outcome)
+        elif not result.ok:
+            memory_editor.record_failure(workspace_files.dir, failed_at=datetime.now(timezone.utc))
     finally:
         memory_editor.release(workspace_files.workspace)
 

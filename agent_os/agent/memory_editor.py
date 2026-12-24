@@ -62,6 +62,9 @@ EDITOR_TOTAL_TIMEOUT_S = 900.0
 # asks (the built-in agent's over-budget one, a pinned chat's quiet period).
 # An explicit checkpoint_state request is not bound by it.
 EDITOR_AUTO_INTERVAL_S = 3 * 60 * 60
+# After a model run that failed (a model error, a refusal at the usage limit,
+# a timeout), the next automatic try waits this long.
+EDITOR_RETRY_AFTER_FAILURE_S = 60 * 60
 
 BACKUP_DIRNAME = "backups"
 BACKUP_PREFIX = "memory-editor-"
@@ -240,6 +243,10 @@ OUTCOME_KEY = "editor_last_outcome"
 NO_CHANGE_GROWTH = 0.10
 
 
+# When the last model run failed (UTC ISO); a run that works drops it.
+FAILED_AT_KEY = "editor_last_failure"
+
+
 def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
                  outcome: str | None = None) -> None:
     """Record post-pass mtimes (the no-delta gate), sizes, the watermark and
@@ -260,8 +267,9 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
     else:
         if previous:
             data[WATERMARK_KEY] = previous
-        if stored.get(OUTCOME_KEY):
-            data[OUTCOME_KEY] = stored[OUTCOME_KEY]
+        for key in (OUTCOME_KEY, FAILED_AT_KEY):
+            if stored.get(key):
+                data[key] = stored[key]
     if isinstance(stored.get(INDEX_OFFERED_KEY), list):
         data[INDEX_OFFERED_KEY] = stored[INDEX_OFFERED_KEY]
     if INDEX_OFFERED_RESET_KEY in stored:
@@ -274,6 +282,27 @@ def write_marker(orbital_dir: str, *, editor_ran_at: datetime | None,
         os.replace(tmp, _marker_path(orbital_dir))
     except OSError as e:
         logger.warning("memory pass: could not write the cleanup marker (%s)", e)
+
+
+def record_failure(orbital_dir: str, *, failed_at: datetime) -> None:
+    """The model run failed: remember when, and replace the last outcome so
+    the 10%-growth wait of an earlier "nothing to change" does not hold the
+    retry. Every other key stays: the files were not tidied. Never raises."""
+    try:
+        path = _marker_path(orbital_dir)
+        data = read_marker(orbital_dir)
+        keep_mtime = os.stat(path) if data and WATERMARK_KEY not in data else None
+        data[FAILED_AT_KEY] = failed_at.astimezone(timezone.utc).isoformat()
+        data[OUTCOME_KEY] = "failed"
+        os.makedirs(orbital_dir, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+        if keep_mtime is not None:       # that mtime is the last pass to ``watermark``
+            os.utime(path, ns=(keep_mtime.st_atime_ns, keep_mtime.st_mtime_ns))
+    except Exception as e:  # noqa: BLE001 — bookkeeping never fails a pass
+        logger.warning("memory pass: could not record the failed run (%s)", e)
 
 
 # Spec 221: the places (folders ``name/`` or files) INDEX upkeep has offered
@@ -293,8 +322,10 @@ INDEX_OFFERED_RESET_VALUE = 224
 
 
 def _records_a_pass(stored: dict) -> bool:
-    """The marker says something about a pass (any key but the offered list)."""
-    return bool(set(stored) - {INDEX_OFFERED_KEY, INDEX_OFFERED_RESET_KEY})
+    """The marker says something about a finished pass (any key but the
+    offered list and a failed run)."""
+    return bool(set(stored) - {INDEX_OFFERED_KEY, INDEX_OFFERED_RESET_KEY,
+                               FAILED_AT_KEY, OUTCOME_KEY})
 
 
 def _offered_from(stored: dict) -> list[str]:
@@ -359,10 +390,15 @@ def grown_since_no_change(orbital_dir: str, over_keys) -> bool:
 
 def model_run_due(orbital_dir: str, *, now: datetime | None = None) -> bool:
     """False while the last model run is less than ``EDITOR_AUTO_INTERVAL_S``
-    old."""
-    last = _parse_iso(read_marker(orbital_dir).get(WATERMARK_KEY))
+    old, or the last failed one less than ``EDITOR_RETRY_AFTER_FAILURE_S``."""
+    stored = read_marker(orbital_dir)
     now = now or datetime.now(timezone.utc)
-    return last is None or (now - last).total_seconds() >= EDITOR_AUTO_INTERVAL_S
+    for key, wait in ((WATERMARK_KEY, EDITOR_AUTO_INTERVAL_S),
+                      (FAILED_AT_KEY, EDITOR_RETRY_AFTER_FAILURE_S)):
+        at = _parse_iso(stored.get(key))
+        if at is not None and (now - at).total_seconds() < wait:
+            return False
+    return True
 
 
 def auto_run_due(orbital_dir: str, *, now: datetime | None = None, over_keys=()) -> bool:
@@ -752,6 +788,17 @@ class TurnResult:
         }
 
 
+# The loop's exit paths that mean the run did not get to do its work: the
+# model could not answer, the run was cut off, or it stopped to wait for a
+# person nobody will be. Any other path (a final answer, the tool cap, a loop
+# guard) is a run that happened.
+FAILED_TURN_ENDS = frozenset({
+    "llm_error", "internal_error", "context_overflow", "empty_response",
+    "budget_blocked", "cancel", "cancelled", "stopped", "error", "not_started",
+    "approval_pause", "paused", "credential_request",
+})
+
+
 @dataclass
 class EditorResult:
     ok: bool                            # the turn ran (or was declined) without error
@@ -838,6 +885,7 @@ async def run_pass(
     )
 
     result = EditorResult(ok=True, outcome="no_change", backup_dir=backup_dir)
+    turn_started = time.monotonic()
     try:
         turn = await asyncio.wait_for(run_turn(task_text), timeout=EDITOR_TOTAL_TIMEOUT_S)
     except asyncio.CancelledError:
@@ -851,9 +899,16 @@ async def run_pass(
         logger.warning("memory session: the turn failed (%s)", e)
         result.ok, result.outcome, result.error = False, "failed", str(e)
         turn = None
+    if turn is not None and turn.ended in FAILED_TURN_ENDS:
+        # The loop swallows a model error and a cancellation (the timeout
+        # above cancels it) and still reports a turn.
+        timed_out = time.monotonic() - turn_started >= EDITOR_TOTAL_TIMEOUT_S
+        result.ok, result.outcome = False, "failed"
+        result.error = "turn timed out" if timed_out else f"the turn ended early ({turn.ended})"
+        logger.warning("memory session: %s", result.error)
     result.turn = turn
     result.calls = turn.llm_calls if turn else 0
-    if turn is not None and unlisted:
+    if turn is not None and result.ok and unlisted:
         mark_offered(orbital_dir, unlisted)      # spec 221: the task named them
 
     # Post-pass, whatever happened in the turn: INDEX keeps its archive
