@@ -191,10 +191,6 @@ class StartAgentRequest(BaseModel):
 
 _MIME_PATTERN = re.compile(r"^[\w.+-]+/[\w.+-]+$")
 
-# Uploads into ``uploads/`` are capped (files_v2.MAX_UPLOAD_BYTES); a local
-# file attached by path in the desktop app is never copied, so it has no cap.
-_UPLOAD_ATTACHMENT_MAX = 10 * 1024 * 1024
-
 
 class InjectAttachment(BaseModel):
     """A single attachment reference passed to /inject.
@@ -202,7 +198,9 @@ class InjectAttachment(BaseModel):
     Uploaded (default): ``path`` is workspace-relative (the upload endpoint
     stores files under ``uploads/``). The route validates the path resolves
     inside the workspace and that the declared size matches the file on disk
-    before building the ``<attached_files>...</attached_files>`` prefix.
+    before building the ``<attached_files>...</attached_files>`` prefix. No size
+    cap here: the file is already on disk, and the upload route enforces the
+    relay's cap (``files_v2.upload_file``).
 
     ``local=True`` (desktop app, attach by path): ``path`` is the absolute path
     of the user's own file, read in place; the route realpaths it, requires a
@@ -255,8 +253,6 @@ class InjectAttachment(BaseModel):
         parts = v.replace("\\", "/").split("/")
         if any(p == ".." for p in parts):
             raise ValueError("path may not contain '..' segments")
-        if self.size > _UPLOAD_ATTACHMENT_MAX:
-            raise ValueError("size out of range (0..10MB)")
         return self
 
 

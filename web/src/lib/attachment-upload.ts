@@ -6,6 +6,17 @@
  *  name limit of APFS/ext4/NTFS-via-UTF-8). */
 const MAX_FILENAME_LEN = 200;
 
+/** The upload cap of a page that came through the mobile relay. The daemon
+ *  enforces the same number (files_v2.MAX_UPLOAD_BYTES). */
+export const RELAY_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+/** The largest file this page may upload: no limit when it talks to the
+ *  daemon directly (desktop app, local browser, phone on the same Wi-Fi). */
+export function uploadCap(): number {
+  return typeof window !== 'undefined' && window.__ORBITAL_ANYWHERE__ === true
+    ? RELAY_UPLOAD_BYTES : Infinity;
+}
+
 export function timestampedName(originalName: string): string {
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');

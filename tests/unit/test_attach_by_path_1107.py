@@ -68,10 +68,11 @@ class TestInjectAttachmentLocal:
         with pytest.raises(ValidationError):
             InjectAttachment(path="/etc/hosts", mime="text/plain", size=1)
 
-    def test_upload_over_10mb_still_rejected(self):
-        with pytest.raises(ValidationError):
-            InjectAttachment(path="uploads/a.bin", mime="application/octet-stream",
+    def test_uploaded_file_over_10mb_accepted(self):
+        # The cap is the relay's, enforced when the bytes are uploaded.
+        a = InjectAttachment(path="uploads/a.bin", mime="application/octet-stream",
                              size=10 * 1024 * 1024 + 1)
+        assert a.size == 10 * 1024 * 1024 + 1
 
     def test_local_defaults_false(self):
         assert InjectAttachment(path="uploads/a", mime="text/plain", size=1).local is False

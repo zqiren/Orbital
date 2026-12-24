@@ -82,13 +82,11 @@ class TestInjectAttachment:
         with pytest.raises(ValidationError):
             InjectAttachment(path="uploads/foo.png", mime="image/png", size=-1)
 
-    def test_size_over_10mb_rejected(self):
-        with pytest.raises(ValidationError):
-            InjectAttachment(
-                path="uploads/foo.png", mime="image/png",
-                size=10 * 1024 * 1024 + 1,
-            )
-
+    def test_size_over_10mb_accepted(self):
+        # The 10 MB cap is the relay's, enforced on the upload itself.
+        big = 10 * 1024 * 1024 + 1
+        a = InjectAttachment(path="uploads/x.bin", mime="application/octet-stream", size=big)
+        assert a.size == big
     def test_size_exactly_10mb_accepted(self):
         a = InjectAttachment(
             path="uploads/foo.png", mime="image/png",

@@ -12,14 +12,17 @@ import asyncio
 import base64
 import codecs
 import heapq
+import io
 import ipaddress
 import logging
 import mimetypes
 import ntpath
 import os
+import shutil
 import stat as stat_mod
 import subprocess
 import sys
+from typing import BinaryIO
 from urllib.parse import quote, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
@@ -57,6 +60,9 @@ def configure(project_store, agent_manager=None, ws_manager=None):
 
 
 MAX_PREVIEW_BYTES = 512_000  # 500KB
+# The upload cap for a request that came through the mobile relay, and the cap
+# on a text file saved from the editor. A direct upload (this computer, a phone
+# on the same Wi-Fi) has no cap.
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10MB
 # Ceiling for handing a whole file to the client: the binary card's base64
 # payload and the spec-090 document preview bytes share it.
@@ -707,19 +713,34 @@ async def write_file_content(project_id: str, req: WriteFileRequest):
 _MAX_UPLOAD_NAME_TRIES = 1000
 
 
-def _same_file_bytes(path: str, data: bytes) -> bool:
-    """True when ``path`` is a regular file holding exactly ``data``."""
+_COPY_CHUNK = 1024 * 1024
+
+
+def _source_size(src: BinaryIO) -> int:
+    src.seek(0, os.SEEK_END)
+    return src.tell()
+
+
+def _same_file_bytes(path: str, src: BinaryIO) -> bool:
+    """True when ``path`` is a regular file holding exactly ``src``'s bytes
+    (compared in chunks: an upload may be large)."""
     try:
-        if not os.path.isfile(path) or os.path.getsize(path) != len(data):
+        if not os.path.isfile(path) or os.path.getsize(path) != _source_size(src):
             return False
+        src.seek(0)
         with open(path, "rb") as f:
-            return f.read() == data
+            while True:
+                chunk = src.read(_COPY_CHUNK)
+                if f.read(len(chunk) or 1) != chunk:
+                    return False
+                if not chunk:
+                    return True
     except OSError:
         return False
 
 
 def _write_upload_no_clobber(
-    target_dir: str, safe_name: str, data: bytes, real_ws: str,
+    target_dir: str, safe_name: str, data: bytes | BinaryIO, real_ws: str,
 ) -> tuple[str, str]:
     """Write an upload without ever replacing an existing file.
 
@@ -732,8 +753,10 @@ def _write_upload_no_clobber(
 
     Each candidate is containment-checked with realpath before the write, so
     a pre-planted symlink pointing outside the workspace is refused (400)
-    rather than followed. Returns ``(final_name, dest_path)``.
+    rather than followed. ``data`` is the bytes or a seekable file, copied in
+    chunks. Returns ``(final_name, dest_path)``.
     """
+    src = io.BytesIO(data) if isinstance(data, bytes) else data
     stem, ext = os.path.splitext(safe_name)
     for n in range(1, _MAX_UPLOAD_NAME_TRIES + 1):
         name = safe_name if n == 1 else f"{stem}-{n}{ext}"
@@ -744,7 +767,7 @@ def _write_upload_no_clobber(
         try:
             f = open(dest, "xb")
         except FileExistsError:
-            if _same_file_bytes(dest, data):
+            if _same_file_bytes(dest, src):
                 return name, dest
             continue
         except PermissionError:
@@ -754,8 +777,9 @@ def _write_upload_no_clobber(
                 continue
             raise
         try:
+            src.seek(0)
             with f:
-                f.write(data)
+                shutil.copyfileobj(src, f, _COPY_CHUNK)
         except BaseException:
             # Don't leave a half-written file squatting on the name.
             try:
@@ -767,10 +791,40 @@ def _write_upload_no_clobber(
     raise HTTPException(status_code=409, detail="No free file name for this upload")
 
 
+def _store_upload(
+    workspace: str, target_dir: str, filename: str | None, src: BinaryIO,
+) -> tuple[str, str]:
+    """Write one uploaded file into ``target_dir``: ``(final_name, dest_path)``.
+
+    Never overwrites: a name already taken by different content gets a suffix
+    (``name-2.csv``), and the caller reports the name actually written.
+    """
+    os.makedirs(target_dir, exist_ok=True)
+    # Only the basename: no path traversal through the filename.
+    safe_name = os.path.basename(filename or "upload")
+    if safe_name in ("", ".", ".."):
+        safe_name = "upload"
+    return _write_upload_no_clobber(
+        target_dir, safe_name, src, os.path.realpath(workspace))
+
+
+def save_into_uploads(project_id: str, filename: str, src_path: str) -> dict:
+    """The upload route's result for a file already on this computer: copied
+    into the project's ``uploads/`` under the same rules. The desktop shell
+    calls this in-process for a pasted or dropped item that has no path of
+    its own (``agent_os/desktop/native_files.py``)."""
+    workspace, target_dir = _resolve_path(project_id, "uploads/")
+    with open(src_path, "rb") as src:
+        size = _source_size(src)
+        name, _dest = _store_upload(workspace, target_dir, filename, src)
+    return {"path": f"uploads/{name}", "size": size}
+
+
 @router.post("/projects/{project_id}/files/upload")
 async def upload_file(
     project_id: str,
     file: UploadFile,
+    request: Request,
     path: str = "/uploads/",
     notify: bool = True,
     session_id: str | None = None,
@@ -779,23 +833,14 @@ async def upload_file(
     # folder that panel shows.
     workspace, target_dir = _resolve_path(project_id, path.lstrip("/"), session_id)
 
-    # Read file content with size limit
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(data) > MAX_UPLOAD_BYTES:
+    # The form parser spools the file to disk; it is never read whole into
+    # memory here. Only a request through the relay has a size limit.
+    size = await asyncio.to_thread(_source_size, file.file)
+    if _through_relay(request) and size > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="File too large (max 10MB)")
 
-    # Create upload directory if needed
-    os.makedirs(target_dir, exist_ok=True)
-
-    # Sanitize filename: only keep the basename to prevent path traversal via filename
-    safe_name = os.path.basename(file.filename or "upload")
-    if safe_name in ("", ".", ".."):
-        safe_name = "upload"
-
-    # Never overwrite: a name already taken by different content gets a
-    # suffix (``name-2.csv``), and the response names the file actually written.
-    real_ws = os.path.realpath(workspace)
-    safe_name, dest = _write_upload_no_clobber(target_dir, safe_name, data, real_ws)
+    safe_name, dest = await asyncio.to_thread(
+        _store_upload, workspace, target_dir, file.filename, file.file)
 
     rel_path = os.path.join(path.lstrip("/"), safe_name)
 
@@ -816,9 +861,9 @@ async def upload_file(
         in_worktree = os.path.realpath(workspace) != os.path.realpath(
             project.get("workspace") or workspace)
         await _notify_upload(project_id, dest if in_worktree else rel_path,
-                             safe_name, len(data))
+                             safe_name, size)
 
-    return {"path": rel_path, "size": len(data)}
+    return {"path": rel_path, "size": size}
 
 
 async def _notify_upload(project_id: str, rel_path: str, filename: str, size: int) -> None:
@@ -1307,6 +1352,14 @@ def _via_relay(request: Request) -> bool:
     actions refuse it."""
     from agent_os.api.paired_phones import caller_is_remote
     return caller_is_remote(request)
+
+
+def _through_relay(request: Request) -> bool:
+    """The request came through the mobile relay. The in-process flag
+    ``agent_os.relay.endpoint`` sets; no header can set or clear it. A phone
+    on the same Wi-Fi talks to the daemon directly and is not relayed."""
+    from agent_os.relay.endpoint import is_remote_scope
+    return is_remote_scope(request.scope)
 
 
 def _is_loopback_host(host: str) -> bool:

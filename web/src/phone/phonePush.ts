@@ -19,9 +19,6 @@
 import { api } from '../config';
 
 declare global {
-  interface Window {
-    __ORBITAL_ANYWHERE__?: boolean;
-  }
   interface Navigator {
     standalone?: boolean;
   }

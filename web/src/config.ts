@@ -8,6 +8,8 @@ declare global {
   interface Window {
     __AGENT_OS_LOCAL__?: boolean;
     __ORBITAL_REMOTE__?: boolean;
+    /** The page came through the mobile relay (spec 211). */
+    __ORBITAL_ANYWHERE__?: boolean;
   }
 }
 

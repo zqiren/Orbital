@@ -245,7 +245,7 @@ export default function WorkbenchComposer({
   const [attError, setAttError] = useState<string | null>(null);
   const [routeError, setRouteError] = useState(false);
   const {
-    attachments, removeAttachment, retryAttachment, uploadAll,
+    attachments, anyUploading, removeAttachment, retryAttachment, uploadAll,
     handleFilePickerChange, handlePaste, handleDrop, openPicker,
   } = useAttachments('', { deferUpload: true, localPaths: true, onError: setAttError });
   // Chips of a task still being sent: shown, but not part of the next task.
@@ -254,6 +254,12 @@ export default function WorkbenchComposer({
   // What the next send takes: staged, not sending, under the size cap (a
   // local-path chip in the desktop app has none: nothing is uploaded).
   const sendable = attachments.filter((a) => !inFlight.has(a.id) && !overUploadCap(a));
+  // A failed chip (or a paste still being read) blocks the send, as in the
+  // chat: a task never leaves without a file the user attached.
+  const failedChip = attachments.some((a) => !inFlight.has(a.id) && a.status === 'error');
+  const blockedReason = failedChip
+    ? t('chat.disabled.removeFailed')
+    : anyUploading ? t('chat.disabled.waitingUploads') : null;
 
   // A send that could not start puts its text back (§5.6 step 6), and a
   // reload restores an unsent draft — whichever page is open at the time.
@@ -441,7 +447,7 @@ export default function WorkbenchComposer({
     const files = sendable.filter((a) => !isPastedChip(a)).map((a) => ({ id: a.id, filename: a.filename }));
     const pasted = pastedTexts(sendable);
     if (!body && files.length === 0 && pasted.length === 0 && !skill) return;
-    if (sending) return;
+    if (sending || blockedReason) return;
     const picked = skill;
     const choice: SendChoice = {
       text: body, projectId: sendTarget(pick, scratch?.project_id), agent, files, pasted,
@@ -571,7 +577,11 @@ export default function WorkbenchComposer({
             })}
           </div>
         )}
-        {attError && <div className="wb-atterr" role="alert" data-testid="wb-attach-error">{attError}</div>}
+        {(attError || failedChip) && (
+          <div className="wb-atterr" role="alert" data-testid="wb-attach-error">
+            {attError ?? t('chat.disabled.removeFailed')}
+          </div>
+        )}
         <div className="wb-foot">
           <input
             type="file"
@@ -667,9 +677,9 @@ export default function WorkbenchComposer({
           {/* The chat composer's send (option B, one size for both). */}
           <SendButton
             label={t('workbench.composer.send')}
-            title={t('workbench.composer.send')}
+            title={blockedReason ?? t('workbench.composer.send')}
             testId="wb-composer-send"
-            disabled={sending || (!text.trim() && sendable.length === 0 && !skill)}
+            disabled={sending || blockedReason !== null || (!text.trim() && sendable.length === 0 && !skill)}
             onClick={() => void send()}
           />
         </div>

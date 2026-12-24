@@ -6,9 +6,10 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement, type ReactNode } from 'react';
 import { FilesSessionContext } from './filesSession';
-import { MAX_UPLOAD_SIZE, useWorkspaceUpload } from './useWorkspaceUpload';
+import { RELAY_UPLOAD_BYTES } from '../lib/attachment-upload';
+import { useWorkspaceUpload } from './useWorkspaceUpload';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); delete window.__ORBITAL_ANYWHERE__; });
 
 function fileOfSize(size: number, name = 'notes.md'): File {
   const f = new File(['x'], name);
@@ -34,13 +35,22 @@ describe('useWorkspaceUpload', () => {
     expect(result.current.uploading).toBe(false);
   });
 
-  it('refuses a file over the cap without a request', async () => {
+  it('a direct page has no cap', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const { result } = renderHook(() => useWorkspaceUpload('p'));
+    let ok = false;
+    await act(async () => { ok = await result.current.upload(fileOfSize(RELAY_UPLOAD_BYTES + 1)); });
+    expect(ok).toBe(true);
+  });
+
+  it('through the relay: refuses a file over the cap without a request', async () => {
+    window.__ORBITAL_ANYWHERE__ = true;
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const { result } = renderHook(() => useWorkspaceUpload('p'));
     let ok = true;
     await act(async () => {
-      ok = await result.current.upload(fileOfSize(MAX_UPLOAD_SIZE + 1));
+      ok = await result.current.upload(fileOfSize(RELAY_UPLOAD_BYTES + 1));
     });
     expect(ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();

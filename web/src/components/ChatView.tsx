@@ -1815,6 +1815,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     pickedSkillState && pickedSkillState.sessionId === sessionId ? pickedSkillState.skill : null;
 
   const [injectError, setInjectError] = useState<string | null>(null);
+  // What a paste, a drop or a pick could not attach; gone with the next one.
+  const [attachError, setAttachError] = useState<string | null>(null);
   // Pending-input queue (spec 006). A NONCE-KEYED OVERLAY — NOT a flag in
   // `items` (the historyItems memo reseed would stomp that). Each entry is a
   // message the user sent to a session while that session's own turn was
@@ -1846,7 +1848,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     attachments,
     anyUploading,
     anyDone,
-    allError,
+    anyError,
     removeAttachment,
     retryAttachment,
     clearAttachments,
@@ -1855,7 +1857,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     handleDrop: dropAttachments,
     openPicker,
     restoreAttachments,
-  } = useAttachments(projectId, { onError: setInjectError, localPaths: true });
+  } = useAttachments(projectId, { onError: setAttachError, localPaths: true });
   // Spec 078 §5.4 — annotation drafts the panel staged for THIS session. The
   // store is module-level so the panel (which lives in ChatTab) and the
   // composer share one list without prop drilling through the shell.
@@ -4653,11 +4655,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
   function handleDrop(e: React.DragEvent<HTMLDivElement>) {
     setDragCounter(0);
+    setAttachError(null);
     dropAttachments(e);
   }
 
   const hasText = inputText.trim().length > 0;
-  // Send is enabled when there is text OR a done chip, AND no chip is uploading.
+  // Send is enabled when there is text OR a done chip, AND no chip is
+  // uploading or failed: a failed one is removed or retried first, so no
+  // message leaves without a file the user attached.
   // A staged annotation is sendable on its own: the quote block + the note
   // carry the whole question ("this one, not the ad") without typed text.
   // A picked skill is sendable on its own too ("run this skill").
@@ -4738,12 +4743,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
   const canSend =
     !anyUploading &&
-    !allError &&
+    !anyError &&
     (hasText || anyDone || annotations.length > 0 || pickedSkill !== null) &&
     !(attachments.length > 0 && !hasText && !anyDone && pickedSkill === null);
   const disabledReason = anyUploading
     ? t('chat.disabled.waitingUploads')
-    : allError && !hasText
+    : anyError
       ? t('chat.disabled.removeFailed')
       : '';
 
@@ -4792,7 +4797,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const pendingAnnotations = annotations;
     const skill = pickedSkill;
     if (!text && doneAttachments.length === 0 && pendingAnnotations.length === 0 && !skill) return;
-    if (anyUploading) return;
+    // An ask option answers with the staged files too, so the same rule. The
+    // line above the composer says why.
+    if (anyUploading || anyError) return;
+    setAttachError(null);
 
     // The context page (2026-11-29): no session yet, so the first send mints
     // one (the "+ new session" primitive) and goes into it. Minted before the
@@ -6093,6 +6101,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           <p className="text-caption text-error">{injectError}</p>
         </div>
       )}
+      {(anyError || attachError) && (
+        <div className={`shrink-0 ${composerPad} py-1`} role="alert" data-testid="attach-error">
+          <p className="text-caption text-error">{attachError ?? t('chat.disabled.removeFailed')}</p>
+        </div>
+      )}
 
       {cancelTimeoutNotice && (
         <div className={`shrink-0 ${composerPad} py-1`}>
@@ -6170,7 +6183,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               // composition, programmatic edits): one full fit on blur.
               onBlur={() => adjustTextareaHeight()}
               onKeyDown={handleKeyDown}
-              onPaste={handlePaste}
+              onPaste={(e) => { setAttachError(null); handlePaste(e); }}
               // No placeholder under a capsule: the capsule already says what
               // the message is about, and the hint would sit behind it.
               placeholder={cardAsk
@@ -6309,7 +6322,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             {(() => {
               const running = !bareAsk && (agentStatus === 'running' || agentStatus === 'waiting');
               const stop = stopCurrentTurn;
-              const showStop = running && !canSend;
+              // A failed chip beside something to send shows the disabled Send
+              // and its reason, not Stop (Esc still stops).
+              const showStop = running && !canSend && !(anyError && (hasText || anyDone));
               const showSend = !showStop;
               return (
                 <div className="ml-0.5 flex shrink-0 items-center">

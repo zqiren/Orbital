@@ -10,6 +10,13 @@ interface PyWebViewApi {
   /** Desktop app: it shows the system notifications itself; called after a
    *  send, so macOS can ask the user once. Absent on an older shell. */
   request_notifications?(): Promise<void>;
+  /** macOS app: the clipboard's files and images, read by the shell.
+   *  `copyAll` = never by path (the queue composer). Absent elsewhere. */
+  paste_files?(copyAll: boolean): Promise<unknown>;
+  /** macOS app: the content of a drop the shell took from the web view. */
+  take_drop?(token: string, copyAll: boolean): Promise<unknown>;
+  /** macOS app: move a staged file into the project's `uploads/`. */
+  save_staged?(path: string, projectId: string, name: string): Promise<{ path: string; size: number }>;
 }
 
 interface Window {
