@@ -5,6 +5,7 @@
 export { default as ProjectPage } from './ProjectPage.tsx';
 export type { AgentMark, PageTab, ProjectPageProps } from './host.ts';
 export type { MemoryKey, PageArtifact, PageMemoryFile, PageSession, ProjectPageData } from './data.ts';
+export { isBlank } from './model.ts';
 export type { Picture } from './model.ts';
 export type { Locale } from './strings.ts';
 // The drawing, for a host's own pictures (the plugin's front page forest and its spheres).

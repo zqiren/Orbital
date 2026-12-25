@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { ProjectPage, type AgentMark, type ProjectPageData } from '@orbital/project-page/index.ts';
+import { isBlank, ProjectPage, type AgentMark, type ProjectPageData } from '@orbital/project-page/index.ts';
 import { api } from '../../config';
 import { useLocale } from '../../i18n/LocaleContext';
 import { getAgentIcon } from '../../utils/agentIcons';
@@ -25,6 +25,8 @@ import './projectPageTheme.css';
 const cache = new Map<string, ProjectPageData>();
 // The projects whose cached answer is a fresh build (not the server's stored copy).
 const freshIn = new Set<string>();
+// The projects whose page could not be read: nothing is drawn for them.
+const unread = new Set<string>();
 const listeners = new Set<() => void>();
 
 /** The route's answer: the page's data, and `stale` when it is the server's stored copy of the last answer, served at
@@ -41,6 +43,31 @@ function keep(projectId: string, d: ContextAnswer | undefined): boolean {
   return true;
 }
 
+function markUnread(projectId: string): void {
+  if (cache.has(projectId) || unread.has(projectId)) return;
+  unread.add(projectId);
+  listeners.forEach((l) => l());
+}
+
+/** How far a project has come: `empty` draws nothing on its page, so the composer takes the middle of it; `untouched`
+ *  holds files but no session yet; `unknown` until its answer arrives. */
+export type ProjectStart = 'unknown' | 'empty' | 'untouched' | 'used';
+
+/** Read from the page's own kept answer (ProjectContextPage asks for it). */
+export function useProjectStart(projectId: string): ProjectStart {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const l = () => bump((n) => n + 1);
+    listeners.add(l);
+    l();   // an answer kept between the render and this effect
+    return () => { listeners.delete(l); };
+  }, []);
+  const d = cache.get(projectId);
+  if (!d) return unread.has(projectId) ? 'empty' : 'unknown';
+  if (isBlank(d)) return 'empty';
+  return d.sessions.length === 0 ? 'untouched' : 'used';
+}
+
 function useProjectContext(projectId: string, refreshKey: number): ProjectPageData | null {
   const [, bump] = useState(0);
   useEffect(() => {
@@ -53,11 +80,13 @@ function useProjectContext(projectId: string, refreshKey: number): ProjectPageDa
     const url = `/api/v2/projects/${encodeURIComponent(projectId)}/context`;
     api<ContextAnswer>(url)
       .then((d) => {
-        if (!live || !keep(projectId, d) || !d.stale) return;
+        if (!live) return;
+        if (!keep(projectId, d)) { markUnread(projectId); return; }
+        if (!d.stale) return;
         // The stored copy is drawn; the fresh build follows.
         return api<ContextAnswer>(`${url}?fresh=1`).then((f) => { if (live) keep(projectId, f); });
       })
-      .catch(() => {});
+      .catch(() => { if (live) markUnread(projectId); });
     return () => { live = false; };
   }, [projectId, refreshKey]);
   return cache.get(projectId) ?? null;

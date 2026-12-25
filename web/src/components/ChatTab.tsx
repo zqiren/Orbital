@@ -84,7 +84,7 @@ import { bumpFileHistory, requestHistoryFocus, SETTLE_MS } from '../hooks/useFil
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useAgent } from '../hooks/useAgent';
-import ProjectContextPage from './context/ProjectContextPage';
+import ProjectContextPage, { useProjectStart } from './context/ProjectContextPage';
 import ContextFileView from './context/ContextFileView';
 import ArtifactReader from './artifacts/ArtifactReader';
 import SessionDocsPill from './artifacts/SessionDocsPill';
@@ -620,6 +620,7 @@ export default function ChatTab({
       prev.name === 'project' && prev.projectId === projectId ? { ...prev, contextFile: undefined } : prev,
     );
   }, [projectId, setRoute]);
+  const projectStart = useProjectStart(projectId);
   const contextFile = landing ? route.contextFile : undefined;
   // Spec 225: the session's documents, read over the main area from the
   // pill beside its title; another session never shows this one's.
@@ -843,6 +844,7 @@ export default function ChatTab({
                   onOpenSession={selectSession}
                 />
               ),
+              landingStart: projectStart,
               onStartSession: startLandingSession,
               onLandingSent: landingSent,
             } : {})}

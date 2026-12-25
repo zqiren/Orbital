@@ -5,7 +5,8 @@ import type { AgentAvailability } from '../types';
 
 /** The sentences offered before the user's first message. Each is the i18n key
  *  of the sentence itself: a click puts exactly those words in the composer. */
-export type StarterKey = 'starter.hi' | 'starter.lastWeek' | 'starter.here' | 'starter.review';
+export type StarterKey = 'starter.hi' | 'starter.lastWeek' | 'starter.here' | 'starter.review' | 'starter.goals'
+  | 'starter.files' | 'starter.notes';
 
 export interface Starter {
   key: StarterKey;
@@ -21,17 +22,33 @@ export function isAgentReady(info: AgentAvailability | undefined): boolean {
 /** Claude Code and Codex name each other first. */
 const COUNTERPART: Record<string, string> = { 'claude-code': 'codex', codex: 'claude-code' };
 
+/** Where the starters stand: the New session page, or a project: one with
+ *  sessions (before the first message, another agent's, imported), one whose
+ *  folder holds files but no session, or one with nothing yet. */
+export type StarterPlace = 'home' | 'project' | 'files' | 'empty';
+
+/** A project's own, each one it can answer: something to make of what is
+ *  there, every agent at once, and a look back through past sessions (its own,
+ *  or, with files and no session here, every project's). An empty project has
+ *  nothing to look back on: two. */
+const IN_PROJECT: Record<Exclude<StarterPlace, 'home'>, StarterKey[]> = {
+  project: ['starter.notes', 'starter.hi', 'starter.here'],
+  files: ['starter.files', 'starter.hi', 'starter.lastWeek'],
+  empty: ['starter.goals', 'starter.hi'],
+};
+
 /**
- * The three starters: looking back, every agent at once, and one agent asking
- * another. The last names an agent that is ready and is not the recipient; the
- * recipient has to be able to hand work on: Orbital with a model (`recipient`
- * null), or a ready agent. Whether an agent gets the dispatch tool is known
- * only once it has started at the top of a conversation; the daemon then says
- * so (`can_dispatch`), and until it does it counts as able. With no such pair
- * the other look-back takes its place, so there are always three.
+ * The starters. On the New session page, three: looking back, every agent at
+ * once, and one agent asking another. The last names an agent that is ready
+ * and is not the recipient; the recipient has to be able to hand work on:
+ * Orbital with a model (`recipient` null), or a ready agent. Whether an agent
+ * gets the dispatch tool is known only once it has started at the top of a
+ * conversation; the daemon then says so (`can_dispatch`), and until it does it
+ * counts as able. With no such pair the other look-back takes its place, so
+ * there are always three.
  */
 export function startersFor(o: {
-  place: 'home' | 'project';
+  place: StarterPlace;
   /** The agent the next message goes to; null = Orbital. */
   recipient: string | null;
   managerReady: boolean;
@@ -39,6 +56,7 @@ export function startersFor(o: {
   agents: ReadonlyArray<{ slug: string; name: string }>;
   availability: Record<string, AgentAvailability | undefined>;
 }): Starter[] {
+  if (o.place !== 'home') return IN_PROJECT[o.place].map((key) => ({ key }));
   const { recipient, availability } = o;
   const canHandOn = recipient === null
     ? o.managerReady
@@ -46,12 +64,10 @@ export function startersFor(o: {
   const others = canHandOn
     ? o.agents.filter((a) => a.slug !== recipient && isAgentReady(availability[a.slug])) : [];
   const other = others.find((a) => recipient !== null && a.slug === COUNTERPART[recipient]) ?? others[0];
-  const [back, otherBack]: StarterKey[] = o.place === 'home'
-    ? ['starter.lastWeek', 'starter.here'] : ['starter.here', 'starter.lastWeek'];
   return [
-    { key: back },
+    { key: 'starter.lastWeek' },
     { key: 'starter.hi' },
-    other ? { key: 'starter.review', agent: other.name } : { key: otherBack },
+    other ? { key: 'starter.review', agent: other.name } : { key: 'starter.here' },
   ];
 }
 

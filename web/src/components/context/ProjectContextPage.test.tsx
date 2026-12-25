@@ -24,7 +24,7 @@ let orbitProps: Record<string, unknown> = {};
 vi.mock('@orbital/project-page/Tree.tsx', () => ({ default: (p: Record<string, unknown>) => { treeProps.push(p); return <div data-testid="context-tree" />; } }));
 vi.mock('@orbital/project-page/Orbit.tsx', () => ({ default: (p: Record<string, unknown>) => { orbitProps = p; return <div data-testid="context-orbit" />; } }));
 
-import ProjectContextPage from './ProjectContextPage';
+import ProjectContextPage, { useProjectStart } from './ProjectContextPage';
 import { LocaleProvider } from '../../i18n/LocaleContext';
 import { api } from '../../config';
 
@@ -156,8 +156,30 @@ describe('ProjectContextPage', () => {
     await show(blank());
     expect(screen.queryByTestId('context-figures')).toBeNull();
     expect(screen.queryByTestId('context-stage')).toBeNull();
-    expect(screen.getAllByTestId('context-memory-row')).toHaveLength(4);
-    expect(screen.getByTestId('context-artifacts-open')).toBeDisabled();
+    expect(screen.queryByTestId('context-nav')).toBeNull();
+  });
+
+  it('a folder that already holds files draws its tree before any agent worked there, without figures', async () => {
+    const own = { ...full().artifacts[0], agents: {}, edits: 0, sessions: 0 };
+    await show({ ...blank(), artifacts: [own] });
+    expect(screen.getByTestId('context-stage')).toBeInTheDocument();
+    expect(screen.queryByTestId('context-figures')).toBeNull();
+    expect(screen.queryByTestId('context-nav')).toBeNull();
+  });
+
+  it('says how far the project has come: unknown, then empty, untouched or used; empty when it cannot be read', async () => {
+    const Probe = ({ id }: { id: string }) => <i data-testid={`start-${id}`}>{useProjectStart(id)}</i>;
+    const own = { ...full().artifacts[0], agents: {}, edits: 0, sessions: 0 };
+    render(<Probe id="start-later" />);
+    expect(screen.getByTestId('start-start-later')).toHaveTextContent('unknown');
+    const cases: Array<[string, ProjectPageData | null, string]> = [
+      ['e', blank(), 'empty'], ['u', { ...blank(), artifacts: [own] }, 'untouched'], ['d', full(), 'used'], ['x', null, 'empty'],
+    ];
+    for (const [id, data, want] of cases) {
+      render(<Probe id={`s-${id}`} />);
+      await show(data, `s-${id}`);
+      expect(screen.getByTestId(`start-s-${id}`)).toHaveTextContent(want);
+    }
   });
 
   it('one line under the picture: 产出 N alone while the tree draws the memory files as its roots; no 会话 or 文件 tabs', async () => {
