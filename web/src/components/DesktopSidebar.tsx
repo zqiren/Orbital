@@ -208,6 +208,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           data-testid={`sidebar-fold-${id}`}
           aria-expanded={isOpen}
           aria-label={t(isOpen ? 'sidebar.fold' : 'sidebar.unfold', { name })}
+          data-tip={t(isOpen ? 'sidebar.fold.tip' : 'sidebar.unfold.tip')}
           onClick={() => setOpen(id, !isOpen)}
           className="side-ic side-fold"
         >

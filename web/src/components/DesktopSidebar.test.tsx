@@ -231,6 +231,16 @@ describe('DesktopSidebar — rows and marks', () => {
 });
 
 describe('DesktopSidebar — menus', () => {
+  it('the arrow says what it does, and folds another project without moving', () => {
+    render(<Harness start={{ name: 'project', projectId: 'p2' }} />);
+    expect(id('sidebar-fold-p1').getAttribute('data-tip')).toBe('Collapse');
+    fireEvent.click(id('sidebar-fold-p1'));
+    expect(id('sidebar-fold-p1').getAttribute('data-tip')).toBe('Expand');
+    expect(has('project-sessions-p1')).toBe(false);
+    expect(id('sidebar-project-name-p2').getAttribute('aria-current')).toBe('page');
+    expect(spies.onOpenProject).not.toHaveBeenCalled();
+  });
+
   it('a project’s + starts a conversation there, and opens a folded project', () => {
     render(<Harness />);
     fireEvent.click(id('sidebar-project-new-p2'));

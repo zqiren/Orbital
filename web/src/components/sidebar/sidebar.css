@@ -48,6 +48,10 @@
 .side-project:hover .side-ic-hover, .side-fold:focus-visible .side-ic-hover, .side-group:hover .side-ic-hover { visibility: visible; }
 .side-project:hover .side-ic-rest, .side-fold:focus-visible .side-ic-rest, .side-group:hover .side-ic-rest { visibility: hidden; }
 .side-fold:hover { color: var(--color-primary); }
+/* The same 24px box the row's other buttons get. */
+.side-fold::before { content: ''; position: absolute; inset: -4px; border-radius: var(--r-small); }
+.side-fold:hover::before { background: var(--color-chrome-hover); }
+.side-fold > span { position: relative; }
 /* The whole start of the row folds, not just the 16px glyph. */
 .side-fold::after { content: ''; position: absolute; inset: -8px -5px -8px -16px; }
 .side-name { flex: 1; min-width: 0; height: 100%; margin-left: -5px; padding-left: 5px; text-align: left; border-radius: 4px; }
