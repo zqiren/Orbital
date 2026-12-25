@@ -53,7 +53,7 @@ def _loop(tmp_path, name, *calls, during=None):
             out = real[tool].execute(**args)
             assert not out.content.startswith("Error"), out.content
         elif tool == "shell":
-            subprocess.run(args["command"], shell=True, check=True, cwd=str(tmp_path))
+            subprocess.run(["sh", "-c", args["command"]], check=True, cwd=str(tmp_path))
             out = ToolResult(content="")
         else:
             out = ToolResult(content="read")

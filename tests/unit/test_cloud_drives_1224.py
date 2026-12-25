@@ -9,6 +9,7 @@ macOS keeps Orbital out of one, and what the import says then."""
 from __future__ import annotations
 
 import os
+import stat as st
 import sys
 
 import pytest
@@ -161,7 +162,7 @@ def denied(monkeypatch):
             raise PermissionError(1, "Operation not permitted", str(path))
         return real(path, *a, **kw)
     monkeypatch.setattr(os, "stat", stat)
-    monkeypatch.setattr(os.path, "isdir", lambda p: _quiet(lambda: os.path.stat.S_ISDIR(stat(p).st_mode)))
+    monkeypatch.setattr(os.path, "isdir", lambda p: _quiet(lambda: st.S_ISDIR(stat(p).st_mode)))
     return paths
 
 
@@ -268,7 +269,7 @@ def test_the_install_command_says_which_projects_it_could_not_bring_in():
     from agent_os.onboarding.agent_setup import import_text
     kw = dict(workspace="/u/app", already=0, unknown=[], answering=None, answering_name=None,
               asked_agent=None, pinned=False, manager_ready=True, home="/u")
-    text = import_text(created=2, closed=["/u/Library/CloudStorage/Dropbox/deck"], **kw)
+    text = import_text(created=2, closed=["/u/Library/CloudStorage/Dropbox/deck"], **kw).replace(os.sep, "/")
     assert "Brought 2 projects" in text
     assert "does not let Orbital read it: ~/Library/CloudStorage/Dropbox/deck" in text
     assert "already in Orbital" not in import_text(created=0, closed=["/u/x"], **kw)

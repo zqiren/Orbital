@@ -13,10 +13,8 @@ const T = {
   createProject: 'Create project',
   projectNamePlaceholder: 'Copenhagen Trip',
   pinListbox: 'Choose who this chat talks to',
-  settings: 'Settings',
   fetchingModels: 'Fetching available models...',
   modelPlaceholder: 'Select or type a model name',
-  newProjectSidebar: '+ New Project',
 };
 
 const LONG = 120_000;
@@ -196,7 +194,8 @@ export async function createProject(page, { name, folder }, note) {
   if (!(await dialog.isVisible().catch(() => false))) {
     await walkTourIfShown(page, () => {}, 0);
     await revealSidebar(page);
-    await page.getByRole('button', { name: T.newProjectSidebar }).click();
+    await page.getByTestId('sidebar-add').click();
+    await page.getByTestId('sidebar-add-menu-new').click();
   }
   dialog = page.getByRole('dialog', { name: T.dialogNewProject });
   await dialog.waitFor({ timeout: LONG });
@@ -333,23 +332,19 @@ export async function send(page, message) {
   await page.getByTestId('user-message').filter({ hasText: message.slice(0, 40) }).last().waitFor({ timeout: LONG });
 }
 
-/**
- * Inside a project the app sidebar is folded into a 20px edge strip; a user
- * clicks the strip ("Projects") to dock it open. No-op when already open.
- */
+/** The app sidebar folds to a 20px rail (Ctrl/Cmd+B). No-op when already open. */
 export async function revealSidebar(page) {
-  const strip = page.locator('[data-testid="edge-strip-wrapper"][data-pinned="false"]');
-  if (await strip.count()) {
-    await strip.getByRole('button', { name: 'Projects', exact: true }).first().click();
-    await page.locator('[data-testid="edge-strip-wrapper"][data-pinned="true"]').waitFor({ timeout: 15_000 }).catch(() => {});
-    await page.waitForTimeout(400);
+  const rail = page.getByTestId('sidebar-rail');
+  if (await rail.count()) {
+    await rail.getByRole('button').click();
+    await page.getByTestId('app-sidebar').waitFor({ timeout: 15_000 });
   }
 }
 
 export async function openGlobalSettings(page) {
   await walkTourIfShown(page, () => {}, 0);
   await revealSidebar(page);
-  await page.getByRole('button', { name: T.settings, exact: true }).first().click();
+  await page.getByTestId('sidebar-settings').click();
   await page.getByTestId('global-settings-title').waitFor({ timeout: LONG });
 }
 

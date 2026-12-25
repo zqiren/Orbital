@@ -100,7 +100,7 @@ def claude_sessions(home, cwd, n, *, ts="2026-12-20T10:00:00Z"):
 
 
 def _named(home, **kw):
-    return [(p.name, os.path.relpath(p.path, home)) for p in native_projects(**kw)]
+    return [(p.name, os.path.relpath(p.path, home).replace(os.sep, "/")) for p in native_projects(**kw)]
 
 
 # ---------------------------------------------------------------------------
