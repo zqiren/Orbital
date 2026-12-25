@@ -158,7 +158,7 @@
      on composer inputs: 16px on phones stops iOS Safari zooming on focus.
 
        micro    11/16  timestamps, counts, badges, pills, mono meta, labels
-       caption  12/16  secondary lines, hints, navigation-list rows, small buttons
+       caption  12/16  secondary lines, hints, list rows, small buttons (13 in the desktop sidebar)
        body     13/20  the default: messages, content rows, inputs, buttons
        title    15/22  column, section and card-group headings
        heading  20/28  page leads (Workbench, onboarding and setup pages)
