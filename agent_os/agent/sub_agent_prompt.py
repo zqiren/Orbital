@@ -20,11 +20,11 @@ from agent_os.agent import agent_notes, memory_entries
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
-# What a pinned worker's first message carries of the project's memory, in
-# this order, and the most each file may weigh (tokens): about 6,000 in a
-# mature project. Its own numbers and its own selection, not the built-in
-# agent's (memory_entries.newest_view: pinned entries, then the newest, one
-# line each); the rest is read on disk.
+# The memory files a pinned worker's first message carries, and the most each
+# may weigh (tokens): about 6,000 in a mature project, besides the notes other
+# agents keep (agent_notes.SECTION_TOKENS). Its own numbers and its own
+# selection, not the built-in agent's (memory_entries.newest_view: pinned
+# entries, then the newest, one line each); the rest is read on disk.
 # INDEX.md is not in it: it stays a path in the system prompt.
 START_MEMORY_BUDGETS: dict[str, int] = {
     "state": 2000, "decisions": 2000, "lessons": 2000}
@@ -107,8 +107,8 @@ def start_memory_block(workspace: str, handle: str = "") -> str:
     what each holds (``agent_notes.section``), then each memory file's newest
     entries (``memory_entries.newest_view``). A pure function of the files
     (no clock, no ids), because the text stays in the worker's prompt cache
-    for the life of its thread. Writes nothing but the notes' lines it had
-    to make."""
+    for the life of its thread. Writes nothing but the notes' lines it had to
+    make."""
     if not workspace:
         return ""
     paths = ProjectPaths(workspace)
@@ -117,9 +117,8 @@ def start_memory_block(workspace: str, handle: str = "") -> str:
     notes = agent_notes.section(workspace, handle)
     parts = [notes] if notes else []
     for key in START_MEMORY_ORDER:
-        budget = START_MEMORY_BUDGETS[key]
         view = memory_entries.newest_view(
-            read_text_lenient(files[key]), key, budget, files[key])
+            read_text_lenient(files[key]), key, START_MEMORY_BUDGETS[key], files[key])
         # A new project's file holds its format line and headings at most:
         # nothing recorded yet.
         if view:

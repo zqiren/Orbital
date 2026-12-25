@@ -248,6 +248,15 @@ def test_a_folder_is_one_entry_whose_notes_how_many_and_what_the_newest_say(ws, 
     assert "day 17" in an.section(ws)
 
 
+def test_the_closing_line_sends_the_agent_to_the_whole_folder(ws):
+    """Not only to the subjects of the few notes that are quoted."""
+    _put(ws, f"{WB}/a.md")
+    assert an.section(ws).split("\n")[-1] == (
+        "Only the newest notes are quoted above; the older ones are in the same folder. "
+        "Before work that may have been done or decided before, search the whole folder for "
+        "a keyword (grep -ri <keyword> <folder>) and read the files that match.")
+
+
 def test_the_root_memory_folder_is_nobodys(ws):
     _put(ws, "memory/a.md")
     assert "\nmemory/ — notes, 1 file, " in an.section(ws)
@@ -423,6 +432,26 @@ def test_the_record_carries_the_newest_notes_within_its_caps(ws, by_record, monk
     # Without them the message is what it was.
     plain = record_reply.build_text(ws, [])
     assert "note" not in plain.split("Reply with only this form")[1].split("nothing to record")[0]
+
+
+def test_a_windows_spelling_of_an_offered_note_is_that_note(monkeypatch):
+    import ntpath
+    monkeypatch.setattr(record_reply, "_PATH", ntpath)
+    ws = "C:\\Users\\Pat O'Brien\\ws"
+    outside = "C:/Users/Pat O'Brien/.claude/projects/C--ws/memory/a.md"
+    offered = [an.Offer(an.Note(p, p, "x"), "text") for p in (f"{WB}/a.md", outside)]
+
+    def got(path):
+        return record_reply.parse(ws, f'<orbit-record><note path="{path}">x</note></orbit-record>',
+                                  notes=offered).notes
+    win = f"{WB}/a.md".replace("/", "\\")
+    for path in (f"{WB}/a.md", win, ".\\" + win, f"{ws}\\{win}", f"c:/users/pat o'brien/ws/{WB}/a.md",
+                 f"/c/Users/Pat O'Brien/ws/{WB}/a.md"):
+        assert got(path) == {f"{WB}/a.md": "x"}, path
+    for path in (outside, outside.replace("/", "\\"), "c" + outside[1:], "/c" + outside[2:]):
+        assert got(path) == {outside: "x"}, path
+    for path in (f"{WB}/b.md", f"..\\{win}", f"D:/ws/{WB}/a.md"):
+        assert got(path) == {}, path
 
 
 def test_only_offered_paths_and_short_lines_are_taken(ws, by_record):

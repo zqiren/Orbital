@@ -93,9 +93,10 @@ MAX_ASKS = 2
 
 FOLDERS_HEADING = ("What other agents keep for this project, not loaded here (paths are "
                    "relative to {workspace}):")
-FOLDERS_CLOSING = ("Only the newest notes are quoted. When your task touches earlier work on "
-                   "these subjects, search the folder for a keyword first (grep -ri <keyword> "
-                   "<folder>) and read the file that matches.")
+FOLDERS_CLOSING = ("Only the newest notes are quoted above; the older ones are in the same "
+                   "folder. Before work that may have been done or decided before, search the "
+                   "whole folder for a keyword (grep -ri <keyword> <folder>) and read the files "
+                   "that match.")
 NOTES_HEADING = ("Notes other agents keep for this project (paths are relative to {workspace}). "
                  "Open one when its line matches your task:")
 
