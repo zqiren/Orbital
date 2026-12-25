@@ -1201,7 +1201,9 @@ class CodexTransport(AgentTransport):
                                     for k, v in self._orbital_env.items()}
             return "thread/fork", params
         params: dict = {"cwd": workspace}
-        if self._ephemeral:
+        if self._ephemeral or self._read_only:
+            # Read-only and never asking: a write is refused by Codex's own
+            # sandbox, and there is no card that could let it through.
             params.update(approvalPolicy="never", sandbox="read-only")
         elif self._mode_values is not None:
             params.update(self._mode_values)
@@ -1891,6 +1893,13 @@ class CodexTransport(AgentTransport):
         self._status_changed()
         await self._send_raw({"jsonrpc": "2.0", "id": pending["rpc_id"],
                               "result": {"decision": decision}})
+
+    _read_only = False
+
+    def set_read_only(self) -> None:
+        """Start this process unable to change anything (spec 226), whatever
+        the user's mode or Codex's config says. Before ``start`` only."""
+        self._read_only = True
 
     async def set_permission_mode(self, mode: str) -> bool:
         """A preset change applies at the worker's next message: the

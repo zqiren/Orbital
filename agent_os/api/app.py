@@ -964,6 +964,31 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     app.router.on_startup.append(anywhere.startup)
     app.router.on_shutdown.append(anywhere.shutdown)
 
+    # 7d2. Spec 226: people. Requests between two users' agents. State in
+    # {data_dir}/people*.json and people_outbox/ (new files); with no contact
+    # nothing below runs and no agent sees the tool.
+    from agent_os import people as people_pkg
+    from agent_os.api.routes import people as people_routes
+    from agent_os.people.host import DaemonHost
+    from agent_os.people.service import PeopleService
+    people_service = PeopleService(store_dir, DaemonHost(
+        project_store=project_store, agent_manager=agent_manager,
+        sub_agent_manager=sub_agent_manager, ws_manager=ws_manager,
+        agent_registry=registry, anywhere=lambda: anywhere))
+    people_pkg.install(people_service)
+    app.include_router(people_routes.router)
+
+    @app.on_event("startup")
+    async def _start_people():
+        try:
+            await people_service.start()
+        except Exception:
+            logger.warning("people failed to start", exc_info=True)
+
+    @app.on_event("shutdown")
+    async def _stop_people():
+        await people_service.stop()
+
     # 7e. Browser shutdown
     @app.on_event("shutdown")
     async def _stop_browser():

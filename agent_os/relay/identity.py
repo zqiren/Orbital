@@ -58,6 +58,11 @@ class MachineIdentity:
     def host(self, zone: str) -> str:
         return f"{self.id}.{zone}"
 
+    def sign(self, message: bytes) -> bytes:
+        """Raw signature over ``message``; the caller's message starts with
+        its own domain line, so a signature never fits another purpose."""
+        return self._key.sign(message)
+
     def sign_challenge(self, relay_host: str, nonce: str) -> str:
         return _b64url(self._key.sign(challenge_message(relay_host, nonce)))
 

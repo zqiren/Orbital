@@ -34,6 +34,7 @@ from agent_os.agent.providers.types import (
 )
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.skills import SkillLoader
+from agent_os import people
 from agent_os.agent.skill_catalog import SkillCatalog
 from agent_os.agents.setup_types import not_ready, status_ready
 from agent_os.daemon_v2.agent_md_seeder import (
@@ -52,6 +53,7 @@ from agent_os.utils.file_lock import (
     retry_session_lock,
 )
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.api import daemon_rows
 from agent_os.api.routes._attachment_formatter import (
     validate_attachments,
     format_prefix,
@@ -353,6 +355,9 @@ class DenyRequest(BaseModel):
     # instead of the default decline (turn continues). Ignored by transports
     # without a decision vocabulary.
     stop_turn: bool = False
+    # What to change in a new request to a person before it is sent (spec 226).
+    # Only ``send_to_person`` reads it; a plain cancel leaves it out.
+    feedback: str | None = None
 
 
 class SessionScopedRequest(BaseModel):
@@ -1972,6 +1977,11 @@ async def _inject_message(project_id: str, req: InjectRequest):
     # every entry path; this route only persists the authored row and
     # hands the raw text to send().
     inject_session_id = req.session_id
+    # A row the daemon writes itself (a person's message, spec 226) carries
+    # its ``_meta``; anything else is the user writing in this chat.
+    daemon_meta = daemon_rows.current()
+    if daemon_meta is None and people.current() is not None:
+        people.current().person_wrote(req.session_id)
 
     turn_note = ""
     if req.ask_id:
@@ -2087,6 +2097,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
             "target": req.target,
             "timestamp": user_ts,
         }
+        if daemon_meta is not None:
+            user_msg["_meta"] = daemon_meta
         if req.nonce:
             user_msg["nonce"] = req.nonce
         if attachment_dicts is not None:
@@ -2657,6 +2669,10 @@ async def list_project_sessions(project_id: str):
     )
     for entry in sessions:
         entry["worker_running"] = entry.get("session_id") in running
+        # Spec 226 (additive): this session is a request with a person.
+        person = people.mark_for_session(entry.get("session_id"))
+        if person is not None:
+            entry["person_request"] = person
     # Spec 222 (additive): ``needs_you``, ``plan``, ``turn_started_at``,
     # ``last_turn`` — read from the live pending structures, on the loop.
     session_live.annotate(project_id, sessions, agent_manager=_agent_manager,
@@ -3938,9 +3954,11 @@ async def approve(project_id: str, req: ApproveRequest):
 
 @router.post("/agents/{project_id}/deny")
 async def deny(project_id: str, req: DenyRequest):
+    feedback = (req.feedback or "").strip()
+    extra = {"feedback": feedback} if feedback else {}
     try:
         await _agent_manager.deny(
-            project_id, req.tool_call_id, req.reason, session_id=req.session_id,
+            project_id, req.tool_call_id, req.reason, session_id=req.session_id, **extra,
         )
     except KeyError:
         # Try sub-agent approval path
@@ -3949,6 +3967,7 @@ async def deny(project_id: str, req: DenyRequest):
                 project_id, req.tool_call_id, approved=False,
                 session_id=req.session_id,
                 decision="cancel" if req.stop_turn else None,
+                **extra,
             )
             if not routed:
                 raise HTTPException(status_code=404, detail="No pending approval found")

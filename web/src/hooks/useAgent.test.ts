@@ -84,6 +84,12 @@ describe('useAgent threads session_id into lifecycle calls', () => {
     });
   });
 
+  it('deny carries feedback only when there is some', async () => {
+    const { result } = renderHook(() => useAgent());
+    await result.current.denyToolCall('p1', 'tc-1', '改成周五', 'sess-9', undefined, '改成周五');
+    expect(lastBody()).toEqual({ tool_call_id: 'tc-1', reason: '改成周五', session_id: 'sess-9', feedback: '改成周五' });
+  });
+
   it('omits session_id when none is provided (backend treats it as optional)', async () => {
     const { result } = renderHook(() => useAgent());
     await result.current.cancelMessage('p1');

@@ -4,7 +4,7 @@
 
 /**
  * DesktopSidebar — the one left column (2026-12-24). It is the same column on
- * every route: Workbench, To-do and Artifacts, then the projects, each
+ * every route: Workbench, To-do, Artifacts and People, then the projects, each
  * opening in place to its conversations. It replaces the project list that
  * folded to a 20px strip and the session column that took its place, so a
  * conversation in any project is one click from anywhere.
@@ -24,7 +24,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronRight, Clock, Files, FolderInput, FolderOpen, FolderPlus, LayoutGrid, ListFilter,
-  ListTodo, Loader2, MoreHorizontal, Plus, Search, Settings, type LucideIcon,
+  ListTodo, Loader2, MoreHorizontal, Plus, Search, Settings, Users, type LucideIcon,
 } from './icons';
 import type { AgentRunStatus, Project, SessionListEntry } from '../types';
 import type { Route } from '../route';
@@ -62,6 +62,8 @@ export interface DesktopSidebarProps {
   todoCount: number;
   /** A session needs the user (To-do's dot). */
   todoNeedsYou: boolean;
+  /** Someone asks to connect (People's dot). */
+  peopleAsking: boolean;
   importing: boolean;
   importFailed: boolean;
   /** Only this many of them failed; absent = the whole import. */
@@ -74,6 +76,7 @@ export interface DesktopSidebarProps {
   onWorkbench: () => void;
   onTodo: () => void;
   onArtifacts: () => void;
+  onPeople: () => void;
   onSettings: () => void;
   onNewProject: () => void;
   /** Absent while an import is out. */
@@ -331,6 +334,10 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           <NavRow
             icon={Files} label={t('artifacts.title')} testId="sidebar-artifacts"
             current={route.name === 'artifacts'} onClick={props.onArtifacts}
+          />
+          <NavRow
+            icon={Users} label={t('people.title')} testId="sidebar-people"
+            current={route.name === 'people'} dot={props.peopleAsking} onClick={props.onPeople}
           />
 
           <div className="side-label">

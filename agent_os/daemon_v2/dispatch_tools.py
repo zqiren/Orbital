@@ -56,6 +56,9 @@ from pydantic import Field
 from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 from starlette.routing import Route
 
+from agent_os import people
+from agent_os.people import tool as person_tool
+
 logger = logging.getLogger(__name__)
 
 #: The MCP server name both CLIs see; claude-code prefixes tools with it.
@@ -339,6 +342,9 @@ class DispatchServer:
                     tools = [t for t in tools if t.name != TOOL_NAME]
                 tools = (tools + server_self._session_tool_list(ctx)
                          + server_self._trigger_tool_list(ctx))
+                if ctx is not None and ctx.can_dispatch and people.connected():
+                    tools.append(MCPTool(name=person_tool.NAME, description=person_tool.DESCRIPTION,
+                                         inputSchema=person_tool.PARAMETERS))
                 if ctx is not None and ctx.connectors:
                     shared = await server_self._connectors.list(ctx)
                     logger.info("orbital MCP tools/list for %s/%s: dispatch=%s, "
@@ -352,6 +358,15 @@ class DispatchServer:
                 if ctx is not None and ctx.record_fork:
                     return CallToolResult(isError=True, content=[TextContent(
                         type="text", text=RECORD_FORK_TEXT)])
+                if (ctx is not None and name not in person_tool.MCP_READING
+                        and people.is_read_only(ctx.session_id)):
+                    # Another agent, an automation or a connector would get
+                    # around the read-only worker (spec 226).
+                    return CallToolResult(isError=True, content=[TextContent(
+                        type="text", text=person_tool.READ_ONLY_TEXT)])
+                if name == person_tool.NAME:
+                    return await server_self._call_person_tool(
+                        ctx, arguments, _request_of(self.get_context()))
                 if name == TOOL_NAME and ctx is not None and not ctx.can_dispatch:
                     return CallToolResult(isError=True, content=[TextContent(
                         type="text", text=NO_DISPATCH_TEXT)])
@@ -470,6 +485,28 @@ class DispatchServer:
             logger.warning("%s from %s/%s failed", name, ctx.project_id, ctx.handle,
                            exc_info=True)
             return _error(f"Error: {name} failed ({type(exc).__name__}).")
+        return CallToolResult(content=[TextContent(type="text", text=text)],
+                              isError=text.startswith("Error"))
+
+    async def _call_person_tool(self, ctx: DispatchContext | None, arguments: dict | None,
+                                request) -> CallToolResult:
+        """``send_to_person`` for the seat-holder. A new request waits here on
+        the worker's approval card, which no "approve all" answers."""
+        if ctx is None:
+            text = STALE_LINK_TEXT
+        elif not ctx.can_dispatch or not _holds_seat_now(self._sam, ctx):
+            text = "Error: only the agent the user talks to can write to a person."
+        else:
+            async def approve(card: dict) -> bool | None:
+                return await self._connectors._approved(
+                    ctx, person_tool.NAME, card, request, always_ask=True)
+            try:
+                text = await person_tool.run(ctx.project_id, ctx.session_id, dict(arguments or {}),
+                                             agent=ctx.handle, approve=approve)
+            except Exception as exc:  # noqa: BLE001 — the model gets text, never a trace
+                logger.warning("send_to_person from %s/%s failed", ctx.project_id, ctx.handle,
+                               exc_info=True)
+                text = f"Error: not sent ({type(exc).__name__})."
         return CallToolResult(content=[TextContent(type="text", text=text)],
                               isError=text.startswith("Error"))
 

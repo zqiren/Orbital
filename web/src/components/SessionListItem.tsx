@@ -66,6 +66,7 @@ import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { formatRelativeTime, formatShortTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
+import { PersonMark } from '../people/marks';
 import { agentDisplayName } from '../utils/onboarding';
 import SessionMenu from './SessionMenu';
 import SessionRenameInput from './SessionRenameInput';
@@ -269,13 +270,15 @@ function SessionListItemBase({
     ? (session.imported?.agent || session.pinned_target || undefined)
     : undefined;
   const importedText = isImported ? t('session.imported') : null;
+  /** Spec 226: a request between me and this person. */
+  const personName = session.person_request?.contact_name;
   // Dense: the slot before the title is the mark's alone, so every title
   // starts on one line; an automation's kind sits behind it.
   const KindIcon = dense && !hideKindChip ? KIND_ICON[labelInfo.kind] : undefined;
   const importedTip = importedText && importAgent ? `${importedText} · ${importAgent}` : importedText;
-  const denseTip = dense ? [label || chipText, liveLine, importedTip].filter(Boolean).join('\n') : undefined;
+  const denseTip = dense ? [label || chipText, personName, liveLine, importedTip].filter(Boolean).join('\n') : undefined;
   const dotsShown = hovered || menuOpen || moveOpen || (dense ? focused : selected);
-  const ariaLabel = [importedText, chipText, label].filter(Boolean).join(' ').trim() || label;
+  const ariaLabel = [importedText, personName, chipText, label].filter(Boolean).join(' ').trim() || label;
 
   async function moveTo(toProjectId: string) {
     setMoveOpen(false);
@@ -391,6 +394,11 @@ function SessionListItemBase({
             </span>
           </span>
         )}
+        {!editing && personName && !dense && (
+          <span data-testid="session-person-mark" className="flex shrink-0 self-center">
+            <PersonMark name={personName} size={16} />
+          </span>
+        )}
         {!editing && chipText && !hideKindChip && !dense && (
           <span
             data-testid="session-kind-chip"
@@ -430,6 +438,11 @@ function SessionListItemBase({
                 <KindIcon size={11} aria-hidden="true" />
               </span>
             )}
+            {dense && personName && (
+              <span data-testid="session-person-mark" className="flex shrink-0 self-center">
+                <PersonMark name={personName} size={14} />
+              </span>
+            )}
             {session.worktree && <BranchMark worktree={session.worktree} compact />}
             <TimeSlot state={state} lastActivityAt={session.last_activity_at} short={dense} />
           </>
@@ -439,7 +452,7 @@ function SessionListItemBase({
         <span
           data-testid="session-line2"
           className={`session-line2 text-micro truncate${state.kind === 'need' ? ' is-need' : ''}`}
-          style={importAgent ? { paddingLeft: 22 } : undefined}
+          style={importAgent || session.person_request ? { paddingLeft: 22 } : undefined}
         >
           {line2}
         </span>

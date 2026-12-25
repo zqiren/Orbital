@@ -18,7 +18,8 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from agent_os import telemetry
+from agent_os import people, telemetry
+from agent_os.people import tool as person_tool
 from agent_os.telemetry.diagnostics import (
     classify_stderr,
     clean_version,
@@ -1911,14 +1912,17 @@ class SubAgentManager:
         return waits
 
     async def request_connector_approval(self, ctx: DispatchContext, tool_name: str,
-                                         tool_input: dict) -> bool:
+                                         tool_input: dict, *, always_ask: bool = False) -> bool:
         """Ask the user before a worker's connector write runs, on the card
         a worker's own permission prompt raises (``approval.request`` with
         the worker as ``source``), answered through
         ``resolve_sub_agent_approval``. Blocks until answered. Orbital's
-        ten-minute "approve all" for this worker counts as an answer."""
+        ten-minute "approve all" for this worker counts as an answer, except
+        under ``always_ask`` (a new request to a person, spec 226). When the
+        user wants that request changed first, their words are left in the
+        caller's own ``tool_input["feedback"]`` and the answer is False."""
         key = (ctx.project_id, ctx.session_id, ctx.handle)
-        if self._permission_bypass_until.get(key, 0.0) > time.monotonic():
+        if not always_ask and self._permission_bypass_until.get(key, 0.0) > time.monotonic():
             return True
         from uuid import uuid4
         request_id = f"connector-{uuid4().hex[:16]}"
@@ -1941,7 +1945,10 @@ class SubAgentManager:
                 "recent_activity": [],
             })
         try:
-            return bool(await future)
+            approved = bool(await future)
+            if not approved and waits[request_id].get("feedback"):
+                tool_input["feedback"] = waits[request_id]["feedback"]
+            return approved
         except asyncio.CancelledError:
             # The worker gave up on the call (its MCP request closed): take
             # the card down, never leave an answer that runs nothing.
@@ -1960,6 +1967,12 @@ class SubAgentManager:
                 "session_id": session_id, "tool_call_id": request_id,
                 "resolution": "denied",
             })
+
+    def is_worker_person_card(self, tool_call_id: str) -> bool:
+        """Whether this id is a worker's new request to a person, waiting here."""
+        from agent_os.people.tool import NAME
+        entry = self._connector_waits().get(tool_call_id)
+        return entry is not None and entry["tool_name"] == NAME
 
     def _deny_connector_approvals(self, key: tuple) -> None:
         for request_id, entry in list(self._connector_waits().items()):
@@ -2461,7 +2474,8 @@ class SubAgentManager:
         dispatch_mcp = None
         if dispatch_token:
             dispatch_mcp = {"url": self._dispatch_url, "token": dispatch_token}
-            if connector_ids:
+            if connector_ids or (top and people.connected()):
+                # A call may wait on the user's approval: the long timeout.
                 dispatch_mcp["connectors"] = True
             if not top:
                 dispatch_mcp["dispatch"] = False
@@ -2479,6 +2493,17 @@ class SubAgentManager:
             return f"Error: unsupported transport in manifest: {e}"
         if transport is not None and workspace and launch_dir != workspace:
             transport.ledger_workspace = workspace
+        # Spec 226: in a request's session, before the user presses Start, the
+        # agent's own process is started unable to change anything. An agent
+        # that cannot be started that way is not started.
+        read_only = people.is_read_only(session_id)
+        if read_only:
+            hold = getattr(transport, "set_read_only", None)
+            if not callable(hold):
+                self._dispatch_tokens.pop(dispatch_token, None)
+                return (f"Error: '{handle}' cannot be kept from changing the project before Start. "
+                        f"Switch this chat to Orbital, Codex or Claude Code.")
+            hold()
         if dispatch_token is not None:
             if getattr(transport, "dispatch_mcp", None) is not None:
                 pass  # claude-code, ACP, pi: the transport carries the token
@@ -2563,6 +2588,7 @@ class SubAgentManager:
         # user's settings have moved on (see _spawn_config_stale).
         adapter._spawn_fingerprint = spawn_fp
         adapter._session_params = dict(session_params)
+        adapter._read_only = read_only
         # Spec 212: the account (and its folder; None for the normal login)
         # this process was started on, recorded here and never inferred
         # later. ``_spawn_config_stale`` rebuilds the worker on its next
@@ -2672,6 +2698,8 @@ class SubAgentManager:
             names = [(cm.get_manifest(c).name if cm is not None and cm.get_manifest(c)
                       else c) for c in dctx.connectors]
             note = "\n\n".join(n for n in (note, connectors_note(names)) if n)
+        if dctx is not None and dctx.can_dispatch and people.connected():
+            note = "\n\n".join(n for n in (note, person_tool.WORKER_NOTE) if n)
         if note:
             adapter._orbital_first_turn_note = "\n\n".join(
                 n for n in (adapter._orbital_first_turn_note, note) if n)
@@ -2794,6 +2822,12 @@ class SubAgentManager:
                 logger.info("%s/%s: its connectors changed (%s -> %s)", project_id,
                             handle, list(recorded_connectors), list(current_connectors))
                 return True
+        # Spec 226: Start was pressed (or the session became a request's).
+        recorded_hold = getattr(adapter, "_read_only", None)
+        if isinstance(recorded_hold, bool) and people.is_read_only(session_id) != recorded_hold:
+            logger.info("%s/%s: read-only %s -> %s", project_id, handle, recorded_hold,
+                        not recorded_hold)
+            return True
         # Spec 212: the session's account moved (a pick, or the recorded
         # added account was signed out): rebuilt with resume on the new one.
         recorded_account = getattr(adapter, "_account", None)
@@ -5730,7 +5764,8 @@ class SubAgentManager:
                                          reply_text: str | None = None,
                                          approve_all: bool = False,
                                          response_payload: str | None = None,
-                                         answers: dict | None = None) -> bool:
+                                         answers: dict | None = None,
+                                         feedback: str | None = None) -> bool:
         """Try to resolve a permission request on any sub-agent transport.
 
         Returns True if the approval was routed to a sub-agent, False if not found.
@@ -5754,7 +5789,8 @@ class SubAgentManager:
         a provider-persistent ``allow_always`` grant.
 
         A worker's connector write (``request_connector_approval``) is
-        answered here too, by the same id.
+        answered here too, by the same id. ``feedback`` (what to change
+        first) reaches only a worker's new request to a person.
 
         Spec 195: so is a question the user answers (a pinned or
         worker-dispatched turn asked it; ``LifecycleObserver`` put its card
@@ -5794,6 +5830,8 @@ class SubAgentManager:
                 self._permission_bypass_until[entry["key"]] = time.monotonic() + 600.0
             if entry["future"].done():
                 return False
+            if feedback and not approved and self.is_worker_person_card(tool_call_id):
+                entry["feedback"] = feedback
             entry["future"].set_result(bool(approved))
             return True
         if session_id is None:

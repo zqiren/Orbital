@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from agent_os.agent.providers.types import is_rejected_credential
+from agent_os import people
 from agent_os.agent import asks as asks_mod
 from agent_os.agent.context import (
     ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager,
@@ -204,6 +205,7 @@ def _terminal_handle(meta: dict, content) -> str | None:
         if token and token != "Message":
             return token
     return None
+from agent_os.people import tool as person_tool
 from agent_os.queue.dispatcher import QueueDispatcher
 from agent_os.queue.store import QueueStore
 
@@ -1749,6 +1751,11 @@ class AgentManager:
                 logger.warning("connector tool reflection failed for %s: %s",
                                project_id, exc)
 
+        # Spec 226: offered while a person is connected, else absent.
+        if people.connected() and not is_memory:
+            registry.register(person_tool.SendToPersonTool(project_id, session_id),
+                              available=people.connected)
+
         # 3. Prompt builder
         prompt_builder = PromptBuilder(workspace=config.workspace)
 
@@ -2125,7 +2132,9 @@ class AgentManager:
             # Spec 124 §3.7 — the Memory session: no record turn, edit/write
             # confined to orbital/*.md, the turn ends at the tool cap.
             memory_record_enabled=not is_memory,
-            tool_guard=_memory_editor.memory_tool_guard(config.workspace) if is_memory else None,
+            # Spec 226: a request's session reads until Start is pressed.
+            tool_guard=(_memory_editor.memory_tool_guard(config.workspace) if is_memory
+                        else person_tool.read_only_guard(session_id)),
             tool_call_cap=_memory_editor.EDITOR_MAX_CALLS if is_memory else None,
             # Spec 140: a trigger-started manager session routes by project on
             # a project-scoped provider (OpenCode Go), so repeat fires land on
@@ -3526,6 +3535,8 @@ class AgentManager:
             handle = _terminal_handle(meta, row.get("content"))
             if not handle or getattr(session, "pinned_target", None) != handle:
                 return
+            if people.is_read_only(session_id):
+                return  # a request being settled: nothing may be written yet
             project = (self._project_store.get_project(project_id)
                        if self._project_store else None)
             # Spec 169 A: Quick Tasks never records memory (the manager's
@@ -6134,8 +6145,12 @@ class AgentManager:
         await self._start_loop(project_id, session_id=session_id)
 
     async def deny(self, project_id: str, tool_call_id: str, reason: str, *,
-                   session_id: str | None = None) -> None:
+                   session_id: str | None = None,
+                   feedback: str | None = None) -> None:
         """Deny a pending tool call.
+
+        ``feedback``: what the user wants changed in a new request to a
+        person before it is sent (spec 226); ignored for every other tool.
 
         ``session_id`` selects the chat session; defaults to the
         single-loop default session.
@@ -6184,7 +6199,9 @@ class AgentManager:
         elif not handle.session.has_result_for(tool_call_id):
             handle.session.append_tool_result(
                 tool_call_id,
-                f"DENIED by user. Reason: {reason}",
+                person_tool.revise_text(feedback)
+                if feedback and pending and pending.get("tool_name") == person_tool.NAME
+                else f"DENIED by user. Reason: {reason}",
             )
 
         handle.interceptor.remove_pending(tool_call_id)

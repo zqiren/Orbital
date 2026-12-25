@@ -295,6 +295,10 @@ def _describe_tool(tool_name: str, args: dict) -> str:
         if _SENSITIVE_PATH_RE.search(cmd):
             return "Running: shell command"
         return f"Running: {cmd[:80]}"
+    if tool_name == "send_to_person":
+        if args.get("to"):
+            return f"Sending to {args['to']}: {args.get('title') or str(args.get('message') or '')[:80]}"
+        return "Writing in a request"
     if tool_name == "browser":
         action = args.get("action", "unknown")
         mapper = _BROWSER_ACTIVITY_MAP.get(action)

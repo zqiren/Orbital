@@ -1,0 +1,243 @@
+/* Orbital — An operating system for AI agents
+ * Copyright (C) 2026 Orbital Contributors
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Spec 226 — people. The page is the To-do page's frame and cards (todo.css);
+ * what is new here is the person's round mark, the request's light, the small
+ * buttons and the two sides of an exchange. Colours are the app's own: accent
+ * = needs me, green = working, amber = late, grey = waiting. */
+
+.pp-av {
+  flex: none; display: inline-grid; place-items: center; border-radius: 50%; overflow: hidden;
+  background: color-mix(in srgb, var(--color-accent) 13%, var(--color-card)); color: var(--color-accent-text);
+  font-family: var(--font-sans); font-weight: 600; line-height: 1; letter-spacing: 0; user-select: none;
+}
+
+:root[data-theme="dark"] .pp-av { background: color-mix(in srgb, var(--color-accent) 26%, var(--color-elevated)); }
+
+.pp-light { flex: none; width: 14px; height: 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--color-muted); }
+.pp-light i { width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--color-muted); }
+.pp-light.is-need { color: var(--color-accent); }
+.pp-light.is-work i { background: var(--color-success); box-shadow: none; }
+.pp-light.is-off i { background: color-mix(in srgb, var(--color-muted) 45%, transparent); box-shadow: none; }
+
+.pp-due { flex: none; color: var(--color-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pp-due.is-soon { color: var(--color-primary); font-weight: 500; }
+.pp-due.is-late { color: var(--color-warning-text); font-weight: 500; }
+
+/* On the page's wash the tint would vanish. */
+:root:not([data-theme="dark"]) .pp-me .pp-av { background: var(--float-layer); box-shadow: var(--float-shadow-nested); }
+
+/* ── buttons ── */
+.pp-acts { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px 6px; }
+.pp-btn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 11px; border-radius: 7px;
+  font-size: var(--text-caption); line-height: 1; font-weight: 500; white-space: nowrap; color: var(--color-secondary);
+  transition: background-color .12s, color .12s;
+}
+.pp-btn:hover { background: color-mix(in srgb, var(--color-primary) 6%, transparent); color: var(--color-primary); }
+.pp-btn.is-main { background: color-mix(in srgb, var(--color-accent) 11%, transparent); color: var(--color-accent-text); }
+.pp-btn.is-main:hover { background: color-mix(in srgb, var(--color-accent) 18%, transparent); color: var(--color-accent-text); }
+.pp-btn.is-danger { color: var(--color-error-text); }
+.pp-btn.is-danger:hover { background: rgb(239 68 68 / .10); color: var(--color-error-text); }
+.pp-btn:disabled { opacity: .5; cursor: default; }
+.pp-btn:focus-visible, .pp-ic:focus-visible, .pp-fold:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: 1px;
+}
+.pp-ic {
+  flex: none; width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--color-muted); transition: background-color .12s, color .12s;
+}
+.pp-ic:hover { background: var(--wb-tint); color: var(--color-primary); }
+.pp-err { margin: 0; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-warning-text); }
+
+/* ── the page ── */
+.pp-me { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 36px; padding: 0 0 0 4px; margin: 0 0 18px; }
+/* A name, and under it what the person does, in their own words. */
+.pp-who { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.pp-whotop { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pp-does { display: block; min-width: 0; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-does.is-full { white-space: normal; overflow-wrap: anywhere; }
+input.pp-does { width: 100%; border: 0; outline: 0; padding: 0; background: transparent; }
+input.pp-does::placeholder { color: var(--color-muted); }
+input.pp-does:focus { box-shadow: 0 1px 0 var(--color-accent); }
+.pp-me .nm {
+  flex: 0 1 auto; min-width: 0; font-size: var(--text-title); line-height: var(--text-title--line-height); font-weight: 600;
+  color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pp-me input.nm { flex: none; border: 0; outline: 0; padding: 0; background: transparent; }
+.pp-me input.nm:focus { box-shadow: 0 1px 0 var(--color-accent); }
+/* An input as wide as its text: the same text, unseen, sets the width. */
+.pp-fit { flex: 0 1 auto; min-width: 24px; display: inline-grid; overflow: hidden; font-size: var(--text-title); line-height: var(--text-title--line-height); font-weight: 600; }
+.pp-fit::after { content: attr(data-text); grid-area: 1 / 1; min-width: 0; visibility: hidden; white-space: pre; overflow: hidden; padding-right: 2px; }
+.pp-fit > input.nm { grid-area: 1 / 1; width: 0; min-width: 100%; }
+.pp-me .is-lead { margin-left: auto; }
+.pp-back { margin-left: -8px; margin-right: -4px; }
+.pp-off { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--color-secondary); white-space: nowrap; }
+.pp-off i { width: 7px; height: 7px; border-radius: 50%; background: var(--color-warning); }
+.pp-note { flex: none; font-size: var(--text-caption); color: var(--color-secondary); }
+
+.pp-join { margin: 0 0 14px; }
+.pp-join .td-add { margin: 0; align-items: center; }
+.pp-join .pp-btn { margin: -4px -8px -4px 0; }
+.pp-join .pp-err { padding: 0 24px 6px 46px; }
+
+.pp-person { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 52px; padding: 8px 14px; border-radius: 6px; cursor: pointer; transition: background-color .12s; }
+.pp-person:hover { background: var(--wb-tint); }
+.pp-person:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: -2px; }
+.pp-name { min-width: 0; font-size: var(--text-body); line-height: var(--td-lh); font-weight: 500; color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* They removed me: there, but no longer in use. */
+.pp-person[data-state="disconnected"] > :is(.pp-av, .pp-who, .pp-note), .pp-me.is-gone > :is(.pp-av, .pp-who, .pp-note) { opacity: .55; }
+.pp-count { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-caption); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+
+.td-card.pp-invite { flex-direction: column; align-items: stretch; gap: 14px; margin: 0 0 14px; cursor: default; }
+.td-card.pp-invite:hover, .td-card.pp-invite:focus-within { transform: none; box-shadow: var(--float-shadow); }
+.pp-seg { align-self: center; display: inline-flex; padding: 2px; border-radius: 8px; background: var(--wb-tint); }
+.pp-seg button { height: 26px; padding: 0 14px; border-radius: 6px; font-size: var(--text-caption); color: var(--color-secondary); white-space: nowrap; }
+.pp-seg button[aria-checked="true"] { background: var(--color-segment-on); color: var(--color-segment-on-text); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
+/* As tall empty as full, so the card does not jump while an invite is made. */
+.pp-invbody { min-height: 134px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; min-width: 0; }
+.pp-invline { min-width: 0; max-width: 100%; }
+.pp-code {
+  display: flex; align-items: center; gap: 6px; padding-left: 34px;
+  font-family: var(--font-mono); font-size: 30px; line-height: 40px; font-weight: 500; letter-spacing: .06em; color: var(--color-primary); user-select: all;
+}
+.pp-line { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding-left: 32px; }
+.pp-line > span { min-width: 0; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-caption); color: var(--color-secondary); }
+.pp-until { text-align: center; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); }
+.pp-again { display: flex; align-items: center; gap: 10px; font-size: var(--text-body); color: var(--color-secondary); }
+
+/* ── a request's row (To-do, a person's page) ── */
+.td-sess.pp-meta { gap: 6px; }
+.pp-meta .td-sname { flex: 0 1 auto; }
+.pp-way { flex: none; display: inline-flex; width: 14px; justify-content: center; color: var(--color-muted); }
+.pp-req > .pp-acts { align-self: center; }
+
+.pp-sec { margin-top: 30px; }
+.pp-sec .td-glabel { overflow: visible; }
+.pp-hint { margin-left: 6px; display: inline-flex; font-weight: 400; white-space: normal; }
+.pp-set { background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow-nested); padding: 4px; }
+.pp-srow { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; min-height: 40px; padding: 0 12px; font-size: var(--text-body); color: var(--color-primary); text-align: left; }
+.pp-srow > svg { flex: none; color: var(--color-secondary); }
+.pp-srow .l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-srow > .pp-ic { margin-right: -6px; }
+.pp-add { border-radius: 6px; color: var(--color-secondary); }
+.pp-add:hover, .pp-add[aria-expanded="true"] { background: var(--wb-tint); color: var(--color-primary); }
+.pp-page .sw { position: relative; width: 30px; height: 18px; border-radius: 999px; background: #DCE1E7; transition: background .15s; flex: none; }
+:root[data-theme="dark"] .pp-page .sw { background: #3A3F47; }
+.pp-page .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .22); transition: transform .15s; }
+.pp-page .sw.on, :root[data-theme="dark"] .pp-page .sw.on { background: var(--color-accent); }
+.pp-page .sw.on::after { transform: translateX(12px); }
+.pp-remove { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 26px; padding-left: 1px; min-width: 0; }
+.pp-remove .q { min-width: 0; padding-left: 11px; font-size: var(--text-body); color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── the request session's header ── */
+.pp-head { flex: none; position: relative; z-index: 11; padding: 4px 28px 6px; background: var(--color-card); font-size: var(--text-caption); color: var(--color-secondary); }
+.pp-head::after {
+  content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 16px; pointer-events: none;
+  background: linear-gradient(to bottom, var(--color-card), rgb(from var(--color-card) r g b / 0));
+}
+.pp-headrow { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; min-width: 0; min-height: 30px; }
+.pp-headrow .who { flex: 0 1 auto; min-width: 0; max-width: 220px; margin-left: -4px; color: var(--color-primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-headrow .st, .pp-card .st { flex: none; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.pp-ends { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.pp-ends > .pp-ic { margin-right: -7px; }
+.pp-fold { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 24px; border-radius: 6px; font-size: var(--text-caption); color: var(--color-secondary); }
+.pp-fold:hover { color: var(--color-primary); }
+.pp-fold svg { transition: transform .15s; }
+.pp-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.pp-outcome {
+  max-height: min(38vh, 340px); overflow-y: auto; margin: 4px 0 6px; padding: 12px 16px; border-radius: var(--r-card);
+  background: var(--color-background); font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--color-primary); overflow-wrap: anywhere;
+}
+.pp-points { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+/* Long lines stop at a reading width. */
+.pp-outcome > * { max-width: 760px; }
+* + .pp-points { margin-top: 8px; }
+.pp-points li { display: flex; gap: 10px; min-width: 0; }
+.pp-points .w { flex: none; max-width: 96px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-points li[data-who="me"] .w { color: var(--color-accent-text); }
+.pp-points .x { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* ── the exchange ── */
+.pp-label { display: flex; align-items: center; gap: 6px; min-width: 0; margin-bottom: 4px; color: var(--color-secondary); }
+.pp-label .l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-copy { opacity: 0; transition: opacity .12s; }
+.group:hover .pp-copy, .pp-copy:focus-visible, .pp-copy[data-copied] { opacity: 1; }
+@media (hover: none) { .pp-copy { opacity: 1; } }
+.pp-bub {
+  width: fit-content; max-width: min(100%, 640px); padding: 9px 13px; border-radius: 4px 12px 12px 12px;
+  font-size: var(--text-body); line-height: var(--text-body--line-height); color: var(--color-primary); overflow-wrap: anywhere;
+}
+.pp-bub.is-them { background: var(--color-background); }
+.pp-bub.is-me { box-shadow: inset 0 0 0 1px var(--color-border); }
+.pp-kind { margin-bottom: 3px; font-size: var(--text-caption); line-height: var(--text-caption--line-height); font-weight: 500; color: var(--color-secondary); }
+.pp-title { font-weight: 500; margin-bottom: 3px; }
+.pp-files { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 7px; font-size: var(--text-caption); color: var(--color-secondary); }
+.pp-files > * { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.pp-files > button:hover { color: var(--color-primary); }
+.pp-by { margin-top: 6px; font-size: var(--text-caption); color: var(--color-secondary); }
+.pp-files svg { flex: none; }
+.pp-files .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-fold.is-notes { margin-top: 2px; }
+.pp-notes { max-width: 640px; font-size: var(--text-caption); line-height: 1.5; color: var(--color-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.pp-event { padding-left: 36px; }
+
+.pp-card {
+  display: flex; align-items: center; gap: 12px; width: 100%; max-width: 480px; min-width: 0; padding: 11px 14px; text-align: left;
+  border-radius: var(--r-card); background: var(--float-layer); box-shadow: var(--float-shadow-nested); transition: box-shadow .15s;
+}
+.pp-card:not(:disabled):hover { box-shadow: var(--float-shadow-nested-hover); }
+.pp-card:disabled { cursor: default; }
+.pp-card:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 45%, transparent); outline-offset: 1px; }
+.pp-card .m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pp-card .ti { font-size: var(--text-body); line-height: var(--text-body--line-height); font-weight: 500; color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-card .me { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-width: 0; font-size: var(--text-caption); line-height: 18px; color: var(--color-secondary); }
+.pp-card .n { min-width: 0; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-card .go { flex: none; display: flex; color: var(--color-muted); }
+
+/* ── a new request waits for my word: a letter, on the reply's text column ── */
+.pp-send {
+  flex: none; min-width: 0; margin: 8px 0 8px 36px; padding: 18px 20px 14px; border-radius: var(--r-card); background: var(--float-layer); box-shadow: var(--float-shadow);
+  color: var(--color-primary); font-size: var(--text-body); line-height: var(--text-body--line-height);
+}
+.pp-send .hd { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pp-send .hd .pp-due { margin-left: auto; font-size: var(--text-caption); }
+.pp-send .who { display: flex; gap: 5px; min-width: 0; }
+.pp-send .to { flex: none; color: var(--color-secondary); }
+.pp-send .nm { min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-send .ti { margin-top: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.pp-send .words { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pp-send .words p { margin: 0; }
+.pp-send .words p + p { margin-top: 10px; }
+.pp-send .files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.pp-send .files > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; height: 24px; padding: 0 8px; border-radius: 6px; background: var(--color-background); color: var(--color-secondary); font-size: var(--text-caption); }
+:root[data-theme="dark"] .pp-send .files > span { background: var(--color-card-hover); }
+.pp-send .files svg { flex: none; }
+.pp-send .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-send .ft { display: flex; align-items: center; gap: 12px; margin-top: 16px; min-width: 0; }
+.pp-send .note { flex: 1; min-width: 0; height: 28px; border: 0; outline: 0; padding: 0; background: transparent; font-size: var(--text-body); color: var(--color-primary); }
+.pp-send .note::placeholder { color: var(--color-muted); }
+.pp-send .acts { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.pp-send .acts .is-main { padding: 0 14px; }
+.pp-send .pp-err { margin-top: 8px; }
+.pp-unsent { margin-top: 8px; padding-left: 36px; font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); }
+
+/* A narrow page: a row's buttons go under its text. Phones get finger-size ones. */
+@media (max-width: 767px) {
+  .td-card.pp-req { flex-wrap: wrap; padding: 14px 16px; }
+  .pp-req > .td-main { flex: 1 1 calc(100% - 24px); }
+  .pp-req > .pp-acts { width: 100%; }
+  .pp-person { padding: 10px 12px; }
+  .pp-person .pp-acts { flex-wrap: nowrap; }
+  .pp-btn { height: 36px; padding: 0 14px; }
+  .pp-ends > .pp-ic { width: 36px; height: 36px; margin-right: -11px; }
+  .pp-head { padding: 4px 16px 6px; }
+  .td-card.pp-invite { padding: 16px; }
+  .pp-code { font-size: 26px; }
+  .pp-off { flex: 0 1 auto; }
+  .pp-send { margin-left: 0; padding: 16px 16px 12px; }
+  .pp-send .note { font-size: 16px; height: 36px; }
+  input.pp-does { font-size: 16px; line-height: 24px; }
+}
+@media (prefers-reduced-motion: reduce) { .pp-card, .pp-fold svg, .pp-btn, .pp-ic { transition: none; } }

@@ -25,6 +25,8 @@
 
 import type { WorkbenchFeedRow } from '../../types';
 import { isRunning } from '../../utils/waitingOnYou';
+import { sortRequests, waitsOnMe } from '../../people/model';
+import type { PersonRequest } from '../../people/types';
 import { todoKey, type FeedState, type TodoEntry } from '../../hooks/useWorkbenchFeed';
 
 export { todoKey };
@@ -62,6 +64,8 @@ export interface TodoGroup {
 
 export interface TodoModel {
   groups: TodoGroup[];
+  /** Spec 226: requests from or to a person that wait on me, on top. */
+  requests: PersonRequest[];
   /** The Done fold: ticked in the last 7 days, newest first. */
   done: TodoItem[];
   /** How many to-dos the page lists (the docked list's count). */
@@ -117,7 +121,10 @@ function sessionNeed(row: WorkbenchFeedRow): { kind: string; text: string } | nu
   return null;
 }
 
-export function buildTodo(feed: FeedState, projects: readonly TodoProject[]): TodoModel {
+export function buildTodo(
+  feed: FeedState, projects: readonly TodoProject[], people: readonly PersonRequest[] = [],
+): TodoModel {
+  const requests = sortRequests(people.filter(waitsOnMe));
   const rows = new Map(feed.rows.map((r) => [rowKey(r.project_id, r.session_id), r]));
   const byProject = new Map<string, Sortable[]>();
   const add = (s: Sortable) => {
@@ -126,7 +133,10 @@ export function buildTodo(feed: FeedState, projects: readonly TodoProject[]): To
     byProject.set(s.item.projectId, list);
   };
 
-  const withTodo = new Set<string>();
+  // A session drawn as its request is not drawn a second time.
+  const withTodo = new Set<string>(
+    requests.filter((r) => r.project_id && r.session_id).map((r) => rowKey(r.project_id!, r.session_id)),
+  );
   for (const t of feed.todos) {
     if (feed.tickedTodos.has(todoKey(t.project_id, t.id))) continue;
     const item = askItem(t, rows, false);
@@ -177,9 +187,10 @@ export function buildTodo(feed: FeedState, projects: readonly TodoProject[]): To
     .map((s) => s.item);
 
   return {
+    requests,
     groups: groups.map(({ newest: _newest, ...g }) => g),
     done,
-    count: groups.reduce((n, g) => n + g.items.length, 0),
+    count: requests.length + groups.reduce((n, g) => n + g.items.length, 0),
   };
 }
 
@@ -189,8 +200,8 @@ export function buildTodo(feed: FeedState, projects: readonly TodoProject[]): To
  * needs the user, never for recorded to-dos alone (a dot that never goes out
  * means nothing).
  */
-export function todoNavSummary(feed: FeedState): { count: number; needsYou: boolean } {
-  const { count } = buildTodo(feed, []);
-  const needsYou = feed.rows.some((r) => !!r.session_id && (!!r.needs_you || r.status === 'pending_approval'));
+export function todoNavSummary(feed: FeedState, people: readonly PersonRequest[] = []): { count: number; needsYou: boolean } {
+  const { count, requests } = buildTodo(feed, [], people);
+  const needsYou = requests.length > 0 || feed.rows.some((r) => !!r.session_id && (!!r.needs_you || r.status === 'pending_approval'));
   return { count, needsYou };
 }

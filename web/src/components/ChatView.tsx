@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
   MessageSquareQuote,
@@ -33,6 +33,7 @@ import {
   describeLiveActivity,
   describeWorkerTool,
   dispatchFromToolCall,
+  personField,
   workerToolCategory,
 } from '../utils/chatTransform';
 import type { DisplayItem, ResultTotals } from '../utils/chatTransform';
@@ -120,6 +121,10 @@ import type { TurnRef } from './history/TurnUndoSheet';
 import { classifySessionName } from '../lib/sessionLabel';
 import { parseTriggerHeader } from '../lib/trigger-parsing';
 import { parseSourceTask } from '../lib/source-task-parsing';
+import { callResult, personRowFromText } from '../people/chat';
+import { PersonCallItem, PersonRequestCard, PersonRowMessage } from '../people/PersonChat';
+import { usePeople, useSessionRequest } from '../people/store';
+import { openSessionVia } from './artifacts/artifactsNav';
 import { forkSessionName, rebuildEditedContent, splitUserWire, stashForkSend, takeForkSend } from '../utils/editMessage';
 
 type AgentRunItem = Extract<DisplayItem, { type: 'agent_run' }>;
@@ -384,6 +389,7 @@ export function upsertWorkerToolRow(
         target_description: row.target_description,
         category: row.category,
         session_tool: row.session_tool,
+        ...(row.person ? { person: row.person } : {}),
       };
       const next = [...prev];
       next[live.idx] = { ...live.capsule, items: newItems, tool_call_count_by_name: counts };
@@ -567,6 +573,24 @@ function ToolCallRow({ row }: { row: ToolCallRowItem }): React.ReactNode {
 // update copies the changed item), so identity is the change signal.
 const MemoChatMessage = memo(ChatMessage);
 
+/** Spec 226: a capsule whose only steps are messages to a person that went
+ *  out. They are drawn as the messages, so the steps would say it twice. */
+function onlySpeaks(run: AgentRunItem): boolean {
+  if (run.memory_record) return false;
+  const steps = run.items.filter((c) => c.type !== 'agent_message' || c.content !== '' || c.status);
+  return steps.length > 0 && steps.every(
+    (c) => c.type === 'tool_call_row' && !!c.person && callResult(c.result_content) !== null,
+  );
+}
+
+/** The header at `index` leads such a capsule, and what it draws has a mark
+ *  of its own (a new request's card has not). */
+function speaksNext(items: readonly DisplayItem[], index: number): boolean {
+  const run = items[index + 1];
+  return run?.type === 'agent_run' && run.status !== 'running' && onlySpeaks(run)
+    && run.items.every((c) => c.type !== 'tool_call_row' || !c.person?.to);
+}
+
 interface AgentRunCapsuleProps {
   item: AgentRunItem;
   derivedStatus: AgentRunItem['status'];
@@ -588,6 +612,9 @@ interface AgentRunCapsuleProps {
   /** A status fold right under its agent's header-only anchor sits close
    *  under it, as one message (the anchor has no copy row to clear). */
   tight?: boolean;
+  /** Spec 226: its steps are drawn as the messages they sent; only the
+   *  turn's changed-files line is left here. */
+  spoken?: boolean;
 }
 
 /** A capsule's children as its expanded body draws them. */
@@ -800,6 +827,7 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
   onUndoTurn,
   onOpenHistory,
   tight = false,
+  spoken = false,
 }: AgentRunCapsuleProps): React.ReactNode {
   const t = useT();
   const isLocked = derivedStatus === 'running';
@@ -829,6 +857,8 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
       onOpenFile={onOpenHistory}
     />
   );
+  // Out of the layout (the list's 16px gap included) until there is a line.
+  if (spoken) return <div ref={seenRef} className={changed ? 'ml-9' : '-mb-[17px] h-px'}>{changed}</div>;
   // A status that no step has shown yet (it came with a text bubble and no
   // tool has run under it): nothing to draw.
   if (!steps && isStatusFold(item)) return null;
@@ -1423,6 +1453,8 @@ function isPersistedHumanInput(
   if (QUEUE_ITEM_RE.test(item.content)) return false;
   // Spec 188: a routed task's framing is Orbital's, not the user's words.
   if (parseSourceTask(stripTurnNote(item.content)) !== null) return false;
+  // Spec 226: nor is what the other side's agent said.
+  if (item.person || personRowFromText(item.content)) return false;
   return parseTriggerHeader(item.content).trigger === null;
 }
 
@@ -2120,6 +2152,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     for (const a of approvals.values()) if (!a.resolved && a.source) out.add(a.source);
     return out;
   }, [subAgentStatus.agents, approvals]);
+  // Spec 226: this session's own request (the name in its exchange), and the
+  // way from a request's card to its session.
+  const personRequest = useSessionRequest(sessionId);
+  const openRequestSession = useCallback((sid: string, pid: string) => {
+    if (pid === projectId && onOpenSession) onOpenSession(sid);
+    else openSessionVia(undefined, pid, sid);
+  }, [projectId, onOpenSession]);
   const agentNameOf = useCallback(
     (handle: string) =>
       isWorkerHandle(handle) ? 'Orbital' : agents.find((a) => a.slug === handle)?.name ?? handle,
@@ -3097,6 +3136,21 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     [pendingInputs, queuedSends, sessionId],
   );
   const sessionBusy = turnInFlight || runningSubAgents.length > 0 || subAgentLoadingTarget !== null || queuedHere;
+  // Spec 226: a request sent from this chat whose row is not on screen (a
+  // worker's confirmation can outlive its turn, and the daemon then writes the
+  // row into an idle chat): read the history again, once per request.
+  const { requests: people } = usePeople();
+  const rowReads = useRef(new Set<string>());
+  useEffect(() => {
+    if (sessionBusy || loading || !sessionId) return;
+    const missing = people.filter((r) => r.origin_session_id === sessionId && !rowReads.current.has(r.id)
+      && !items.some((it) => (it.type === 'person_request' ? it.requestId === r.id
+        : it.type === 'agent_run' && it.items.some((c) => c.type === 'tool_call_row' && c.person
+          && callResult(c.result_content)?.requestId === r.id))));
+    if (missing.length === 0) return;
+    for (const r of missing) rowReads.current.add(r.id);
+    refreshRawMessages();
+  }, [people, items, sessionBusy, loading, sessionId, refreshRawMessages]);
   // Edit opens a fork (it navigates) and may offer 065's sheet (the parent
   // mounts it): both must be wired. The Workbench pane wires neither.
   const editWired = sessionId !== undefined && onOpenSession !== undefined && onUndoTurn !== undefined;
@@ -3904,6 +3958,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               result_content: null,
               result_status: 'pending',
               ...(sessionTool ? { session_tool: sessionTool } : {}),
+              ...personField(toolName, e.arguments),
             })),
           );
         }
@@ -3975,6 +4030,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             result_status: 'pending',
             ...(dispatch ? { dispatch } : {}),
             ...(sessionTool ? { session_tool: sessionTool } : {}),
+            ...personField(e.tool_name, e.arguments),
           },
           e.timestamp,
         ),
@@ -4574,6 +4630,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
     if (item.type === 'daemon_row') {
       return `daemon_row:${item.event}:${item.timestamp}:${item.handle}`;
+    }
+    if (item.type === 'person_request') {
+      return `person_request:${item.requestId}`;
     }
     if (item.type === 'session_moved') {
       return `session_moved:${item.timestamp}:${item.toProjectId ?? item.to}`;
@@ -5598,7 +5657,20 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             const historical = 'isHistorical' in item && item.isHistorical;
             let rendered: React.ReactNode = null;
 
-            if (item.type === 'user_message') {
+            const personSaid = item.type === 'user_message' ? item.person ?? personRowFromText(item.content) : undefined;
+            if (item.type === 'user_message' && personSaid) {
+              // Spec 226: the other side's words, or the request's first row.
+              rendered = (
+                <PersonRowMessage
+                  key={`person-${index}`}
+                  row={personSaid}
+                  content={item.content}
+                  timestamp={item.timestamp}
+                  agentName={project.agent_name || t('chat.message.agent')}
+                  onOpenPath={onOpenPath}
+                />
+              );
+            } else if (item.type === 'user_message') {
               const isEditing = editingTs !== null && editingTs === item.timestamp;
               rendered = (
                 <MemoChatMessage
@@ -5641,6 +5713,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   )}
                 </div>
               );
+            } else if (item.type === 'agent_message' && item.isHeaderOnly && speaksNext(items, index)) {
+              // Spec 226: the message under it carries its own mark and name.
+              rendered = null;
             } else if (item.type === 'agent_message' || item.type === 'sub_agent_message') {
               rendered = (
                 <MemoChatMessage
@@ -5831,6 +5906,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   <div className="flex-1 border-t border-border" />
                 </div>
               );
+            } else if (item.type === 'person_request') {
+              rendered = (
+                <PersonRequestCard
+                  key={`person-request-${item.requestId}`}
+                  requestId={item.requestId}
+                  name={item.name}
+                  title={item.title}
+                  onOpenSession={openRequestSession}
+                />
+              );
             } else if (item.type === 'session_moved') {
               // Spec 180: one quiet divider, 「从 A 移到 B」, names in medium
               // weight and ellipsised. This project's own name is the live one.
@@ -5906,6 +5991,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 (derivedStatus === 'running' && !isStatusFold(item)) ||
                 expandedCapsules.has(item.capsule_id);
               const span = turnSpans.get(item.capsule_id);
+              const spoken = onlySpeaks(item) && derivedStatus !== 'running';
               rendered = (
                 <AgentRunCapsule
                   key={`run-${item.capsule_id}`}
@@ -5913,6 +5999,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   derivedStatus={derivedStatus}
                   isExpanded={isExpanded}
                   onToggle={toggleCapsule}
+                  spoken={spoken}
                   tight={(() => {
                     const before = items[index - 1];
                     return before?.type === 'agent_message' && before.isHeaderOnly === true && isStatusFold(item);
@@ -5930,6 +6017,30 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                     : {})}
                 />
               );
+              // Spec 226: what the agent sent to a person in these steps — the
+              // new request's card, or its words in the exchange — under them.
+              const sent = item.memory_record
+                ? []
+                : item.items.filter((c) => c.type === 'tool_call_row' && c.person);
+              if (sent.length > 0) {
+                rendered = (
+                  <Fragment key={`run-${item.capsule_id}`}>
+                    {rendered}
+                    {sent.map((c) => c.type === 'tool_call_row' && c.person && (
+                      <PersonCallItem
+                        key={c.tool_call_id}
+                        call={c.person}
+                        result={c.result_content}
+                        timestamp={c.timestamp}
+                        agent={item.source}
+                        agentName={item.source ? agentNameOf(item.source) : project.agent_name || t('chat.message.agent')}
+                        sessionRequest={personRequest}
+                        onOpenSession={openRequestSession}
+                      />
+                    ))}
+                  </Fragment>
+                );
+              }
             } else if (item.type === 'agent_notify') {
               const urgencyColor = item.urgency === 'high' ? 'border-error/40 bg-error/5' : 'border-accent/30 bg-accent/5';
               rendered = (

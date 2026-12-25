@@ -135,12 +135,14 @@ def _part_block(part: dict, cap: int = BODY_CAP) -> str:
 
 def task_text(*, title: str, source_name: str, label: str | None, kind: str,
               url: str | None, instruction: str, parts: list[dict],
-              type_word: str | None = None) -> str:
-    """The first user message of the session an arrival becomes."""
+              type_word: str | None = None, kind_words: str | None = None) -> str:
+    """The first user message of the session an arrival becomes.
+    ``kind_words``: the header's words for a kind that is no source's (a
+    person's message, spec 226)."""
     head = clean_title(title)
     words: list[str] = []
     for x in (clean_line(type_word, 40), clean_line(source_name, 80), clean_line(label, 120),
-              KIND_WORDS.get(kind, "New item")):
+              kind_words or KIND_WORDS.get(kind, "New item")):
         if x and x not in words:
             words.append(x)
     src = " · ".join(words)

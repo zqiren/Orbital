@@ -12,6 +12,8 @@ import type { UnsandboxedRunDecision } from '../types';
 import AgentGlyph from './welcome/AgentGlyph';
 import { MAIN_AGENT_HANDLE } from '../utils/agentIcons';
 import QuestionFormCard from './QuestionFormCard';
+import { personCall } from '../people/chat';
+import SendConfirm from '../people/SendConfirm';
 
 type TFunc = ReturnType<typeof useT>;
 
@@ -170,6 +172,24 @@ export default function ApprovalCard({
         }}
         asker={asker}
         askerName={askerName}
+      />
+    );
+  }
+
+  // Spec 226: a new request to a person has a card of its own.
+  const send = personCall(approval.tool_name, approval.tool_args);
+  if (send) {
+    return (
+      <SendConfirm
+        call={send}
+        toolCallId={approval.tool_call_id}
+        projectId={projectId}
+        sessionId={sessionId}
+        resolution={resolution}
+        onResolved={(r) => {
+          setLocalResolution(r);
+          onResolve?.(approval.tool_call_id, r);
+        }}
       />
     );
   }

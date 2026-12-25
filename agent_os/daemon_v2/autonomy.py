@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.daemon_v2.activity_translator import _describe_tool
+from agent_os.people import tool as person_tool
 
 # Spec 117 D4/D5 — the pending-approval kind raised when the sandbox blocked a
 # shell command in safe mode. It rides the SAME pending registry, WS event
@@ -99,6 +100,12 @@ class AutonomyInterceptor:
         if name == "request_network_access":
             # Spec 117 D3: nothing to grant on an open project.
             return self._safe_mode_on()
+
+        # A new request to a person leaves this computer in the user's name:
+        # confirmed under every preset, and never by an earlier "approve all"
+        # (only the contact's own switch turns the question off). Spec 226.
+        if name == person_tool.NAME:
+            return person_tool.needs_approval(self._project_id, self._session_id, args)
 
         # Check approve-all bypass (time-bounded session-level override)
         if self._bypass_all_until is not None and time.time() < self._bypass_all_until:

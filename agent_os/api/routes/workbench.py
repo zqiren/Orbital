@@ -38,6 +38,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, field_validator
 
+from agent_os import people
 from agent_os.agent import asks, memory_entries, workbench_cards
 from agent_os.daemon_v2 import session_live
 from agent_os.agent.project_paths import ProjectPaths
@@ -729,6 +730,8 @@ def feed_project(
             "stop": stop,
             # Task sources: the source this session's task came from, or None.
             "source": _source_mark(row.get("session_id")),
+            # Spec 226: a request with a person, or None.
+            "person_request": row.get("person_request"),
             # Session worktree: {path, branch} when it works in a git
             # worktree (its card offers no move to another project).
             "worktree": row.get("worktree") or None,
@@ -786,6 +789,9 @@ async def _project_sessions(project_id: str) -> list[dict]:
                if _sub_agent_manager is not None else set())
     for entry in sessions:
         entry["worker_running"] = entry.get("session_id") in running
+        person = people.mark_for_session(entry.get("session_id"))
+        if person is not None:
+            entry["person_request"] = person
     # Spec 222: the same four facts the session list carries.
     session_live.annotate(project_id, sessions, agent_manager=_agent_manager,
                           sub_agent_manager=_sub_agent_manager)
@@ -1013,6 +1019,7 @@ def arrival_rows(project: dict, sessions: list[dict], now: datetime) -> list[tup
             "agent": agent,
             "kind": kind,
             "source": source,
+            "person_request": row.get("person_request"),
             "trigger_type": row.get("trigger_type"),
             "arrived_at": at.isoformat(),
             "status": row.get("status"),
@@ -1338,8 +1345,9 @@ async def route_task(req: RouteRequest):
     return await pick_project(req.text)
 
 
-async def pick_project(text: str | None) -> dict:
-    """Route a task's text to a project. Never raises.
+async def pick_project(text: str | None, *, only: set[str] | None = None) -> dict:
+    """Route a task's text to a project. Never raises. ``only`` narrows the
+    choice to those projects (the ones a person may reach, spec 226).
 
     Answers (HTTP 200 always):
       * ``{"project_id", "by": "model"}`` — the model's pick;
@@ -1364,6 +1372,8 @@ async def pick_project(text: str | None) -> dict:
     if not text:
         return fallback("empty task")
     candidates = route_candidates(_project_store.list_projects() if _project_store else [])
+    if only is not None:
+        candidates = [p for p in candidates if p.get("project_id") in only]
     if not candidates:
         return fallback("no candidate projects")
     if fallback_pid is None:

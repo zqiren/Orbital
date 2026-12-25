@@ -50,7 +50,7 @@ function Harness({ start = { name: 'list' }, ...over }: { start?: Route } & Part
         projects={PROJECTS} agentStatuses={{}} statusSummaries={{}} pendingApprovals={{}} subAgentsRunning={{}}
         unreadCounts={{}} route={route} connectionState="connected" waiting={false} todoCount={0} todoNeedsYou={false}
         importing={false} importFailed={false} onRetryImport={vi.fn()} onDismissImportFailure={vi.fn()}
-        onWorkbench={vi.fn()} onTodo={vi.fn()} onArtifacts={vi.fn()} onSettings={vi.fn()}
+        onWorkbench={vi.fn()} onTodo={vi.fn()} onArtifacts={vi.fn()} onPeople={vi.fn()} peopleAsking={false} onSettings={vi.fn()}
         onReorderProjects={vi.fn(async () => {})}
         {...spies}
         onOpenProject={(projectId) => { spies.onOpenProject(projectId); setRoute({ name: 'project', projectId }); }}
@@ -83,6 +83,27 @@ describe('DesktopSidebar — projects open in place', () => {
     render(<Harness />);
     expect(['p1', 'p2'].map(isOpen)).toEqual([true, false]);
     expect(within(id('project-sessions-p1')).getAllByTestId(/^session-list-item-/)).toHaveLength(5);
+  });
+
+  it('People is a row under Artifacts: its page is current, its dot says someone asks to connect', () => {
+    const onPeople = vi.fn();
+    const { unmount } = render(<Harness onPeople={onPeople} peopleAsking />);
+    expect(id('sidebar-artifacts').nextElementSibling).toBe(id('sidebar-people'));
+    expect(has('sidebar-people-dot')).toBe(true);
+    fireEvent.click(id('sidebar-people'));
+    expect(onPeople).toHaveBeenCalledTimes(1);
+    unmount();
+    render(<Harness start={{ name: 'people' }} />);
+    expect(id('sidebar-people')).toHaveAttribute('aria-current', 'page');
+    expect(has('sidebar-people-dot')).toBe(false);
+    expect(selected()).toEqual(['sidebar-people']);
+  });
+
+  it('a request with a person carries their mark after its name', () => {
+    store.lists.p1 = [sess('a1', 1, { person_request: { request_id: 'r1', contact_name: '小王' } } as Partial<SessionListEntry>)];
+    render(<Harness />);
+    expect(id('session-person-mark')).toHaveTextContent('小');
+    expect(id('session-list-item-a1').getAttribute('title')).toContain('小王');
   });
 
   it('the name opens the page and the row, and never folds it; the row is current', () => {
