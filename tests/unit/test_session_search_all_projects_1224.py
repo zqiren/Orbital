@@ -204,8 +204,8 @@ def test_a_session_that_is_not_in_the_named_project_is_not_read(world):
 
 
 def test_an_imported_conversation_nobody_opened_is_listed_counted_and_opened(world, monkeypatch):
-    """No Orbital log exists until it is opened: the search says it was not
-    covered, and a read opens it the way the app does."""
+    """No Orbital log exists until it is opened: a search reads its agent's own
+    file and writes nothing, and a read opens it the way the app does."""
     manager, tmp = world
     sid = "imp_claude-code_0123456789abcdef"
     real = manager.list_sessions
@@ -219,8 +219,41 @@ def test_an_imported_conversation_nobody_opened_is_listed_counted_and_opened(wor
         opened.append((pid, s)), _log(tmp / "trail", s, "imported words"))[0])
 
     assert _list(manager, "shop")["sessions"][-1]["agent"] == "claude-code"
+    # Nothing readable behind it: said, not hidden.
     assert _list(manager, "shop", grep="kafka")["imported_not_searched"] == 1
+
+    from agent_os.onboarding import session_import as si
+    native_log = tmp / "native.jsonl"
+    native_log.write_text("".join(json.dumps(r) + "\n" for r in (
+        {"type": "user", "sessionId": "n", "timestamp": "2026-12-13T10:00:00Z",
+         "message": {"role": "user", "content": "does Kafka ship"}},
+        {"type": "assistant", "sessionId": "n", "timestamp": "2026-12-13T10:01:00Z",
+         "message": {"role": "assistant", "content": [
+             {"type": "text", "text": "kafka ships"},
+             {"type": "tool_use", "name": "Bash", "input": {"command": "zebra"}}]}})),
+        encoding="utf-8")
+    native = si.NativeSession(
+        agent="claude-code", native_id="0123456789abcdef", path=str(native_log),
+        title="Old chat", last_activity="2026-12-13T10:01:00+00:00", size_bytes=1)
+    monkeypatch.setattr(manager, "list_sessions", real)
+    monkeypatch.setattr(si, "list_native_sessions", lambda workspace, **kw: (
+        [native] if workspace == str(tmp / "trail") else []))
+    found = _list(manager, "shop", grep="kafka")
+    assert "imported_not_searched" not in found
+    # In its place by last activity, although it is read after Orbital's logs.
+    assert _ids(found) == [sid, "trail_1", "none_1", "shop_1"]
+    assert found["sessions"][0]["agent"] == "claude-code"
+    assert found["sessions"][0]["match_count"] == 2
+    assert [s["by"] for s in found["sessions"][0]["snippets"]] == ["user", "claude-code"]
+    assert _ids(_list(manager, "shop", grep="zebra")) == []   # what a tool was given
+    # One that cannot be read costs only itself.
+    native_log.unlink()
+    broken = _list(manager, "shop", grep="kafka")
+    assert _ids(broken) == ["trail_1", "none_1", "shop_1"]
+    assert broken["imported_not_searched"] == 1
+
     assert opened == []
+    assert not (tmp / "trail" / "orbital" / "sessions" / f"{sid}.jsonl").exists()
     data = json.loads(_read(manager, "shop", session_uuid=sid, project_id="trail"))
     assert opened == [("trail", sid)]
     assert data["messages"][0]["content"] == "imported words"
@@ -339,7 +372,7 @@ def test_a_search_that_runs_out_of_time_says_so(world, monkeypatch):
     monkeypatch.setattr(st, "_GREP_SECONDS", -1.0)
     result = _list(world[0], "shop", grep="kafka")
     assert (result["matched"], result["searched"]) == (0, 0)
-    assert "4 older sessions not searched" in result["note"]
+    assert "4 sessions not searched" in result["note"]
 
 
 @pytest.mark.asyncio
