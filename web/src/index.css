@@ -450,8 +450,10 @@ body {
      a page heading, the docked panel, the Workbench scroller). 0 outside a
      sheet: on a phone <main> clears the band itself. */
   --sheet-pad-top: 0px;
-  /* The desktop sidebar's width: one value on every route. */
-  --sidebar-w: 280px;
+  /* The desktop sidebar's width: one value on every route. 320px, easing
+     back to 280 in a window under 1186px so the chat is not squeezed.
+     The docked panel gives way by itself: the chat keeps its 520. */
+  --sidebar-w: clamp(280px, 27vw, 320px);
 }
 :root[data-sidebar="folded"] { --sidebar-w: 20px; }
 :root[data-theme="dark"] {
