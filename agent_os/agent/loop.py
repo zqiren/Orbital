@@ -39,6 +39,7 @@ from agent_os.agent.providers.types import (
 )
 from agent_os.agent.providers.responses_adapter import RESPONSES_STATE_FIELD
 from agent_os.agent.tools.base import ToolResult
+from agent_os.platform import proc_runner
 from agent_os.utils.text_io import read_text_lenient
 from agent_os.agent.tool_result_filters import dispatch_prefilter
 from agent_os.agent.tool_result_lifecycle import (
@@ -661,6 +662,10 @@ class AgentLoop:
         self._inflight_stream: asyncio.Task | None = None
         self._stream_accumulator: StreamAccumulator | None = None
         self._turn_cancelled: bool = False
+        # Send now (interject): this step is cut short, the run carries on.
+        self._interjected: bool = False
+        self._command_interrupt: proc_runner.CommandInterrupt | None = None
+        self._approved_calls = 0
         self._cancellation_marker_appended_this_turn: bool = False
 
         # In-flight refresh task (registered with cancel pathway)
@@ -1453,6 +1458,9 @@ class AgentLoop:
             self._bind_ask_author()
 
             while True:
+                # Send now covers one step. Cleared together with the drain
+                # (no await between), so a press after it is never lost.
+                self._interjected = False
                 # Drain queued user messages before preparing context
                 queued = self._drain_queued_user_messages()
                 if queued:
@@ -1532,6 +1540,9 @@ class AgentLoop:
                 # Stream LLM response (using active provider from rotation).
                 # Wrap in asyncio.Task so cancel_turn() can interrupt it.
                 active_provider = _all_providers[_current_idx]
+                if self._interjected:
+                    continue  # pressed since the drain above: take it now
+                self._stream_accumulator = None  # never an earlier call's
                 self._inflight_stream = asyncio.create_task(
                     self._stream_response_with(
                         active_provider, context, tool_schemas,
@@ -1551,6 +1562,12 @@ class AgentLoop:
                     if self._session.is_stopped():
                         # terminate() also fired — let outer cleanup run.
                         raise
+                    if self._interjected and not self._turn_cancelled:
+                        # Send now: keep what was said; the top of the loop
+                        # takes the message.
+                        self._keep_partial_reply()
+                        self._note_exit("interjected", iteration)
+                        continue
                     # Bare cancel_turn: exit the while loop. The finally
                     # block + _on_loop_done drain any queued messages and
                     # hot-resume a fresh loop task if needed, preserving
@@ -1985,7 +2002,8 @@ class AgentLoop:
                 for tc in tool_calls:
                     # Cancellation check: if cancel_turn() fired between or
                     # during tool execution, skip remaining tool calls.
-                    if self._turn_cancelled:
+                    # Send now (interject): the same, but the run goes on.
+                    if self._turn_cancelled or self._interjected:
                         break
 
                     # Defer every signal call out of the normal tool path.
@@ -2134,11 +2152,12 @@ class AgentLoop:
                                 tc["arguments"],
                             )
                         else:
-                            result: ToolResult = await run_sync_tool(
-                                self._tool_registry.execute,
-                                tc["name"],
-                                tc["arguments"],
-                            )
+                            with self._interruptible_call():
+                                result: ToolResult = await run_sync_tool(
+                                    self._tool_registry.execute,
+                                    tc["name"],
+                                    tc["arguments"],
+                                )
                         # Pre-filter tool result before storage
                         filtered_content = dispatch_prefilter(
                             tc["name"], tc["arguments"], result.content,
@@ -2258,6 +2277,19 @@ class AgentLoop:
                     self._session.resolve_pending_tool_calls()
                     self._note_exit("cancel", iteration)
                     break
+
+                # Send now: what had not started does not run. Every other
+                # way this batch may end (approval, dispatch, a full window)
+                # still applies below; otherwise the top of the loop takes
+                # the message.
+                if self._interjected and not exit_outer:
+                    _signal_tc = None
+                    for tc_id in [i for i in map(self._tool_call_id, response.tool_calls)
+                                  if i in self._session.pending_tool_calls]:
+                        self._session.append_tool_result(
+                            tc_id,
+                            "CANCELLED: The user sent a message before this ran.",
+                        )
 
                 # Resolve unprocessed tool calls from this batch on intercept-break
                 if exit_outer and intercepted_tc_id is not None:
@@ -2728,10 +2760,67 @@ class AgentLoop:
         """A call the user approved runs off the loop: still this session's."""
         self.note_ask_call(name, arguments)
         token = asks_mod.bind_author(self._ask_author)
+        self._approved_calls += 1
         try:
-            yield
+            with self._interruptible_call():
+                yield
         finally:
+            self._approved_calls -= 1
             asks_mod.unbind_author(token)
+
+    @property
+    def approved_call_running(self) -> bool:
+        """A call the user approved is running; the loop starts after it."""
+        return self._approved_calls > 0
+
+    @contextlib.contextmanager
+    def _interruptible_call(self):
+        """A command this call runs can be cut short by ``interject``."""
+        with proc_runner.interruptible(proc_runner.CommandInterrupt()) as interrupt:
+            self._command_interrupt = interrupt
+            try:
+                yield
+            finally:
+                if self._command_interrupt is interrupt:
+                    self._command_interrupt = None
+
+    @staticmethod
+    def _tool_call_id(tc_raw) -> str:
+        return normalize_tool_call(tc_raw)["id"]
+
+    def interject(self) -> None:
+        """Send now: cut the step in progress short so the queued message at
+        the head of the queue is taken next, in this same run.
+
+        A model reply stops where it is and is kept; a shell command is
+        killed and its output kept; any other tool finishes its call; the
+        calls after it are answered as not run. Unlike ``cancel_turn``
+        nothing is marked as stopped by the user, the run does not end and
+        the workers it dispatched are not touched. A Stop pressed as well
+        wins. Harmless when nothing is running."""
+        if self._memory_record_active:
+            self.yield_memory_record()
+            return
+        self._interjected = True
+        if self._command_interrupt is not None:
+            self._command_interrupt.set()
+        stream = self._inflight_stream
+        if stream is not None and not stream.done():
+            stream.cancel()
+
+    def _keep_partial_reply(self) -> None:
+        """Persist the visible text of a reply that ``interject`` stopped. A
+        half-written tool call cannot run and is dropped."""
+        partial = self._stream_accumulator
+        response = partial.finalize() if partial is not None else None
+        if response is not None and (response.text or "").strip():
+            row = {"role": "assistant", "content": response.text, "source": "management"}
+            reasoning = response.raw_message.get("reasoning_content")
+            if reasoning:
+                row["reasoning_content"] = reasoning
+            self._session.append(row)
+        # The provider's last chunk never came: close the live reply.
+        self._session.notify_stream(StreamChunk(is_final=True))
 
     def _note_ask_changes(self) -> None:
         """Spec 146: one row the model never sees for each open ask THIS

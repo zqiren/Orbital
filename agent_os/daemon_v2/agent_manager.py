@@ -4469,7 +4469,8 @@ class AgentManager:
                              queue_state: str = "chat",
                              routed_by: str | None = None,
                              queue_meta: dict | None = None,
-                             worktree: dict | None = None) -> "str | dict":
+                             worktree: dict | None = None,
+                             before_queued: bool = False) -> "str | dict":
         """Inject a message. Four cases:
         1. Loop running -> queue (returns "queued_same_session")
         1b. Loop paused for approval -> auto-deny pending, deliver, resume
@@ -4493,6 +4494,8 @@ class AgentManager:
         ``queue_meta`` (the typed words and attachments) is kept beside a
         message that queues (Case 1), in memory, for the composer's queue
         block; it changes nothing that is sent or written.
+        ``before_queued`` (send now past an approval card, Case 1b): this
+        message goes ahead of the ones still waiting.
         """
         # Inject (start-work) None-policy: holder if the queue is draining,
         # else the project's persistent chat session (lazy-mint funnel).
@@ -4646,7 +4649,13 @@ class AgentManager:
 
             # 7. Drain any previously queued messages so they don't get
             #    lost between the dismissal and the new message.
+            user_msg: dict = {"role": "user", "content": content, "source": "user"}
+            if nonce:
+                user_msg["nonce"] = nonce
+            if before_queued:
+                handle.session.append(user_msg)
             stale = handle.session.pop_queued_messages()
+            stale_nonces: list[str] = []
             for s_item in stale:
                 if isinstance(s_item, tuple):
                     s_content, s_nonce = s_item
@@ -4655,13 +4664,16 @@ class AgentManager:
                 s_msg: dict = {"role": "user", "content": s_content, "source": "user"}
                 if s_nonce:
                     s_msg["nonce"] = s_nonce
+                    stale_nonces.append(s_nonce)
                 handle.session.append(s_msg)
+            # They are sent: their rows leave the composer.
+            if before_queued:
+                stale_nonces.insert(0, nonce)
+            self._on_queue_drained(project_id, session_id)(stale_nonces)
 
             # 8. Append the new user message.
-            user_msg: dict = {"role": "user", "content": content, "source": "user"}
-            if nonce:
-                user_msg["nonce"] = nonce
-            handle.session.append(user_msg)
+            if not before_queued:
+                handle.session.append(user_msg)
 
             # 9. Broadcast approval resolved so the approval card can show
             #    "Denied" via the normal WS path.
@@ -5270,14 +5282,17 @@ class AgentManager:
     async def send_queued_now(self, project_id: str, session_id: str, *,
                               nonce: str | None = None,
                               dispatch_id: str | None = None) -> dict:
-        """The queue block's "send now": stop what is running and send this
-        message next; the others keep their order behind it.
+        """The queue block's "send now": send this message next; the others
+        keep their order behind it.
 
         This chat's own agent (``nonce``): the message moves to the head of
-        the session queue and the turn is stopped through the Stop button's
-        path (``cancel_message``), whose loop-end drain sends the queue, this
-        one first. With no turn running (one that ended on an error keeps its
-        queue), it is delivered as a new message. An outside agent
+        the session queue and the step in progress is cut short
+        (``AgentLoop.interject``), so the same run takes the queue at once.
+        Not the Stop button's path: that marks the turn cancelled, drops the
+        partial reply and stops the workers this session dispatched. With an
+        approval card up it goes past the card, as a typed message does. With
+        no turn running (one that ended on an error keeps its queue), a turn
+        starts and takes the queue. An outside agent
         (``dispatch_id``): that agent's current task is stopped and this
         prompt dispatched first. ``sent`` is False when the message is no
         longer waiting (it already went out or was removed), and when a
@@ -5300,23 +5315,24 @@ class AgentManager:
         if handle is None or handle.session is None:
             return gone
         session = handle.session
-        if handle.task is not None and not handle.task.done():
-            if not session.move_queued_to_front(nonce):
+        sent = {"status": "sent", "sent": True}
+        running = handle.task is not None and not handle.task.done()
+        if (session._paused_for_approval and not running
+                and not handle.loop.approved_call_running):
+            content = session.remove_queued_message(nonce)
+            if content is None:
                 return gone
-            await self.cancel_message(project_id, session_id=session_id)
-            return {"status": "sent", "sent": True}
-        content = session.remove_queued_message(nonce)
-        if content is None:
+            await self.inject_message(project_id, content, nonce=nonce,
+                                      session_id=session_id, before_queued=True)
+            return sent
+        if not session.move_queued_to_front(nonce):
             return gone
-        await self.inject_message(project_id, content, nonce=nonce,
-                                  session_id=session_id)
-        self._broadcast(project_id, {
-            "type": "chat.pending_dispatched",
-            "project_id": project_id,
-            "session_id": session_id,
-            "nonce": nonce,
-        }, session_id=session_id)
-        return {"status": "sent", "sent": True}
+        if running or handle.loop.approved_call_running:
+            handle.loop.interject()
+            return sent
+        self._clear_last_terminal_event(project_id, session_id)
+        await self._start_loop(project_id, session_id=session_id)
+        return sent
 
     def _clear_same_session_pending(self, project_id: str, session_id: str) -> None:
         """A turn ended terminally (error, task cancelled) WITHOUT draining

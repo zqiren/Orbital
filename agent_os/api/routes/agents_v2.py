@@ -2576,12 +2576,12 @@ async def cancel_pending(project_id: str, req: PendingCancelRequest) -> dict:
 
 @router.post("/agents/{project_id}/pending/send-now")
 async def send_pending_now(project_id: str, req: PendingCancelRequest) -> dict:
-    """The queue block's "send now": stop what is running and send this
-    queued message next (the others keep their order behind it).
+    """The queue block's "send now": send this queued message next (the
+    others keep their order behind it).
 
-    ``nonce``: a message queued behind this chat's own agent; the turn is
-    stopped the way the Stop button stops it, and the stop's drain sends this
-    one first. ``dispatch_id``: a message waiting behind an outside agent;
+    ``nonce``: a message queued behind this chat's own agent; the step in
+    progress is cut short (its partial reply or output is kept) and the same
+    run takes this one first. ``dispatch_id``: a message waiting behind an outside agent;
     that agent's current task is stopped (the card's Stop) and this one goes
     out first; a worker that takes messages mid-turn (Claude Code, Codex,
     Pi, running the user's own turn) is not stopped: the message goes into

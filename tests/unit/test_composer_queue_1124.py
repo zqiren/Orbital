@@ -10,7 +10,7 @@ sent. The daemon is the authority on each one:
 1. A message queued behind this chat's own agent (``session._queue``) keeps
    the words the user typed and its attachments, so a reload rebuilds the row
    and an edit restores its chips. ``send now`` moves it to the front and
-   stops the turn; the stop's own drain sends it first.
+   interrupts the step; the run goes on with it first.
 2. The rows stay truthful: a turn that ends without draining (error, task
    cancelled) does not report its leftover messages as sent; a teardown that
    drops them says they were dropped.
@@ -119,15 +119,19 @@ def test_list_pending_carries_text_and_attachments(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_send_now_while_running_moves_it_first_and_stops_the_turn(tmp_path):
+async def test_send_now_while_running_moves_it_first_and_interrupts_the_step(tmp_path):
     mgr, session = _agent_manager(tmp_path, running=True)
     for n in ("a", "b", "c"):
         session.queue_message(f"msg {n}", nonce=n)
-    mgr.cancel_message = AsyncMock(return_value={"status": "cancelled"})
+    mgr.cancel_message = AsyncMock()
+    loop = MagicMock()
+    mgr._handles[make_session_key(P, S)].loop = loop
     res = await mgr.send_queued_now(P, S, nonce="b")
     assert res == {"status": "sent", "sent": True}
     assert [n for _c, n in session.list_queued()] == ["b", "a", "c"]
-    mgr.cancel_message.assert_awaited_once_with(P, session_id=S)
+    loop.interject.assert_called_once_with()
+    # Not the Stop button: that also stops the workers and marks the turn.
+    mgr.cancel_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -141,18 +145,19 @@ async def test_send_now_of_a_message_already_gone_does_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_send_now_when_no_turn_runs_delivers_it(tmp_path):
+async def test_send_now_when_no_turn_runs_starts_one_with_it_first(tmp_path):
     # e.g. the turn ended on an error and left the queue in place.
     mgr, session = _agent_manager(tmp_path, running=False)
+    mgr._handles[make_session_key(P, S)].loop = SimpleNamespace(approved_call_running=False)
     session.queue_message("msg a", nonce="a")
     session.queue_message("msg b", nonce="b")
-    mgr.inject_message = AsyncMock(return_value="delivered")
+    mgr._start_loop = AsyncMock()
+    mgr._clear_last_terminal_event = MagicMock()
     res = await mgr.send_queued_now(P, S, nonce="b")
     assert res == {"status": "sent", "sent": True}
-    mgr.inject_message.assert_awaited_once_with(P, "msg b", nonce="b", session_id=S)
-    # Its row leaves the block; the other stays queued (the new turn drains it).
-    assert [e["nonce"] for e in _events(mgr, "chat.pending_dispatched")] == ["b"]
-    assert [n for _c, n in session.list_queued()] == ["a"]
+    # The new run drains the queue itself (and says so for each row).
+    mgr._start_loop.assert_awaited_once_with(P, session_id=S)
+    assert [n for _c, n in session.list_queued()] == ["b", "a"]
 
 
 def test_leftover_after_an_undrained_end_is_not_reported_sent(tmp_path):

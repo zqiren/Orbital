@@ -2235,14 +2235,15 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('draft stays');
   });
 
-  // Steering (2026-11-26): this chat's own agent takes a queued message at
-  // its next step, so its row never offers to stop the turn.
-  it("a row behind this chat's own agent offers no stop-and-send-now", async () => {
+  // 2026-12-25: a step can be long, so its row offers it too; the run goes on.
+  it("send now of a row behind this chat's own agent names it by nonce", async () => {
     await seedQueued([{ nonce: 'n-now', content: 'next step please' }]);
     expect(rowTexts()).toEqual(['next step please']);
-    expect(container.querySelector('[data-testid="queue-row-send-now"]')).toBeNull();
-    expect(container.querySelector('[data-testid="queue-row-edit"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="queue-row-delete"]')).not.toBeNull();
+    const sendNow = container.querySelector('[data-testid="queue-row-send-now"]');
+    expect(sendNow?.getAttribute('aria-label')).toBe('Send now');
+    await click(sendNow);
+    expect(sendPendingNowCalls).toEqual([['p1', 's1', { nonce: 'n-now' }]]);
+    expect(rowTexts()).toEqual(['next step please']); // until the daemon says so
     await act(async () => {
       emitWs('chat.pending_dispatched', {
         type: 'chat.pending_dispatched', project_id: 'p1', session_id: 's1', nonce: 'n-now',
@@ -2250,6 +2251,28 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
     });
     expect(rows()).toHaveLength(0);
     expect(chatText()).toContain('next step please');
+  });
+
+  it('send now: the partial reply lands above the message that cut it short', async () => {
+    chatInitialResponse = { data: [{ role: 'user', content: 'write the guide', source: 'user', timestamp: '2026-12-25T10:00:00Z' }], total: 1 };
+    await seedQueued([{ nonce: 'n-cut', content: 'use kilometres' }]);
+    const delta = (text: string, is_final = false) => emitWs('chat.stream_delta', {
+      type: 'chat.stream_delta', project_id: 'p1', session_id: 's1', text, reasoning_content: '',
+      source: 'management', is_final, seq: 1,
+    });
+    await act(async () => { delta('Half of the '); });
+    await act(async () => {
+      // One socket burst, before React renders in between.
+      delta('answer');
+      delta('', true);
+      emitWs('chat.pending_dispatched', {
+        type: 'chat.pending_dispatched', project_id: 'p1', session_id: 's1', nonce: 'n-cut',
+      });
+    });
+    await flushEffects();
+    const text = chatText() ?? '';
+    expect(text).toContain('Half of the answer');
+    expect(text.indexOf('Half of the answer')).toBeLessThan(text.indexOf('use kilometres'));
   });
 
   it('a plain "queued" answer (the wait state) is a normal bubble, no row', async () => {

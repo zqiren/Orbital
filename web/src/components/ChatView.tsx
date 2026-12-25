@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
   MessageSquareQuote,
@@ -3795,48 +3796,53 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       if (e.is_final) {
         // Text still waiting for its frame lands first, so the final message
         // is the whole concatenation.
-        streamBufferRef.current?.flush();
-        setStream((prev) => {
-          if (!prev) {
+        // Committed at once (flushSync): the bubble is added from inside this
+        // updater, and with Send now the message that cut the reply short is
+        // painted by the very next event, which would otherwise land first.
+        flushSync(() => {
+          streamBufferRef.current?.flush();
+          setStream((prev) => {
+            if (!prev) {
+              return null;
+            }
+            const finalText = prev.text + e.text;
+            if (finalText.trim()) {
+              // [STATUS: …]: a reply that is only its status is a step of the
+              // running capsule, not a bubble; a reply with text keeps its
+              // bubble and its status labels the tools that follow.
+              const status = statusOf(finalText);
+              const statusOnly = isStatusOnly(finalText);
+              const ts = new Date().toISOString();
+              setItems((prevItems) => {
+                if (status && statusOnly) return appendLiveStatus(prevItems, status, e.source, ts);
+                // Already applied (this handler can run twice): the bubble,
+                // maybe followed by the capsule its status opened.
+                let k = prevItems.length - 1;
+                const tailRun = prevItems[k];
+                if (tailRun && tailRun.type === 'agent_run' && tailRun.status === 'running' &&
+                    tailRun.items.every((c) => c.type === 'agent_message')) k--;
+                const tailMsg = prevItems[k];
+                if (status && tailMsg && tailMsg.type === 'agent_message' && tailMsg.content === finalText) return prevItems;
+                // Visible text closes any open live capsule first, then appends.
+                const afterCapsule = finalizeLiveCapsule(prevItems, 'completed');
+                const last = afterCapsule[afterCapsule.length - 1];
+                if (last && last.type === 'agent_message' && 'content' in last && last.content === finalText) {
+                  return afterCapsule;
+                }
+                const withBubble: DisplayItem[] = [
+                  ...afterCapsule,
+                  {
+                    type: 'agent_message',
+                    content: finalText,
+                    source: e.source,
+                    timestamp: ts,
+                  },
+                ];
+                return status ? appendLiveStatus(withBubble, status, e.source, ts, true) : withBubble;
+              });
+            }
             return null;
-          }
-          const finalText = prev.text + e.text;
-          if (finalText.trim()) {
-            // [STATUS: …]: a reply that is only its status is a step of the
-            // running capsule, not a bubble; a reply with text keeps its
-            // bubble and its status labels the tools that follow.
-            const status = statusOf(finalText);
-            const statusOnly = isStatusOnly(finalText);
-            const ts = new Date().toISOString();
-            setItems((prevItems) => {
-              if (status && statusOnly) return appendLiveStatus(prevItems, status, e.source, ts);
-              // Already applied (this handler can run twice): the bubble,
-              // maybe followed by the capsule its status opened.
-              let k = prevItems.length - 1;
-              const tailRun = prevItems[k];
-              if (tailRun && tailRun.type === 'agent_run' && tailRun.status === 'running' &&
-                  tailRun.items.every((c) => c.type === 'agent_message')) k--;
-              const tailMsg = prevItems[k];
-              if (status && tailMsg && tailMsg.type === 'agent_message' && tailMsg.content === finalText) return prevItems;
-              // Visible text closes any open live capsule first, then appends.
-              const afterCapsule = finalizeLiveCapsule(prevItems, 'completed');
-              const last = afterCapsule[afterCapsule.length - 1];
-              if (last && last.type === 'agent_message' && 'content' in last && last.content === finalText) {
-                return afterCapsule;
-              }
-              const withBubble: DisplayItem[] = [
-                ...afterCapsule,
-                {
-                  type: 'agent_message',
-                  content: finalText,
-                  source: e.source,
-                  timestamp: ts,
-                },
-              ];
-              return status ? appendLiveStatus(withBubble, status, e.source, ts, true) : withBubble;
-            });
-          }
-          return null;
+          });
         });
         fetchLatestMessage();
         scrollToBottom();

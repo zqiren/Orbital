@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Callable
 from uuid import uuid4
 
-from agent_os.platform.proc_runner import run_foreground
+from agent_os.platform.proc_runner import current_interrupt, run_foreground
 from agent_os.utils.subprocess_flags import win_no_window_flags
 
 from .base import Tool, ToolResult
@@ -134,9 +134,15 @@ _PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY")
 
 
 def _timeout_content(output: str) -> str:
-    """The tool result for a timed-out command: the hint, then what it printed."""
+    """The tool result for a command that was killed: at the timeout (the
+    hint, then what it printed), or because the user pressed Send now."""
     if len(output) > _HARD_CAP:
         output = output[:_HARD_CAP] + "\n[OUTPUT TRUNCATED at 50,000 characters]"
+    interrupt = current_interrupt()
+    if interrupt is not None and interrupt.killed:
+        content = ("Stopped: the user sent a message while this command was "
+                   "running. It did not finish.")
+        return content + (f"\nOutput before it stopped:\n{output}" if output else "")
     content = f"Error: command timed out after {_TIMEOUT} seconds{_TIMEOUT_HINT}"
     if output:
         content += f"\nOutput before the timeout:\n{output}"

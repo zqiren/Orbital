@@ -35,6 +35,8 @@ Two layers, so the background jobs of spec 134 Part B can reuse the pieces:
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import os
 import shutil
@@ -42,6 +44,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 
@@ -67,6 +70,62 @@ _COUNT_CHUNK = 1024 * 1024
 
 #: How long a timed-out tree gets between SIGTERM and SIGKILL (POSIX).
 KILL_GRACE_S = 0.5
+
+#: How often a wait looks at its ``CommandInterrupt``.
+INTERRUPT_POLL_S = 0.2
+
+
+class CommandInterrupt:
+    """Ends the foreground command that runs under it before its timeout
+    (Send now, 2026-12-25). ``killed`` says it really cut one short; a command
+    that ended by itself first is not marked."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+        self.killed = False
+
+    def set(self) -> None:
+        self._event.set()
+
+    def is_set(self) -> bool:
+        return self._event.is_set()
+
+
+_INTERRUPT: contextvars.ContextVar[CommandInterrupt | None] = contextvars.ContextVar(
+    "command_interrupt", default=None)
+
+
+def current_interrupt() -> CommandInterrupt | None:
+    """The interrupt this call runs under, if any."""
+    return _INTERRUPT.get()
+
+
+@contextlib.contextmanager
+def interruptible(interrupt: CommandInterrupt):
+    """Foreground commands started in this context stop when it is set."""
+    token = _INTERRUPT.set(interrupt)
+    try:
+        yield interrupt
+    finally:
+        _INTERRUPT.reset(token)
+
+
+def wait_interruptible(wait, timeout: float):
+    """``wait(seconds)`` (an exit code, or None while still running) until the
+    command ends, *timeout* passes, or the current interrupt is set. None in
+    the last two cases: the caller kills the tree."""
+    interrupt = current_interrupt()
+    if interrupt is None:
+        return wait(timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        code = wait(max(0.0, min(INTERRUPT_POLL_S, left)))
+        if code is not None or left <= 0:
+            return code
+        if interrupt.is_set():
+            interrupt.killed = True
+            return None
 
 
 # ---------------------------------------------------------------------------
@@ -558,8 +617,8 @@ def run_foreground(
     """Run *argv* to completion or *timeout*, whichever comes first.
 
     Returns within the timeout plus the kill grace, whatever the command
-    started. On timeout the whole tree is killed and the partial output
-    returned. *log_dir* is where the log is written (None: the user's temp
+    started. On timeout, and when the current ``CommandInterrupt`` is set,
+    the whole tree is killed and the partial output returned. *log_dir* is where the log is written (None: the user's temp
     folder); a truncated log moves to *keep_dir*.
     """
     started = time.monotonic()
@@ -570,11 +629,11 @@ def run_foreground(
         _remove_quietly(log_path)
         raise
     try:
-        code = proc.wait(timeout=timeout)
-        timed_out = code is None
+        code = wait_interruptible(proc.wait, timeout)
+        timed_out = code is None  # or interrupted: see CommandInterrupt.killed
         if timed_out:
-            logger.info("Command timed out after %ss; killing its process tree "
-                        "(pid %d)", timeout, proc.pid)
+            logger.info("Command timed out (%ss) or was interrupted; killing "
+                        "its process tree (pid %d)", timeout, proc.pid)
             proc.kill_tree()
     finally:
         proc.close()

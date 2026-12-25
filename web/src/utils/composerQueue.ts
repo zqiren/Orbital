@@ -56,12 +56,9 @@ export interface QueueRow {
   /** False only for an old entry whose attachments cannot be restored. */
   editable: boolean;
   queuedAt: string;
-  /** "Send now" is offered on a worker row only: this chat's own agent
-   *  takes a queued message at its next step. */
-  canSendNow: boolean;
-  /** The worker's "send now" puts the message into its running turn
-   *  (Claude Code, Codex, Pi in the user's own turn) instead of stopping
-   *  that turn, so its label carries no "stop". */
+  /** "Send now" goes into the running turn, which carries on with it (this
+   *  chat's own agent; Claude Code, Codex, Pi in the user's own turn)
+   *  instead of stopping that turn, so its label carries no "stop". */
   sendNowSteers: boolean;
 }
 
@@ -98,7 +95,7 @@ export function queueRows(
     if (e.sessionId !== sessionId) continue;
     rows.push({
       key: `n:${nonce}`, kind: 'own', text: e.text, chips: e.chips, editable: e.editable,
-      queuedAt: e.queuedAt, canSendNow: false, sendNowSteers: false,
+      queuedAt: e.queuedAt, sendNowSteers: true,
     });
   }
   for (const w of worker) {
@@ -106,7 +103,7 @@ export function queueRows(
     rows.push({
       key: `d:${w.dispatchId}`, kind: 'worker', handle: w.handle,
       text: w.text, chips: w.chips, editable: w.editable, queuedAt: w.queuedAt,
-      canSendNow: true, sendNowSteers: w.steers === true,
+      sendNowSteers: w.steers === true,
     });
   }
   // Stable: equal times keep insertion order (own first, as they were added).
