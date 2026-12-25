@@ -85,14 +85,34 @@ describe('DesktopSidebar — projects open in place', () => {
     expect(within(id('project-sessions-p1')).getAllByTestId(/^session-list-item-/)).toHaveLength(5);
   });
 
-  it('the name opens the page and the row, and never folds it; the row is current', () => {
+  it('the name goes to the project’s page and folds or unfolds the row', () => {
     render(<Harness />);
-    fireEvent.click(id('sidebar-project-name-p2'));
-    expect(spies.onOpenProject).toHaveBeenCalledWith('p2');
-    expect(isOpen('p2')).toBe(true);
-    expect(isOpen('p1')).toBe(true); // several at once
+    fireEvent.click(id('sidebar-project-name-p2')); // folded: opens
+    expect(['p1', 'p2'].map(isOpen)).toEqual([true, true]);
     expect(selected()).toEqual(['sidebar-project-p2']);
-    fireEvent.click(id('sidebar-project-name-p2'));
+    fireEvent.click(id('sidebar-project-name-p1')); // open, another page up: folds, and stays folded on arrival
+    expect(['p1', 'p2'].map(isOpen)).toEqual([false, true]);
+    expect(selected()).toEqual(['sidebar-project-p1']);
+    fireEvent.click(id('sidebar-project-name-p1')); // its page is up
+    expect(isOpen('p1')).toBe(true);
+    expect(selected()).toEqual(['sidebar-project-p1']);
+  });
+
+  it('from a conversation the name leaves it for the page and folds the row', () => {
+    render(<Harness />);
+    fireEvent.click(id('session-list-item-a2'));
+    fireEvent.click(id('sidebar-project-name-p1'));
+    expect(spies.onOpenProject).toHaveBeenCalledWith('p1');
+    expect(isOpen('p1')).toBe(false);
+  });
+
+  it('a double-click on a name counts once when it moves, twice when it does not', () => {
+    render(<Harness />);
+    fireEvent.click(id('sidebar-project-name-p2'), { detail: 1 });
+    fireEvent.click(id('sidebar-project-name-p2'), { detail: 2 });
+    expect(isOpen('p2')).toBe(true);
+    fireEvent.click(id('sidebar-project-name-p2'), { detail: 1 });
+    fireEvent.click(id('sidebar-project-name-p2'), { detail: 2 });
     expect(isOpen('p2')).toBe(true);
   });
 
@@ -101,7 +121,6 @@ describe('DesktopSidebar — projects open in place', () => {
     expect(id('sidebar-fold-p1')).toHaveAccessibleName('Collapse Corner Shop');
     fireEvent.click(id('sidebar-fold-p1'));
     fireEvent.click(id('sidebar-fold-p2'));
-    expect(spies.onOpenProject).not.toHaveBeenCalled();
     expect(id('sidebar-fold-p1')).toHaveAccessibleName('Expand Corner Shop');
     unmount();
     render(<Harness />);
@@ -231,6 +250,25 @@ describe('DesktopSidebar — rows and marks', () => {
 });
 
 describe('DesktopSidebar — menus', () => {
+  it('the arrow says what it does, and folds another project without moving', () => {
+    render(<Harness start={{ name: 'project', projectId: 'p2' }} />);
+    expect(id('sidebar-fold-p1').getAttribute('data-tip')).toBe('Collapse');
+    fireEvent.click(id('sidebar-fold-p1'));
+    expect(id('sidebar-fold-p1').getAttribute('data-tip')).toBe('Expand');
+    expect(has('project-sessions-p1')).toBe(false);
+    expect(id('sidebar-project-name-p2').getAttribute('aria-current')).toBe('page');
+    expect(spies.onOpenProject).not.toHaveBeenCalled();
+  });
+
+  it('a project’s + starts a conversation there, and opens a folded project', () => {
+    render(<Harness />);
+    expect(id('sidebar-project-new-p1').className).toContain('is-kept'); // open: always shown
+    expect(id('sidebar-project-new-p2').className).not.toContain('is-kept');
+    fireEvent.click(id('sidebar-project-new-p2'));
+    expect(spies.onNewInProject).toHaveBeenCalledWith('p2');
+    expect(has('project-sessions-p2')).toBe(true);
+  });
+
   it('a project’s … has Automations and Settings, and a right-click opens the same', () => {
     render(<Harness />);
     fireEvent.click(id('sidebar-project-more-p1'));

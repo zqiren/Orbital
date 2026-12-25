@@ -9,9 +9,12 @@
  * folded to a 20px strip and the session column that took its place, so a
  * conversation in any project is one click from anywhere.
  *
- * A project row: the name opens the project's page and opens the row; the
- * folder only folds and unfolds (on hover it turns into the chevron); "…" and
- * a right-click offer Automations and Settings; dragging reorders. Sessions
+ * A project row: the name goes to the project's page and folds or unfolds the
+ * row; the folder only folds and unfolds, moving the user nowhere (on hover it
+ * turns into the chevron); "+" opens the page to start a conversation, and an
+ * open project always shows it; "…" and a right-click offer
+ * Automations and Settings (on hover, as is a folded project's +); dragging
+ * reorders. Sessions
  * with no project are not listed here: they are on the New session page and
  * in the search. Which conversations show, the highlight and the name's
  * weight: utils/sidebarRows. What the device remembers: utils/sidebarState.
@@ -170,6 +173,19 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
     setOpen(here.projectId, true);
   }, [here?.key, route.name, setOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The name: to the page, and fold or unfold. Marked as arrived first, or
+  // arriving would open what this folds. The second half of a double-click
+  // that moved the user is dropped: it would undo the first half.
+  const movedByClickRef = useRef<string | null>(null);
+  function clickName(projectId: string, clicks: number) {
+    if (clicks > 1 && movedByClickRef.current === projectId) return;
+    const key = `${projectId}\u0000`;
+    movedByClickRef.current = here?.key === key ? null : projectId;
+    arrivedRef.current = key;
+    setOpen(projectId, !open.has(projectId));
+    props.onOpenProject(projectId);
+  }
+
   const current = sidebarCurrent(route, (id) => open.has(id));
 
   const [activeOnly, setActiveOnly] = useState(readActiveOnly);
@@ -206,6 +222,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           data-testid={`sidebar-fold-${id}`}
           aria-expanded={isOpen}
           aria-label={t(isOpen ? 'sidebar.fold' : 'sidebar.unfold', { name })}
+          data-tip={t(isOpen ? 'sidebar.fold.tip' : 'sidebar.unfold.tip')}
           onClick={() => setOpen(id, !isOpen)}
           className="side-ic side-fold"
         >
@@ -223,10 +240,8 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           data-testid={`sidebar-project-name-${id}`}
           aria-current={selected ? 'page' : undefined}
           title={[name, statusSummaries[id]].filter(Boolean).join('\n')}
-          onClick={() => {
-            setOpen(id, true);
-            props.onOpenProject(id);
-          }}
+          aria-expanded={isOpen}
+          onClick={(e) => clickName(id, e.detail)}
           className="side-name"
           style={{ fontWeight: projectNameWeight(name) }}
         >
@@ -246,6 +261,20 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           className="side-more"
         >
           <MoreHorizontal size={14} aria-hidden="true" />
+        </button>
+        {/* Last, so it stays put when "…" shows beside it. */}
+        <button
+          type="button"
+          data-testid={`sidebar-project-new-${id}`}
+          aria-label={`${name} · ${t('sessionSidebar.newSessionRow')}`}
+          data-tip={t('sessionSidebar.newSessionRow')}
+          onClick={() => {
+            setOpen(id, true);
+            props.onNewInProject(id);
+          }}
+          className={`side-more${isOpen ? ' is-kept' : ''}`}
+        >
+          <Plus size={14} aria-hidden="true" />
         </button>
       </div>
     );
