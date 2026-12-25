@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { parseAskAnswer, stripTurnNote } from '../utils/askAnswer';
+import {
+  formatAskAnswers, parseAskAnswer, parseAskAnswers, plainAnswers, stripTurnNote, type AskAnswer,
+} from '../utils/askAnswer';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Clock, Pencil, RotateCw } from './icons';
 import HintSign from './HintSign';
@@ -139,6 +141,9 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
   );
 }
 
+/** The question over an answer, inside a bubble that carries several. */
+const PAIR_QUESTION = 'm-0 mb-0.5 text-caption opacity-70 whitespace-normal break-words';
+
 /**
  * Spec 156 §5.2 — the bubble as an editor. The chips stay above the text,
  * read-only; Enter sends, Shift+Enter is a newline, Enter while an IME is
@@ -148,6 +153,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
  */
 function MessageEditor({
   initial,
+  pairs,
   chips,
   canSendEmpty,
   busy,
@@ -155,6 +161,8 @@ function MessageEditor({
   onSend,
 }: {
   initial: string;
+  /** Several answers in one message: one field each, under its question. */
+  pairs: readonly AskAnswer[];
   chips: ReactNode;
   canSendEmpty: boolean;
   busy: boolean;
@@ -162,56 +170,68 @@ function MessageEditor({
   onSend: (body: string) => void;
 }) {
   const t = useT();
-  const [text, setText] = useState(initial);
-  const ref = useRef<HTMLTextAreaElement>(null);
-  const fit = () => {
-    const el = ref.current;
+  const [texts, setTexts] = useState<string[]>(
+    () => (pairs.length > 0 ? pairs.map((p) => p.words) : [initial]),
+  );
+  const refs = useRef<(HTMLTextAreaElement | null)[]>([]);
+  const fit = (el: HTMLTextAreaElement | null) => {
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${el.scrollHeight}px`;
   };
   // Caret at the end, the box sized to the text, on open.
   useLayoutEffect(() => {
-    const el = ref.current;
+    refs.current.forEach(fit);
+    const el = refs.current[0];
     if (!el) return;
-    fit();
     el.focus({ preventScroll: true });
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
-  const canSend = !busy && (text.trim().length > 0 || canSendEmpty);
+  const canSend = !busy && (texts.some((v) => v.trim().length > 0) || canSendEmpty);
   const send = () => {
-    if (canSend) onSend(text.trim());
+    if (!canSend) return;
+    onSend(pairs.length > 0
+      ? formatAskAnswers(pairs
+        .map((p, i) => ({ ...p, words: texts[i].trim() }))
+        .filter((p) => p.words))
+      : texts[0].trim());
   };
   return (
     <div className="flex w-[min(70%,680px)] flex-col gap-2 max-md:w-full" data-testid="message-editor">
-      <div className="rounded-lg rounded-tr-sm bg-bubble px-3 py-2 shadow-[0_0_0_1px_rgb(83_154_248/0.55)]">
+      <div className="flex flex-col gap-2.5 rounded-lg rounded-tr-sm bg-bubble px-3 py-2 shadow-[0_0_0_1px_rgb(83_154_248/0.55)]">
         {chips}
-        <textarea
-          ref={ref}
-          rows={1}
-          value={text}
-          aria-label={t('chat.message.edit')}
-          data-testid="message-editor-input"
-          onChange={(e) => {
-            setText(e.target.value);
-            fit();
-          }}
-          onKeyDown={(e) => {
-            // Same guard as the composer: Enter during IME composition picks a
-            // candidate, it never sends.
-            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              onCancel();
-              return;
-            }
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              send();
-            }
-          }}
-          className="block max-h-[min(50vh,420px)] w-full resize-none overflow-y-auto border-0 bg-transparent p-0 text-body text-bubble-text outline-none"
-        />
+        {texts.map((text, i) => (
+          <div key={i}>
+            {pairs[i] && <p className={PAIR_QUESTION}>{pairs[i].question}</p>}
+            <textarea
+              ref={(el) => { refs.current[i] = el; }}
+              rows={1}
+              value={text}
+              aria-label={pairs[i]?.question ?? t('chat.message.edit')}
+              data-testid="message-editor-input"
+              onChange={(e) => {
+                const value = e.target.value;
+                setTexts((prev) => prev.map((v, k) => (k === i ? value : v)));
+                fit(e.target);
+              }}
+              onKeyDown={(e) => {
+                // Same guard as the composer: Enter during IME composition picks a
+                // candidate, it never sends.
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  onCancel();
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              className="block max-h-[min(50vh,420px)] w-full resize-none overflow-y-auto border-0 bg-transparent p-0 text-body text-bubble-text outline-none"
+            />
+          </div>
+        ))}
       </div>
       <div className="flex justify-end gap-1.5">
         <button
@@ -416,10 +436,15 @@ export default function ChatMessage({
     // Spec 132: a `/`-picked skill's block follows the attachments block.
     const { strippedContent, skill } = parseSkillBlock(afterAttachments);
     // Spec 146: a message answering an ask shows the question above the words.
-    const { question: askQuestion, rest: afterAsk } = parseAskAnswer(strippedContent);
+    // Several answers in one message are question/answer pairs in the bubble.
+    const combined = parseAskAnswers(strippedContent).length > 1;
+    const { question: askQuestion, rest: afterAsk } = combined
+      ? { question: null, rest: strippedContent }
+      : parseAskAnswer(strippedContent);
     const { text: bodyText, quotes, count: annotationCount } = splitQuotesBlock(
       dropPasteSeparator(afterAsk, pasteSep),
     );
+    const pairs = combined ? parseAskAnswers(bodyText) : [];
     const hasChips = attachments.length > 0 || skill !== null || pasted.length > 0;
     const hasText = bodyText.length > 0;
     const senderLabel = message.target
@@ -454,7 +479,7 @@ export default function ChatMessage({
       </div>
     );
     // Copy carries what the user wrote: the typed words and the pasted texts.
-    const copyText = [bodyText, ...pasted].filter(Boolean).join('\n\n');
+    const copyText = [plainAnswers(bodyText), ...pasted].filter(Boolean).join('\n\n');
     const showEditor = editing && canEdit && onEditSend !== undefined;
     const showEdit = canEdit && onEdit !== undefined;
     const showRetry = canRetry && onRetry !== undefined;
@@ -489,6 +514,7 @@ export default function ChatMessage({
         {showEditor ? (
           <MessageEditor
             initial={bodyText}
+            pairs={pairs}
             chips={chips}
             canSendEmpty={hasChips || annotationCount > 0}
             busy={editBusy}
@@ -504,7 +530,18 @@ export default function ChatMessage({
              the label above it, the way it used to point at the avatar. */
           <div className="float-bubble inline-block max-w-[min(70%,680px)] rounded-lg rounded-tr-sm bg-bubble px-3 py-2 text-body text-bubble-text whitespace-pre-wrap break-words">
             {chips}
-            {hasText && bodyText}
+            {pairs.length > 0
+              ? (
+                <div className="flex flex-col gap-2.5" data-testid="user-message-answers">
+                  {pairs.map((p, i) => (
+                    <div key={i}>
+                      <p className={PAIR_QUESTION}>{p.question}</p>
+                      <div>{p.words.trim()}</div>
+                    </div>
+                  ))}
+                </div>
+              )
+              : hasText && bodyText}
             {annotationCount > 0 && quotes && (
               <div className={hasText ? 'mt-2' : ''}>
                 <button

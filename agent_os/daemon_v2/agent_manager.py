@@ -341,7 +341,14 @@ class AgentManager:
         # callers route through ``DEFAULT_SESSION_ID`` automatically via
         # ``_resolve_session_id`` + ``make_session_key``.
         self._handles: dict[SessionKey, ProjectHandle] = {}
-        self._worker_asks_seen: dict[tuple[str, str], set[str]] = {}
+        # (project, session) → which asks its workers wrote (asks.AskAuthor),
+        # from the first pinned send on.
+        self._worker_ask_authors: dict[tuple[str, str], asks_mod.AskAuthor] = {}
+        # (project_id, answers) → the asks reopened; set by the routes, which
+        # own the ASKS.md writes of the user's actions.
+        self.on_answers_withdrawn = None
+        if process_manager is not None:
+            process_manager.on_worker_tool = self._note_worker_ask_call
         # ``_idle_poll_tasks`` is keyed by ``SessionKey`` so each session in
         # a project has its own poll task. Under the single-slot invariant
         # only one entry per project is ever alive at a time, but keying by
@@ -3459,35 +3466,45 @@ class AgentManager:
 
     def note_worker_asks_baseline(self, project_id: str, session_id: str,
                                   workspace: str) -> None:
-        """Before a pinned send: what is open now, so the worker's turn end can
-        tell which asks it opened (spec 146)."""
+        """Before a pinned send: what is in the file now is not this turn's
+        (spec 146). A send behind a running turn keeps that turn's evidence."""
+        author = self._worker_ask_authors.get((project_id, session_id))
         try:
-            self._worker_asks_seen[(project_id, session_id)] = {
-                a.id for a in asks_mod.read_asks(ProjectPaths(workspace).orbital_dir)
-                if a.is_open}
-        except OSError:
-            self._worker_asks_seen.pop((project_id, session_id), None)
+            if author is None:
+                self._worker_ask_authors[(project_id, session_id)] = asks_mod.AskAuthor(
+                    ProjectPaths(workspace).orbital_dir)
+            else:
+                author.look()
+        except Exception:  # noqa: BLE001 — display only; the send carries on
+            logger.warning("ask baseline failed for %s/%s", project_id, session_id,
+                           exc_info=True)
+
+    def _note_worker_ask_call(self, project_id: str, session_id: str | None,
+                              arguments) -> None:
+        """A worker's tool call started or ended (its full arguments). Noted
+        before the look: the event can arrive after the tool already ran."""
+        author = self._worker_ask_authors.get((project_id, session_id or ""))
+        if author is None:
+            return
+        try:
+            if arguments:
+                author.call(arguments)
+            author.look()
+        except Exception:  # noqa: BLE001 — display only; the turn carries on
+            logger.warning("ask authorship check failed for %s/%s", project_id,
+                           session_id, exc_info=True)
 
     def _note_worker_ask_changes(self, project_id: str, session_id: str | None,
                                  session, row: dict) -> None:
         meta = row.get("_meta") or {}
-        before = self._worker_asks_seen.get((project_id, session_id or ""))
-        if before is None or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal":
+        author = self._worker_ask_authors.get((project_id, session_id or ""))
+        if author is None or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal":
             return
-        project = self._project_store.get_project(project_id) if self._project_store else None
-        workspace = (project or {}).get("workspace")
-        if not workspace:
-            return
-        now = {a.id: a for a in asks_mod.read_asks(ProjectPaths(workspace).orbital_dir)
-               if a.is_open}
-        if now.keys() == before:
-            return
-        self._worker_asks_seen[(project_id, session_id or "")] = set(now)
-        for ask_id, ask in now.items():
-            if ask_id not in before:
-                session.append(ask_card_row(ask))
+        mine, changed = author.take()
+        for ask in mine:
+            session.append(ask_card_row(ask))
         notify = getattr(session, "on_asks_changed", None)
-        if callable(notify):
+        if changed and callable(notify):
             notify()
 
     def _maybe_schedule_worker_memory_record(self, project_id: str,
@@ -3785,7 +3802,9 @@ class AgentManager:
                         outcome = await self._sub_agent_manager.run_record_fork(
                             project_id, session_id, handle,
                             build_worker_memory_record_text(changed, **asked),
-                            workspace=workspace, store=store, cut=cut)
+                            workspace=workspace, store=store, cut=cut,
+                            on_write=lambda args: self._note_worker_ask_call(
+                                project_id, session_id, args))
                         record_fork.add_usage(usage, getattr(outcome, "usage", None))
                     logger.info("memory record of %s/%s (%s) by %s: %s", project_id,
                                 session_id, handle, path, record_fork.usage_text(usage))
@@ -3841,8 +3860,12 @@ class AgentManager:
             logger.warning("memory record of %s/%s (%s): no record in the reply, asked twice; "
                            "using the file tools for this one", project_id, session_id, handle)
             return outcome, False
-        done = await asyncio.to_thread(
-            record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+        author = asks_mod.bind_author(self._worker_ask_authors.get((project_id, session_id or "")))
+        try:
+            done = await asyncio.to_thread(
+                record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+        finally:
+            asks_mod.unbind_author(author)
         logger.info("memory record of %s/%s (%s): added %d, removed %d in %s", project_id,
                     session_id, handle, done.added, done.removed,
                     ", ".join(done.files) or "no file")
@@ -3860,7 +3883,7 @@ class AgentManager:
             if ((goals_draft or self._goals_pending(project_id))
                     and not project_goals_missing(workspace)):
                 await self._confirm_goals(project_id, session_id)
-            if self._worker_asks_seen.get((project_id, session_id or "")) is None:
+            if self._worker_ask_authors.get((project_id, session_id or "")) is None:
                 return
             handle = self._handles.get(make_session_key(project_id, session_id))
             session = handle.session if handle is not None else await self._hydrate_session(
@@ -3937,16 +3960,12 @@ class AgentManager:
 
     async def _confirm_goals(self, project_id: str, session_id: str | None) -> None:
         """Post the goals confirm card (spec 160's 这样理解对吗？) in this
-        session. Never raises. The ask it opens is the daemon's, so the
-        worker's ask baseline takes it in (no second card row later). The
-        project's draft-owed stamp is cleared either way: the card is up
-        (or already was)."""
+        session. Never raises. The ask it opens is the daemon's, which
+        writes its card row itself. The project's draft-owed stamp is cleared
+        either way: the card is up (or already was)."""
         try:
             from agent_os.api.routes import agents_v2
-            ask_id = await agents_v2.post_goals_confirm(project_id, session_id)
-            seen = self._worker_asks_seen.get((project_id, session_id or ""))
-            if ask_id and seen is not None:
-                seen.add(ask_id)
+            await agents_v2.post_goals_confirm(project_id, session_id)
             self._stamp_goals_pending(project_id, False)
         except Exception:  # noqa: BLE001
             logger.warning("goals confirm card failed for %s/%s", project_id, session_id,
@@ -4450,7 +4469,8 @@ class AgentManager:
                              queue_state: str = "chat",
                              routed_by: str | None = None,
                              queue_meta: dict | None = None,
-                             worktree: dict | None = None) -> "str | dict":
+                             worktree: dict | None = None,
+                             before_queued: bool = False) -> "str | dict":
         """Inject a message. Four cases:
         1. Loop running -> queue (returns "queued_same_session")
         1b. Loop paused for approval -> auto-deny pending, deliver, resume
@@ -4474,6 +4494,8 @@ class AgentManager:
         ``queue_meta`` (the typed words and attachments) is kept beside a
         message that queues (Case 1), in memory, for the composer's queue
         block; it changes nothing that is sent or written.
+        ``before_queued`` (send now past an approval card, Case 1b): this
+        message goes ahead of the ones still waiting.
         """
         # Inject (start-work) None-policy: holder if the queue is draining,
         # else the project's persistent chat session (lazy-mint funnel).
@@ -4627,7 +4649,13 @@ class AgentManager:
 
             # 7. Drain any previously queued messages so they don't get
             #    lost between the dismissal and the new message.
+            user_msg: dict = {"role": "user", "content": content, "source": "user"}
+            if nonce:
+                user_msg["nonce"] = nonce
+            if before_queued:
+                handle.session.append(user_msg)
             stale = handle.session.pop_queued_messages()
+            stale_nonces: list[str] = []
             for s_item in stale:
                 if isinstance(s_item, tuple):
                     s_content, s_nonce = s_item
@@ -4636,13 +4664,16 @@ class AgentManager:
                 s_msg: dict = {"role": "user", "content": s_content, "source": "user"}
                 if s_nonce:
                     s_msg["nonce"] = s_nonce
+                    stale_nonces.append(s_nonce)
                 handle.session.append(s_msg)
+            # They are sent: their rows leave the composer.
+            if before_queued:
+                stale_nonces.insert(0, nonce)
+            self._on_queue_drained(project_id, session_id)(stale_nonces)
 
             # 8. Append the new user message.
-            user_msg: dict = {"role": "user", "content": content, "source": "user"}
-            if nonce:
-                user_msg["nonce"] = nonce
-            handle.session.append(user_msg)
+            if not before_queued:
+                handle.session.append(user_msg)
 
             # 9. Broadcast approval resolved so the approval card can show
             #    "Denied" via the normal WS path.
@@ -5152,6 +5183,9 @@ class AgentManager:
                         entry["text"] = meta["text"]
                     if meta.get("attachments"):
                         entry["attachments"] = meta["attachments"]
+                    if meta.get("answers"):
+                        entry["answers"] = [{"id": a["id"], "answer": a["answer"]}
+                                            for a in meta["answers"]]
                 out.append(entry)
         # Messages held back behind an outside agent's current task (kind
         # "worker"; older clients only read kind "same").
@@ -5179,19 +5213,44 @@ class AgentManager:
         race (§12 R2). Broadcasts ``chat.pending_cancelled``.
         """
         removed_any = False
+        reopened: list[dict] | None = None
         if nonce is not None:
             handle = self._handles.get(make_session_key(project_id, session_id))
             if handle is not None and handle.session is not None:
                 remover = getattr(handle.session, "remove_queued_message", None)
+                answers = self._queued_answers_of(handle.session, nonce)
                 if remover is not None and remover(nonce) is not None:
                     removed_any = True
+                    reopened = self._withdraw_answers(project_id, answers)
         self._broadcast(project_id, {
             "type": "chat.pending_cancelled",
             "project_id": project_id,
             "session_id": session_id,
             "nonce": nonce,
         }, session_id=session_id)
-        return {"status": "cancelled", "removed": removed_any}
+        return {"status": "cancelled", "removed": removed_any,
+                **({"reopened": reopened} if reopened is not None else {})}
+
+    @staticmethod
+    def _queued_answers_of(session, nonce: str | None) -> list[dict]:
+        """The asks a queued message of this session answers."""
+        read = getattr(session, "queued_meta", None)
+        meta = read(nonce) if nonce and callable(read) else None
+        answers = meta.get("answers") if isinstance(meta, dict) else None
+        return answers if isinstance(answers, list) else []
+
+    def _withdraw_answers(self, project_id: str, answers: list[dict]) -> list[dict] | None:
+        """A queued message was removed before it went out: reopen the asks it
+        had closed (the routes own ASKS.md writes; None when it answered
+        none). Never raises: the message is already gone."""
+        reopen = getattr(self, "on_answers_withdrawn", None)
+        if not answers or not callable(reopen):
+            return None
+        try:
+            return reopen(project_id, answers)
+        except Exception:
+            logger.exception("could not reopen the asks of a removed message (%s)", project_id)
+            return None
 
     async def cancel_pending(self, project_id: str, session_id: str, *,
                              nonce: str | None = None,
@@ -5203,8 +5262,13 @@ class AgentManager:
         if dispatch_id is None:
             return self.cancel_pending_inject(project_id, session_id, nonce=nonce)
         remover = getattr(self._sub_agent_manager, "remove_queued_prompt", None)
+        # Read before the removal: the answers go with the prompt.
+        answers_of = getattr(self._sub_agent_manager, "queued_answers", None)
+        answers = answers_of(project_id, session_id, dispatch_id) if callable(answers_of) else []
         removed = bool(callable(remover) and await remover(
             project_id, session_id, dispatch_id))
+        reopened = (self._withdraw_answers(project_id, answers)
+                    if removed and isinstance(answers, list) else None)
         self._broadcast(project_id, {
             "type": "chat.pending_cancelled",
             "project_id": project_id,
@@ -5212,19 +5276,23 @@ class AgentManager:
             "nonce": nonce,
             "dispatch_id": dispatch_id,
         }, session_id=session_id)
-        return {"status": "cancelled", "removed": removed}
+        return {"status": "cancelled", "removed": removed,
+                **({"reopened": reopened} if reopened is not None else {})}
 
     async def send_queued_now(self, project_id: str, session_id: str, *,
                               nonce: str | None = None,
                               dispatch_id: str | None = None) -> dict:
-        """The queue block's "send now": stop what is running and send this
-        message next; the others keep their order behind it.
+        """The queue block's "send now": send this message next; the others
+        keep their order behind it.
 
         This chat's own agent (``nonce``): the message moves to the head of
-        the session queue and the turn is stopped through the Stop button's
-        path (``cancel_message``), whose loop-end drain sends the queue, this
-        one first. With no turn running (one that ended on an error keeps its
-        queue), it is delivered as a new message. An outside agent
+        the session queue and the step in progress is cut short
+        (``AgentLoop.interject``), so the same run takes the queue at once.
+        Not the Stop button's path: that marks the turn cancelled, drops the
+        partial reply and stops the workers this session dispatched. With an
+        approval card up it goes past the card, as a typed message does. With
+        no turn running (one that ended on an error keeps its queue), a turn
+        starts and takes the queue. An outside agent
         (``dispatch_id``): that agent's current task is stopped and this
         prompt dispatched first. ``sent`` is False when the message is no
         longer waiting (it already went out or was removed), and when a
@@ -5247,23 +5315,24 @@ class AgentManager:
         if handle is None or handle.session is None:
             return gone
         session = handle.session
-        if handle.task is not None and not handle.task.done():
-            if not session.move_queued_to_front(nonce):
+        sent = {"status": "sent", "sent": True}
+        running = handle.task is not None and not handle.task.done()
+        if (session._paused_for_approval and not running
+                and not handle.loop.approved_call_running):
+            content = session.remove_queued_message(nonce)
+            if content is None:
                 return gone
-            await self.cancel_message(project_id, session_id=session_id)
-            return {"status": "sent", "sent": True}
-        content = session.remove_queued_message(nonce)
-        if content is None:
+            await self.inject_message(project_id, content, nonce=nonce,
+                                      session_id=session_id, before_queued=True)
+            return sent
+        if not session.move_queued_to_front(nonce):
             return gone
-        await self.inject_message(project_id, content, nonce=nonce,
-                                  session_id=session_id)
-        self._broadcast(project_id, {
-            "type": "chat.pending_dispatched",
-            "project_id": project_id,
-            "session_id": session_id,
-            "nonce": nonce,
-        }, session_id=session_id)
-        return {"status": "sent", "sent": True}
+        if running or handle.loop.approved_call_running:
+            handle.loop.interject()
+            return sent
+        self._clear_last_terminal_event(project_id, session_id)
+        await self._start_loop(project_id, session_id=session_id)
+        return sent
 
     def _clear_same_session_pending(self, project_id: str, session_id: str) -> None:
         """A turn ended terminally (error, task cancelled) WITHOUT draining
@@ -5288,6 +5357,9 @@ class AgentManager:
             return
         for _content, nonce in leftover:
             if nonce:
+                # Never delivered: what it answered is still being asked.
+                self._withdraw_answers(
+                    project_id, self._queued_answers_of(handle.session, nonce))
                 self._broadcast(project_id, {
                     "type": "chat.pending_cancelled",
                     "project_id": project_id,
@@ -6060,17 +6132,19 @@ class AgentManager:
         else:
             # Execute the approved tool call (async-aware)
             try:
-                if handle.registry.is_async(pending["tool_name"]):
-                    result = await handle.registry.execute_async(
-                        pending["tool_name"],
-                        pending["tool_args"],
-                    )
-                else:
-                    result = await asyncio.to_thread(
-                        handle.registry.execute,
-                        pending["tool_name"],
-                        pending["tool_args"],
-                    )
+                with handle.loop.running_approved_call(
+                        pending["tool_name"], pending["tool_args"]):
+                    if handle.registry.is_async(pending["tool_name"]):
+                        result = await handle.registry.execute_async(
+                            pending["tool_name"],
+                            pending["tool_args"],
+                        )
+                    else:
+                        result = await asyncio.to_thread(
+                            handle.registry.execute,
+                            pending["tool_name"],
+                            pending["tool_args"],
+                        )
                 handle.session.append_tool_result(
                     tool_call_id, result.content, meta=result.meta
                 )

@@ -138,3 +138,23 @@ describe('a sent message lets the desktop app ask about notifications', () => {
     }
   });
 });
+
+describe('useAgent injectMessage: the asks a message answers', () => {
+  it('one answer keeps the single fields alone', async () => {
+    const { result } = renderHook(() => useAgent());
+    await result.current.injectMessage('p1', 'c', undefined, 'n', undefined, 's1', undefined, undefined,
+      { id: 'aaaaaa', words: 'Hall' });
+    expect(lastBody()).toMatchObject({ ask_id: 'aaaaaa', ask_answer: 'Hall' });
+    expect(lastBody()).not.toHaveProperty('ask_answers');
+  });
+
+  it('several go as a list, the first also in the fields an older daemon reads', async () => {
+    const { result } = renderHook(() => useAgent());
+    await result.current.injectMessage('p1', 'c', undefined, 'n', undefined, 's1', undefined, undefined,
+      [{ id: 'aaaaaa', words: 'Hall' }, { id: 'bbbbbb', words: '40' }]);
+    expect(lastBody()).toMatchObject({
+      ask_id: 'aaaaaa', ask_answer: 'Hall',
+      ask_answers: [{ id: 'aaaaaa', answer: 'Hall' }, { id: 'bbbbbb', answer: '40' }],
+    });
+  });
+});

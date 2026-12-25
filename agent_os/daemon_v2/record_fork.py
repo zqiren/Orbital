@@ -379,7 +379,8 @@ async def run_fork(parent, text: str, *, store: RecordStore | None,
                    allow_write: Callable[[str], bool], env: dict | None = None,
                    dispatch_mcp: dict | None = None, cut: str | None = None,
                    timeout: float = FORK_TURN_TIMEOUT_S, refuse_tools: bool = False,
-                   again: Callable[[str], str | None] | None = None) -> ForkOutcome:
+                   again: Callable[[str], str | None] | None = None,
+                   on_write: Callable[[dict], None] | None = None) -> ForkOutcome:
     """Fork ``parent`` (a live worker transport whose ``can_fork_record`` is
     True) at its last finished turn, run ``text`` there as one turn, then
     stop and delete the fork. Never raises: the outcome says what happened.
@@ -400,6 +401,7 @@ async def run_fork(parent, text: str, *, store: RecordStore | None,
         fork = parent.record_fork(fork_id=fork_id, allow_write=allow_write,
                                   dispatch_mcp=dispatch_mcp, cut=cut,
                                   **({"refuse_tools": True} if refuse_tools else {}))
+        fork.on_record_write = on_write
         entry = fork.record_fork_entry()
         if store is not None:
             store.add_fork(fork_id, entry)

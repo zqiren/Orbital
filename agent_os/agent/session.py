@@ -57,7 +57,9 @@ _UPLOAD_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{6}-")
 
 
 # Spec 146: the wire form of a message answering an ask (web utils/askAnswer.ts).
+# Several answers in one message repeat it, a blank line between them.
 _ASK_ANSWER_RE = re.compile(r'^\[Answer to ask [0-9a-f]{6}, already closed: "[\s\S]*?"\]\n')
+_NEXT_ANSWER_RE = re.compile(r'\n\n\[Answer to ask [0-9a-f]{6}, already closed: "[^\n]*"\]\n')
 
 
 def _strip_machine_prefixes(text: str) -> tuple[str, str | None]:
@@ -100,7 +102,9 @@ def _strip_machine_prefixes(text: str) -> tuple[str, str | None]:
             end = text.find(_QUEUE_CONTRACT_END)
             if end >= 0:
                 text = text[end + len(_QUEUE_CONTRACT_END):]
-    text = _ASK_ANSWER_RE.sub("", text, count=1)
+    text, answers = _ASK_ANSWER_RE.subn("", text, count=1)
+    if answers:
+        text = _NEXT_ANSWER_RE.sub(" · ", text)
     return text, fallback
 
 

@@ -746,3 +746,27 @@ describe('ChatMessage — pasted text blocks', () => {
     expect(onEditSend).toHaveBeenCalledWith(expect.anything(), '');
   });
 });
+
+describe('ChatMessage — several answers in one message', () => {
+  const wire = '[Answer to ask aaaaaa, already closed: "Which venue?"]\nHall\n\n'
+    + '[Answer to ask bbbbbb, already closed: "How many seats?"]\nAbout 40';
+  const message = { type: 'user_message' as const, content: wire, timestamp: '2026-12-25T00:00:00Z' };
+
+  it('reads as question and answer pairs, no wire form', () => {
+    render(<ChatMessage message={message} />);
+    const pairs = screen.getByTestId('user-message-answers');
+    expect([...pairs.children].map((p) => [...p.children].map((c) => c.textContent)))
+      .toEqual([['Which venue?', 'Hall'], ['How many seats?', 'About 40']]);
+    expect(screen.getByTestId('user-message').textContent).not.toContain('[Answer to ask');
+  });
+
+  it('edits each answer in its own field and sends the same wire form back', () => {
+    const onEditSend = vi.fn();
+    render(<ChatMessage message={message} canEdit editing onEditSend={onEditSend} />);
+    const fields = screen.getAllByTestId('message-editor-input') as HTMLTextAreaElement[];
+    expect(fields.map((f) => f.value)).toEqual(['Hall', 'About 40']);
+    fireEvent.change(fields[1], { target: { value: 'About 60' } });
+    fireEvent.keyDown(fields[1], { key: 'Enter' });
+    expect(onEditSend).toHaveBeenCalledWith(message, wire.replace('About 40', 'About 60'));
+  });
+});

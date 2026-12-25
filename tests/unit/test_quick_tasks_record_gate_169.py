@@ -133,7 +133,9 @@ async def test_quick_tasks_worker_terminal_still_notes_ask_changes(tmp_path):
     store, _state = _scratch_store(tmp_path)
     mgr._project_store = store
     session = wmr._plant_session(mgr, tmp_path)
-    mgr._worker_asks_seen[(wmr.PROJECT, wmr.SID)] = set()
+    mgr.note_worker_asks_baseline(wmr.PROJECT, wmr.SID, str(tmp_path))
+    mgr._note_worker_ask_call(wmr.PROJECT, wmr.SID, {
+        "file_path": "orbital/ASKS.md", "new_string": "- open Which colour for the logo?"})
     asks.open_ask(os.path.join(str(tmp_path), "orbital"), "Which colour for the logo?")
     await mgr.inject_system_message(wmr.PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())

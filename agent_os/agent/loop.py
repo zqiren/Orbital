@@ -11,6 +11,7 @@ process response -> execute tools -> repeat.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import functools
 import hashlib
@@ -38,6 +39,7 @@ from agent_os.agent.providers.types import (
 )
 from agent_os.agent.providers.responses_adapter import RESPONSES_STATE_FIELD
 from agent_os.agent.tools.base import ToolResult
+from agent_os.platform import proc_runner
 from agent_os.utils.text_io import read_text_lenient
 from agent_os.agent.tool_result_filters import dispatch_prefilter
 from agent_os.agent.tool_result_lifecycle import (
@@ -660,6 +662,10 @@ class AgentLoop:
         self._inflight_stream: asyncio.Task | None = None
         self._stream_accumulator: StreamAccumulator | None = None
         self._turn_cancelled: bool = False
+        # Send now (interject): this step is cut short, the run carries on.
+        self._interjected: bool = False
+        self._command_interrupt: proc_runner.CommandInterrupt | None = None
+        self._approved_calls = 0
         self._cancellation_marker_appended_this_turn: bool = False
 
         # In-flight refresh task (registered with cancel pathway)
@@ -726,7 +732,10 @@ class AgentLoop:
         self._record_lock_held: bool = False
         # One busy-provider retry per record turn (``_record_call``).
         self._record_retried: bool = False
-        self._open_asks_seen: dict | None = None
+        # Which asks this session wrote (asks.AskAuthor). Lives across runs,
+        # so a call approved between runs or a background command counts.
+        self._ask_author = None
+        self._ask_author_token = None
 
         # Spec 124 §3.7 — the Memory session's loop. ``tool_guard(tc)`` is a
         # deterministic check run before any interceptor: an error string is
@@ -1446,9 +1455,12 @@ class AgentLoop:
             # run_terminal disposition compares against this to detect a turn
             # that appended nothing.
             rows_at_run_start = len(self._session._messages)
-            self._open_asks_seen = self._read_open_asks()
+            self._bind_ask_author()
 
             while True:
+                # Send now covers one step. Cleared together with the drain
+                # (no await between), so a press after it is never lost.
+                self._interjected = False
                 # Drain queued user messages before preparing context
                 queued = self._drain_queued_user_messages()
                 if queued:
@@ -1528,6 +1540,9 @@ class AgentLoop:
                 # Stream LLM response (using active provider from rotation).
                 # Wrap in asyncio.Task so cancel_turn() can interrupt it.
                 active_provider = _all_providers[_current_idx]
+                if self._interjected:
+                    continue  # pressed since the drain above: take it now
+                self._stream_accumulator = None  # never an earlier call's
                 self._inflight_stream = asyncio.create_task(
                     self._stream_response_with(
                         active_provider, context, tool_schemas,
@@ -1547,6 +1562,12 @@ class AgentLoop:
                     if self._session.is_stopped():
                         # terminate() also fired — let outer cleanup run.
                         raise
+                    if self._interjected and not self._turn_cancelled:
+                        # Send now: keep what was said; the top of the loop
+                        # takes the message.
+                        self._keep_partial_reply()
+                        self._note_exit("interjected", iteration)
+                        continue
                     # Bare cancel_turn: exit the while loop. The finally
                     # block + _on_loop_done drain any queued messages and
                     # hot-resume a fresh loop task if needed, preserving
@@ -1981,7 +2002,8 @@ class AgentLoop:
                 for tc in tool_calls:
                     # Cancellation check: if cancel_turn() fired between or
                     # during tool execution, skip remaining tool calls.
-                    if self._turn_cancelled:
+                    # Send now (interject): the same, but the run goes on.
+                    if self._turn_cancelled or self._interjected:
                         break
 
                     # Defer every signal call out of the normal tool path.
@@ -2120,6 +2142,7 @@ class AgentLoop:
                     # Execute tool (async-aware)
                     self._run_tool_calls += 1
                     self.last_run_stats["tool_calls"] += 1
+                    self.note_ask_call(tc["name"], tc["arguments"])
                     try:
                         if _not_offered:
                             result = ToolResult(content=f"Error: unknown tool '{tc['name']}'")
@@ -2129,11 +2152,12 @@ class AgentLoop:
                                 tc["arguments"],
                             )
                         else:
-                            result: ToolResult = await run_sync_tool(
-                                self._tool_registry.execute,
-                                tc["name"],
-                                tc["arguments"],
-                            )
+                            with self._interruptible_call():
+                                result: ToolResult = await run_sync_tool(
+                                    self._tool_registry.execute,
+                                    tc["name"],
+                                    tc["arguments"],
+                                )
                         # Pre-filter tool result before storage
                         filtered_content = dispatch_prefilter(
                             tc["name"], tc["arguments"], result.content,
@@ -2253,6 +2277,19 @@ class AgentLoop:
                     self._session.resolve_pending_tool_calls()
                     self._note_exit("cancel", iteration)
                     break
+
+                # Send now: what had not started does not run. Every other
+                # way this batch may end (approval, dispatch, a full window)
+                # still applies below; otherwise the top of the loop takes
+                # the message.
+                if self._interjected and not exit_outer:
+                    _signal_tc = None
+                    for tc_id in [i for i in map(self._tool_call_id, response.tool_calls)
+                                  if i in self._session.pending_tool_calls]:
+                        self._session.append_tool_result(
+                            tc_id,
+                            "CANCELLED: The user sent a message before this ran.",
+                        )
 
                 # Resolve unprocessed tool calls from this batch on intercept-break
                 if exit_outer and intercepted_tc_id is not None:
@@ -2481,6 +2518,7 @@ class AgentLoop:
             self._running = False
             self.last_run_stats["ended"] = self._loop_exit_path
             self._unbind_seen_state_ids()
+            self._unbind_ask_author()
             # The turn is over: settle the spend corner on the FINAL figure now
             # rather than leaving the debouncer's pending payload to fire (or
             # not) up to a second later. The run's last append almost always
@@ -2678,34 +2716,125 @@ class AgentLoop:
         owed = self._unrecorded_files or []
         self._unrecorded_files = list(dict.fromkeys([*owed, *(files or [])]))
 
-    def _read_open_asks(self) -> dict | None:
-        """Open asks by id, or None without a workspace or on a read failure."""
+    def _bind_ask_author(self) -> None:
+        """At a run's start: this session's tools write as it, and what a call
+        between runs opened gets its row."""
         workspace = self._workspace()
         if not workspace:
-            return None
-        try:
-            found = asks_mod.read_asks(ProjectPaths(workspace).orbital_dir)
-        except OSError:
-            return None
-        return {a.id: a for a in found if a.is_open}
+            return
+        self._unbind_ask_author()
+        if self._ask_author is None:
+            try:
+                self._ask_author = asks_mod.AskAuthor(ProjectPaths(workspace).orbital_dir)
+            except Exception:  # noqa: BLE001 — display only; the run carries on
+                logger.warning("ask baseline failed", exc_info=True)
+                return
+        self._ask_author_token = asks_mod.bind_author(self._ask_author)
+        self._note_ask_changes()
 
-    def _note_ask_changes(self) -> None:
-        """Spec 146: compare the folded file, not the tool, so edit, write and a
-        shell append all count, and a rejected open never shows. Each new ask
-        gets one row the model never sees. Never raises into the run."""
-        before = self._open_asks_seen
-        if before is None:
+    def _unbind_ask_author(self) -> None:
+        if self._ask_author_token is None:
             return
         try:
-            now = self._read_open_asks()
-            if now is None or now.keys() == before.keys():
-                return
-            self._open_asks_seen = now
-            for ask_id, ask in now.items():
-                if ask_id not in before:
-                    self._session.append(ask_card_row(ask))
+            asks_mod.unbind_author(self._ask_author_token)
+        except ValueError:
+            pass  # bound in another context (tests driving run() across tasks)
+        self._ask_author_token = None
+
+    def note_ask_call(self, name: str, arguments) -> None:
+        """Right before a tool call runs: what is in ASKS.md now is not this
+        call's, and what a shell command is about to append is. (edit/write
+        name their ids through the write path.) Never raises."""
+        author = self._ask_author
+        if author is None:
+            return
+        try:
+            author.look()
+            if name in ("shell", "write"):  # write: a script that a command then runs
+                author.call(arguments)
+        except Exception:  # noqa: BLE001 — display only; the call carries on
+            logger.warning("ask authorship check failed", exc_info=True)
+
+    @contextlib.contextmanager
+    def running_approved_call(self, name: str, arguments):
+        """A call the user approved runs off the loop: still this session's."""
+        self.note_ask_call(name, arguments)
+        token = asks_mod.bind_author(self._ask_author)
+        self._approved_calls += 1
+        try:
+            with self._interruptible_call():
+                yield
+        finally:
+            self._approved_calls -= 1
+            asks_mod.unbind_author(token)
+
+    @property
+    def approved_call_running(self) -> bool:
+        """A call the user approved is running; the loop starts after it."""
+        return self._approved_calls > 0
+
+    @contextlib.contextmanager
+    def _interruptible_call(self):
+        """A command this call runs can be cut short by ``interject``."""
+        with proc_runner.interruptible(proc_runner.CommandInterrupt()) as interrupt:
+            self._command_interrupt = interrupt
+            try:
+                yield
+            finally:
+                if self._command_interrupt is interrupt:
+                    self._command_interrupt = None
+
+    @staticmethod
+    def _tool_call_id(tc_raw) -> str:
+        return normalize_tool_call(tc_raw)["id"]
+
+    def interject(self) -> None:
+        """Send now: cut the step in progress short so the queued message at
+        the head of the queue is taken next, in this same run.
+
+        A model reply stops where it is and is kept; a shell command is
+        killed and its output kept; any other tool finishes its call; the
+        calls after it are answered as not run. Unlike ``cancel_turn``
+        nothing is marked as stopped by the user, the run does not end and
+        the workers it dispatched are not touched. A Stop pressed as well
+        wins. Harmless when nothing is running."""
+        if self._memory_record_active:
+            self.yield_memory_record()
+            return
+        self._interjected = True
+        if self._command_interrupt is not None:
+            self._command_interrupt.set()
+        stream = self._inflight_stream
+        if stream is not None and not stream.done():
+            stream.cancel()
+
+    def _keep_partial_reply(self) -> None:
+        """Persist the visible text of a reply that ``interject`` stopped. A
+        half-written tool call cannot run and is dropped."""
+        partial = self._stream_accumulator
+        response = partial.finalize() if partial is not None else None
+        if response is not None and (response.text or "").strip():
+            row = {"role": "assistant", "content": response.text, "source": "management"}
+            reasoning = response.raw_message.get("reasoning_content")
+            if reasoning:
+                row["reasoning_content"] = reasoning
+            self._session.append(row)
+        # The provider's last chunk never came: close the live reply.
+        self._session.notify_stream(StreamChunk(is_final=True))
+
+    def _note_ask_changes(self) -> None:
+        """Spec 146: one row the model never sees for each open ask THIS
+        session wrote, whichever tool wrote it. Any change to the project's
+        open asks refreshes the live views. Never raises into the run."""
+        author = self._ask_author
+        if author is None:
+            return
+        try:
+            mine, changed = author.take()
+            for ask in mine:
+                self._session.append(ask_card_row(ask))
             notify = getattr(self._session, "on_asks_changed", None)
-            if callable(notify):
+            if changed and callable(notify):
                 notify()
         except Exception:  # noqa: BLE001 — display only; the run carries on
             logger.warning("ask change check failed", exc_info=True)
@@ -2921,9 +3050,6 @@ class AgentLoop:
             await hook()
         except Exception:  # noqa: BLE001 — the card must never fail the run
             logger.warning("goals confirm card failed", exc_info=True)
-        # The card's ask is the daemon's own row, not one this run opened.
-        if self._open_asks_seen is not None:
-            self._open_asks_seen = self._read_open_asks()
 
     async def _run_memory_record_turn(self, provider, iteration: int, *,
                                       trigger: str, rows_at_run_start) -> None:

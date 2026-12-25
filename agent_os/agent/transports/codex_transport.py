@@ -980,6 +980,8 @@ class CodexTransport(AgentTransport):
                                       and not (c.get("kind") or {}).get("move_path"))
                     else None
                     for c in changes if isinstance(c, dict)]
+                if callable(self.on_record_write):
+                    self.on_record_write({"changes": changes})
             paths = ", ".join(c.get("path", "") for c in changes)
             verb = "Editing" if phase == "item/started" else "Edited"
             data = {
@@ -1692,6 +1694,8 @@ class CodexTransport(AgentTransport):
         self.record_reply = "\n".join(self._final_texts)
         return self.last_turn_cause or "error"
 
+    #: ``run_fork``'s ``on_write``: hears each file change's arguments.
+    on_record_write = None
     #: The fork's reply text (for the log line), set by ``run_record_turn``.
     record_reply: str = ""
 

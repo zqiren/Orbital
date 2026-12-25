@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
   MessageSquareQuote,
@@ -17,7 +18,7 @@ import { sendTelemetry } from '../utils/telemetry';
 import OrbitalMark from './OrbitalMark';
 import { api, apiWithTotal, ApiError } from '../config';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { useAgent, type InjectResult } from '../hooks/useAgent';
+import { useAgent, type AskReply, type InjectResult } from '../hooks/useAgent';
 import { useQueue } from '../hooks/useQueue';
 import { projectAgents, useAgentAvailability } from '../hooks/useAgentAvailability';
 import { limitSwitch, shortLabel, fullLabel, labelText, accountsOf } from '../utils/accounts';
@@ -77,8 +78,10 @@ import { skillSendParts, type SkillCatalogEntry } from '../lib/skill-catalog';
 import SlashMenu, { useSlashPicker } from './SlashMenu';
 import ComposerDisabledPrompt from './ComposerDisabledPrompt';
 import AskCard from './AskCard';
+import AskListCard from './AskListCard';
 import { useSessionAsks, type SessionAsk } from '../hooks/useSessionAsks';
-import { formatAskAnswer, stripTurnNote } from '../utils/askAnswer';
+import { draftWords, useAskDrafts } from '../hooks/useAskDrafts';
+import { ANSWER_JOINER, formatAskAnswers, plainAnswers, stripTurnNote, type AskAnswer } from '../utils/askAnswer';
 import { changeOptionPrefill, isChangeOption } from '../utils/changeOptionPrefill';
 import PinTargetSelect, { resolveSendTarget } from './PinTargetSelect';
 import WeeklyUsageRing from './WeeklyUsageRing';
@@ -1188,7 +1191,8 @@ import QueueBlock from './QueueBlock';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import SendButton from './SendButton';
 import {
-  fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome, type QueueRow, type QueuedChip,
+  fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome, takeAnswersBack,
+  type QueueRow, type QueuedAnswer, type QueuedChip,
   type SendNowAnswer,
 } from '../utils/composerQueue';
 import SubAgentStatusBar from './SubAgentStatusBar';
@@ -1317,6 +1321,8 @@ interface QueuedSend {
   /** Its "send now" steers into the worker's running turn instead of
    *  stopping it (queue first, 2026-12-01). */
   steers?: boolean;
+  /** The asks it answers: back on the card on edit. */
+  answers?: readonly QueuedAnswer[];
 }
 
 /** Steering (2026-11-26): the daemon's `steers` flag on a queued worker
@@ -1369,6 +1375,8 @@ interface PendingInputEntry {
   editable: boolean;
   queuedAt: string;
   skill?: SkillCatalogEntry | null;
+  /** The asks it answers: back on the card on edit. */
+  answers?: readonly QueuedAnswer[];
 }
 
 /** One attachment on the /inject wire. `local` (desktop app): `path` is the
@@ -1392,7 +1400,7 @@ interface InjectSend {
   pinned: boolean;
   attachments?: AttachmentPayload[];
   skill?: { key: string; path: string };
-  answering?: { id: string; words: string };
+  answering?: AskReply | readonly AskReply[];
   /** Session worktree: the composer's new-worktree toggle, sent only by
    *  the message that creates the session. */
   worktree?: { new: true };
@@ -1407,6 +1415,9 @@ interface InjectSend {
   /** The send failed (the editor puts its text back in the composer). */
   onFailed?: () => void;
 }
+
+/** A queued message the user took back. */
+type TakenBack = Pick<QueuedSend, 'content' | 'text' | 'chips' | 'skill' | 'answers'>;
 
 type MessageRow = Extract<DisplayItem, { type: 'user_message' | 'agent_message' | 'sub_agent_message' }>;
 
@@ -2701,6 +2712,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // still waiting (`removed: true`). `removed: false` means it already went
   // out: nothing is loaded (no double send) and its row just leaves.
   const [queueBusyKey, setQueueBusyKey] = useState<string | null>(null);
+  // Set where the ask card lives, below: a removed message's asks are open
+  // again, and on edit its words go back where they were written.
+  const takenBackRef = useRef<(entry: TakenBack, reopened: readonly string[], edit: boolean) => void>(() => {});
   const takeQueued = useCallback(
     async (row: QueueRow, mode: 'edit' | 'delete') => {
       if (sessionId === undefined) return;
@@ -2712,7 +2726,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           const res = await cancelPendingInput(projectId, entry?.sessionId ?? sessionId, nonce);
           if (res?.removed === true) {
             localNoncesRef.current.delete(nonce);
-            if (mode === 'edit' && entry) restoreIntoComposer(entry.text, entry.chips, entry.skill);
+            if (entry) takenBackRef.current(entry, (res.reopened ?? []).map((a) => a.id), mode === 'edit');
           }
           if (res?.removed === true || res?.removed === false) dropOwnQueued(nonce);
         } else {
@@ -2721,7 +2735,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           const res = await cancelPendingInput(projectId, q?.sessionId ?? sessionId, undefined, dispatchId);
           if (res?.removed === true) {
             if (q?.nonce) localNoncesRef.current.delete(q.nonce);
-            if (mode === 'edit' && q) restoreIntoComposer(q.text, q.chips, q.skill);
+            if (q) takenBackRef.current(q, (res.reopened ?? []).map((a) => a.id), mode === 'edit');
           }
           if (res?.removed === true || res?.removed === false) clearQueuedClock(dispatchId);
         }
@@ -2733,7 +2747,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     },
     // t is unstable; the error copy is read at call time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, sessionId, cancelPendingInput, restoreIntoComposer, dropOwnQueued, clearQueuedClock],
+    [projectId, sessionId, cancelPendingInput, dropOwnQueued, clearQueuedClock],
   );
 
   // Send now: the daemon stops what is running and sends this one next, or,
@@ -2801,6 +2815,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 text: parsed.text,
                 chips: parsed.chips,
                 editable: parsed.editable,
+                answers: parsed.answers,
                 queuedAt: p.queued_at || new Date().toISOString(),
               });
             }
@@ -2817,6 +2832,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 text: parsed.text,
                 chips: parsed.chips,
                 editable: parsed.editable,
+                answers: parsed.answers,
                 queuedAt: p.queued_at || new Date(Date.now() - 1000 + p.position).toISOString(),
               }]);
             }
@@ -3267,7 +3283,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         wireContent: input.content,
         target: input.target,
         pinned: input.target !== undefined,
-        rawText: parts.body,
+        rawText: plainAnswers(parts.body),
       });
     },
   };
@@ -3288,8 +3304,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       wireContent: pending.content,
       target,
       pinned: target !== undefined,
-      rawText: pending.body,
-      onFailed: () => setInputText(pending.body),
+      rawText: plainAnswers(pending.body),
+      onFailed: () => setInputText(plainAnswers(pending.body)),
     });
     // postToInject is a render-scoped function; this runs once per arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3780,48 +3796,53 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       if (e.is_final) {
         // Text still waiting for its frame lands first, so the final message
         // is the whole concatenation.
-        streamBufferRef.current?.flush();
-        setStream((prev) => {
-          if (!prev) {
+        // Committed at once (flushSync): the bubble is added from inside this
+        // updater, and with Send now the message that cut the reply short is
+        // painted by the very next event, which would otherwise land first.
+        flushSync(() => {
+          streamBufferRef.current?.flush();
+          setStream((prev) => {
+            if (!prev) {
+              return null;
+            }
+            const finalText = prev.text + e.text;
+            if (finalText.trim()) {
+              // [STATUS: …]: a reply that is only its status is a step of the
+              // running capsule, not a bubble; a reply with text keeps its
+              // bubble and its status labels the tools that follow.
+              const status = statusOf(finalText);
+              const statusOnly = isStatusOnly(finalText);
+              const ts = new Date().toISOString();
+              setItems((prevItems) => {
+                if (status && statusOnly) return appendLiveStatus(prevItems, status, e.source, ts);
+                // Already applied (this handler can run twice): the bubble,
+                // maybe followed by the capsule its status opened.
+                let k = prevItems.length - 1;
+                const tailRun = prevItems[k];
+                if (tailRun && tailRun.type === 'agent_run' && tailRun.status === 'running' &&
+                    tailRun.items.every((c) => c.type === 'agent_message')) k--;
+                const tailMsg = prevItems[k];
+                if (status && tailMsg && tailMsg.type === 'agent_message' && tailMsg.content === finalText) return prevItems;
+                // Visible text closes any open live capsule first, then appends.
+                const afterCapsule = finalizeLiveCapsule(prevItems, 'completed');
+                const last = afterCapsule[afterCapsule.length - 1];
+                if (last && last.type === 'agent_message' && 'content' in last && last.content === finalText) {
+                  return afterCapsule;
+                }
+                const withBubble: DisplayItem[] = [
+                  ...afterCapsule,
+                  {
+                    type: 'agent_message',
+                    content: finalText,
+                    source: e.source,
+                    timestamp: ts,
+                  },
+                ];
+                return status ? appendLiveStatus(withBubble, status, e.source, ts, true) : withBubble;
+              });
+            }
             return null;
-          }
-          const finalText = prev.text + e.text;
-          if (finalText.trim()) {
-            // [STATUS: …]: a reply that is only its status is a step of the
-            // running capsule, not a bubble; a reply with text keeps its
-            // bubble and its status labels the tools that follow.
-            const status = statusOf(finalText);
-            const statusOnly = isStatusOnly(finalText);
-            const ts = new Date().toISOString();
-            setItems((prevItems) => {
-              if (status && statusOnly) return appendLiveStatus(prevItems, status, e.source, ts);
-              // Already applied (this handler can run twice): the bubble,
-              // maybe followed by the capsule its status opened.
-              let k = prevItems.length - 1;
-              const tailRun = prevItems[k];
-              if (tailRun && tailRun.type === 'agent_run' && tailRun.status === 'running' &&
-                  tailRun.items.every((c) => c.type === 'agent_message')) k--;
-              const tailMsg = prevItems[k];
-              if (status && tailMsg && tailMsg.type === 'agent_message' && tailMsg.content === finalText) return prevItems;
-              // Visible text closes any open live capsule first, then appends.
-              const afterCapsule = finalizeLiveCapsule(prevItems, 'completed');
-              const last = afterCapsule[afterCapsule.length - 1];
-              if (last && last.type === 'agent_message' && 'content' in last && last.content === finalText) {
-                return afterCapsule;
-              }
-              const withBubble: DisplayItem[] = [
-                ...afterCapsule,
-                {
-                  type: 'agent_message',
-                  content: finalText,
-                  source: e.source,
-                  timestamp: ts,
-                },
-              ];
-              return status ? appendLiveStatus(withBubble, status, e.source, ts, true) : withBubble;
-            });
-          }
-          return null;
+          });
         });
         fetchLatestMessage();
         scrollToBottom();
@@ -4785,7 +4806,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 146 / item 160: while this conversation has an open ask, the
   // composer becomes the ask (Claude Code style): the question and its
   // options head the composer, and what is typed under it answers the ask.
-  // One at a time, oldest first; 稍后 (Later) puts the plain composer back
+  // With two or more, the card lists them all, each with its own answer, and
+  // one Send delivers the filled ones as one message (2026-12-25).
+  // 稍后 (Later) puts the plain composer back
   // for this session so a plain message can go out. It sets aside the asks
   // open at that moment only: one the agent opens afterwards takes the
   // composer again, since the point is that a wait is never invisible.
@@ -4796,12 +4819,121 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // fresh session, spec 154): the same card, until answered or dismissed.
   const [askReply, setAskReply] = useState<{ id: string; text: string; sessionId?: string } | null>(null);
   const carriedAsk = askReply && askReply.sessionId === sessionId ? askReply : null;
-  const cardAsk: SessionAsk | null = carriedAsk
-    ? { id: carriedAsk.id, text: carriedAsk.text, due: null, options: [], detail: '' }
-    : sessionAsks.find((a) => !laterIds?.has(a.id)) ?? null;
+  const openAsks = useMemo<SessionAsk[]>(() => {
+    const own = sessionAsks.filter((a) => !laterIds?.has(a.id));
+    return carriedAsk && !own.some((a) => a.id === carriedAsk.id)
+      ? [{ id: carriedAsk.id, text: carriedAsk.text, due: null, options: [], detail: '' }, ...own]
+      : own;
+  }, [carriedAsk, sessionAsks, laterIds]);
+  const askDrafts = useAskDrafts(projectId, sessionId, openAsks);
+  const listedAsks = askDrafts.listed.filter((a) => !laterIds?.has(a.id));
+  // One ask keeps the composer as its answer line. The list stays up for a
+  // last one whose answer is already started, so nothing moves under the
+  // user, and the card never changes shape in the middle of an IME word.
+  const wantsAskList = listedAsks.length > 1
+    || (listedAsks.length === 1 && draftWords(askDrafts.drafts[listedAsks[0].id]) !== '');
+  const [composing, setComposing] = useState(false);
+  const [askList, setAskList] = useState(wantsAskList);
+  if (askList !== wantsAskList && !composing) setAskList(wantsAskList);
+  const cardAsk: SessionAsk | null = askList ? null : listedAsks[0] ?? null;
   // The composer becomes the card while an ask shows: the question, its
   // detail and options, then one bare text line (no pin, no attach).
-  const bareAsk = cardAsk !== null;
+  const bareAsk = askList || cardAsk !== null;
+  const listAnswers: AskAnswer[] = askList
+    ? listedAsks
+      .map((a) => ({ id: a.id, question: a.text, words: draftWords(askDrafts.drafts[a.id]) }))
+      .filter((a) => a.words)
+    : [];
+  // A second ask arriving while the first is being answered in the composer:
+  // the words and the caret go with it to its own field. Back to one: the
+  // caret goes to the composer.
+  const askListFocusRef = useRef(false);
+  /** The composer's words already went to their ask (a queued answer taken
+   *  back): what it holds now is a plain draft. */
+  const composerMovedRef = useRef(false);
+  const askShapeRef = useRef<{ sessionId?: string; single: string | null; list: boolean }>({ single: null, list: false });
+  useLayoutEffect(() => {
+    const prev = askShapeRef.current;
+    askShapeRef.current = { sessionId, single: cardAsk?.id ?? null, list: askList };
+    if (prev.sessionId !== sessionId || prev.list === askList) return;
+    const box = textareaRef.current;
+    if (!askList) {
+      adjustTextareaHeight();
+      if (askListFocusRef.current) box?.focus({ preventScroll: true });
+      return;
+    }
+    const moved = composerMovedRef.current;
+    composerMovedRef.current = false;
+    const id = prev.single;
+    if (id === null || !listedAsks.some((a) => a.id === id)) return;
+    const caret = box && document.activeElement === box ? box.selectionStart : null;
+    if (inputText.trim() && !moved) {
+      askDrafts.setDraft(id, { picked: null, text: inputText });
+      setInputText('');
+    }
+    if (caret !== null) {
+      requestAnimationFrame(() => {
+        const field = composerRef.current?.querySelector<HTMLTextAreaElement>(`[data-ask="${id}"] textarea`);
+        field?.focus({ preventScroll: true });
+        field?.setSelectionRange(caret, caret);
+      });
+    }
+    // Runs on the shape alone: the words are read as they are at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askList, cardAsk?.id, sessionId]);
+  const askLater = () => {
+    setAskReply(null);
+    setAsksLater({ sessionId, ids: new Set([...(laterIds ?? []), ...listedAsks.map((a) => a.id)]) });
+  };
+  /** Asks set aside earlier that must show again. */
+  const showAsksAgain = (ids: readonly string[]) => setAsksLater((prev) => (
+    prev && { ...prev, ids: new Set([...prev.ids].filter((id) => !ids.includes(id))) }
+  ));
+  // An answer taken back from the queue: the caret goes to its field once the
+  // card lists it again.
+  const focusAskRef = useRef<string | null>(null);
+  useEffect(() => {
+    const id = focusAskRef.current;
+    if (id === null || !askList) return;
+    const field = composerRef.current?.querySelector<HTMLTextAreaElement>(`[data-ask="${id}"] textarea`);
+    if (!field) return;
+    focusAskRef.current = null;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+  });
+  takenBackRef.current = (entry, reopened, edit) => {
+    if (reopened.length > 0) {
+      showAsksAgain(reopened);
+      // The daemon says so too; this window need not wait for it.
+      window.dispatchEvent(new Event('orbital:workbench-changed'));
+    }
+    if (!edit) return;
+    if (!entry.answers || entry.answers.length === 0) {
+      restoreIntoComposer(entry.text, entry.chips, entry.skill);
+      return;
+    }
+    const back = takeAnswersBack(entry.answers, reopened, entry.content);
+    // Alone again, an ask is answered in the composer, as it was.
+    const alone = back.card.length === 1 && listedAsks.every((a) => a.id === back.card[0].id);
+    if (alone || back.card.length === 0) {
+      restoreIntoComposer([...back.card.map((a) => a.words), back.composer].filter(Boolean).join('\n'),
+        entry.chips, entry.skill);
+      return;
+    }
+    if (cardAsk) {
+      if (inputText.trim()) askDrafts.setDraft(cardAsk.id, { picked: null, text: inputText });
+      setInputText('');
+      composerMovedRef.current = true;
+    }
+    askDrafts.restore(back.card);
+    focusAskRef.current = back.card[0].id;
+    restoreIntoComposer(back.composer, entry.chips, entry.skill);
+  };
+  const closeCardAsk = (id: string, kind: 'fulfilled' | 'irrelevant') => {
+    askDrafts.clearDrafts([id]);
+    if (carriedAsk?.id === id) setAskReply(null);
+    void closeAsk(id, kind);
+  };
 
   // Dictation (the composer's mic): shown where this page can record and the
   // daemon has voice; not under an ask (that composer is the answer line
@@ -4820,7 +4952,31 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     enabled: dictationOn,
   });
 
-  const askCardNode = cardAsk ? (
+  const askCardNode = askList ? (
+    <div
+      onFocus={() => { askListFocusRef.current = true; }}
+      onBlur={() => {
+        // After the paint: a field that goes with the card also blurs, and
+        // the effect above still needs to know it had the caret.
+        setTimeout(() => {
+          askListFocusRef.current = !!document.activeElement?.closest('[data-testid="ask-list"]');
+        });
+      }}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={() => setComposing(false)}
+    >
+      <AskListCard
+        asks={listedAsks}
+        drafts={askDrafts.drafts}
+        onDraft={askDrafts.setDraft}
+        workspace={project.workspace}
+        onOpenPath={onOpenPath}
+        onDone={(id) => closeCardAsk(id, 'fulfilled')}
+        onNotNeeded={(id) => closeCardAsk(id, 'irrelevant')}
+        onSend={() => { if (canSend && !isCancelling) void sendComposer(); }}
+      />
+    </div>
+  ) : cardAsk ? (
     <AskCard
       ask={cardAsk}
       workspace={project.workspace}
@@ -4841,27 +4997,29 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         }
         void sendComposer(option);
       }}
-      onDone={(id) => { setAskReply(null); void closeAsk(id, 'fulfilled'); }}
-      onNotNeeded={(id) => { setAskReply(null); void closeAsk(id, 'irrelevant'); }}
-      onLater={() => {
-        if (carriedAsk) setAskReply(null);
-        else setAsksLater({ sessionId, ids: new Set(sessionAsks.map((a) => a.id)) });
-      }}
+      onDone={(id) => closeCardAsk(id, 'fulfilled')}
+      onNotNeeded={(id) => closeCardAsk(id, 'irrelevant')}
+      onLater={askLater}
     />
   ) : null;
   useEffect(() => {
     if (!initialAskReply) return;
     setAskReply({ ...initialAskReply, sessionId });
+    showAsksAgain([initialAskReply.id]);
     onDraftConsumed?.();
     textareaRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialAskReply]);
 
+  // Under the list the composer's own line and skill are out of sight: they
+  // wait there, and what goes out is the filled answers.
   const canSend =
     !anyUploading &&
     !anyError &&
-    (hasText || anyDone || annotations.length > 0 || pickedSkill !== null) &&
-    !(attachments.length > 0 && !hasText && !anyDone && pickedSkill === null);
+    (askList
+      ? listAnswers.length > 0 || anyDone || annotations.length > 0
+      : (hasText || anyDone || annotations.length > 0 || pickedSkill !== null) &&
+        !(attachments.length > 0 && !hasText && !anyDone && pickedSkill === null));
   const disabledReason = anyUploading
     ? t('chat.disabled.waitingUploads')
     : anyError
@@ -4908,10 +5066,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
    *  which stays in the field. */
   async function sendComposer(answerText?: string) {
     leftOffOpenedRef.current = null;
-    const text = (answerText ?? inputText).trim();
+    // The answers this message carries: the filled ones of the list, or the
+    // one ask the composer (or a tapped option) answers.
+    const fromList = askList && answerText === undefined;
+    const text = fromList
+      ? listAnswers.map((a) => a.words).join(ANSWER_JOINER)
+      : (answerText ?? inputText).trim();
+    const answers: AskAnswer[] = fromList
+      ? listAnswers
+      : cardAsk && text ? [{ id: cardAsk.id, question: cardAsk.text, words: text }] : [];
     const doneAttachments = attachments.filter((a) => a.status === 'done');
     const pendingAnnotations = annotations;
-    const skill = pickedSkill;
+    const skill = fromList ? null : pickedSkill;
     if (!text && doneAttachments.length === 0 && pendingAnnotations.length === 0 && !skill) return;
     // An ask option answers with the staged files too, so the same rule. The
     // line above the composer says why.
@@ -4941,13 +5107,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         : resolvedPin;
     const target = resolved.target;
     let content = resolved.content;
-    // Spec 146 / item 160: a message typed under the ask card answers that
-    // ask; the inject route closes it in the user's words.
-    const answering = cardAsk && text ? { id: cardAsk.id, words: text } : undefined;
-    if (answering && cardAsk) {
-      content = formatAskAnswer(cardAsk.id, cardAsk.text, content);
+    // Spec 146 / item 160: the inject route closes each answered ask in the
+    // user's words.
+    const answering = answers.length === 0
+      ? undefined
+      : answers.length === 1
+        ? { id: answers[0].id, words: answers[0].words }
+        : answers.map(({ id, words }) => ({ id, words }));
+    const sentDrafts = fromList ? answers.map((a) => [a.id, askDrafts.drafts[a.id]] as const) : [];
+    if (answers.length > 0) {
+      content = formatAskAnswers(answers);
       setAskReply(null);
-      dismissAsk(cardAsk.id);
+      askDrafts.clearDrafts(answers.map((a) => a.id));
+      answers.forEach((a) => dismissAsk(a.id));
     }
 
     // A pasted-text chip is no file: its text rides in `content`.
@@ -4988,7 +5160,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
     // What edit puts back if the message queues: the typed words (an
     // annotated send keeps its quotes); the pasted texts come back as chips.
-    const editableText = pendingAnnotations.length > 0 ? content : text;
+    // An answer goes back to its ask instead (takeAnswersBack).
+    const editableText = pendingAnnotations.length > 0 && answers.length === 0 ? content : text;
     // Pasted texts last, one block each (lib/pasted-text.ts).
     content = appendPastedBlocks(content, pasted);
 
@@ -5005,7 +5178,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const wireContent =
       buildAttachmentsBlock(attachmentsPayload) + skillParts.pointerBlock + content;
 
-    if (answerText === undefined) {
+    if (answerText === undefined && !fromList) {
       setInputText('');
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto';
@@ -5033,7 +5206,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       onLandingSent?.(sendSessionId, skill ? '' : text);
     }
 
-    await postToInject({
+    const delivered = await postToInject({
       sessionId: sendSessionId,
       content,
       wireContent,
@@ -5051,6 +5224,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // user is told the image did not make it.
       notice: annotationUploadFailed ? t('chat.uploadError') : null,
     });
+    // Not delivered: the answers go back on the card.
+    if (!delivered) sentDrafts.forEach(([id, draft]) => askDrafts.setDraft(id, draft));
   }
 
   /**
@@ -5125,6 +5300,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // whose blocks came inside `content` (retry, the editor) has no chips to
     // restore; it stays editable only when it carries no attachments.
     const queuedChips = send.chips ?? [];
+    const queuedAnswers: readonly QueuedAnswer[] | undefined = send.answering
+      && ('id' in send.answering ? [send.answering] : send.answering);
     const queuedEditable = send.chips !== undefined || !hasMachineBlocks(wireContent);
     if (!likelyQueued) paint();
     // The user's own send always re-arms auto-follow and jumps to the bottom,
@@ -5198,6 +5375,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           editable: queuedEditable,
           queuedAt: optimisticTimestamp,
           skill: send.skillEntry ?? null,
+          answers: queuedAnswers,
           steers: (result as typeof result & SteersFlag).steers === true,
         };
         if (held) unpaint();
@@ -5230,6 +5408,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             editable: queuedEditable,
             queuedAt: optimisticTimestamp,
             skill: send.skillEntry ?? null,
+            answers: queuedAnswers,
           });
           return next;
         });
@@ -6302,7 +6481,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           {bareAsk && askCardNode}
           {/* Under an ask the bare text line aligns with the question and
               pills above it (18px in). */}
-          <div className={bareAsk ? 'pl-[18px]' : 'px-1.5 max-md:px-1'}>
+          <div className={askList ? 'hidden' : bareAsk ? 'pl-[18px]' : 'px-1.5 max-md:px-1'}>
           <div className="relative flex min-w-0" data-testid="composer-input">
             {capsuleRow}
             <textarea
@@ -6313,6 +6492,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               // composition, programmatic edits): one full fit on blur.
               onBlur={() => adjustTextareaHeight()}
               onKeyDown={handleKeyDown}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
               onPaste={(e) => { setAttachError(null); handlePaste(e); }}
               // No placeholder under a capsule: the capsule already says what
               // the message is about, and the hint would sit behind it.
@@ -6458,6 +6639,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               const showSend = !showStop;
               return (
                 <div className="ml-0.5 flex shrink-0 items-center">
+                  {askList && (
+                    <button
+                      type="button"
+                      onClick={askLater}
+                      className="mr-3 text-body text-secondary hover:text-primary whitespace-nowrap max-md:min-h-[44px] max-md:px-1"
+                    >
+                      {t('chat.ask.later')}
+                    </button>
+                  )}
                   {showStop && (
                     <SendButton
                       kind="stop"
