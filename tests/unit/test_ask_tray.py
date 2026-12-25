@@ -44,7 +44,7 @@ def _run_with_ask(tmp_path, *, text="Keep the 9,800 creator?"):
     def execute(name, args):
         if name != "shell":
             return real(name, args)
-        subprocess.run(args["command"], shell=True, check=True, cwd=str(tmp_path))
+        subprocess.run(["sh", "-c", args["command"]], check=True, cwd=str(tmp_path))
         return ToolResult(content="")
 
     tools.execute = execute
