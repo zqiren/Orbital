@@ -58,10 +58,10 @@ export function agentMade(d: ProjectPageData): ProjectPageData {
   return d.artifacts.every(made) ? d : { ...d, artifacts: d.artifacts.filter(made) };
 }
 
-/** Nothing accumulated yet: no session, no artifact, no memory entry or goals text. The page then shows only its
- *  head and the line under it. */
+/** Nothing here yet: no session, no file (the folder's own ones count), no memory entry or goals text. The page then
+ *  shows only its head. */
 export function isBlank(d: ProjectPageData): boolean {
-  return d.sessions.length === 0 && !d.artifacts.some(made)
+  return d.sessions.length === 0 && d.artifacts.length === 0
     && d.memory.files.every((f) => !f.exists || (f.entries.length === 0 && f.tokens === 0));
 }
 

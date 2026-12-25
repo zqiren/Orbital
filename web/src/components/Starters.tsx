@@ -7,7 +7,7 @@
  * fills the composer and never sends.
  */
 
-import { ArrowUp, Clock, Eye, MessageSquarePlus, type LucideIcon } from './icons';
+import { ArrowUp, Clock, Eye, ListChecks, MessageSquarePlus, Play, type LucideIcon } from './icons';
 import { useT } from '../i18n/useT';
 import { starterText, type Starter, type StarterKey } from '../utils/starters';
 
@@ -16,6 +16,8 @@ const ICON: Record<StarterKey, LucideIcon> = {
   'starter.lastWeek': Clock,
   'starter.here': Clock,
   'starter.review': Eye,
+  'starter.goals': ListChecks,
+  'starter.first': Play,
 };
 
 export default function Starters({ starters, onPick, hidden = false, className = '' }: {

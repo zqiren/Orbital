@@ -10,6 +10,7 @@ import {
   ICON_STROKE_STRONG,
 } from './icons';
 import Starters from './Starters';
+import type { ProjectStart } from './context/ProjectContextPage';
 import { starterText, startersFor } from '../utils/starters';
 import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import LeftOffCards from './LeftOffCards';
@@ -1297,6 +1298,9 @@ interface ChatViewProps {
    * bubble, with the text sent (the session's title until the list has it).
    */
   landing?: React.ReactNode;
+  /** How far that project has come. With nothing to draw (`empty`) the
+   *  composer sits in the middle, as on the New session page. */
+  landingStart?: ProjectStart;
   onStartSession?: () => Promise<string | undefined>;
   onLandingSent?: (sessionId: string, text: string) => void;
 }
@@ -1463,7 +1467,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingStart = 'used', onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -1843,15 +1847,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }), [projectId, pinSessions, canOpenSession]);
   // What a project with no conversation open offers to ask, until the user's
   // first message anywhere: above the composer on its page (the composer stays
-  // at the foot of the page when they go), or in the middle of an empty chat.
+  // at the foot of the page when they go), under it in an empty project, or in
+  // the middle of an empty chat.
   const firstRun = useBeforeFirstSend();
+  const newProject = landing !== undefined && (landingStart === 'empty' || landingStart === 'untouched');
   const starters = useMemo(() => (firstRun ? startersFor({
-    place: 'project',
+    place: newProject ? 'new' : 'project',
     recipient: pinnedTarget ?? null,
     managerReady,
     agents: pinAgents,
     availability: agentAvailability,
-  }) : []), [firstRun, pinnedTarget, managerReady, pinAgents, agentAvailability]);
+  }) : []), [firstRun, newProject, pinnedTarget, managerReady, pinAgents, agentAvailability]);
   /** Switch to the agent the button under a stopped reply names, and leave the
    *  caret in the composer: the next words go to it. */
   const continueWith = useCallback((slug: string, accountId?: string) => {
@@ -3464,11 +3470,21 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, []);
 
   const showLanding = landing !== undefined && !loading && items.length === 0 && !stream;
+  const centred = showLanding && landingStart === 'empty';
   // The composer (and the notices above it) sit in the conversation's reading
   // column, also under the project context page (which itself runs the
   // pane's full width), so the input keeps its width when the first message
   // starts the session.
   const composerPad = READ_COL_COMPOSER;
+  // In the middle of an empty project the composer's menus open downward;
+  // they fit the room under it (projectPageTheme.css). The box grows with the
+  // text, so its foot is read after every render.
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    if (centred) el.style.setProperty('--menu-top', `${Math.ceil(el.getBoundingClientRect().bottom)}px`);
+    else el.style.removeProperty('--menu-top');
+  });
 
   // The project context page's "+ new session" (2026-11-29): the page's own
   // composer starts the session, so the column's button just puts the caret
@@ -5696,9 +5712,21 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           when the chat takes over. Nothing sits between the page and the
           composer. */}
       {showLanding && (
-        <div data-testid="landing-scroll" className="flex-1 min-h-0 overflow-y-auto px-7 flex flex-col">
+        // Empty project: the heading's box ends where the greeting starts, so
+        // the composer's top sits at 38.2% like the New session page's
+        // (.wb-golden: less the greeting, its gap and the composer's padding).
+        <div
+          data-testid="landing-scroll"
+          data-start={landingStart}
+          className={`min-h-0 px-7 flex flex-col ${centred ? 'overflow-hidden flex-[0_1_calc(38.2%_-_52px)]' : 'overflow-y-auto flex-1'}`}
+        >
           {landing}
         </div>
+      )}
+      {centred && (
+        <h1 data-testid="landing-greeting" className={`shrink-0 ${composerPad} mb-[14px] h-[30px] truncate text-center text-heading font-semibold leading-[30px] text-primary`}>
+          {t('workbench.headline')}
+        </h1>
       )}
       <div
         ref={scrollRef}
@@ -6416,13 +6444,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
-      {showLanding && !queueActive && starters.length > 0 && (
+      {showLanding && !centred && landingStart !== 'unknown' && !queueActive && starters.length > 0 && (
         <div className={`shrink-0 ${composerPad} pt-2`}>
           <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} />
         </div>
       )}
 
-      <div ref={composerRef} data-tour="composer" className={`shrink-0 ${composerPad} pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]`}>
+      <div ref={composerRef} data-tour="composer" data-menus={centred ? 'down' : undefined} className={`shrink-0 ${composerPad} ${showLanding && landingStart === 'unknown' ? 'landing-wait' : ''} pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]`}>
         {queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
           // still be staged here. Show them above the notice — pausing the
@@ -6503,7 +6531,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 ? ''
                 : landing !== undefined && sessionId === undefined
                 // The context page's composer (2026-11-29).
-                ? t('chat.composer.placeholderLanding')
+                ? t(landingStart === 'empty' ? 'workbench.composer.placeholder' : 'chat.composer.placeholderLanding')
                 : pinnedTarget
                   // The product name; never the slug.
                   // No "/" half when `/` would open nothing (2026-11-29).
@@ -6679,6 +6707,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </>
         )}
       </div>
+      {centred && !queueActive && starters.length > 0 && (
+        <div className={`shrink-0 ${composerPad} pb-4`}>
+          <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} />
+        </div>
+      )}
       </>
       )}
     </div>

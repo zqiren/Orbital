@@ -28,3 +28,19 @@
 [data-testid="chat-tab-conversation"] [data-testid="composer-box"] { transition: background-color .45s ease, box-shadow .15s; }
 :root[data-theme="dark"] [data-testid="chat-tab-conversation"]:has(.cx[data-night]) { background-color: #0A0C12; }
 :root[data-theme="dark"] [data-testid="chat-tab-conversation"]:has(.cx[data-night]) [data-testid="composer-box"] { background-color: #171A21; }
+
+/* An empty project: the page is its heading alone, so it asks for no height of its own (the composer sits below it, in
+   the middle: ChatView). */
+[data-testid="landing-scroll"][data-start="empty"] .cx { min-height: 0; }
+/* Until the project's answer says where the composer goes, it is not drawn, so it never jumps; an answer that takes
+   long does not keep it away. */
+.landing-wait { animation: landing-wait .15s ease .5s both; }
+@keyframes landing-wait { from { opacity: 0; } to { opacity: 1; } }
+
+/* The composer in the middle of an empty project: its menus open downward, into the room below it, and scroll within that
+   room (--menu-top: the composer's foot, measured by ChatView). At the foot of a chat they open upward, as their own
+   classes say. */
+[data-menus="down"] .absolute.bottom-full { bottom: auto; top: 100%; margin-top: .5rem; margin-bottom: 0; }
+[data-menus="down"] .absolute.bottom-full.items-end { align-items: flex-start; }
+[data-menus="down"] .surface-float-pop.bottom-full,
+[data-menus="down"] .bottom-full > [role="listbox"] { max-height: calc(100dvh - var(--menu-top, 60dvh) - 8px); overflow-y: auto; }

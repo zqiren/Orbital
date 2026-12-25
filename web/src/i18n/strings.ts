@@ -1582,6 +1582,8 @@ export const STRINGS = {
   "sources.web.down": { en: "When it is down", zh: "打不开时" },
   "sources.web.has": { en: "Page must contain", zh: "页面要包含" },
   "sources.web.opt": { en: "optional", zh: "可选" },
+  "starter.first": { en: "Ask {agent} to suggest a first step", zh: "让 {agent} 说说第一步做什么" },
+  "starter.goals": { en: "Help me set the goals for this project", zh: "帮我定一下这个项目的目标" },
   "starter.group": { en: "Things to ask", zh: "可以这样问" },
   "starter.here": { en: "What did I last work on here?", zh: "我上次在这里做了什么？" },
   "starter.hi": { en: "Ask every agent to say hi", zh: "让每个 Agent 打个招呼" },

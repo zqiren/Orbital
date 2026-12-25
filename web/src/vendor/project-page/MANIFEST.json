@@ -1,8 +1,8 @@
 {
   "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the Orbit plugin repo, then run the script again.",
-  "plugin_repo": "~/orbital-wt/1222-still-tree-plugin",
+  "plugin_repo": "~/orbital-wt/plugin-files-only",
   "source": "web/src/project-page",
-  "commit": "00b692787971ef13fbec72b9d1630b3290d098e2",
+  "commit": "273aa5112139c35dae3cc5487c9c43d109de44cf",
   "uncommitted": false,
   "files": [
     {
@@ -12,8 +12,8 @@
     },
     {
       "path": "ProjectPage.tsx",
-      "sha256": "a7c52af1f90c9f8382d34cf6224f012460bcc6aa36f3b2fb9bf74f188bb0045e",
-      "bytes": 22680
+      "sha256": "44eae7d59e2ef88fe053cc9804b0f0a1013009538fda8fff3986db3a99921f5f",
+      "bytes": 22949
     },
     {
       "path": "README.md",
@@ -82,13 +82,13 @@
     },
     {
       "path": "index.ts",
-      "sha256": "261634cff0f5e467ac17385eab5414f72f5ab1ba4fd987e14407849b7e1edd26",
-      "bytes": 858
+      "sha256": "1958a7d85eb44559277e953da4d14b3ee1772badb1ed87d21a4bc1cd9cea41e0",
+      "bytes": 896
     },
     {
       "path": "model.ts",
-      "sha256": "f0b5cd36a2b1286f85e0b6072654c3d070ba751fbf7d58976e465fe442fe46c4",
-      "bytes": 11747
+      "sha256": "07ca10fce67f65e33d4d0de86d2e7da5e3c31e531e8b1a9065ded79eeafa9454",
+      "bytes": 11745
     },
     {
       "path": "orbit/choice.ts",
@@ -192,8 +192,8 @@
     },
     {
       "path": "tests/model.test.ts",
-      "sha256": "9ea83a72071327fe408fbf969fa2ba8f4d88c9fe5e0f4cfe006711bb49bdeb62",
-      "bytes": 17530
+      "sha256": "a88d76e1d199c61947d7b050faa4155c7efca3bc6f745057cda43955cfaca082",
+      "bytes": 17720
     },
     {
       "path": "tests/roots.test.ts",

@@ -851,6 +851,38 @@ describe('ChatView: starters in a project before the first message', () => {
     expect(rows()).toEqual([]);
   });
 
+  it('an empty project: the greeting, the composer, then questions that need no past work; one box throughout', async () => {
+    const show = (landingStart: 'unknown' | 'empty' | 'untouched' | 'used') => act(async () => {
+      root.render(
+        <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={TWO}
+          sessionId={undefined} landing={<div data-testid="tree" />} landingStart={landingStart} />,
+      );
+    });
+    const NEW = ['Help me set the goals for this project', 'Ask every agent to say hi', 'Ask Claude Code to suggest a first step'];
+    const follows = (a: string, b: string) => !!(container.querySelector(a)!
+      .compareDocumentPosition(container.querySelector(b)!) & Node.DOCUMENT_POSITION_FOLLOWING);
+    await show('unknown');
+    await flushEffects();
+    expect(rows()).toEqual([]);
+    const textarea = container.querySelector('textarea');
+
+    await show('empty');
+    expect(texts()).toEqual(NEW);
+    expect(follows('[data-testid="landing-greeting"]', '[data-testid="composer-box"]')).toBe(true);
+    expect(follows('[data-testid="composer-box"]', '[data-testid="starters"]')).toBe(true);
+
+    // Files in the folder and no session: the page has its tree, the composer its foot.
+    await show('untouched');
+    expect(texts()).toEqual(NEW);
+    expect(container.querySelector('[data-testid="landing-greeting"]')).toBeNull();
+    expect(follows('[data-testid="starters"]', '[data-testid="composer-box"]')).toBe(true);
+
+    await show('used');
+    expect(texts()).toEqual(THREE);
+    // The text box is never remounted: words and caret survive the move.
+    expect(container.querySelector('textarea')).toBe(textarea);
+  });
+
   it('does not offer them in Quick Tasks (no "this folder" / "this project" there)', async () => {
     await act(async () => {
       root.render(

@@ -40,4 +40,10 @@ describe('startersFor', () => {
     expect(startersFor({ ...base, ...over }).map((s) => s.key)).toEqual(['starter.lastWeek', 'starter.hi', 'starter.here']);
     expect(startersFor({ ...base, ...over, place: 'project' }).map((s) => s.key)).toEqual(['starter.here', 'starter.hi', 'starter.lastWeek']);
   });
+
+  it('a project nobody has worked in yet: nothing to look back on or review', () => {
+    expect(startersFor({ ...base, place: 'new' })).toEqual(
+      [{ key: 'starter.goals' }, { key: 'starter.hi' }, { key: 'starter.first', agent: 'Codex' }]);
+    expect(startersFor({ ...base, place: 'new', agents: [CLAUDE] }).map((s) => s.key)).toEqual(['starter.goals', 'starter.hi']);
+  });
 });

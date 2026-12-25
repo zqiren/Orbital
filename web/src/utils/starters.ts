@@ -5,11 +5,11 @@ import type { AgentAvailability } from '../types';
 
 /** The sentences offered before the user's first message. Each is the i18n key
  *  of the sentence itself: a click puts exactly those words in the composer. */
-export type StarterKey = 'starter.hi' | 'starter.lastWeek' | 'starter.here' | 'starter.review';
+export type StarterKey = 'starter.hi' | 'starter.lastWeek' | 'starter.here' | 'starter.review' | 'starter.goals' | 'starter.first';
 
 export interface Starter {
   key: StarterKey;
-  /** The agent named in the sentence (`starter.review`). */
+  /** The agent named in the sentence (`starter.review`, `starter.first`). */
   agent?: string;
 }
 
@@ -29,9 +29,12 @@ const COUNTERPART: Record<string, string> = { 'claude-code': 'codex', codex: 'cl
  * only once it has started at the top of a conversation; the daemon then says
  * so (`can_dispatch`), and until it does it counts as able. With no such pair
  * the other look-back takes its place, so there are always three.
+ *
+ * A project nobody has worked in yet (`new`) has nothing to look back on or
+ * review: its goals and a first step take those two places.
  */
 export function startersFor(o: {
-  place: 'home' | 'project';
+  place: 'home' | 'project' | 'new';
   /** The agent the next message goes to; null = Orbital. */
   recipient: string | null;
   managerReady: boolean;
@@ -46,6 +49,13 @@ export function startersFor(o: {
   const others = canHandOn
     ? o.agents.filter((a) => a.slug !== recipient && isAgentReady(availability[a.slug])) : [];
   const other = others.find((a) => recipient !== null && a.slug === COUNTERPART[recipient]) ?? others[0];
+  if (o.place === 'new') {
+    return [
+      { key: 'starter.goals' },
+      { key: 'starter.hi' },
+      ...(other ? [{ key: 'starter.first' as const, agent: other.name }] : []),
+    ];
+  }
   const [back, otherBack]: StarterKey[] = o.place === 'home'
     ? ['starter.lastWeek', 'starter.here'] : ['starter.here', 'starter.lastWeek'];
   return [
