@@ -715,7 +715,7 @@ export default function App() {
       ? { name: 'project', projectId: toProjectId, sessionId } : r));
   }
 
-  // The sidebar's project name: the project's page. Its Automations and
+  // A project's page, from its name or + in the sidebar. Its Automations and
   // Settings keep the session the user came from, for the way back.
   function handleOpenProjectPage(projectId: string) {
     restoreMaximized(projectId);
