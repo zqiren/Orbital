@@ -23,7 +23,7 @@
 .side-scroll::-webkit-scrollbar { display: none; }
 .side-body:has(.session-selbar) .side-scroll { padding-bottom: 52px; }
 .side-foot-slot { position: absolute; left: 6px; right: 6px; bottom: 0; }
-.side-label { display: flex; align-items: center; height: 28px; margin-top: 6px; padding: 0 4px 0 16px; }
+.side-label { display: flex; align-items: center; height: 28px; margin-top: 6px; padding: 0 6px 0 16px; }
 .side-foot { flex: none; margin: 0 8px; padding: 8px 4px 10px; border-top: 1px solid var(--color-chrome-line); }
 
 /* The connection dot and its word, on the rows' own grid. */
@@ -53,7 +53,9 @@
 .side-name { flex: 1; min-width: 0; height: 100%; margin-left: -5px; padding-left: 5px; text-align: left; border-radius: 4px; }
 .side-more { display: none; flex: none; width: 24px; height: 24px; align-items: center; justify-content: center; border-radius: var(--r-small); color: var(--color-secondary); }
 .side-more:hover { background: var(--color-chrome-hover); color: var(--color-primary); }
-.side-project:hover .side-more, .side-project:has(:focus-visible) .side-more, .side-project.has-menu .side-more { display: flex; }
+.side-project:hover .side-more, .side-project:has(:focus-visible) .side-more, .side-project.has-menu .side-more, .side-more.is-kept { display: flex; }
+/* The two buttons sit closer than the row's 10px. */
+.side-more + .side-more { margin-left: -8px; }
 @media (hover: none) { .side-more { display: flex; } }
 
 .side-open { margin: 8px 0; }

@@ -10,8 +10,10 @@
  * conversation in any project is one click from anywhere.
  *
  * A project row: the name opens the project's page and opens the row; the
- * folder only folds and unfolds (on hover it turns into the chevron); "…" and
- * a right-click offer Automations and Settings; dragging reorders. Sessions
+ * folder only folds and unfolds (on hover it turns into the chevron); "+"
+ * opens the project's page to start a conversation, always shown on an open
+ * project and on hover on a folded one; "…" and a right-click offer
+ * Automations and Settings; dragging reorders. Sessions
  * with no project are not listed here: they are on the New session page and
  * in the search. Which conversations show, the highlight and the name's
  * weight: utils/sidebarRows. What the device remembers: utils/sidebarState.
@@ -246,6 +248,20 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           className="side-more"
         >
           <MoreHorizontal size={14} aria-hidden="true" />
+        </button>
+        {/* Last, so it stays put when "…" shows beside it. */}
+        <button
+          type="button"
+          data-testid={`sidebar-project-new-${id}`}
+          aria-label={`${name} · ${t('sessionSidebar.newSessionRow')}`}
+          data-tip={t('sessionSidebar.newSessionRow')}
+          onClick={() => {
+            setOpen(id, true);
+            props.onNewInProject(id);
+          }}
+          className={`side-more${isOpen ? ' is-kept' : ''}`}
+        >
+          <Plus size={14} aria-hidden="true" />
         </button>
       </div>
     );
