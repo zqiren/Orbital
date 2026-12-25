@@ -11,6 +11,8 @@
 .side-col {
   width: var(--sidebar-w); flex: none; height: 100%; min-width: 0;
   display: flex; flex-direction: column;
+  /* Its rows read at the body size, on lines that keep the rows' heights. */
+  --text-caption: var(--text-body); --text-caption--line-height: 18px;
 }
 .side-brand { display: flex; flex: none; align-items: center; gap: 8px; height: 44px; margin-top: 8px; padding: 0 16px 0 28px; }
 .side-brand .side-ib + .side-ib { margin-left: -4px; }
@@ -36,6 +38,9 @@
   color: var(--color-primary); user-select: none; -webkit-user-select: none; cursor: pointer; outline: none;
 }
 .side-row:hover { background: color-mix(in srgb, var(--color-chrome-chip) 65%, transparent); }
+/* Workbench, To-do, Artifacts, Settings: between a project's name and a
+ * conversation. The fill alone marks the open one. */
+.side-nav { font-weight: 500; }
 .side-row.is-sel { background: var(--color-nav-selected); font-weight: 500; }
 .side-row:focus-visible, .side-row button:focus-visible, .side-ib:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 50%, transparent); outline-offset: -1px; }
 
