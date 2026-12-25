@@ -105,6 +105,7 @@ export const STRINGS = {
   "composer.access.full": { en: "Full access", zh: "完全访问" },
   "composer.annotations.one": { en: "1 annotation", zh: "1 处标注" },
   "composer.annotations.other": { en: "{n} annotations", zh: "{n} 处标注" },
+  "composer.folder.hint": { en: "Works on its own Git branch in a separate folder; changes don't go straight into the project folder", zh: "在单独的 Git 分支和文件夹里工作，改动不会直接进入项目文件夹" },
   "composer.folder.mark": { en: "Works in worktree {branch}", zh: "在 worktree {branch} 中工作" },
   "composer.folder.new": { en: "Worktree", zh: "Worktree" },
   "composer.menu.access": { en: "Access", zh: "权限" },

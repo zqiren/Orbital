@@ -137,7 +137,7 @@ describe('PinTargetSelect', () => {
     expect(trigger().getAttribute('aria-haspopup')).toBe('listbox');
   });
 
-  it('shows the other ready agents beside the current one, at most three', () => {
+  it('shows the other ready agents beside the current one, at most two', () => {
     const agents = ['claude-code', 'codex', 'cursor', 'pi', 'kimi-code'].map((slug) => ({ slug, name: slug }));
     const stack = () => [...(screen.queryByTestId('pin-others')?.children ?? [])].map((e) => e.getAttribute('data-agent'));
     const avail = (over: Record<string, object> = {}) => act(() => setAgentAvailability(
@@ -149,9 +149,14 @@ describe('PinTargetSelect', () => {
     expect(stack()).toEqual(['claude-code', 'kimi-code']);
     // Orbital, when it has a model, is one of the others.
     rerender(<PinTargetSelect agents={agents} value="codex" onChange={() => {}} managerReady />);
-    expect(stack()).toEqual(['claude-code', 'kimi-code', 'orbital']);
+    expect(stack()).toEqual(['claude-code', 'kimi-code']);
+    avail({ cursor: { ready: false }, pi: { ready: false }, 'kimi-code': { ready: false } });
+    expect(stack()).toEqual(['claude-code', 'orbital']);
     avail();
-    expect(stack()).toEqual(['claude-code', 'cursor', 'pi']);
+    expect(stack()).toEqual(['claude-code', 'cursor']);
+    // Once the session has a message, the current agent alone.
+    rerender(<PinTargetSelect agents={agents} value="codex" onChange={() => {}} managerReady showOthers={false} />);
+    expect(stack()).toEqual([]);
     // Nobody else is ready: the control is the current agent alone.
     rerender(<PinTargetSelect agents={[agents[1]]} value="codex" onChange={() => {}} managerReady={false} />);
     expect(screen.queryByTestId('pin-others')).toBeNull();

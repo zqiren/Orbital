@@ -13,13 +13,14 @@
  * first message the choice is fixed and the composer and the sidebar row
  * show a small branch mark (`BranchMark`) instead.
  *
- * Narrow composer: the label goes and the icon stays, like the access level.
+ * Off it shows its name (the icon alone on a narrow composer); on, it is the
+ * highlighted icon alone. The hover label says what it does.
  */
 
 import { GitBranch, GitBranchPlus } from './icons';
 import { useT } from '../i18n/useT';
 import type { SessionWorktree, WorktreeOptions } from '../types';
-import { COMPOSER_DD, COMPOSER_DD_ON } from './composerControls';
+import { COMPOSER_DD, COMPOSER_ICON_ON } from './composerControls';
 
 /** A checkout's name: its branch, else its folder's name (detached). */
 export function checkoutName(path: string, branch: string | null | undefined): string {
@@ -71,41 +72,56 @@ export default function WorktreeToggle({ options, on, onChange, disabled = false
       data-on={on ? 'true' : 'false'}
       aria-pressed={on}
       aria-label={label}
-      title={label}
+      aria-description={t('composer.folder.hint')}
+      data-tip={label}
+      data-tip-note={t('composer.folder.hint')}
+      data-tip-side="top"
       onClick={() => onChange(!on)}
       disabled={disabled}
-      className={`${on ? COMPOSER_DD_ON : COMPOSER_DD} max-w-[200px]`}
+      className={on ? COMPOSER_ICON_ON : COMPOSER_DD}
     >
       <GitBranchPlus size={15} aria-hidden="true" className="shrink-0" />
-      <span data-testid="composer-folder-label" className="min-w-0 truncate whitespace-nowrap @max-[600px]/composer:hidden">
-        {label}
-      </span>
+      {!on && (
+        <span data-testid="composer-folder-label" className="whitespace-nowrap @max-[640px]/composer:hidden">
+          {label}
+        </span>
+      )}
     </button>
   );
 }
 
 /**
- * The fixed working folder of a started session: a branch icon and the
- * branch (truncated; the full name and path on hover). `compact`: the
- * sidebar row's icon-only form.
+ * The fixed working folder of a started session: a highlighted branch icon in
+ * the composer, the branch and path on hover. `compact`: the sidebar row's
+ * small quiet form.
  */
 export function BranchMark({ worktree, compact = false }: { worktree: SessionWorktree; compact?: boolean }) {
   const t = useT();
   const name = checkoutName(worktree.path, worktree.branch);
-  const title = `${t('composer.folder.mark', { branch: name })}\n${worktree.path}`;
+  const label = t('composer.folder.mark', { branch: name });
+  if (compact) {
+    return (
+      <span
+        data-testid="session-branch-mark"
+        title={`${label}\n${worktree.path}`}
+        aria-label={label}
+        className="inline-flex shrink-0 items-center text-muted"
+      >
+        <GitBranch size={12} aria-hidden="true" className="shrink-0" />
+      </span>
+    );
+  }
   return (
     <span
-      data-testid={compact ? 'session-branch-mark' : 'composer-branch-mark'}
-      title={title}
-      aria-label={t('composer.folder.mark', { branch: name })}
-      className={compact
-        ? 'inline-flex shrink-0 items-center text-muted'
-        : 'inline-flex h-8 min-w-0 shrink items-center gap-1.5 px-2 text-caption text-secondary max-md:h-11'}
+      role="img"
+      data-testid="composer-branch-mark"
+      aria-label={label}
+      data-tip={name}
+      data-tip-note={worktree.path}
+      data-tip-side="top"
+      className={`${COMPOSER_ICON_ON} cursor-default`}
     >
-      <GitBranch size={compact ? 12 : 15} aria-hidden="true" className="shrink-0" />
-      {!compact && (
-        <span className="min-w-0 max-w-[180px] truncate whitespace-nowrap @max-[600px]/composer:hidden">{name}</span>
-      )}
+      <GitBranch size={15} aria-hidden="true" />
     </span>
   );
 }

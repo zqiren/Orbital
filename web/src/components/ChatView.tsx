@@ -6600,6 +6600,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               managerReady={managerReady}
               onChange={handlePinChange}
               sessionAccounts={sessionAccounts}
+              showOthers={!sessionStarted}
             />}
             {/* The pinned worker's week (2026-11-30): renders nothing for
                 Orbital or without a current weekly reading. */}
@@ -6618,6 +6619,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               <WorkerModeSelect
                 modes={pinnedModes.info.modes}
                 value={shownMode}
+                initial={pinnedModes.info.initial}
                 onChange={handleWorkerModeChange}
               />
             )}

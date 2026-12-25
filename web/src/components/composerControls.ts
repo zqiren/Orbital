@@ -13,9 +13,12 @@
  * eye (tinted, with the other ready agents' logos beside the current one), so
  * every other control is quiet at rest: muted ink, no chevron.
  *
+ * 2026-12-25: the permission mode, a toggle that is on and a started session's
+ * branch are icons alone at every width, named on hover.
+ *
  * Narrow composers collapse labels in a fixed order, through container
  * queries on the composer box (`@container/composer` in ChatView):
- *   ≤600px  the access, mode and branch labels go (their icons stay)
+ *   ≤640px  an off toggle's name goes (its icon stays)
  *   ≤520px  the ring's inline offer goes
  *   ≤400px  the agent name goes (its logo and the other agents' stay)
  *   always  the model name truncates last, with an ellipsis and a title.
@@ -48,18 +51,20 @@ export const COMPOSER_DD = DD_BASE + 'shrink-0 ' + DD_TONE;
  *  truncates, inside a `min-w-0 shrink` wrapper. */
 export const COMPOSER_DD_SHRINK = DD_BASE + 'shrink max-w-full ' + DD_TONE;
 
-/** An on/off pill while on (new worktree): accent tint and text, pressed. */
-export const COMPOSER_DD_ON = DD_BASE + 'shrink-0 ' +
-  'bg-accent/10 text-accent-text ring-1 ring-inset ring-accent/30 ' +
-  'hover:bg-accent/15 focus-visible:bg-accent/15';
+/** An icon-only control of the row (2026-12-25): the permission mode, a toggle
+ *  that is on, a session's branch. Its name is the hover label. */
+const ICON_BASE =
+  'grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors duration-150 ' +
+  'focus-visible:outline-none disabled:opacity-50 max-md:h-11 max-md:w-11 ';
 
-/** The same pill for a level that gives the agent your access (完全访问).
- *  Quiet at rest like the others (owner-approved prototype, 2026-12-24); the
- *  warning tone comes on hover, focus and while its menu is open. To bring it
- *  back at rest, change `text-muted` here to `text-error-text`. */
-export const COMPOSER_DD_DANGER = DD_BASE + 'shrink-0 ' +
-  'text-muted hover:bg-error-surface hover:text-error-text focus-visible:bg-error-surface focus-visible:text-error-text ' +
-  '[&.is-open]:bg-error-surface [&.is-open]:text-error-text';
+/** At rest: quiet, like the pills. */
+export const COMPOSER_ICON = ICON_BASE + DD_TONE;
+
+/** Chosen (a toggle that is on, a mode other than the agent's own start):
+ *  accent tint. Never the warning tone, whatever the mode (2026-12-24). */
+export const COMPOSER_ICON_ON = ICON_BASE +
+  'bg-accent/10 text-accent-text ring-1 ring-inset ring-accent/30 ' +
+  'hover:bg-accent/[0.17] focus-visible:bg-accent/[0.17] [&.is-open]:bg-accent/[0.17]';
 
 /** A round icon button (attach). */
 export const COMPOSER_ICON_BTN =
