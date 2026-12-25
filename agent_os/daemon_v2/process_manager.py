@@ -122,6 +122,9 @@ class ProcessManager:
         # ProcessManager use in tests and legacy embedders.
         self.on_turn_closed = None
         self.on_permission_request = None
+        # ``(project_id, session_id, full tool arguments | None)`` on every
+        # worker tool event (the transcript keeps a cut copy).
+        self.on_worker_tool = None
 
     def set_turn_closed_callback(self, callback) -> None:
         self.on_turn_closed = callback
@@ -570,6 +573,12 @@ class ProcessManager:
                     # Write to sub-agent transcript (v5: never to management session)
                     if transcript is not None:
                         transcript.append(entry)
+
+                    if (chunk.chunk_type in ("tool_activity", "tool_result")
+                            and self.on_worker_tool is not None):
+                        self.on_worker_tool(
+                            project_id, session_id,
+                            (getattr(chunk, "metadata", None) or {}).get("tool_input"))
 
                     # Any non-closure chunk means a turn is in flight; a
                     # stream that ends while one is open died abnormally.

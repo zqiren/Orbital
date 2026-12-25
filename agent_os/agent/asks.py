@@ -77,6 +77,8 @@ import sys
 import threading
 import textwrap
 import time
+from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 
@@ -661,6 +663,121 @@ def recently_ticked(
 
 
 # ---------------------------------------------------------------------------
+# Who wrote an ask
+# ---------------------------------------------------------------------------
+
+_EVIDENCE_CALLS = 20
+# A call whose ask text is cut or expanded by the shell past this still counts.
+_EVIDENCE_PREFIX = 40
+
+
+def _evidence_key(text: str) -> str:
+    """Letters and digits only, so shell quoting, escapes, markdown and line
+    breaks don't matter; ``due:`` goes, because the fold takes it out of an
+    ask's text."""
+    return re.sub(r"[\W_]+", "", re.sub(r"due:[\dT:\-]+", " ", text).casefold())
+
+
+class AskAuthor:
+    """Which asks ONE session wrote. ASKS.md is shared by the project, so an
+    ask that appeared while a session ran says nothing about who wrote it.
+
+    Two signals: ``wrote`` (the write path names the ids it opened for the
+    session's own edit/write tool) and ``call`` (a tool call of the session
+    that names ASKS.md and carries the ask's text: a shell append, a worker's
+    own file tool). A call counts only for asks first seen after it was
+    noted, so quoting another session's line later never claims it. An ask
+    neither signal covers is not claimed.
+    """
+
+    def __init__(self, orbital_dir: str) -> None:
+        self._dir = orbital_dir
+        self._stamp: tuple | None = None
+        self._calls: deque[str] = deque(maxlen=_EVIDENCE_CALLS)
+        self._wrote: set[str] = set()
+        self._mine: list[str] = []
+        self._open: dict[str, Ask] = {}
+        self._told: set[str] = set()
+        found = self._read()
+        self._seen: set[str] = {a.id for a in found or ()}
+        self._told = set(self._open)
+
+    def _read(self) -> list[Ask] | None:
+        """The asks when the file changed since the last read, else None."""
+        try:
+            st = os.stat(asks_path(self._dir))
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            stamp = None
+        if stamp == self._stamp:
+            return None
+        found = read_asks(self._dir)
+        self._stamp = stamp
+        self._open = {a.id: a for a in found if a.is_open}
+        return found
+
+    def wrote(self, ids) -> None:
+        self._wrote.update(ids)
+
+    def call(self, arguments) -> None:
+        """Note a tool call of this session (full arguments)."""
+        parts: list[str] = []
+
+        def walk(value) -> None:
+            if isinstance(value, str):
+                parts.append(value)
+            elif isinstance(value, dict):
+                for v in value.values():
+                    walk(v)
+            elif isinstance(value, (list, tuple)):
+                for v in value:
+                    walk(v)
+
+        walk(arguments)
+        text = "\n".join(parts)
+        if ASKS_FILENAME.casefold() in text.casefold():
+            self._calls.append(_evidence_key(text))
+
+    def look(self) -> None:
+        """Judge every ask not seen before against what is noted so far."""
+        for ask in self._read() or ():
+            if ask.id in self._seen:
+                continue
+            self._seen.add(ask.id)
+            key = _evidence_key(ask.text)[:_EVIDENCE_PREFIX]
+            if ask.id in self._wrote or (key and any(key in c for c in self._calls)):
+                self._mine.append(ask.id)
+
+    def take(self) -> tuple[list[Ask], bool]:
+        """``(open asks this session wrote since the last take, whether the
+        project's open asks changed at all)``."""
+        self.look()
+        mine = [self._open[i] for i in self._mine if i in self._open]
+        self._mine = []
+        changed = self._open.keys() != self._told
+        self._told = set(self._open)
+        return mine, changed
+
+
+_AUTHOR: ContextVar[AskAuthor | None] = ContextVar("orbital_ask_author", default=None)
+
+
+def bind_author(author: AskAuthor | None):
+    """The session whose tools write in this context; returns the reset token."""
+    return _AUTHOR.set(author)
+
+
+def unbind_author(token) -> None:
+    _AUTHOR.reset(token)
+
+
+def _note_opened(ids) -> None:
+    author = _AUTHOR.get()
+    if author is not None and ids:
+        author.wrote(ids)
+
+
+# ---------------------------------------------------------------------------
 # Append-only write path (agent write/edit tools)
 # ---------------------------------------------------------------------------
 
@@ -888,6 +1005,7 @@ def process_write(
         warnings.append(
             "ASKS.md: " + ", ".join(done_bits) + f". The file now ends with: {appended[-1]}"
         )
+    _note_opened(opened)
     out = base + ("\n".join(appended) + "\n" if appended else "")
     return out, warnings
 
@@ -1007,6 +1125,7 @@ def convert_legacy_on_write(
         return lines, (made, skipped)
 
     made, skipped = _append_lines(orbital_dir, build, today)
+    _note_opened([a.id for a in made])
     warnings: list[str] = []
     if made:
         listed = "; ".join(f"[{a.id}] {a.text[:60]}" for a in made)

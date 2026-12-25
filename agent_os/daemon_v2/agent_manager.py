@@ -341,7 +341,11 @@ class AgentManager:
         # callers route through ``DEFAULT_SESSION_ID`` automatically via
         # ``_resolve_session_id`` + ``make_session_key``.
         self._handles: dict[SessionKey, ProjectHandle] = {}
-        self._worker_asks_seen: dict[tuple[str, str], set[str]] = {}
+        # (project, session) → which asks its workers wrote (asks.AskAuthor),
+        # from the first pinned send on.
+        self._worker_ask_authors: dict[tuple[str, str], asks_mod.AskAuthor] = {}
+        if process_manager is not None:
+            process_manager.on_worker_tool = self._note_worker_ask_call
         # ``_idle_poll_tasks`` is keyed by ``SessionKey`` so each session in
         # a project has its own poll task. Under the single-slot invariant
         # only one entry per project is ever alive at a time, but keying by
@@ -3459,35 +3463,45 @@ class AgentManager:
 
     def note_worker_asks_baseline(self, project_id: str, session_id: str,
                                   workspace: str) -> None:
-        """Before a pinned send: what is open now, so the worker's turn end can
-        tell which asks it opened (spec 146)."""
+        """Before a pinned send: what is in the file now is not this turn's
+        (spec 146). A send behind a running turn keeps that turn's evidence."""
+        author = self._worker_ask_authors.get((project_id, session_id))
         try:
-            self._worker_asks_seen[(project_id, session_id)] = {
-                a.id for a in asks_mod.read_asks(ProjectPaths(workspace).orbital_dir)
-                if a.is_open}
-        except OSError:
-            self._worker_asks_seen.pop((project_id, session_id), None)
+            if author is None:
+                self._worker_ask_authors[(project_id, session_id)] = asks_mod.AskAuthor(
+                    ProjectPaths(workspace).orbital_dir)
+            else:
+                author.look()
+        except Exception:  # noqa: BLE001 — display only; the send carries on
+            logger.warning("ask baseline failed for %s/%s", project_id, session_id,
+                           exc_info=True)
+
+    def _note_worker_ask_call(self, project_id: str, session_id: str | None,
+                              arguments) -> None:
+        """A worker's tool call started or ended (its full arguments). Noted
+        before the look: the event can arrive after the tool already ran."""
+        author = self._worker_ask_authors.get((project_id, session_id or ""))
+        if author is None:
+            return
+        try:
+            if arguments:
+                author.call(arguments)
+            author.look()
+        except Exception:  # noqa: BLE001 — display only; the turn carries on
+            logger.warning("ask authorship check failed for %s/%s", project_id,
+                           session_id, exc_info=True)
 
     def _note_worker_ask_changes(self, project_id: str, session_id: str | None,
                                  session, row: dict) -> None:
         meta = row.get("_meta") or {}
-        before = self._worker_asks_seen.get((project_id, session_id or ""))
-        if before is None or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal":
+        author = self._worker_ask_authors.get((project_id, session_id or ""))
+        if author is None or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal":
             return
-        project = self._project_store.get_project(project_id) if self._project_store else None
-        workspace = (project or {}).get("workspace")
-        if not workspace:
-            return
-        now = {a.id: a for a in asks_mod.read_asks(ProjectPaths(workspace).orbital_dir)
-               if a.is_open}
-        if now.keys() == before:
-            return
-        self._worker_asks_seen[(project_id, session_id or "")] = set(now)
-        for ask_id, ask in now.items():
-            if ask_id not in before:
-                session.append(ask_card_row(ask))
+        mine, changed = author.take()
+        for ask in mine:
+            session.append(ask_card_row(ask))
         notify = getattr(session, "on_asks_changed", None)
-        if callable(notify):
+        if changed and callable(notify):
             notify()
 
     def _maybe_schedule_worker_memory_record(self, project_id: str,
@@ -3785,7 +3799,9 @@ class AgentManager:
                         outcome = await self._sub_agent_manager.run_record_fork(
                             project_id, session_id, handle,
                             build_worker_memory_record_text(changed, **asked),
-                            workspace=workspace, store=store, cut=cut)
+                            workspace=workspace, store=store, cut=cut,
+                            on_write=lambda args: self._note_worker_ask_call(
+                                project_id, session_id, args))
                         record_fork.add_usage(usage, getattr(outcome, "usage", None))
                     logger.info("memory record of %s/%s (%s) by %s: %s", project_id,
                                 session_id, handle, path, record_fork.usage_text(usage))
@@ -3841,8 +3857,12 @@ class AgentManager:
             logger.warning("memory record of %s/%s (%s): no record in the reply, asked twice; "
                            "using the file tools for this one", project_id, session_id, handle)
             return outcome, False
-        done = await asyncio.to_thread(
-            record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+        author = asks_mod.bind_author(self._worker_ask_authors.get((project_id, session_id or "")))
+        try:
+            done = await asyncio.to_thread(
+                record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+        finally:
+            asks_mod.unbind_author(author)
         logger.info("memory record of %s/%s (%s): added %d, removed %d in %s", project_id,
                     session_id, handle, done.added, done.removed,
                     ", ".join(done.files) or "no file")
@@ -3860,7 +3880,7 @@ class AgentManager:
             if ((goals_draft or self._goals_pending(project_id))
                     and not project_goals_missing(workspace)):
                 await self._confirm_goals(project_id, session_id)
-            if self._worker_asks_seen.get((project_id, session_id or "")) is None:
+            if self._worker_ask_authors.get((project_id, session_id or "")) is None:
                 return
             handle = self._handles.get(make_session_key(project_id, session_id))
             session = handle.session if handle is not None else await self._hydrate_session(
@@ -3937,16 +3957,12 @@ class AgentManager:
 
     async def _confirm_goals(self, project_id: str, session_id: str | None) -> None:
         """Post the goals confirm card (spec 160's 这样理解对吗？) in this
-        session. Never raises. The ask it opens is the daemon's, so the
-        worker's ask baseline takes it in (no second card row later). The
-        project's draft-owed stamp is cleared either way: the card is up
-        (or already was)."""
+        session. Never raises. The ask it opens is the daemon's, which
+        writes its card row itself. The project's draft-owed stamp is cleared
+        either way: the card is up (or already was)."""
         try:
             from agent_os.api.routes import agents_v2
-            ask_id = await agents_v2.post_goals_confirm(project_id, session_id)
-            seen = self._worker_asks_seen.get((project_id, session_id or ""))
-            if ask_id and seen is not None:
-                seen.add(ask_id)
+            await agents_v2.post_goals_confirm(project_id, session_id)
             self._stamp_goals_pending(project_id, False)
         except Exception:  # noqa: BLE001
             logger.warning("goals confirm card failed for %s/%s", project_id, session_id,
@@ -6060,17 +6076,19 @@ class AgentManager:
         else:
             # Execute the approved tool call (async-aware)
             try:
-                if handle.registry.is_async(pending["tool_name"]):
-                    result = await handle.registry.execute_async(
-                        pending["tool_name"],
-                        pending["tool_args"],
-                    )
-                else:
-                    result = await asyncio.to_thread(
-                        handle.registry.execute,
-                        pending["tool_name"],
-                        pending["tool_args"],
-                    )
+                with handle.loop.running_approved_call(
+                        pending["tool_name"], pending["tool_args"]):
+                    if handle.registry.is_async(pending["tool_name"]):
+                        result = await handle.registry.execute_async(
+                            pending["tool_name"],
+                            pending["tool_args"],
+                        )
+                    else:
+                        result = await asyncio.to_thread(
+                            handle.registry.execute,
+                            pending["tool_name"],
+                            pending["tool_args"],
+                        )
                 handle.session.append_tool_result(
                     tool_call_id, result.content, meta=result.meta
                 )
