@@ -126,7 +126,8 @@ export interface ImportRequest {
 
 export interface ImportResult {
   created: Array<{ project_id: string; name: string; workspace: string; from: 'folder' | 'group' }>;
-  skipped: Array<{ path: string; reason: string }>;
+  /** `blocked_by: 'macos'`: a privacy setting keeps Orbital out of the folder. */
+  skipped: Array<{ path: string; reason: string; blocked_by?: string }>;
 }
 
 export const STOP_CAUSES = ['usage_limit', 'model_unavailable', 'network_auth', 'interrupted', 'no_reply'] as const;

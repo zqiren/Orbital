@@ -28,6 +28,7 @@ Everything is local; nothing read here leaves the machine.
 import asyncio
 import logging
 import os
+import sys
 import time
 
 from fastapi import APIRouter, HTTPException, Response
@@ -50,6 +51,7 @@ _scanner = None
 
 # How long an import waits for the scan before groups are reported missing.
 _IMPORT_SCAN_WAIT_SECONDS = 30.0
+_import_lock = asyncio.Lock()
 
 
 def configure(project_store=None, *, data_dir: str | None = None, setup_engine=None,
@@ -334,7 +336,17 @@ def _merge_imported_members(project_id: str | None, members: list[dict]) -> None
 
 @router.post("/import")
 async def import_projects(body: ImportBody):
-    """Create the checked folders and groups as projects (contract §3)."""
+    """Create the checked folders and groups as projects (contract §3).
+
+    One at a time: an import can wait minutes on a macOS permission prompt,
+    and a second one sent meanwhile (a reload, a retry after a dropped
+    connection) must see the folders the first created, or it creates them
+    again."""
+    async with _import_lock:
+        return await _import_projects(body)
+
+
+async def _import_projects(body: ImportBody) -> dict:
     from agent_os import telemetry
     from agent_os.onboarding.import_scanner import path_key
 
@@ -370,7 +382,12 @@ async def import_projects(body: ImportBody):
         # and a cloud drive may have to fetch its listing.
         closed = await asyncio.to_thread(_not_importable, path)
         if closed:
-            skipped.append({"path": path, "reason": closed})
+            row = {"path": path, "reason": closed}
+            if closed == "denied" and sys.platform == "darwin":
+                # The user can lift it in System Settings, and only there:
+                # macOS remembers a refusal and never asks again.
+                row["blocked_by"] = "macos"
+            skipped.append(row)
             return
         try:
             project = await _create_imported(path, members, next(slots), names.get(path_key(path)))

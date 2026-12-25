@@ -620,6 +620,17 @@ describe('Sidebar — background import', () => {
     expect(within(screen.getByTestId('sidebar-import-failed')).getByText("Couldn't import 3 projects")).toBeInTheDocument();
   });
 
+  it('macOS refused a folder: the notice names it and where to allow it', () => {
+    const { rerender } = render(<Sidebar {...defaultProps} importFailed importLeft={1} importBlocked={['/Users/a/iCloud/Thesis']} />);
+    const notice = () => screen.getByTestId('sidebar-import-failed').textContent;
+    expect(notice()).toContain('“Thesis”');
+    expect(notice()).toContain('Files & Folders');
+    expect(notice()).not.toContain("Couldn't import");
+    rerender(<Sidebar {...defaultProps} importFailed importLeft={4} importBlocked={['/x/Thesis', '/x/Deck']} />);
+    expect(notice()).toContain('2 folders, including “Thesis”');
+    expect(notice()).toContain("Couldn't import 2 projects");
+  });
+
   it('failed: a notice with Try again and a dismiss', () => {
     const onRetryImport = vi.fn();
     const onDismissImportFailure = vi.fn();

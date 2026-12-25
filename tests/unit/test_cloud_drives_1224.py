@@ -218,7 +218,9 @@ def test_importing_a_folder_macos_keeps_closed_says_denied(home, api, denied, mo
     body = {"folders": [d, ok, str(home / "gone")]}
     out = api.client.post("/api/v2/onboarding/import", json=body).json()
     assert [c["name"] for c in out["created"]] == ["Deck"]
-    assert out["skipped"] == [{"path": d, "reason": "denied"}, {"path": str(home / "gone"), "reason": "missing"}]
+    # Only macOS names itself: its refusal is lifted in System Settings.
+    by = {"blocked_by": "macos"} if sys.platform == "darwin" else {}
+    assert out["skipped"] == [{"path": d, "reason": "denied", **by}, {"path": str(home / "gone"), "reason": "missing"}]
     # Allowed since: the same request (the notice's Try again) brings it in.
     denied.clear()
     if how == "list":

@@ -36,12 +36,14 @@ function writeNoticeDismissed(): void {
   }
 }
 
-export function SidebarNotices({ projects, importFailed = false, importLeft, onRetryImport, onDismissImportFailure }: {
+export function SidebarNotices({ projects, importFailed = false, importLeft, importBlocked = [], onRetryImport, onDismissImportFailure }: {
   projects: Project[];
   /** The first-run import answered with an error. */
   importFailed?: boolean;
   /** Only this many of them failed; absent = the whole import. */
   importLeft?: number;
+  /** Of those, the folders a macOS privacy setting keeps closed. */
+  importBlocked?: string[];
   onRetryImport?: () => void;
   onDismissImportFailure?: () => void;
 }) {
@@ -60,6 +62,9 @@ export function SidebarNotices({ projects, importFailed = false, importLeft, onR
     writeNoticeDismissed();
     setNoticeDismissed(true);
   }
+  const blockedName = importBlocked[0]?.split('/').filter(Boolean).pop() ?? '';
+  // What failed for another reason keeps its count beside the blocked ones.
+  const otherLeft = importLeft === undefined ? 0 : importLeft - importBlocked.length;
   return (
     <>
       {importFailed && (
@@ -68,10 +73,20 @@ export function SidebarNotices({ projects, importFailed = false, importLeft, onR
           data-testid="sidebar-import-failed"
           className="mx-2 mb-1.5 flex items-center gap-2 surface-float-static px-2.5 py-2"
         >
-          <p className="min-w-0 flex-1 truncate text-micro text-secondary">
-            {!importLeft ? t('sidebar.import.failed')
-              : t(importLeft === 1 ? 'sidebar.import.failedSome.one' : 'sidebar.import.failedSome.other', { n: importLeft })}
-          </p>
+          <div className="min-w-0 flex-1 text-micro text-secondary">
+            {importBlocked.length > 0 && (
+              <p className="break-words" title={importBlocked.join('\n')} data-testid="sidebar-import-blocked">
+                {t(importBlocked.length === 1 ? 'sidebar.import.blocked.one' : 'sidebar.import.blocked.other',
+                  { name: blockedName, n: importBlocked.length })}
+              </p>
+            )}
+            {(importBlocked.length === 0 || otherLeft > 0) && (
+              <p className="truncate">
+                {!importLeft ? t('sidebar.import.failed')
+                  : t(otherLeft === 1 ? 'sidebar.import.failedSome.one' : 'sidebar.import.failedSome.other', { n: otherLeft })}
+              </p>
+            )}
+          </div>
           {onRetryImport && (
             <button
               type="button"

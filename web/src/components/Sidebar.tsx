@@ -59,6 +59,7 @@ interface SidebarProps {
   importFailed?: boolean;
   /** Only this many of them failed; absent = the whole import. */
   importLeft?: number;
+  importBlocked?: string[];
   onRetryImport?: () => void;
   onDismissImportFailure?: () => void;
   onSettings: () => void;
@@ -94,6 +95,7 @@ export default function Sidebar({
   importing = false,
   importFailed = false,
   importLeft,
+  importBlocked,
   onRetryImport,
   onDismissImportFailure,
   onSettings,
@@ -347,6 +349,7 @@ export default function Sidebar({
         projects={projects}
         importFailed={importFailed}
         importLeft={importLeft}
+        importBlocked={importBlocked}
         onRetryImport={onRetryImport}
         onDismissImportFailure={onDismissImportFailure}
       />

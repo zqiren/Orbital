@@ -919,6 +919,7 @@ export default function App() {
     importing: importShown.spinner,
     importFailed: importShown.failed,
     importLeft: importShown.left,
+    importBlocked: importShown.blocked,
     onRetryImport: () => { void retryBackgroundImport(); },
     onDismissImportFailure: dismissBackgroundImport,
     onReorderProjects: reorderProjects,

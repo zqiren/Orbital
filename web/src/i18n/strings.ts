@@ -1617,6 +1617,8 @@ export const STRINGS = {
   "sidebar.conn.reconnecting": { en: "Reconnecting…", zh: "重新连接中…" },
   "sidebar.filterActive": { en: "Unread and running only", zh: "只看未读和运行中的会话" },
   "sidebar.fold": { en: "Collapse {name}", zh: "收起 {name}" },
+  "sidebar.import.blocked.one": { en: "macOS blocked Orbital from “{name}”. Allow Orbital in System Settings › Privacy & Security › Files & Folders.", zh: "macOS 不允许 Orbital 访问“{name}”。在系统设置 › 隐私与安全性 › 文件与文件夹 中允许 Orbital" },
+  "sidebar.import.blocked.other": { en: "macOS blocked Orbital from {n} folders, including “{name}”. Allow Orbital in System Settings › Privacy & Security › Files & Folders.", zh: "macOS 不允许 Orbital 访问“{name}”等 {n} 个文件夹。在系统设置 › 隐私与安全性 › 文件与文件夹 中允许 Orbital" },
   "sidebar.import.dismiss": { en: "Dismiss", zh: "关闭" },
   "sidebar.import.failed": { en: "Couldn't import projects", zh: "项目导入失败" },
   "sidebar.import.failedSome.one": { en: "Couldn't import {n} project", zh: "{n} 个项目导入失败" },
