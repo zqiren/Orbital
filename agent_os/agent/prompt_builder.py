@@ -593,6 +593,7 @@ class PromptBuilder:
         cross-project requests it can actually serve."""
         if not context.is_scratch or not context.scope_projects:
             return None
+        from agent_os.agent import topics
         lines = [
             "## Cross-Project Read Access",
             "",
@@ -610,7 +611,9 @@ class PromptBuilder:
             "- Relative paths always resolve inside YOUR OWN workspace.",
             "- Each project's memory is readable at `<path>/orbital/instructions/project_goals.md`, "
             "`<path>/orbital/PROJECT_STATE.md`, `<path>/orbital/INDEX.md` and "
-            "`<path>/orbital/DECISIONS.md`; the rest of its `orbital/`, and `.git/`, is excluded.",
+            "`<path>/orbital/DECISIONS.md`"
+            + (" (or the topic files its INDEX.md names)" if topics.ENABLED else "")
+            + "; the rest of its `orbital/`, and `.git/`, is excluded.",
             "- When the user says \"my projects\", they usually mean the projects "
             "listed above — look there before asking which project they mean.",
         ]
@@ -689,29 +692,57 @@ class PromptBuilder:
         # (loop.MEMORY_SHAPE_RULES, shared by the manager's [MEMORY] row and
         # the pinned worker's [Orbital memory] message). This section keeps
         # what a run needs while it works.
+        from agent_os.agent import topics
+        if topics.active(context.workspace):
+            files = (
+                f"Your long-term memory is in {orbital}/. You are shown the current status and an\n"
+                "index of topic files when a conversation starts, and changes to the index as they\n"
+                "happen.\n"
+                "- topics/*.md: what was decided, learned and found out, one file per topic. Before\n"
+                "  you act, open the file whose index line matches what you are about to do, and\n"
+                "  check the lines again whenever the work changes direction. \"Warnings before\" in\n"
+                "  a line names an action that went wrong before: read the file first.\n"
+                "- topics/_tray.md: notes no topic fits yet.\n"
+                "- PROJECT_STATE.md: what is true NOW (focus, in-progress work, blockers, next steps).\n"
+                "- INDEX.md: key files, then one line per topic. Orbital builds the topic lines.\n"
+                "Do not update these files during a run. At the end of every run (and before a long\n"
+                "run compacts) the daemon asks you what to record. Nothing is ever deleted to save\n"
+                "room; Orbital sorts and splits the topic files itself.\n\n"
+                "Sources and older notes:\n"
+                "- Follow the pointer. When memory names a file as the source of truth for a kind\n"
+                "  of output, open that file before producing that output; a derivative described\n"
+                "  as aligned with it does not substitute.\n"
+                "- Never name a file as your source unless you read it in this session.\n"
+                "- Notes that were replaced are in topics/history/, old status is in\n"
+                "  PROJECT_STATE_ARCHIVE.md. Search them by keyword; never read one whole.\n"
+            )
+        else:
+            files = (
+                f"Your long-term memory is four files in {orbital}/, injected every turn:\n"
+                "- PROJECT_STATE.md: what is true NOW (focus, in-progress work, blockers, next\n"
+                "  steps). It is overwritten to match reality, never a changelog.\n"
+                "- DECISIONS.md: what was chosen and why. A newer decision supersedes an old one.\n"
+                "- LESSONS.md: rules learned from errors and non-obvious workarounds.\n"
+                "- INDEX.md: a NAVIGATION MAP only ('path — what it is', one line per folder or\n"
+                "  topic). It is how a future session finds things.\n"
+                "Do not update the memory files during a run. At the end of every run (and before\n"
+                "a long run compacts) the daemon asks you what to record and hands you the current\n"
+                "text and the rules; write then. Never trim a memory file: one past its budget is\n"
+                "tidied by a Memory session, and nothing is lost.\n\n"
+                "Sources and archives:\n"
+                "- Follow the pointer. When memory names a file as the source of truth for a kind\n"
+                "  of output, open that file before producing that output; a derivative described\n"
+                "  as aligned with it does not substitute.\n"
+                "- Never name a file as your source unless you read it in this session.\n"
+                "- Archived entries live in DECISIONS_ARCHIVE.md / LESSONS_ARCHIVE.md /\n"
+                "  PROJECT_STATE_ARCHIVE.md, and INDEX.md carries one line per archive saying\n"
+                "  what it holds. To recall something, read the contents table at the top of\n"
+                "  the archive, then grep it for `id:<id>` and read only that entry (read with\n"
+                "  offset/limit around the match). For a topic, grep the archive for it.\n"
+                "  Never read an archive file whole.\n"
+            )
         return (
-            f"Your long-term memory is four files in {orbital}/, injected every turn:\n"
-            "- PROJECT_STATE.md: what is true NOW (focus, in-progress work, blockers, next\n"
-            "  steps). It is overwritten to match reality, never a changelog.\n"
-            "- DECISIONS.md: what was chosen and why. A newer decision supersedes an old one.\n"
-            "- LESSONS.md: rules learned from errors and non-obvious workarounds.\n"
-            "- INDEX.md: a NAVIGATION MAP only ('path — what it is', one line per folder or\n"
-            "  topic). It is how a future session finds things.\n"
-            "Do not update the memory files during a run. At the end of every run (and before\n"
-            "a long run compacts) the daemon asks you what to record and hands you the current\n"
-            "text and the rules; write then. Never trim a memory file: one past its budget is\n"
-            "tidied by a Memory session, and nothing is lost.\n\n"
-            "Sources and archives:\n"
-            "- Follow the pointer. When memory names a file as the source of truth for a kind\n"
-            "  of output, open that file before producing that output; a derivative described\n"
-            "  as aligned with it does not substitute.\n"
-            "- Never name a file as your source unless you read it in this session.\n"
-            "- Archived entries live in DECISIONS_ARCHIVE.md / LESSONS_ARCHIVE.md /\n"
-            "  PROJECT_STATE_ARCHIVE.md, and INDEX.md carries one line per archive saying\n"
-            "  what it holds. To recall something, read the contents table at the top of\n"
-            "  the archive, then grep it for `id:<id>` and read only that entry (read with\n"
-            "  offset/limit around the match). For a topic, grep the archive for it.\n"
-            "  Never read an archive file whole.\n"
+            files
             # 1206: agents almost never searched past sessions (6 of 333 logs
             # in one project). Static text; only for a registry that has the
             # tools (fanout workers share this section and do not).

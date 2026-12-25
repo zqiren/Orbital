@@ -146,7 +146,7 @@ type DisplayItemShape =
        * Its children are the files the pass changed; the counts come from
        * the row's `_meta`. Collapsed, no bubble, no agent header.
        */
-      memory_tidy?: { outcome: string; archived: number; restored: number; error?: string };
+      memory_tidy?: { outcome: string; archived: number; restored: number; error?: string; backup?: string };
     }
   | { type: 'session_separator'; timestamp: string }
   /**
@@ -1625,6 +1625,7 @@ export function transformChatHistory(
           archived: typeof meta.archived === 'number' ? meta.archived : 0,
           restored: typeof meta.restored === 'number' ? meta.restored : 0,
           ...(error ? { error } : {}),
+          ...(typeof meta.backup === 'string' ? { backup: meta.backup } : {}),
         },
       });
       i++;

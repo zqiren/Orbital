@@ -35,6 +35,8 @@ LAYER1_FILES: dict[str, str] = {
     "orbital/INDEX.md": "index",
 }
 
+TOPICS_PREFIX = "orbital/topics/"
+
 TEXT_MAX_BYTES = 1 * 1024 * 1024
 OFFICE_MAX_BYTES = 20 * 1024 * 1024
 # Spec 196 D3: a created file without history is undoable up to this size
@@ -60,6 +62,25 @@ def is_layer1(rel: str) -> bool:
     return rel in LAYER1_FILES
 
 
+def is_topic_page(rel: str) -> bool:
+    """A topic page, the tray or a topic's history: memory the user edits, so
+    it is tracked by path like the Layer-1 files, and restored like any other
+    file."""
+    return rel.startswith(TOPICS_PREFIX) and rel.endswith(".md") and rel.count("/") <= 3 \
+        and (rel.count("/") == 2 or rel.startswith(TOPICS_PREFIX + "history/"))
+
+
+def list_topic_pages(workspace: str) -> list[str]:
+    out = []
+    for sub in ("", "history/"):
+        try:
+            names = os.listdir(os.path.join(workspace, *TOPICS_PREFIX.split("/")[:-1], sub))
+        except OSError:
+            continue
+        out += [f"{TOPICS_PREFIX}{sub}{n}" for n in names if n.endswith(".md")]
+    return sorted(out)
+
+
 def is_office(rel: str) -> bool:
     return os.path.splitext(rel)[1].lower() in OFFICE_EXTENSIONS
 
@@ -72,7 +93,7 @@ def is_denied(rel: str, nested: tuple[str, ...] = ()) -> bool:
     """
     if not rel or rel == "." or rel.startswith("../") or rel == "..":
         return True
-    if rel in LAYER1_FILES:
+    if rel in LAYER1_FILES or is_topic_page(rel):
         return False
     parts = rel.split("/")
     for seg in parts[:-1]:

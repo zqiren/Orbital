@@ -1804,14 +1804,15 @@ async def post_goals_confirm(project_id: str, session_id: str) -> str | None:
     return opened.id
 
 
-async def _record_scan_yes(project_id: str, req: "InjectRequest") -> dict:
-    """The scan's confirm card answered with its yes option: the daemon
+async def _record_scan_yes(project_id: str, req: "InjectRequest", *,
+                           event: str = "import_scan_confirmed") -> dict:
+    """A card of Orbital's own answered with one of its options: the daemon
     records the user's row and dispatches nothing — no run, no LLM call."""
     user_msg: dict = {
         "role": "user",
         "content": req.content,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "_meta": {"event": "import_scan_confirmed"},
+        "_meta": {"event": event},
     }
     if req.nonce:
         user_msg["nonce"] = req.nonce
@@ -2003,6 +2004,7 @@ async def _inject_message(project_id: str, req: InjectRequest):
     answer_meta: list[dict] = []
     if answered:
         from agent_os.api.routes.workbench import close_answered_ask
+        from agent_os.daemon_v2 import topic_keeper
         from agent_os.onboarding.import_scan import (
             classify_answer, guess_lang, picked_step_block, scan_ask_of, turn_note_block,
         )
@@ -2013,6 +2015,13 @@ async def _inject_message(project_id: str, req: InjectRequest):
                 scan_ask, scan_words = rec, words
             closed = close_answered_ask(project, ask_id, words)
             answer_meta.append({"id": ask_id.lower(), "answer": words, "closed": closed})
+            if topic_keeper.answered(project.get("workspace", ""), ask_id, words) \
+                    and len(answered) == 1:
+                # "Sort the old memory notes?": Orbital's own question, so
+                # the answer starts no agent. A yes starts the sorting.
+                body = await _record_scan_yes(project_id, req, event="memory_sort_answered")
+                _agent_manager.topic_upkeep(project_id, body["session_id"], req.target or "")
+                return body
         if scan_ask is not None:
             # Spec 160 round 4/5: the import scan's confirm card.
             # * yes / not-now (or a bare 对 typed): the daemon alone, no run;
@@ -6209,6 +6218,72 @@ def _installed_sub_agents() -> list[dict]:
             continue
         out.append({"slug": s.slug, "name": s.name, "ready": status_ready(s)})
     return out
+
+
+class MergeAgentNotesRequest(BaseModel):
+    agent: str = ""             # the agent pinned to the chat, "" for none
+
+
+class AgentNotesRulesRequest(BaseModel):
+    ids: list[str] = []         # the ticked notes; none is an answer too
+
+
+def _topic_workspace(project_id: str) -> str:
+    """The project's folder when its memory is kept in topic files, else ""."""
+    from agent_os.agent import topics
+    project = _project_store.get_project(project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    workspace = project.get("workspace") or ""
+    return workspace if not project.get("is_scratch") and topics.active(workspace) else ""
+
+
+async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
+    from agent_os.agent import topic_import
+    if not workspace:
+        return {"active": False, "runs_on": None, "folders": [], "rules": []}
+    folders, rules = await asyncio.to_thread(
+        lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace)))
+    return {"active": True,
+            "runs_on": await _agent_manager.topic_keeper.merge_runs_on(project_id, agent),
+            "folders": [{k: v for k, v in f.items() if k != "path"} for f in folders],
+            "rules": rules}
+
+
+@router.get("/projects/{project_id}/agent-notes")
+async def list_agent_notes(project_id: str, agent: str = ""):
+    """The notes other agents keep about this project on this computer, and
+    how far merging them is. Looks at files only: no agent and no model.
+    ``runs_on``: who would merge, "" for Orbital's key, the pinned agent, or
+    null when neither can."""
+    return await _agent_notes(project_id, _topic_workspace(project_id), agent)
+
+
+@router.post("/projects/{project_id}/agent-notes/merge")
+async def merge_agent_notes(project_id: str, req: MergeAgentNotesRequest):
+    """The user's click, and the only thing that starts a merge."""
+    from agent_os.agent import topic_import
+    workspace = _topic_workspace(project_id)
+    if not workspace or await _agent_manager.topic_keeper.merge_runs_on(project_id, req.agent) is None:
+        raise HTTPException(status_code=409, detail="No agent here can merge these notes")
+    await asyncio.to_thread(topic_import.start, workspace)
+    _agent_manager.topic_upkeep(project_id, None, req.agent)
+    return await _agent_notes(project_id, workspace, req.agent)
+
+
+@router.post("/projects/{project_id}/agent-notes/rules")
+async def answer_agent_notes_rules(project_id: str, req: AgentNotesRulesRequest):
+    """Which of the merged notes are the user's rules."""
+    from agent_os.agent import memory_editor, topic_import, topics
+    workspace = _topic_workspace(project_id)
+    if not workspace:
+        raise HTTPException(status_code=409, detail="Nothing to answer")
+    try:
+        async with memory_editor.record_lock(workspace):
+            kept = await asyncio.to_thread(topic_import.answer_rules, workspace, req.ids)
+    except topics.ReadOnly:
+        raise HTTPException(status_code=409, detail="The project rules file cannot be changed") from None
+    return {"kept": kept}
 
 
 @router.get("/projects/{project_id}/sub-agent-memory")

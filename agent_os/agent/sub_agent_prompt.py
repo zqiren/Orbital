@@ -16,7 +16,7 @@ cache it across dispatches; freshness on layer-1 file paths matters.
 
 import os
 
-from agent_os.agent import agent_notes, memory_entries
+from agent_os.agent import agent_notes, memory_entries, topics
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
@@ -227,9 +227,17 @@ def render_sub_agent_prompt(
     # dispatch before any work.
     lines.append("Project context lives in these files; read the ones the task needs:")
     lines.append(f"- {paths.project_state}   — current task state")
-    lines.append(f"- {paths.decisions}       — project decisions to respect")
-    lines.append(f"- {paths.lessons}       — past learnings")
-    lines.append(f"- {paths.index}         — navigation map (file tree + one line per file)")
+    topic_pages = topics.active(workspace)
+    if topic_pages:
+        # The first message of the conversation brings the index and the
+        # user's rules as text (topic_views), so this only names the places.
+        lines.append(f"- {paths.index}         — index: key files, then one line per topic file saying when to open it")
+        lines.append(f"- {topics.topics_dir(workspace)}{os.sep}       — topic files: decisions, lessons and facts; "
+                     "open one BEFORE you do what its index line describes")
+    else:
+        lines.append(f"- {paths.decisions}       — project decisions to respect")
+        lines.append(f"- {paths.lessons}       — past learnings")
+        lines.append(f"- {paths.index}         — navigation map (file tree + one line per file)")
     lines.append(f"- {paths.instructions_dir}{os.sep}      — user directives and project goals")
     lines.append(f"- {paths.skills_dir}{os.sep}            — reusable skills available in this project")
     lines.append("")
@@ -250,7 +258,7 @@ def render_sub_agent_prompt(
         "consequential and unresolved."
     )
     lines.append("")
-    user_files = user_files_lines(global_preferences_path, user_memory_path)
+    user_files = [] if topic_pages else user_files_lines(global_preferences_path, user_memory_path)
     if user_files:
         lines.extend(user_files)
         lines.append("")
@@ -293,8 +301,9 @@ def render_sub_agent_prompt(
         )
         lines.append(
             f"The user's standing goals and directives live under "
-            f"{paths.instructions_dir}{os.sep} — read them; they apply to "
-            f"you directly."
+            f"{paths.instructions_dir}{os.sep}"
+            + (" and are in the first message; they apply to you directly."
+               if topic_pages else " — read them; they apply to you directly.")
         )
         lines.append("")
         # 1109: one write moment, the same as the manager's (spec 112):
@@ -304,11 +313,13 @@ def render_sub_agent_prompt(
         # write paths for the same facts, and a mid-run write suppressed the
         # record turn.
         lines.append("Project memory (pinned mode):")
+        files = (f"{paths.project_state} and the topic files" if topic_pages else
+                 f"{paths.project_state}, {paths.decisions} and {paths.lessons}")
         if background_record:
             # Spec 224: the record runs on a fork of this session; the
             # session itself never sees the "[Orbital memory]" message.
             lines.append(
-                f"- {paths.project_state}, {paths.decisions} and {paths.lessons} "
+                f"- {files} "
                 "are kept current, but not while you work: after each turn "
                 "Orbital records them in the background from this "
                 "conversation. Outside an \"[Orbital memory]\" message, write "
@@ -317,7 +328,7 @@ def render_sub_agent_prompt(
             )
         else:
             lines.append(
-                f"- {paths.project_state}, {paths.decisions} and {paths.lessons} "
+                f"- {files} "
                 "are yours to keep current, but not while you work: when your "
                 "turn ends, Orbital sends an \"[Orbital memory]\" message asking "
                 "what to record, with the rules for an entry. Write them then, or "
@@ -325,12 +336,19 @@ def render_sub_agent_prompt(
             )
         # Spec 221: the record turn keeps INDEX for pinned workers too, so
         # they may add or fix a line when the message asks — nothing more.
-        lines.append(
-            "- NEVER reorganize, dedupe, trim, or rewrite these files or "
-            f"{paths.index} wholesale. When an \"[Orbital memory]\" message "
-            f"asks, you may add a line to {paths.index} or fix a line it "
-            "names. Cleanup and other project chores stay with the system."
-        )
+        if topic_pages:
+            lines.append(
+                "- Never create a topic file, move notes between them, or edit the part of "
+                f"{paths.index} between its topics markers: Orbital does that. Edit one of "
+                "these files outside an \"[Orbital memory]\" message only when the user asks."
+            )
+        else:
+            lines.append(
+                "- NEVER reorganize, dedupe, trim, or rewrite these files or "
+                f"{paths.index} wholesale. When an \"[Orbital memory]\" message "
+                f"asks, you may add a line to {paths.index} or fix a line it "
+                "names. Cleanup and other project chores stay with the system."
+            )
         asks_file = os.path.join(orbital, "ASKS.md")
         lines.append(
             f"- Things waiting on the user that must outlive this "
@@ -359,7 +377,8 @@ def render_sub_agent_prompt(
         lines.append("")
         lines.append(
             "Do NOT modify these orbital-managed files: PROJECT_STATE.md, "
-            "DECISIONS.md, LESSONS.md, INDEX.md, ASKS.md, instructions/, "
+            + ("topics/, " if topic_pages else "")
+            + "DECISIONS.md, LESSONS.md, INDEX.md, ASKS.md, instructions/, "
             "sub_agents/ (other than your own MEMORY.md). You can read them; "
             "do not write to them."
         )

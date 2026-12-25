@@ -60,8 +60,10 @@ class EditTool(Tool):
                 # old_text spanning a bullet and its detail never matches the
                 # raw bytes. Retry against the comment-stripped view; the write
                 # chokepoint below re-attaches every unchanged bullet's id.
-                from agent_os.agent import memory_entries, user_flags
-                if memory_entries.memory_key_for_path(resolved, self._memory_home or self._workspace) in memory_entries.ENTRY_KEYS:
+                from agent_os.agent import memory_entries, topics, user_flags
+                home = self._memory_home or self._workspace
+                if (memory_entries.memory_key_for_path(resolved, home) in memory_entries.ENTRY_KEYS
+                        or (topics.active(home) and topics.page_name_for_path(resolved, home))):
                     stripped = user_flags.strip_mem_comments(content)
                     if stripped != content and stripped.count(old_text) == 1:
                         content = stripped
@@ -100,6 +102,9 @@ class EditTool(Tool):
             with recording(resolved, tool_attrib(self._session_id, worker=self._worker)):
                 with open(resolved, "w", encoding="utf-8") as f:
                     f.write(new_content)
+
+            from agent_os.agent import topics
+            topics.after_write(self._memory_home or self._workspace, resolved)
 
             out = json.dumps({"path": path, "status": "success", "replacements": 1})
             if warns:

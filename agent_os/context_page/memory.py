@@ -29,7 +29,7 @@ import textwrap
 import threading
 
 from agent_os.agent import memory_entries as me
-from agent_os.agent import state_blocks, user_flags
+from agent_os.agent import state_blocks, topic_views, topics, user_flags
 from agent_os.utils.text_io import _universal_newlines, decode_lenient
 
 # The four files the page shows, in its order: key -> path in the project.
@@ -160,9 +160,40 @@ def read_file(workspace: str, key: str) -> dict:
     return out
 
 
+def _from_topics(workspace: str, files: list[dict]) -> list[dict]:
+    """In a project with topic pages the decisions and lessons stand on those
+    pages, each note marked as one or the other. The page shows them under
+    the same two names (a note that is neither counts as a lesson), with
+    ``INDEX.md`` as the file to open; what a new session loads of them is the
+    index. Notes still in the two old files count too. ``paths``: the files
+    these notes were written in."""
+    notes: dict[str, list[dict]] = {"decisions": [], "lessons": []}
+    paths = []
+    for name in (*topics.topic_names(workspace), topics.TRAY):
+        page = topics.read_page(workspace, name)
+        if page.raw:
+            paths.append(topics.rel_page(name))
+        for b in page.notes:
+            key = "decisions" if b.fields.get("kind") == "decision" else "lessons"
+            notes[key].append({**entry_of(page.lines, b), "section": page.title})
+    index = tokens("\n".join(topic_views.index_lines(workspace)))
+    out = []
+    for f in files:
+        if f["key"] in notes:
+            own = [*f["entries"], *notes[f["key"]]]
+            f = {**f, "path": "orbital/INDEX.md", "paths": [f["path"], *paths],
+                 "exists": bool(own), "entries": own, "over_soft": False,
+                 "tokens": sum(e["tokens"] for e in own), "budget_tokens": 0,
+                 "loads": f["loads"] * bool(f["entries"]) + (index if f["key"] == "lessons" else 0)}
+        out.append(f)
+    return out
+
+
 def read_memory(workspace: str) -> dict:
     """The four files and what a new session loads in total. A project
     without ``orbital/`` reads as four absent files."""
     files = [read_file(workspace, k) for k in FILES]
+    if topics.active(workspace):
+        files = _from_topics(workspace, files)
     return {"exists": os.path.isdir(os.path.join(workspace, "orbital")),
             "loads": sum(f["loads"] for f in files), "files": files}

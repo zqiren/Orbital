@@ -1,0 +1,254 @@
+"""Merging the notes other agents keep into the topic pages
+(agent_os/agent/topic_import.py). The model is a stand-in."""
+import asyncio
+import json
+import os
+
+import pytest
+
+from agent_os.agent import state_blocks, topic_import, topic_tidy, topic_views, topics
+from tests.unit.test_topics_tidy import all_words, answer, drain, started
+from tests.unit.topic_standin import StandIn
+
+
+@pytest.fixture
+def ws(tmp_path, monkeypatch):
+    monkeypatch.setattr(topics, "ENABLED", True)
+    home = tmp_path / "home"
+    folder = tmp_path / "project"
+    folder.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    claude = home / ".claude" / "projects" / "x" / "memory"
+    claude.mkdir(parents=True)
+    from agent_os.onboarding import workspace_pointers
+    monkeypatch.setattr(workspace_pointers, "claude_memory_dirs",
+                        lambda w: [str(claude)] if any(claude.iterdir()) else [])
+    return started(str(folder))
+
+
+def claude(ws):
+    return os.path.join(os.path.dirname(ws), "home", ".claude", "projects", "x", "memory")
+
+
+def write(folder, name, text):
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+NOTE = "---\nname: n{i}\ndescription: Fact number {i} in one line\ntype: project\n---\n\nThe body of {i}.\n\n- a point\n  - kind: deeper\n"
+
+
+def some_notes(ws, n=30):
+    for i in range(n):
+        write(claude(ws), f"note_{i}.md", NOTE.format(i=i))
+    write(claude(ws), "MEMORY.md", "# Memory\n- [N0](note_0.md) — zero\n")
+    write(os.path.join(ws, ".workbuddy", "memory"), "2026-03-01.md",
+          "# 2026-03-01\n" + "".join(f"- Did thing {i} because of reason {i}\n" for i in range(9)))
+
+
+def every(ws):
+    return {topics.words(b): (n, b) for n in (*topics.topic_names(ws), topics.TRAY)
+            for b in topics.read_page(ws, n).notes}
+
+
+def test_finding_the_notes_writes_nothing_and_starts_nothing(ws):
+    some_notes(ws)
+    found = {f["agent"]: f for f in topic_import.folders(ws)}
+    assert found["Claude Code"]["count"] == 30 and found["Claude Code"]["state"] == "found"
+    assert found["WorkBuddy"]["count"] == 1
+    assert topic_tidy.next_job(ws) is None
+    assert "merged" not in topics.read_state(ws)
+    assert any("Claude Code's own notes" in ln for ln in topic_views.index_lines(ws))
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_after_the_click_every_note_is_in_a_topic_word_for_word(ws, seed):
+    some_notes(ws, 45)
+    before = {n: open(os.path.join(claude(ws), n), "rb").read() for n in os.listdir(claude(ws))}
+    assert topic_import.start(ws) and not topic_import.start(ws)
+    drain(ws, StandIn(seed, bad_every=6))
+    assert {f["state"] for f in topic_import.folders(ws)} == {"merged"}
+    here = {}
+    for n in (*topics.topic_names(ws), topics.TRAY):
+        for b in (*topics.read_page(ws, n).notes, *topics.read_history(ws, n).notes):
+            here[topics.words(b)] = b
+    for i in range(45):
+        b = here[f"Fact number {i} in one line The body of {i}. - a point - kind: deeper"]
+        assert b.fields["by"] == "claude" and b.fields["source"] == f"~/.claude/projects/x/memory/note_{i}.md"
+        assert b.created
+    assert any(w.startswith("Fact: Did thing") for w in here)
+    assert not any("own notes" in ln for ln in topic_views.index_lines(ws))
+    assert {n: open(os.path.join(claude(ws), n), "rb").read() for n in os.listdir(claude(ws))} == before
+
+
+def test_later_changes_go_to_the_tray_and_a_changed_note_replaces_its_copy(ws):
+    some_notes(ws, 4)
+    topic_import.start(ws)
+    drain(ws, StandIn(1))
+    old = next(b for w, (_n, b) in every(ws).items() if w.startswith("Fact number 2 "))
+    write(claude(ws), "note_2.md", NOTE.format(i=2).replace("a point", "a changed point"))
+    write(claude(ws), "note_9.md", NOTE.format(i=9))
+    write(os.path.join(ws, ".workbuddy", "memory"), "2026-03-01.md",
+          "# 2026-03-01\n- Did thing 1 because of reason 1\n- A new line in the diary today\n")
+    model = StandIn(1)
+    drain(ws, model)
+    now = every(ws)
+    changed = next((n, b) for w, (n, b) in now.items() if "a changed point" in w)
+    assert changed[0] == topics.TRAY
+    assert old.id not in {b.id for _n, b in now.values()}
+    gone = [b for n in (*topics.topic_names(ws), topics.TRAY) for b in topics.read_history(ws, n).notes]
+    assert next(b for b in gone if b.id == old.id).fields["replaced_by"] == changed[1].id
+    assert any(w.startswith("Fact number 9 ") for w in now)
+    # of the diary only the new line was read
+    assert len(model.asked) == 1
+    assert "A new line in the diary" in model.asked[0] and "reason 1" not in model.asked[0]
+    drain(ws, model)
+    assert len(model.asked) == 1
+
+
+def test_secrets_and_personal_notes_are_left_out(ws):
+    some_notes(ws, 2)
+    write(claude(ws), "key.md", "The deploy key\n\npassword: hunter2hunter2\n")
+    write(claude(ws), "me.md", "The user's birthday is in May\n")
+    topic_import.start(ws)
+    model = StandIn(4)
+    drain(ws, model)
+    assert not any("hunter2" in p for p in model.asked)
+    assert not any("hunter2" in w or "birthday" in w for w in every(ws))
+    files = next(m for p, m in topics.read_state(ws)["merged"].items() if "claude" in p)["files"]
+    assert files["key.md"]["how"] == "secret" and files["me.md"]["how"] == "personal"
+
+
+def test_text_in_an_index_file_is_not_lost(ws):
+    write(claude(ws), "a.md", "A fact of its own\n")
+    write(claude(ws), "MEMORY.md", "# Memory\n- [A](a.md) — a\n- Written straight into the index file\n")
+    topic_import.start(ws)
+    drain(ws, StandIn(1))
+    assert any("Written straight into the index" in w for w in every(ws))
+
+
+def test_notes_like_rules_are_offered_once_and_only_ticked_ones_become_rules(ws):
+    write(claude(ws), "r1.md", "Always answer in Chinese\n\nThe user said so.\n")
+    write(claude(ws), "r2.md", "Always run the slow tests\n")
+    write(claude(ws), "x.md", "The user seems to like blue\n")
+    topic_import.start(ws)
+    assert topic_import.rule_offers(ws) == []
+    drain(ws, StandIn(2))
+    offers = topic_import.rule_offers(ws)
+    assert {o["text"].split(" The")[0] for o in offers} == {"Always answer in Chinese", "Always run the slow tests"}
+    before = all_words(ws)
+    pick = next(o["id"] for o in offers if "Chinese" in o["text"])
+    assert topic_import.answer_rules(ws, [pick, "made-up"]) == 1
+    rules = open(os.path.join(ws, "orbital", "instructions", "user_directives.md"), encoding="utf-8").read()
+    assert rules == "- Always answer in Chinese\n  The user said so.\n"
+    assert topic_import.rule_offers(ws) == []
+    now = every(ws)
+    assert not any(w.startswith("Always answer") for w in now) and any(w.startswith("Always run") for w in now)
+    assert before <= all_words(ws)                       # the ticked one is in history
+    blue = next(b for w, (_n, b) in now.items() if "blue" in w)
+    assert blue.fields["unconfirmed"] == "yes"
+
+
+def test_a_note_nobody_files_goes_to_the_tray(ws):
+    write(claude(ws), "a.md", "A lonely fact\n")
+    topics.add_notes(ws, "flying", [topics.make_note("x")], title="Flying", when="Before flying")
+    topic_import.start(ws)
+    plan = topic_tidy.next_job(ws)
+    assert plan.key == "import-plan"
+    asyncio.run(topic_tidy.run_job(ws, plan, answer({"topics": []})))
+    for _ in range(2):
+        asyncio.run(topic_tidy.run_job(ws, topic_tidy.next_job(ws), answer({"notes": {"f1": {"topic": "nowhere"}}})))
+    assert every(ws)["A lonely fact"][0] == topics.TRAY
+
+
+def test_an_agent_goes_without_its_own_memory_only_after_the_merge(ws):
+    assert not topic_import.own_memory_replaced(ws, "claude")       # nothing kept, nothing merged
+    some_notes(ws, 3)
+    assert not topic_import.own_memory_replaced(ws, "claude")
+    topic_import.start(ws)
+    assert not topic_import.own_memory_replaced(ws, "claude")
+    drain(ws, StandIn(1))
+    assert topic_import.own_memory_replaced(ws, "claude")
+    write(claude(ws), "note_7.md", NOTE.format(i=7))
+    assert topic_import.own_memory_replaced(ws, "claude")           # taken in on the spot
+    assert any(w.startswith("Fact number 7 ") for w in every(ws))
+    write(claude(ws), "2026-12-01.md", "A diary that a model has to read first\n")
+    assert not topic_import.own_memory_replaced(ws, "claude")
+
+
+# --- the click, the ticks and Claude Code's own memory, as the app does them ----
+
+def routes(ws, monkeypatch, **manager):
+    from types import SimpleNamespace
+
+    from agent_os.api.routes import agents_v2
+    from agent_os.daemon_v2.topic_keeper import TopicKeeper
+    from tests.unit.test_topics_keeper import Manager
+    am = Manager(ws, model=StandIn(2), **manager)
+    am.topic_keeper = TopicKeeper(am)
+    am.topic_upkeep = am.topic_keeper.after_round
+    monkeypatch.setattr(agents_v2, "_agent_manager", am)
+    monkeypatch.setattr(agents_v2, "_project_store", SimpleNamespace(get_project=lambda pid: am.project))
+    return agents_v2, am
+
+
+@pytest.mark.parametrize("keyed,agent,runs_on", [(True, "", ""), (False, "claude-code", "claude-code")])
+def test_one_click_merges_everything_with_a_key_or_on_the_pinned_agents_plan(ws, monkeypatch, keyed, agent, runs_on):
+    some_notes(ws, 45)
+    api, am = routes(ws, monkeypatch, keyed=keyed)
+
+    async def go():
+        seen = await api.list_agent_notes("p", agent)
+        assert seen["runs_on"] == runs_on and {f["state"] for f in seen["folders"]} == {"found"}
+        assert not any("path" in f for f in seen["folders"])
+        am.topic_upkeep("p", "s", agent)                   # a round is not a click
+        await asyncio.gather(*am._background_tasks)
+        assert am.model.asked == [] and "merged" not in topics.read_state(ws)
+        began = await api.merge_agent_notes("p", api.MergeAgentNotesRequest(agent=agent))
+        assert {f["state"] for f in began["folders"]} == {"merging"}
+        while am._background_tasks:
+            await asyncio.gather(*am._background_tasks)
+        return await api.list_agent_notes("p", agent)
+    done = asyncio.run(go())
+    assert {f["state"] for f in done["folders"]} == {"merged"} and len(am.model.asked) > 2
+    assert bool(am.asked) is not keyed
+    assert am.rows == []                                   # no chat to say anything in yet
+
+
+def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
+    from fastapi import HTTPException
+    some_notes(ws, 2)
+    api, am = routes(ws, monkeypatch, keyed=False, one_off=False)
+    assert asyncio.run(api.list_agent_notes("p", "gemini"))["runs_on"] is None
+    with pytest.raises(HTTPException):
+        asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest(agent="gemini")))
+    monkeypatch.setattr(topics, "ENABLED", False)
+    assert asyncio.run(api.list_agent_notes("p", "")) == {
+        "active": False, "runs_on": None, "folders": [], "rules": []}
+    with pytest.raises(HTTPException):
+        asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest()))
+    with pytest.raises(HTTPException):
+        asyncio.run(api.answer_agent_notes_rules("p", api.AgentNotesRulesRequest(ids=["x"])))
+
+
+def test_claude_goes_without_its_own_notes_only_when_all_are_merged(ws):
+    from types import SimpleNamespace
+
+    from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
+    subs = SubAgentManager.__new__(SubAgentManager)
+
+    def env(slug="claude-code"):
+        out = {}
+        asyncio.run(subs._own_memory_off(SimpleNamespace(slug=slug), ws, out))
+        return out
+    off = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+    assert env() == {}                                     # nothing to merge is not merged
+    some_notes(ws, 3)
+    assert env() == {}
+    topic_import.start(ws)
+    assert env() == {}
+    drain(ws, StandIn(1))
+    assert env() == off and env("codex") == {} and env("codebuddy") == {}
+    write(claude(ws), "2026-05-05.md", "- a new diary, to be read by the model\n")
+    assert env() == {}

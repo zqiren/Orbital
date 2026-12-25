@@ -351,6 +351,8 @@ def classify_written_path(workspace: str, path) -> str | None:
     orbital = os.path.normpath(os.path.join(workspace, "orbital"))
     if os.path.dirname(full) == orbital and os.path.basename(full) in _MEMORY_FILE_NAMES:
         return "memory"
+    if os.path.dirname(full) == os.path.join(orbital, "topics") and full.endswith(".md"):
+        return "memory"
     if full == orbital or full.startswith(orbital + os.sep):
         return None
     return "workspace"
@@ -452,11 +454,51 @@ def build_memory_record_text(workspace: str, changed_files: list[str],
     return "\n".join(parts)
 
 
+def build_topic_record_text(workspace: str, changed_files: list[str],
+                            sub_agent_results: list[str], *, trigger: str = "run_end",
+                            unrecorded_files: list[str] | None = None,
+                            trigger_id: str | None = None,
+                            index_notes=None, record_files=None) -> str:
+    """``build_memory_record_text`` for a project with topic pages: the record
+    is written in the reply (``topic_record``)."""
+    from agent_os.agent import memory_entries as _mem, topic_record
+    extra = []
+    if unrecorded_files is not None:
+        extra.append(_UNRECORDED_RUN_LINE)
+    if sub_agent_results:
+        extra.append("Sub-agent results received: " + ", ".join(sub_agent_results))
+    earlier = _mem.trigger_entries(_read_memory_file(workspace, "PROJECT_STATE.md"), trigger_id) \
+        if trigger_id else []
+    if earlier:
+        extra += [_AUTOMATION_REPLACE_HEAD, *(b.content_lines[0] for b in earlier),
+                  "Replace them with what this run found: remove those lines and add the new ones."]
+    return topic_record.reply_text(
+        workspace, [*(unrecorded_files or []), *changed_files],
+        goals_missing=project_goals_missing(workspace), index_notes=index_notes,
+        record_files=record_files, extra="\n".join(extra),
+        opening=_MEMORY_RECORD_OPENING.get(trigger, _MEMORY_RECORD_OPENING["run_end"]))
+
+
+def user_texts(rows: list[dict]) -> list[str]:
+    """What the user wrote in a conversation."""
+    out = []
+    for row in rows:
+        if row.get("role") != "user":
+            continue
+        content = row.get("content")
+        if isinstance(content, list):
+            content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+        if isinstance(content, str):
+            out.append(content)
+    return out
+
+
 def build_worker_memory_record_text(changed_files: list[str], *,
                                     goals_missing: bool = False,
                                     memory_dir: str | None = None,
                                     index_notes=None, record_files=None,
-                                    boundary: str | None = None) -> str:
+                                    boundary: str | None = None,
+                                    workspace: str = "") -> str:
     """The pinned direct-chat worker's variant of the record row (spec 112
     A6): sent as the worker's next turn on its resumed session.
     ``goals_missing`` (spec 167): the project has no goals yet, so the turn
@@ -464,7 +506,13 @@ def build_worker_memory_record_text(changed_files: list[str], *,
     checks found. ``record_files`` (spec 224 B): the turn's changed files from
     the version history; None = the line is built from ``changed_files``.
     ``boundary`` (spec 224 A2): the daemon's line naming where the
-    unrecorded turns begin; None leaves the text as it was."""
+    unrecorded turns begin; None leaves the text as it was. ``workspace``:
+    where the memory is; a project with topic pages has its own text."""
+    from agent_os.agent import topic_record, topics
+    if topics.active(workspace):
+        return topic_record.tools_text(
+            workspace, changed_files, goals_missing=goals_missing, memory_dir=memory_dir,
+            index_notes=index_notes, record_files=record_files, boundary=boundary)
     files = record_files or _record_files.RecordFiles.from_tools(changed_files)
     text = _WORKER_MEMORY_RECORD_TEXT.format(
         files=_record_files.files_line(files, "turn") or "Files this turn changed: none",
@@ -3051,6 +3099,25 @@ class AgentLoop:
         except Exception:  # noqa: BLE001 — the card must never fail the run
             logger.warning("goals confirm card failed", exc_info=True)
 
+    def _apply_reply_record(self, workspace: str, reply: str | None, index_notes,
+                            may_ask: bool) -> tuple[str | None, bool]:
+        """A project with topic pages: the record is in the reply. ``(what to
+        ask once more, whether anything was written)``."""
+        from agent_os.agent import record_reply
+        dead = record_reply.dead_index_lines(index_notes)
+        again = record_reply.ask_again(workspace, dead_lines=dead)(reply or "")
+        if again and may_ask:
+            return again, False
+        record = record_reply.parse(workspace, reply, dead_lines=dead)
+        if record is None:
+            return None, False
+        done = record_reply.apply(
+            workspace, record, session_id=self.history_session_id,
+            user_texts=user_texts(self._session.get_messages()))
+        for note in done.notes:
+            logger.info("memory record: skipped: %s", note)
+        return None, bool(done.files)
+
     async def _run_memory_record_turn(self, provider, iteration: int, *,
                                       trigger: str, rows_at_run_start) -> None:
         """Append the ``[MEMORY]`` row and run the bounded record turn.
@@ -3116,7 +3183,11 @@ class AgentLoop:
                 index_before = _memory_editor.read_index(workspace)
                 index_notes = await _memory_editor.index_notes_async(
                     workspace, record_files.paths, created=record_files.created)
-            text = build_memory_record_text(
+            from agent_os.agent import topics as _topics
+            in_reply = _topics.active(workspace)
+            asked_again = False
+            build = build_topic_record_text if in_reply else build_memory_record_text
+            text = build(
                 workspace, list(self._run_changed_files),
                 self._sub_agent_results_this_run(rows_at_run_start),
                 trigger=trigger, unrecorded_files=carried,
@@ -3172,6 +3243,18 @@ class AgentLoop:
                         **({"reasoning_content": (response.raw_message or {}).get("reasoning_content")}
                            if (response.raw_message or {}).get("reasoning_content") else {}),
                     })
+                    if in_reply:
+                        again, wrote = await asyncio.to_thread(
+                            self._apply_reply_record, workspace, response.text, index_notes,
+                            not asked_again and llm_calls < MEMORY_RECORD_MAX_LLM_CALLS)
+                        if again:
+                            asked_again = True
+                            self._session.append({
+                                "role": "system", "content": again, "source": "daemon",
+                                "_meta": {"event": "memory_record", "trigger": trigger}})
+                            continue
+                        if wrote:
+                            outcome = "edited"
                     break
                 raw_msg = dict(response.raw_message)
                 raw_msg["source"] = "management"
@@ -3188,6 +3271,10 @@ class AgentLoop:
                         )
                         continue
                     tool_calls += 1
+                    if in_reply:
+                        from agent_os.agent.record_reply import TOOLS_CLOSED
+                        self._session.append_tool_result(tc["id"], "Error: " + TOOLS_CLOSED)
+                        continue
                     if self._record_turn_write_refused(tc):
                         self._session.append_tool_result(
                             tc["id"],
@@ -3488,6 +3575,9 @@ class AgentLoop:
                 return False
             if self._is_memory_session() or not self._project_dir:
                 return False
+            from agent_os.agent import topics
+            if topics.active(self._project_dir):
+                return False       # no Memory session there (topic_tidy)
             base = getattr(self._context_manager, "_base_ctx", None)
             if base is None or getattr(base, "is_scratch", False) is not False:
                 return False

@@ -562,7 +562,7 @@ export function planFromActivity(e: Partial<ActivityEvent>): SessionPlan | null 
 // Orbital's own memory under a project's orbital/ folder: the Layer-1 files
 // and their archives, ASKS.md, instructions/ and the workers' sub_agents/.
 // Named files only, so a user's README.md in a folder called orbital stays.
-const MEMORY_PATH = /(?:^|[\\/])orbital[\\/](?:(?:PROJECT_STATE|DECISIONS|LESSONS|INDEX)(?:_ARCHIVE)?\.md|ASKS\.md|(?:instructions|sub_agents)[\\/].+)$/;
+const MEMORY_PATH = /(?:^|[\\/])orbital[\\/](?:(?:PROJECT_STATE|DECISIONS|LESSONS|INDEX)(?:_ARCHIVE)?\.md|ASKS\.md|(?:instructions|sub_agents|topics)[\\/].+)$/;
 const READ_TOOLS = new Set(['read', 'read_file']);
 
 /** A read of Orbital's own memory files: bookkeeping, not the user's work. */

@@ -14,6 +14,7 @@ import type { ProjectStart } from './context/ProjectContextPage';
 import { starterText, startersFor } from '../utils/starters';
 import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import LeftOffCards from './LeftOffCards';
+import AgentNotesCard from './AgentNotesCard';
 import PrivateNotesCard from './PrivateNotesCard';
 import { sendTelemetry } from '../utils/telemetry';
 import OrbitalMark from './OrbitalMark';
@@ -171,6 +172,7 @@ export function capsuleSummaryText(
   // the row is a one-line report, not a timed step.
   if (capsule.memory_tidy) {
     const t = capsule.memory_tidy;
+    if (t.outcome === 'topics_started') return tr('chat.capsule.memoryTopics', { folder: t.backup ?? 'orbital/' });
     if (t.outcome === 'failed') return tr('chat.capsule.memoryTidyFailed', { error: t.error ?? t.outcome });
     if (t.archived === 0 && t.restored === 0 && capsule.items.length === 0) {
       return tr('chat.capsule.memoryTidyNothing');
@@ -5777,13 +5779,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   composer and never sends. Not in Quick Tasks, where "here"
                   means nothing. The project page shows the same ones above
                   its composer instead. */}
-              {/* Spec 153: what Claude Code knew about this project, now in it
-                  for every agent (imported projects only; hides itself). */}
-              <PrivateNotesCard
+              {/* What other agents noted down about this project, with the
+                  button that merges it; or, for an imported project, spec
+                  153's fact. Hides itself. */}
+              <AgentNotesCard
                 projectId={projectId}
-                project={project}
                 agents={agents}
-                onOpenPath={onOpenPath}
+                pinned={pinnedTarget}
+                className="mt-6 -mb-2"
+                fallback={
+                  <PrivateNotesCard projectId={projectId} project={project} agents={agents} onOpenPath={onOpenPath} />
+                }
               />
               {/* Spec 138: with sessions to pick up (its own or imported), the
                   left-off cards take the examples' place. */}
@@ -6442,6 +6448,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       {cancelTimeoutNotice && (
         <div className={`shrink-0 ${composerPad} py-1`}>
           <p className="text-caption text-secondary" role="status">{cancelTimeoutNotice}</p>
+        </div>
+      )}
+
+      {showLanding && !centred && landingStart !== 'unknown' && (
+        <div className={`shrink-0 ${composerPad} pt-2 empty:hidden`}>
+          <AgentNotesCard projectId={projectId} agents={agents} pinned={pinnedTarget} />
         </div>
       )}
 

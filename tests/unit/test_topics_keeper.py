@@ -1,0 +1,214 @@
+"""Who runs the upkeep of topic pages, when, and what the user sees
+(agent_os/daemon_v2/topic_keeper.py)."""
+import asyncio
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from agent_os.agent import asks, memory_editor, topic_move, topic_tidy, topics
+from agent_os.agent.providers.types import TokenUsage
+from agent_os.budget.ledger import ledger_path
+from agent_os.daemon_v2 import topic_keeper
+from agent_os.daemon_v2.topic_keeper import TopicKeeper
+from tests.unit.test_topics_tidy import all_words, assert_nothing_lost, get, old_project, put
+from tests.unit.topic_standin import StandIn
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setattr(topics, "ENABLED", True)
+
+
+class Manager:
+    """The parts of AgentManager and SubAgentManager the keeper uses."""
+
+    def __init__(self, ws, *, keyed, model, one_off=True, scratch=False, limit=None):
+        self.project = {"project_id": "p", "workspace": ws, "is_scratch": scratch, "import_scan_lang": "en"}
+        self._project_store = SimpleNamespace(get_project=lambda pid: self.project)
+        self._background_tasks = set()
+        self.keyed, self.model, self.limit = keyed, model, limit
+        self.rows, self.asked = [], []
+        self._sub_agent_manager = SimpleNamespace(
+            can_ask_once=lambda slug: one_off, ask_once=self._ask_once,
+            _registry=SimpleNamespace(get=lambda slug: SimpleNamespace(name="Claude Code")))
+
+    async def _ask_once(self, slug, prompt, *, cwd):
+        self.asked.append((slug, cwd))
+        return await self.model(prompt)
+
+    def manager_ready(self, pid):
+        return self.keyed
+
+    async def _abuild_agent_config_from_project(self, pid):
+        return None
+
+    def _build_llm_providers(self, config):
+        async def complete(messages):
+            return SimpleNamespace(text=await self.model(messages[0]["content"]),
+                                   usage=TokenUsage(1000, 10))
+        return SimpleNamespace(complete=complete, provider="custom", model="stand-in", sdk="openai"), [], None, None
+
+    def build_budget_config(self, pid):
+        return {"budget_limit_usd": self.limit, "budget_period": "total", "fx_rates": {}}
+
+    async def persist_mention_message(self, pid, sid, row):
+        self.rows.append(row)
+        return sid
+
+
+def rounds(am, n=1, handle=""):
+    async def go():
+        keeper = TopicKeeper(am)
+        for _ in range(n):
+            keeper.after_round("p", "s", handle)
+            while am._background_tasks:
+                await asyncio.gather(*am._background_tasks)
+    asyncio.run(go())
+
+
+def test_with_a_key_the_old_notes_are_sorted_in_one_go_and_said_once(tmp_path):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    notes = all_words(ws)
+    am = Manager(ws, keyed=True, model=StandIn(1))
+    rounds(am, 3)
+    assert topic_move.pending(ws) == {} and am.asked == []
+    assert_nothing_lost(ws, notes)
+    assert len(am.rows) == 1
+    row = am.rows[0]
+    assert row["_kind"] == "memory_tidy" and row["_meta"]["outcome"] == "topics_started"
+    assert row["_meta"]["backup"] in row["content"]
+    assert os.path.isfile(os.path.join(ws, row["_meta"]["backup"], "LESSONS.md"))
+    with open(ledger_path(ws), encoding="utf-8") as f:
+        assert len(f.readlines()) == len(am.model.asked)
+    assert not memory_editor.is_running(ws)
+
+
+def test_without_a_key_the_pinned_agent_does_one_job_per_round_away_from_the_project(tmp_path):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    model = StandIn(1)
+    am = Manager(ws, keyed=False, model=model)
+    rounds(am, 1, "claude-code")
+    assert len(am.asked) == 1 and len(model.asked) == 1
+    slug, cwd = am.asked[0]
+    assert slug == "claude-code" and not cwd.startswith(ws)
+    rounds(am, 1, "claude-code:2")
+    assert len(am.asked) == 2
+    assert topic_move.pending(ws)
+
+
+@pytest.mark.parametrize("handle,one_off", [("", True), ("gemini", False)])
+def test_without_a_key_nothing_runs_when_no_agent_can_answer_quietly(tmp_path, handle, one_off):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    am = Manager(ws, keyed=False, model=StandIn(1), one_off=one_off)
+    rounds(am, 2, handle)
+    assert am.asked == [] and am.rows == []
+
+
+def test_nothing_runs_in_quick_tasks_or_a_project_that_did_not_change(tmp_path):
+    ws = str(tmp_path)
+    old_project(ws)
+    am = Manager(ws, keyed=True, model=StandIn(1))
+    rounds(am)                                            # not adopted
+    topic_move.adopt(ws)
+    am.project["is_scratch"] = True
+    rounds(am)
+    assert am.model.asked == []
+
+
+def test_a_failure_waits_and_a_reached_budget_stops(tmp_path, monkeypatch):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+
+    async def out_of_quota(_prompt):
+        raise RuntimeError("limit reached")
+    am = Manager(ws, keyed=False, model=out_of_quota)
+    before = all_words(ws)
+    rounds(am, 3, "codex")
+    assert len(am.asked) == 1                             # then it waits
+    assert all_words(ws) == before
+    topics.update_state(ws, pause_until=None)
+    am = Manager(ws, keyed=True, model=StandIn(1))
+    monkeypatch.setattr(TopicKeeper, "_over_budget", lambda *a: True)
+    rounds(am)
+    assert am.model.asked == []
+
+
+def test_the_question_for_a_very_large_project_is_asked_once(tmp_path, monkeypatch):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 100)
+    am = Manager(ws, keyed=False, model=StandIn(1))
+    rounds(am, 3, "claude-code")
+    assert am.asked == [] and len(am.rows) == 1
+    ask = [a for a in asks.read_asks(os.path.join(ws, "orbital")) if a.is_open][0]
+    assert "your Claude Code plan" in ask.text and ask.options == ("Sort them", "Leave them")
+    assert not topic_keeper.answered(ws, "other", "Sort them")
+    assert not topic_keeper.answered(ws, ask.id, "What does that mean?")
+    assert topic_keeper.answered(ws, ask.id, "Leave them")
+    rounds(am, 2, "claude-code")
+    assert am.asked == [] and len(am.rows) == 1
+    assert topic_keeper.answered(ws, ask.id.upper(), "sort them")
+    rounds(am, 1, "claude-code")
+    assert len(am.asked) == 1
+
+
+def test_the_old_tidy_pass_leaves_a_topic_project_to_the_new_one(tmp_path):
+    from agent_os.agent.workspace_files import WorkspaceFileManager, run_session_end_routine
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    put(ws, "INDEX.md", get(ws, "INDEX.md") + "".join(f"- `f{i}/` — folder number {i} of many\n" for i in range(400)))
+    topics.reconcile(ws)
+    files = ("INDEX.md", "DECISIONS.md", "LESSONS.md", "LESSONS_ARCHIVE.md")
+    was = {f: get(ws, f) for f in files}
+
+    async def run_turn(_text):
+        raise AssertionError("no Memory session here")
+    out = asyncio.run(run_session_end_routine(
+        None, None, WorkspaceFileManager(ws), session_uuid="u", bypass_idempotency=True,
+        force=True, run_turn=run_turn))
+    assert out == "not_needed"
+    assert {f: get(ws, f) for f in files} == was
+    # status still ages by the old rule, and nothing else is touched
+    put(ws, "PROJECT_STATE.md", "# STATE\n\n" + "".join(
+        f"- Work item {i} " + "word " * 60 + f"\n  <!--mem id:w{i} created:2026-01-01 touched:2026-01-{1 + i % 28:02}-->\n"
+        for i in range(400)))
+    out = asyncio.run(run_session_end_routine(
+        None, None, WorkspaceFileManager(ws), session_uuid="u", bypass_idempotency=True))
+    assert out == "trimmed"
+    assert {f: get(ws, f) for f in files[1:]} == {f: was[f] for f in files[1:]}
+    assert "PROJECT_STATE_ARCHIVE.md" in get(ws, "INDEX.md")
+    assert "- `f399/` — folder number 399 of many" in get(ws, "INDEX.md")
+
+
+def test_first_use_happens_once_and_later_starts_take_in_old_writes(tmp_path, monkeypatch):
+    ws = str(tmp_path)
+    old_project(ws)
+    monkeypatch.setattr(topics, "ENABLED", False)
+    topic_move.first_use(ws)
+    assert not os.path.exists(os.path.join(ws, "orbital", topics.STATE_FILENAME))
+    monkeypatch.setattr(topics, "ENABLED", True)
+    topic_move.first_use(ws)
+    assert topics.active(ws)
+    asyncio.run(_drain(ws))
+    put(ws, "LESSONS.md", "- From an older Orbital\n")
+    topic_move.first_use(ws)                             # same run: looked at after the round
+    assert topics.read_page(ws, topics.TRAY).notes == [] or "older Orbital" not in get(ws, "topics/_tray.md")
+    monkeypatch.setattr(topic_move, "_used", set())      # Orbital restarted
+    topic_move.first_use(ws)
+    assert "From an older Orbital" in get(ws, "topics/_tray.md")
+
+
+async def _drain(ws):
+    model = StandIn(3)
+    while (job := topic_tidy.next_job(ws)) is not None:
+        await topic_tidy.run_job(ws, job, model)
