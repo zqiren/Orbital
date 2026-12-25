@@ -88,6 +88,11 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{secrets.token_hex(12)}"
 
 
+def _rel(path: str, root: str) -> str:
+    """From the project folder, with ``/`` on every system."""
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
 def _safe_name(name, taken: set[str]) -> str:
     base = clean_line(os.path.basename(str(name or "").replace("\\", "/")), 120)
     base = re.sub(r'[:*?"<>|]+', "_", base).lstrip(".").strip() or "file"
@@ -1128,7 +1133,7 @@ class PeopleService:
                 target = os.path.join(folder, _safe_name(f["name"], taken))
                 shutil.move(f["path"], target)
                 f["path"], f["placed"] = target, True
-            out.append(os.path.relpath(f["path"], root))
+            out.append(_rel(f["path"], root))
         return out
 
     async def _run_in(self, rid: str, text: str, meta: dict) -> None:
@@ -1190,7 +1195,7 @@ class PeopleService:
                         await self.host.run(pid, sid, texts.incoming(r, m, text),
                                             {"person_message": {"request_id": r["id"], "contact_name": them,
                                                                 "kind": m["kind"]}},
-                                            files=[os.path.relpath(f["path"], root) for f in m["files"]])
+                                            files=[_rel(f["path"], root) for f in m["files"]])
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 — the request session has it too
