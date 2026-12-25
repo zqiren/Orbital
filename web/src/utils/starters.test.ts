@@ -42,7 +42,7 @@ describe('startersFor', () => {
   it.each([
     ['project', ['starter.notes', 'starter.hi', 'starter.here']],
     ['files', ['starter.files', 'starter.hi', 'starter.lastWeek']],
-    ['empty', ['starter.goals', 'starter.hi', 'starter.lastWeek']],
+    ['empty', ['starter.goals', 'starter.hi']],
   ] as const)('a project (%s) offers what it can answer, whoever is ready', (place, keys) => {
     expect(startersFor({ ...base, place }).map((s) => s.key)).toEqual(keys);
     expect(startersFor({ ...base, place, availability: {} }).map((s) => s.key)).toEqual(keys);

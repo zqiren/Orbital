@@ -27,17 +27,18 @@ const COUNTERPART: Record<string, string> = { 'claude-code': 'codex', codex: 'cl
  *  folder holds files but no session, or one with nothing yet. */
 export type StarterPlace = 'home' | 'project' | 'files' | 'empty';
 
-/** A project's three, each one it can answer: something to make of what is
+/** A project's own, each one it can answer: something to make of what is
  *  there, every agent at once, and a look back through past sessions (its own,
- *  or, with none here, every project's). */
+ *  or, with files and no session here, every project's). An empty project has
+ *  nothing to look back on: two. */
 const IN_PROJECT: Record<Exclude<StarterPlace, 'home'>, StarterKey[]> = {
   project: ['starter.notes', 'starter.hi', 'starter.here'],
   files: ['starter.files', 'starter.hi', 'starter.lastWeek'],
-  empty: ['starter.goals', 'starter.hi', 'starter.lastWeek'],
+  empty: ['starter.goals', 'starter.hi'],
 };
 
 /**
- * The three starters. On the New session page: looking back, every agent at
+ * The starters. On the New session page, three: looking back, every agent at
  * once, and one agent asking another. The last names an agent that is ready
  * and is not the recipient; the recipient has to be able to hand work on:
  * Orbital with a model (`recipient` null), or a ready agent. Whether an agent
