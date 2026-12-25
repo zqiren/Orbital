@@ -194,8 +194,14 @@ export async function createProject(page, { name, folder }, note) {
   if (!(await dialog.isVisible().catch(() => false))) {
     await walkTourIfShown(page, () => {}, 0);
     await revealSidebar(page);
-    await page.getByTestId('sidebar-add').click();
-    await page.getByTestId('sidebar-add-menu-new').click();
+    const add = page.getByTestId('sidebar-add');
+    if (await add.count()) {
+      await add.click();
+      await page.getByTestId('sidebar-add-menu-new').click();
+    } else {
+      // The upgrade run drives the previous release first (0.29.0 and older).
+      await page.getByRole('button', { name: '+ New Project' }).click();
+    }
   }
   dialog = page.getByRole('dialog', { name: T.dialogNewProject });
   await dialog.waitFor({ timeout: LONG });
@@ -339,12 +345,19 @@ export async function revealSidebar(page) {
     await rail.getByRole('button').click();
     await page.getByTestId('app-sidebar').waitFor({ timeout: 15_000 });
   }
+  // 0.29.0 and older: a 20px strip, docked open by a click on "Projects".
+  const strip = page.locator('[data-testid="edge-strip-wrapper"][data-pinned="false"]');
+  if (await strip.count()) {
+    await strip.getByRole('button', { name: 'Projects', exact: true }).first().click();
+    await page.locator('[data-testid="edge-strip-wrapper"][data-pinned="true"]').waitFor({ timeout: 15_000 }).catch(() => {});
+    await page.waitForTimeout(400);
+  }
 }
 
 export async function openGlobalSettings(page) {
   await walkTourIfShown(page, () => {}, 0);
   await revealSidebar(page);
-  await page.getByTestId('sidebar-settings').click();
+  await page.getByTestId('sidebar-settings').or(page.getByRole('button', { name: 'Settings', exact: true })).first().click();
   await page.getByTestId('global-settings-title').waitFor({ timeout: LONG });
 }
 
