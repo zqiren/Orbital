@@ -11,9 +11,9 @@
  *
  * A project row: the name opens the project's page and opens the row; the
  * folder only folds and unfolds (on hover it turns into the chevron); "+"
- * opens the project's page to start a conversation, always shown on an open
- * project and on hover on a folded one; "…" and a right-click offer
- * Automations and Settings; dragging reorders. Sessions
+ * opens the project's page to start a conversation; "…" and a right-click
+ * offer Automations and Settings (both buttons show on hover); dragging
+ * reorders. Sessions
  * with no project are not listed here: they are on the New session page and
  * in the search. Which conversations show, the highlight and the name's
  * weight: utils/sidebarRows. What the device remembers: utils/sidebarState.
@@ -259,7 +259,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
             setOpen(id, true);
             props.onNewInProject(id);
           }}
-          className={`side-more${isOpen ? ' is-kept' : ''}`}
+          className="side-more"
         >
           <Plus size={14} aria-hidden="true" />
         </button>
