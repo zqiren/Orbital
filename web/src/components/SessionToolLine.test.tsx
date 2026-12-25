@@ -93,6 +93,19 @@ describe('SessionToolLine', () => {
     { session_id: 'z', name: 'Its project is gone', project: 'Removed', project_id: 'p9', agent: 'codex' },
   ] });
 
+  it('the closed line shows whose conversations came back, each agent once', () => {
+    show({ session_tool: { kind: 'list' }, result_content: ALL });
+    const logos = [...screen.getByTestId('session-tool-agents').querySelectorAll('[data-agent]')];
+    expect(logos.map((e) => e.getAttribute('data-agent'))).toEqual(['codex', 'claude-code', 'orbital']);
+  });
+
+  it('a read whose agent is unknown shows no logo, not Orbital\'s', () => {
+    show({ session_tool: { kind: 'read', uuid: 'x' }, result_content: JSON.stringify({
+      session_uuid: 'x', session_id: 'gone', name: 'Old one' }) });
+    expect(screen.getByTestId('session-tool-read').textContent).toBe('ReadOld one');
+    expect(document.querySelector('[data-agent]')).toBeNull();
+  });
+
   it('every match names its project and opens there', () => {
     const open = show({ session_tool: { kind: 'list' }, result_content: ALL });
     fireEvent.click(screen.getByRole('button'));

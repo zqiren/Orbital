@@ -876,7 +876,9 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
         )}
         <span className="truncate text-primary font-medium">{summary}</span>
       </button>}
-      <SessionLines item={item} live={isLocked} />
+      {plain !== item && (
+        <div className={onlySearches ? '' : 'mt-1'}><SessionLines item={item} live={isLocked} /></div>
+      )}
       {changed}
       {isExpanded && !onlySearches && plain.items.length > 0 && (
         <div className="mt-2 pt-2 border-t border-border/30">
