@@ -54,7 +54,7 @@ describe('WorktreeToggle', () => {
     expect(toggle().getAttribute('aria-label')).toBe('Worktree');
     expect(screen.getByTestId('composer-folder-label').className).toContain('@max-[640px]/composer:hidden');
     // What it does is on hover only.
-    expect(toggle().getAttribute('data-tip-note')).toContain('own Git branch');
+    expect(toggle().getAttribute('data-tip-note')).toContain('For parallel work');
   });
 
   it('flips on click, and is the highlighted icon alone when on', () => {
@@ -78,7 +78,7 @@ describe('WorktreeToggle', () => {
     localStorage.setItem('orbital.locale', 'zh');
     render(<LocaleProvider><WorktreeToggle options={OPTS} on={false} onChange={vi.fn()} /></LocaleProvider>);
     expect(toggle().textContent).toBe('Worktree');
-    expect(toggle().getAttribute('data-tip-note')).toContain('单独的 Git 分支');
+    expect(toggle().getAttribute('data-tip-note')).toContain('用于并行工作');
   });
 });
 
