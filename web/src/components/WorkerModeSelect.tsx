@@ -7,18 +7,19 @@
  * pill in the slot the Access pill holds for Orbital's agent. It lists THAT
  * agent's modes in the agent's own words (never translated; Orbital's own
  * "Allow all" / "Ask" entries are the exception, see workerModeLabel); the riskiest
- * one uses the warning tone. A pick applies to this conversation and
+ * one's row uses the warning tone. A pick applies to this conversation and
  * becomes the user's default for that agent. The agent's own description
  * of a mode is the row's hover title, never on-screen text.
  *
- * Narrow composer: the label goes and the shield stays, like the Access
- * pill (container query on the composer, `@container/composer`).
+ * The trigger is a shield alone (2026-12-25), the same for every mode but the
+ * riskiest; its hover label names the mode. It is highlighted while the mode
+ * is not the one the agent starts in without a pick (`initial`).
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Check, ShieldAlert, ShieldCheck } from './icons';
 import { useT } from '../i18n/useT';
-import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
+import { COMPOSER_ICON, COMPOSER_ICON_ON } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
 import { workerModeLabel, type WorkerMode } from '../utils/workerMode';
 
@@ -26,11 +27,13 @@ interface WorkerModeSelectProps {
   modes: WorkerMode[];
   /** The mode shown (see shownWorkerMode). */
   value: WorkerMode;
+  /** The mode a new worker would start in had the user never picked one. */
+  initial?: string | null;
   onChange: (modeId: string) => Promise<boolean> | void;
   disabled?: boolean;
 }
 
-export default function WorkerModeSelect({ modes, value, onChange, disabled = false }: WorkerModeSelectProps) {
+export default function WorkerModeSelect({ modes, value, initial, onChange, disabled = false }: WorkerModeSelectProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -93,6 +96,7 @@ export default function WorkerModeSelect({ modes, value, onChange, disabled = fa
 
   const Icon = value.risky ? ShieldAlert : ShieldCheck;
   const label = workerModeLabel(value, t);
+  const changed = !!initial && value.id !== initial;
   const row = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
 
   return (
@@ -108,13 +112,13 @@ export default function WorkerModeSelect({ modes, value, onChange, disabled = fa
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`${t('composer.mode.aria')}: ${label}`}
-        title={value.hint ?? label}
-        className={`${value.risky ? COMPOSER_DD_DANGER : COMPOSER_DD} ${open ? 'is-open' : ''}`}
+        data-tip={open ? undefined : `${t('composer.mode.aria')}: ${label}`}
+        data-tip-note={value.hint}
+        data-tip-side="top"
+        data-changed={changed ? 'true' : 'false'}
+        className={`${changed ? COMPOSER_ICON_ON : COMPOSER_ICON} ${open ? 'is-open' : ''}`}
       >
-        <Icon size={15} aria-hidden="true" className="shrink-0" />
-        <span data-testid="composer-worker-mode-label" className="whitespace-nowrap @max-[600px]/composer:hidden">
-          {label}
-        </span>
+        <Icon size={15} aria-hidden="true" />
       </button>
       {open && (
         <div
@@ -126,7 +130,6 @@ export default function WorkerModeSelect({ modes, value, onChange, disabled = fa
         >
           {modes.map((mode) => {
             const checked = mode.id === value.id;
-            const RowIcon = mode.risky ? ShieldAlert : ShieldCheck;
             return (
               <button
                 key={mode.id}
@@ -137,7 +140,6 @@ export default function WorkerModeSelect({ modes, value, onChange, disabled = fa
                 onClick={() => pick(mode.id)}
                 className={`${row} ${mode.risky ? 'text-error-text' : 'text-primary'}`}
               >
-                <RowIcon size={16} aria-hidden="true" className="shrink-0" />
                 <span className="flex-1 truncate">{workerModeLabel(mode, t)}</span>
                 {checked && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
               </button>

@@ -25,33 +25,25 @@ afterEach(() => {
 const trigger = () => screen.getByTestId('composer-access');
 
 describe('AccessLevelSelect', () => {
-  it('names the current level; the explanation is a hover title, not text', () => {
+  it('is a shield alone; the level and its explanation are on hover', () => {
     const { unmount } = render(<AccessLevelSelect safeMode onChange={vi.fn()} />);
-    expect(trigger().textContent).toContain('Safe mode');
+    expect(trigger().textContent).toBe('');
+    expect(trigger().getAttribute('data-tip')).toBe('Access level: Safe mode');
     expect(trigger().getAttribute('data-level')).toBe('safe');
-    expect(trigger().getAttribute('title')).toContain('On: the agent');
+    expect(trigger().getAttribute('data-tip-note')).toContain('On: the agent');
     unmount();
     render(<AccessLevelSelect safeMode={false} onChange={vi.fn()} />);
-    expect(trigger().textContent).toContain('Full access');
+    expect(trigger().getAttribute('data-tip')).toBe('Access level: Full access');
     expect(trigger().getAttribute('data-level')).toBe('full');
   });
 
-  it('the label collapses to the icon on a narrow composer', () => {
-    render(<AccessLevelSelect safeMode onChange={vi.fn()} />);
-    const label = screen.getByTestId('composer-access-label');
-    expect(label.className).toContain('@max-[600px]/composer:hidden');
-  });
-
-  it('full access is quiet at rest and warns on hover, focus and while open', () => {
-    render(<AccessLevelSelect safeMode={false} onChange={vi.fn()} />);
-    const classes = trigger().className.split(/\s+/);
-    expect(classes).toContain('text-muted');
-    expect(classes).not.toContain('text-error-text');
-    for (const c of ['hover:text-error-text', 'focus-visible:text-error-text', '[&.is-open]:text-error-text']) {
-      expect(classes).toContain(c);
-    }
+  it('Safe mode is highlighted; full access, where a new project starts, is quiet', () => {
+    const { rerender } = render(<AccessLevelSelect safeMode onChange={vi.fn()} />);
+    expect(trigger().className).toContain('text-accent-text');
+    rerender(<AccessLevelSelect safeMode={false} onChange={vi.fn()} />);
+    expect(trigger().className).not.toContain('text-accent-text');
+    expect(trigger().className).not.toContain('text-error-text');
     fireEvent.click(trigger());
-    expect(trigger().className).toContain('is-open');
     expect(screen.getAllByRole('menuitemradio')[1].className).toContain('text-error-text');
   });
 
@@ -99,7 +91,7 @@ describe('AccessLevelSelect', () => {
         <AccessLevelSelect safeMode={false} onChange={vi.fn()} />
       </LocaleProvider>,
     );
-    expect(trigger().textContent).toContain('完全访问');
+    expect(trigger().getAttribute('data-tip')).toBe('访问权限: 完全访问');
     fireEvent.click(trigger());
     expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual(['安全模式', '完全访问']);
   });

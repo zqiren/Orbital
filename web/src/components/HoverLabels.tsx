@@ -10,6 +10,8 @@
  *   data-tip-keys="mod+0"         optional shortcut; `mod` is ⌘ on a Mac and
  *                                 Ctrl elsewhere. Without it the element's
  *                                 `aria-keyshortcuts` is shown, if it has one.
+ *   data-tip-note="…"            optional: one sentence on what it does, under
+ *                                 the name (alone where the name is on screen)
  *   data-tip-side="right"         optional: top | bottom (default) | right | left
  *
  * After a short pause the label appears beside the element: the name, then
@@ -92,6 +94,7 @@ interface Shown {
   el: HTMLElement;
   text: string;
   keys: string;
+  note: string;
 }
 
 /**
@@ -110,9 +113,11 @@ export function repeatsVisibleText(el: HTMLElement, text: string): boolean {
 
 function read(el: HTMLElement): Shown | null {
   const text = el.dataset.tip ?? '';
-  if (!text || repeatsVisibleText(el, text)) return null;
+  const note = el.dataset.tipNote ?? '';
+  const seen = !!text && repeatsVisibleText(el, text);
+  if (!text || (seen && !note)) return null;
   const spec = el.dataset.tipKeys ?? el.getAttribute('aria-keyshortcuts') ?? '';
-  return { el, text, keys: spec ? formatShortcut(spec) : '' };
+  return { el, text: seen ? '' : text, keys: spec ? formatShortcut(spec) : '', note };
 }
 
 /** Where the label goes: beside `a` on `side`, flipped when the window has no
@@ -298,10 +303,10 @@ export default function HoverLabels() {
         return;
       }
       const next = read(el);
-      setShown((prev) => (prev && next && prev.el === el && (prev.text !== next.text || prev.keys !== next.keys) ? next : prev));
+      setShown((prev) => (prev && next && prev.el === el && (prev.text !== next.text || prev.keys !== next.keys || prev.note !== next.note) ? next : prev));
     };
     const mo = new MutationObserver(sync);
-    mo.observe(el, { attributes: true, attributeFilter: ['data-tip', 'data-tip-keys', 'aria-keyshortcuts'] });
+    mo.observe(el, { attributes: true, attributeFilter: ['data-tip', 'data-tip-keys', 'data-tip-note', 'aria-keyshortcuts'] });
     if (el.parentNode) mo.observe(document.body, { childList: true, subtree: true });
     return () => mo.disconnect();
   }, [shown?.el]);
@@ -322,13 +327,14 @@ export default function HoverLabels() {
   return createPortal(
     <div
       ref={tipRef}
-      className="qtip hover-label"
+      className={`qtip hover-label${shown.note ? ' has-note' : ''}`}
       data-testid="hover-label"
       aria-hidden="true"
       style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: 'hidden' }}
     >
-      <span>{shown.text}</span>
+      {shown.text && <span>{shown.text}</span>}
       {shown.keys && <span className="hover-label-key">{shown.keys}</span>}
+      {shown.note && <span className="hover-label-note">{shown.note}</span>}
     </div>,
     document.body,
   );

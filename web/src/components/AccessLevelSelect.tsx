@@ -9,16 +9,16 @@
  * Settings switch flips, offered where the user is about to ask for work.
  * Safe mode governs Orbital's own shell only; a pinned worker keeps its own
  * permission system, so the composer shows this only while Orbital is the
- * target. The explanation is the trigger's hover title, never on-screen text.
+ * target. The explanation is in the trigger's hover label, never on-screen text.
  *
- * Narrow composer: the label goes and the shield stays (container query on
- * the composer, `@container/composer` in ChatView).
+ * The trigger is a shield alone, named on hover (2026-12-25). A new project
+ * starts at full access (spec 117), so Safe mode is the highlighted one.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Check, ShieldAlert, ShieldCheck } from './icons';
 import { useT } from '../i18n/useT';
-import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
+import { COMPOSER_ICON, COMPOSER_ICON_ON } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
 
 interface AccessLevelSelectProps {
@@ -44,7 +44,6 @@ export function AccessLevelChoices({ safeMode, onPick }: { safeMode: boolean; on
         onClick={() => onPick(true)}
         className={`${ROW} text-primary`}
       >
-        <ShieldCheck size={16} aria-hidden="true" className="shrink-0" />
         <span className="flex-1">{t('safeMode.label')}</span>
         {safeMode && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
       </button>
@@ -55,7 +54,6 @@ export function AccessLevelChoices({ safeMode, onPick }: { safeMode: boolean; on
         onClick={() => onPick(false)}
         className={`${ROW} text-error-text`}
       >
-        <ShieldAlert size={16} aria-hidden="true" className="shrink-0" />
         <span className="flex-1">{t('composer.access.full')}</span>
         {!safeMode && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
       </button>
@@ -140,13 +138,12 @@ export default function AccessLevelSelect({ safeMode, onChange, disabled = false
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`${t('composer.access.aria')}: ${label}`}
-        title={t('safeMode.tooltip')}
-        className={`${safeMode ? COMPOSER_DD : COMPOSER_DD_DANGER} ${open ? 'is-open' : ''}`}
+        data-tip={open ? undefined : `${t('composer.access.aria')}: ${label}`}
+        data-tip-note={t('safeMode.tooltip')}
+        data-tip-side="top"
+        className={`${safeMode ? COMPOSER_ICON_ON : COMPOSER_ICON} ${open ? 'is-open' : ''}`}
       >
-        <Icon size={15} aria-hidden="true" className="shrink-0" />
-        <span data-testid="composer-access-label" className="whitespace-nowrap @max-[600px]/composer:hidden">
-          {label}
-        </span>
+        <Icon size={15} aria-hidden="true" />
       </button>
       {open && (
         <div

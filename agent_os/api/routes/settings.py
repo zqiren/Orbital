@@ -1099,7 +1099,8 @@ def _build_sub_agent_status_entry(s) -> dict:
         "config": config,
         "param_schema": schema,
         # The agent's own permission modes for the composer pill
-        # (2026-12-09): {"modes": [{id, name, hint?, risky?}], "default"},
+        # (2026-12-09): {"modes": [{id, name, hint?, risky?}], "default",
+        # "initial": the default had the user never picked a mode},
         # None for an agent without modes Orbital can name (Pi) or whose
         # list it has not seen yet (an ACP agent before its first session).
         "permission_modes": _permission_modes_entry(s, manifest),
@@ -1121,7 +1122,11 @@ def _permission_modes_entry(s, manifest) -> dict | None:
                         if _sub_agent_config_store is not None
                         and hasattr(_sub_agent_config_store, "get_mode") else None)
         remembered = acp_model_lists.lookup(s.slug, getattr(s, "binary_path", None))
-        return pill_entry(manifest, user_default=user_default, remembered=remembered)
+        entry = pill_entry(manifest, user_default=user_default, remembered=remembered)
+        if entry is None:
+            return None
+        fresh = pill_entry(manifest, remembered=remembered) if user_default else entry
+        return {**entry, "initial": fresh["default"]}
     except Exception:  # noqa: BLE001 — display data
         logger.debug("permission modes entry failed for %s", s.slug, exc_info=True)
         return None

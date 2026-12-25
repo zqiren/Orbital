@@ -178,6 +178,9 @@ interface PinTargetSelectProps {
    * queue and the automation form) = no account surface at all.
    */
   sessionAccounts?: Record<string, string>;
+  /** The other ready agents' logos beside the current one. False once the
+   *  session has a message: the choice has been made. */
+  showOthers?: boolean;
   'data-testid'?: string;
 }
 
@@ -302,7 +305,7 @@ function MarkWithDot({ slug, dot, t }: {
 }
 
 /** How many other agents' logos the control shows beside the current one. */
-export const STACK_MAX = 3;
+export const STACK_MAX = 2;
 
 /** The agents this chat could switch to right now, in the menu's order: ready
  *  workers, then Orbital when it has a model. The current one is left out. */
@@ -628,6 +631,7 @@ function PinTargetSelect({
   runningSlugs,
   managerReady = true,
   sessionAccounts,
+  showOthers = true,
   'data-testid': testId,
 }: PinTargetSelectProps) {
   const t = useT();
@@ -1099,7 +1103,7 @@ function PinTargetSelect({
                 {pinnedName ?? t('pinAgent.orbital')}
               </span>
             )}
-            <OthersStack slugs={others} />
+            {showOthers && <OthersStack slugs={others} />}
           </>
         )}
         <ChevronDown size={standalone ? 10 : 12} className="text-muted shrink-0" />
