@@ -25,6 +25,8 @@ import { createRoot, type Root } from 'react-dom/client';
 // jsdom environment doesn't set it; we opt in here.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+import { __resetAskDraftsForTests } from '../hooks/useAskDrafts';
+
 const apiCalls: string[] = [];
 const apiWithTotalCalls: string[] = [];
 
@@ -450,6 +452,7 @@ beforeEach(() => {
   chatResponseGate = null;
   __clearChatHistoryCacheForTests();
   __resetAnnotationsStore();
+  __resetAskDraftsForTests();
   injectCalls.length = 0;
   startAgentCalls.length = 0;
   cancelMessageCalls.length = 0;
@@ -2613,14 +2616,179 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     expect(sendCall().answering).toEqual({ id: 'def456', words: 'Neither, the park' });
   });
 
-  it('one card at a time: the next open ask appears once this one is answered', async () => {
+  // ---- two or more open asks: one card, one Send ----
+
+  const WHEN = { id: 'fed789', text: 'How many seats?', due: '2027-01-05', options: [] as string[], detail: 'The **hall** holds 60.' };
+  const listed = () => [...container.querySelectorAll<HTMLElement>('[data-testid="ask-list-item"]')].map((el) => el.dataset.ask);
+  const field = (id: string) => container.querySelector<HTMLTextAreaElement>(`[data-ask="${id}"] textarea`)!;
+  const option = (id: string, label: string) => [...container.querySelectorAll<HTMLButtonElement>(`[data-ask="${id}"] [data-testid="ask-list-option"]`)]
+    .find((b) => b.textContent === label)!;
+  const sendButton = () => container.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+  const composerLine = () => container.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"] textarea')!;
+  async function fill(box: HTMLTextAreaElement, text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(box, text);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  async function press(el: HTMLElement) {
+    await act(async () => { el.click(); });
+    await flushEffects();
+  }
+  async function asksNow(next: Array<typeof ASK | typeof WHEN>) {
+    sessionAsksResponse = { asks: next as (typeof ASK)[] };
+    await act(async () => { window.dispatchEvent(new Event('orbital:workbench-changed')); });
+    await flushEffects();
+  }
+  const frame = () => act(async () => { await new Promise((r) => requestAnimationFrame(() => r(null))); });
+
+  it('two or more open asks are all on the card, and one Send delivers the filled answers together', async () => {
+    await withAsk([ASK, CHOICE, WHEN] as (typeof ASK)[]);
+    expect(listed()).toEqual(['abc123', 'def456', 'fed789']);
+    expect(container.textContent).toContain('by 2027-01-05');
+    expect(sendButton().disabled).toBe(true);
+    await fill(field('abc123'), 'Keep them');
+    await press(option('def456', 'Hall'));
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
+    expect(sent).toEqual([]);
+    await fill(field('fed789'), '  ');
+    await press(sendButton());
+    const body = sendCall();
+    expect(body.answering).toEqual([{ id: 'abc123', words: 'Keep them' }, { id: 'def456', words: 'Hall' }]);
+    expect(body.content).toBe(
+      '[Answer to ask abc123, already closed: "Keep the 9,800 creator?"]\nKeep them\n\n'
+      + '[Answer to ask def456, already closed: "Which venue?"]\nHall');
+    // The blank one stays, alone now: the plain one-ask card.
+    expect(listed()).toEqual([]);
+    expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('How many seats?');
+  });
+
+  it('a second tap clears an option; an option and words go together', async () => {
     await withAsk([ASK, CHOICE]);
-    expect(container.querySelectorAll('[data-testid="ask-card"]')).toHaveLength(1);
-    expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('Keep the 9,800 creator?');
-    expect(container.querySelector('[data-testid="ask-card"]')?.textContent).not.toContain('1 / 2');
-    await type('Keep them');
-    expect(sendCall().answering?.id).toBe('abc123');
-    expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('Which venue?');
+    await press(option('def456', 'Hall'));
+    await press(option('def456', 'Hall'));
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('false');
+    expect(sendButton().disabled).toBe(true);
+    await press(option('def456', 'Rooftop'));
+    await fill(field('def456'), 'if it does not rain');
+    await press(sendButton());
+    expect(sendCall().answering).toEqual({ id: 'def456', words: 'Rooftop\nif it does not rain' });
+  });
+
+  it('Enter goes to the next ask without an answer and sends once none is left; an IME Enter does neither', async () => {
+    await withAsk([ASK, CHOICE]);
+    const enter = (box: HTMLElement, init: KeyboardEventInit = {}) => act(async () => {
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init }));
+    });
+    await fill(field('abc123'), '保留');
+    await enter(field('abc123'), { isComposing: true });
+    await frame();
+    expect(document.activeElement).not.toBe(field('def456'));
+    await enter(field('abc123'));
+    await frame();
+    expect(document.activeElement).toBe(field('def456'));
+    expect(sent).toEqual([]);
+    await fill(field('def456'), 'Hall');
+    await enter(field('def456'));
+    await flushEffects();
+    expect((sendCall().answering as unknown as unknown[]).length).toBe(2);
+  });
+
+  it('Done and Not needed close one ask; Later sets all of them aside', async () => {
+    await withAsk([ASK, CHOICE, WHEN] as (typeof ASK)[]);
+    const button = (root: ParentNode, label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
+    sessionAsksResponse = { asks: [ASK, WHEN] };
+    await press(button(container.querySelector('[data-ask="def456"]')!, 'Not needed'));
+    expect(listed()).toEqual(['abc123', 'fed789']);
+    const exits = apiCalls.filter((c) => c.includes('/entries/def456/exit'));
+    expect(exits).toHaveLength(1);
+    await press(button(container, 'Later'));
+    expect(container.querySelector('[data-testid="ask-list"], [data-testid="ask-card"]')).toBeNull();
+  });
+
+  it('an ask arriving while the first is being answered keeps the words, on its own field', async () => {
+    await withAsk([ASK]);
+    await fill(composerLine(), 'Keep th');
+    composerLine().focus();
+    composerLine().setSelectionRange(4, 4);
+    await asksNow([ASK, CHOICE]);
+    await frame();
+    expect(field('abc123').value).toBe('Keep th');
+    expect(document.activeElement).toBe(field('abc123'));
+    expect(field('abc123').selectionStart).toBe(4);
+    expect(composerLine().value).toBe('');
+  });
+
+  it('the card does not change shape in the middle of an IME word', async () => {
+    await withAsk([ASK]);
+    const box = composerLine();
+    await act(async () => { box.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); });
+    await fill(box, 'bao');
+    await asksNow([ASK, CHOICE]);
+    expect(listed()).toEqual([]);
+    expect(composerLine().value).toBe('bao');
+    await fill(box, '保留');
+    await act(async () => { box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })); });
+    await flushEffects();
+    expect(listed()).toEqual(['abc123', 'def456']);
+    expect(field('abc123').value).toBe('保留');
+  });
+
+  it('an ask that closes elsewhere keeps its started answer, and another one changes nothing', async () => {
+    await withAsk([ASK, CHOICE]);
+    await fill(field('def456'), 'the park');
+    await asksNow([CHOICE]);
+    expect(field('def456').value).toBe('the park');
+    await asksNow([]);
+    expect(field('def456').value).toBe('the park');
+    await press(sendButton());
+    expect(sendCall().answering).toEqual({ id: 'def456', words: 'the park' });
+    expect(container.querySelector('[data-testid="ask-list"]')).toBeNull();
+  });
+
+  it('a plain draft typed before the asks came waits under them and is not sent with the answers', async () => {
+    await withAsk([]);
+    await fill(composerLine(), 'my own message');
+    await asksNow([ASK, CHOICE]);
+    await fill(field('abc123'), 'Keep');
+    await fill(field('def456'), 'Hall');
+    await press(sendButton());
+    expect(sendCall().content).not.toContain('my own message');
+    expect(composerLine().value).toBe('my own message');
+  });
+
+  it('started answers stay with their session', async () => {
+    await withAsk([ASK, CHOICE]);
+    await fill(field('abc123'), 'Keep');
+    // Another session, whose own asks have not been read yet.
+    sessionAsksResponse = { asks: [WHEN, { ...CHOICE, id: 'aaa111' }] as (typeof ASK)[] };
+    await renderChat({ agentStatus: 'idle', sessionId: 's2' });
+    await flushEffects();
+    expect(listed()).toEqual(['fed789', 'aaa111']);
+    expect([...container.querySelectorAll<HTMLTextAreaElement>('[data-testid="ask-list-field"]')].map((f) => f.value)).toEqual(['', '']);
+    sessionAsksResponse = { asks: [ASK, CHOICE] };
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    expect(field('abc123').value).toBe('Keep');
+  });
+
+  it('a send that fails puts the answers back on the card', async () => {
+    await withAsk([ASK, CHOICE]);
+    injectMessageMock = async () => { throw new Error('offline'); };
+    await fill(field('abc123'), 'Keep');
+    await press(option('def456', 'Hall'));
+    await press(sendButton());
+    expect(field('abc123').value).toBe('Keep');
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('the goals card\'s "needs changes" asks for the words in its own field', async () => {
+    const goals = { ...CHOICE, id: 'aaa222', text: '这样理解对吗？', options: ['对', '需要改'], change_option: '需要改' };
+    await withAsk([ASK, goals]);
+    await press(option('aaa222', '需要改'));
+    await frame();
+    expect(field('aaa222').value).toBe('需要改：');
+    expect(document.activeElement).toBe(field('aaa222'));
   });
 
   it('Later hides only the asks open then: an ask the agent opens afterwards takes the composer', async () => {

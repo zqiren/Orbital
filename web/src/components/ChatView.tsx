@@ -17,7 +17,7 @@ import { sendTelemetry } from '../utils/telemetry';
 import OrbitalMark from './OrbitalMark';
 import { api, apiWithTotal, ApiError } from '../config';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { useAgent, type InjectResult } from '../hooks/useAgent';
+import { useAgent, type AskReply, type InjectResult } from '../hooks/useAgent';
 import { useQueue } from '../hooks/useQueue';
 import { projectAgents, useAgentAvailability } from '../hooks/useAgentAvailability';
 import { limitSwitch, shortLabel, fullLabel, labelText, accountsOf } from '../utils/accounts';
@@ -77,8 +77,10 @@ import { skillSendParts, type SkillCatalogEntry } from '../lib/skill-catalog';
 import SlashMenu, { useSlashPicker } from './SlashMenu';
 import ComposerDisabledPrompt from './ComposerDisabledPrompt';
 import AskCard from './AskCard';
+import AskListCard from './AskListCard';
 import { useSessionAsks, type SessionAsk } from '../hooks/useSessionAsks';
-import { formatAskAnswer, stripTurnNote } from '../utils/askAnswer';
+import { draftWords, useAskDrafts } from '../hooks/useAskDrafts';
+import { ANSWER_JOINER, formatAskAnswers, plainAnswers, stripTurnNote, type AskAnswer } from '../utils/askAnswer';
 import { changeOptionPrefill, isChangeOption } from '../utils/changeOptionPrefill';
 import PinTargetSelect, { resolveSendTarget } from './PinTargetSelect';
 import WeeklyUsageRing from './WeeklyUsageRing';
@@ -1392,7 +1394,7 @@ interface InjectSend {
   pinned: boolean;
   attachments?: AttachmentPayload[];
   skill?: { key: string; path: string };
-  answering?: { id: string; words: string };
+  answering?: AskReply | readonly AskReply[];
   /** Session worktree: the composer's new-worktree toggle, sent only by
    *  the message that creates the session. */
   worktree?: { new: true };
@@ -3267,7 +3269,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         wireContent: input.content,
         target: input.target,
         pinned: input.target !== undefined,
-        rawText: parts.body,
+        rawText: plainAnswers(parts.body),
       });
     },
   };
@@ -3288,8 +3290,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       wireContent: pending.content,
       target,
       pinned: target !== undefined,
-      rawText: pending.body,
-      onFailed: () => setInputText(pending.body),
+      rawText: plainAnswers(pending.body),
+      onFailed: () => setInputText(plainAnswers(pending.body)),
     });
     // postToInject is a render-scoped function; this runs once per arrival.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4785,7 +4787,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 146 / item 160: while this conversation has an open ask, the
   // composer becomes the ask (Claude Code style): the question and its
   // options head the composer, and what is typed under it answers the ask.
-  // One at a time, oldest first; 稍后 (Later) puts the plain composer back
+  // With two or more, the card lists them all, each with its own answer, and
+  // one Send delivers the filled ones as one message (2026-12-25).
+  // 稍后 (Later) puts the plain composer back
   // for this session so a plain message can go out. It sets aside the asks
   // open at that moment only: one the agent opens afterwards takes the
   // composer again, since the point is that a wait is never invisible.
@@ -4796,12 +4800,76 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // fresh session, spec 154): the same card, until answered or dismissed.
   const [askReply, setAskReply] = useState<{ id: string; text: string; sessionId?: string } | null>(null);
   const carriedAsk = askReply && askReply.sessionId === sessionId ? askReply : null;
-  const cardAsk: SessionAsk | null = carriedAsk
-    ? { id: carriedAsk.id, text: carriedAsk.text, due: null, options: [], detail: '' }
-    : sessionAsks.find((a) => !laterIds?.has(a.id)) ?? null;
+  const openAsks = useMemo<SessionAsk[]>(() => {
+    const own = sessionAsks.filter((a) => !laterIds?.has(a.id));
+    return carriedAsk && !own.some((a) => a.id === carriedAsk.id)
+      ? [{ id: carriedAsk.id, text: carriedAsk.text, due: null, options: [], detail: '' }, ...own]
+      : own;
+  }, [carriedAsk, sessionAsks, laterIds]);
+  const askDrafts = useAskDrafts(projectId, sessionId, openAsks);
+  const listedAsks = askDrafts.listed.filter((a) => !laterIds?.has(a.id));
+  // One ask keeps the composer as its answer line. The list stays up for a
+  // last one whose answer is already started, so nothing moves under the
+  // user, and the card never changes shape in the middle of an IME word.
+  const wantsAskList = listedAsks.length > 1
+    || (listedAsks.length === 1 && draftWords(askDrafts.drafts[listedAsks[0].id]) !== '');
+  const [composing, setComposing] = useState(false);
+  const [askList, setAskList] = useState(wantsAskList);
+  if (askList !== wantsAskList && !composing) setAskList(wantsAskList);
+  const cardAsk: SessionAsk | null = askList ? null : listedAsks[0] ?? null;
   // The composer becomes the card while an ask shows: the question, its
   // detail and options, then one bare text line (no pin, no attach).
-  const bareAsk = cardAsk !== null;
+  const bareAsk = askList || cardAsk !== null;
+  const listAnswers: AskAnswer[] = askList
+    ? listedAsks
+      .map((a) => ({ id: a.id, question: a.text, words: draftWords(askDrafts.drafts[a.id]) }))
+      .filter((a) => a.words)
+    : [];
+  // A second ask arriving while the first is being answered in the composer:
+  // the words and the caret go with it to its own field. Back to one: the
+  // caret goes to the composer.
+  const askListFocusRef = useRef(false);
+  const askShapeRef = useRef<{ sessionId?: string; single: string | null; list: boolean }>({ single: null, list: false });
+  useLayoutEffect(() => {
+    const prev = askShapeRef.current;
+    askShapeRef.current = { sessionId, single: cardAsk?.id ?? null, list: askList };
+    if (prev.sessionId !== sessionId || prev.list === askList) return;
+    const box = textareaRef.current;
+    if (!askList) {
+      adjustTextareaHeight();
+      if (askListFocusRef.current) box?.focus({ preventScroll: true });
+      return;
+    }
+    const id = prev.single;
+    if (id === null || !listedAsks.some((a) => a.id === id)) return;
+    const caret = box && document.activeElement === box ? box.selectionStart : null;
+    if (inputText.trim()) {
+      askDrafts.setDraft(id, { picked: null, text: inputText });
+      setInputText('');
+    }
+    if (caret !== null) {
+      requestAnimationFrame(() => {
+        const field = composerRef.current?.querySelector<HTMLTextAreaElement>(`[data-ask="${id}"] textarea`);
+        field?.focus({ preventScroll: true });
+        field?.setSelectionRange(caret, caret);
+      });
+    }
+    // Runs on the shape alone: the words are read as they are at that moment.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askList, cardAsk?.id, sessionId]);
+  const askLater = () => {
+    setAskReply(null);
+    setAsksLater({ sessionId, ids: new Set([...(laterIds ?? []), ...listedAsks.map((a) => a.id)]) });
+  };
+  /** Asks set aside earlier that must show again. */
+  const showAsksAgain = (ids: readonly string[]) => setAsksLater((prev) => (
+    prev && { ...prev, ids: new Set([...prev.ids].filter((id) => !ids.includes(id))) }
+  ));
+  const closeCardAsk = (id: string, kind: 'fulfilled' | 'irrelevant') => {
+    askDrafts.clearDrafts([id]);
+    if (carriedAsk?.id === id) setAskReply(null);
+    void closeAsk(id, kind);
+  };
 
   // Dictation (the composer's mic): shown where this page can record and the
   // daemon has voice; not under an ask (that composer is the answer line
@@ -4820,7 +4888,31 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     enabled: dictationOn,
   });
 
-  const askCardNode = cardAsk ? (
+  const askCardNode = askList ? (
+    <div
+      onFocus={() => { askListFocusRef.current = true; }}
+      onBlur={() => {
+        // After the paint: a field that goes with the card also blurs, and
+        // the effect above still needs to know it had the caret.
+        setTimeout(() => {
+          askListFocusRef.current = !!document.activeElement?.closest('[data-testid="ask-list"]');
+        });
+      }}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={() => setComposing(false)}
+    >
+      <AskListCard
+        asks={listedAsks}
+        drafts={askDrafts.drafts}
+        onDraft={askDrafts.setDraft}
+        workspace={project.workspace}
+        onOpenPath={onOpenPath}
+        onDone={(id) => closeCardAsk(id, 'fulfilled')}
+        onNotNeeded={(id) => closeCardAsk(id, 'irrelevant')}
+        onSend={() => { if (canSend && !isCancelling) void sendComposer(); }}
+      />
+    </div>
+  ) : cardAsk ? (
     <AskCard
       ask={cardAsk}
       workspace={project.workspace}
@@ -4841,27 +4933,29 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         }
         void sendComposer(option);
       }}
-      onDone={(id) => { setAskReply(null); void closeAsk(id, 'fulfilled'); }}
-      onNotNeeded={(id) => { setAskReply(null); void closeAsk(id, 'irrelevant'); }}
-      onLater={() => {
-        if (carriedAsk) setAskReply(null);
-        else setAsksLater({ sessionId, ids: new Set(sessionAsks.map((a) => a.id)) });
-      }}
+      onDone={(id) => closeCardAsk(id, 'fulfilled')}
+      onNotNeeded={(id) => closeCardAsk(id, 'irrelevant')}
+      onLater={askLater}
     />
   ) : null;
   useEffect(() => {
     if (!initialAskReply) return;
     setAskReply({ ...initialAskReply, sessionId });
+    showAsksAgain([initialAskReply.id]);
     onDraftConsumed?.();
     textareaRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialAskReply]);
 
+  // Under the list the composer's own line and skill are out of sight: they
+  // wait there, and what goes out is the filled answers.
   const canSend =
     !anyUploading &&
     !anyError &&
-    (hasText || anyDone || annotations.length > 0 || pickedSkill !== null) &&
-    !(attachments.length > 0 && !hasText && !anyDone && pickedSkill === null);
+    (askList
+      ? listAnswers.length > 0 || anyDone || annotations.length > 0
+      : (hasText || anyDone || annotations.length > 0 || pickedSkill !== null) &&
+        !(attachments.length > 0 && !hasText && !anyDone && pickedSkill === null));
   const disabledReason = anyUploading
     ? t('chat.disabled.waitingUploads')
     : anyError
@@ -4908,10 +5002,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
    *  which stays in the field. */
   async function sendComposer(answerText?: string) {
     leftOffOpenedRef.current = null;
-    const text = (answerText ?? inputText).trim();
+    // The answers this message carries: the filled ones of the list, or the
+    // one ask the composer (or a tapped option) answers.
+    const fromList = askList && answerText === undefined;
+    const text = fromList
+      ? listAnswers.map((a) => a.words).join(ANSWER_JOINER)
+      : (answerText ?? inputText).trim();
+    const answers: AskAnswer[] = fromList
+      ? listAnswers
+      : cardAsk && text ? [{ id: cardAsk.id, question: cardAsk.text, words: text }] : [];
     const doneAttachments = attachments.filter((a) => a.status === 'done');
     const pendingAnnotations = annotations;
-    const skill = pickedSkill;
+    const skill = fromList ? null : pickedSkill;
     if (!text && doneAttachments.length === 0 && pendingAnnotations.length === 0 && !skill) return;
     // An ask option answers with the staged files too, so the same rule. The
     // line above the composer says why.
@@ -4941,13 +5043,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         : resolvedPin;
     const target = resolved.target;
     let content = resolved.content;
-    // Spec 146 / item 160: a message typed under the ask card answers that
-    // ask; the inject route closes it in the user's words.
-    const answering = cardAsk && text ? { id: cardAsk.id, words: text } : undefined;
-    if (answering && cardAsk) {
-      content = formatAskAnswer(cardAsk.id, cardAsk.text, content);
+    // Spec 146 / item 160: the inject route closes each answered ask in the
+    // user's words.
+    const answering = answers.length === 0
+      ? undefined
+      : answers.length === 1
+        ? { id: answers[0].id, words: answers[0].words }
+        : answers.map(({ id, words }) => ({ id, words }));
+    const sentDrafts = fromList ? answers.map((a) => [a.id, askDrafts.drafts[a.id]] as const) : [];
+    if (answers.length > 0) {
+      content = formatAskAnswers(answers);
       setAskReply(null);
-      dismissAsk(cardAsk.id);
+      askDrafts.clearDrafts(answers.map((a) => a.id));
+      answers.forEach((a) => dismissAsk(a.id));
     }
 
     // A pasted-text chip is no file: its text rides in `content`.
@@ -5005,7 +5113,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const wireContent =
       buildAttachmentsBlock(attachmentsPayload) + skillParts.pointerBlock + content;
 
-    if (answerText === undefined) {
+    if (answerText === undefined && !fromList) {
       setInputText('');
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto';
@@ -5033,7 +5141,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       onLandingSent?.(sendSessionId, skill ? '' : text);
     }
 
-    await postToInject({
+    const delivered = await postToInject({
       sessionId: sendSessionId,
       content,
       wireContent,
@@ -5051,6 +5159,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       // user is told the image did not make it.
       notice: annotationUploadFailed ? t('chat.uploadError') : null,
     });
+    // Not delivered: the answers go back on the card.
+    if (!delivered) sentDrafts.forEach(([id, draft]) => askDrafts.setDraft(id, draft));
   }
 
   /**
@@ -6302,7 +6412,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           {bareAsk && askCardNode}
           {/* Under an ask the bare text line aligns with the question and
               pills above it (18px in). */}
-          <div className={bareAsk ? 'pl-[18px]' : 'px-1.5 max-md:px-1'}>
+          <div className={askList ? 'hidden' : bareAsk ? 'pl-[18px]' : 'px-1.5 max-md:px-1'}>
           <div className="relative flex min-w-0" data-testid="composer-input">
             {capsuleRow}
             <textarea
@@ -6313,6 +6423,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               // composition, programmatic edits): one full fit on blur.
               onBlur={() => adjustTextareaHeight()}
               onKeyDown={handleKeyDown}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
               onPaste={(e) => { setAttachError(null); handlePaste(e); }}
               // No placeholder under a capsule: the capsule already says what
               // the message is about, and the hint would sit behind it.
@@ -6458,6 +6570,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               const showSend = !showStop;
               return (
                 <div className="ml-0.5 flex shrink-0 items-center">
+                  {askList && (
+                    <button
+                      type="button"
+                      onClick={askLater}
+                      className="mr-3 text-body text-secondary hover:text-primary whitespace-nowrap max-md:min-h-[44px] max-md:px-1"
+                    >
+                      {t('chat.ask.later')}
+                    </button>
+                  )}
                   {showStop && (
                     <SendButton
                       kind="stop"

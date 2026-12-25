@@ -17,14 +17,17 @@
  *   trigger header     [Triggered by …]      kept (edit is never offered there)
  *   attachments block  <attached_files>…     kept
  *   skill block        <use_skill …>…        kept
- *   ask-answer prefix  [Answer to ask …]     kept
+ *   ask-answer prefix  [Answer to ask …]     kept (several answers in one
+ *                                            message: they are the body, each
+ *                                            header with its words, and the
+ *                                            editor gives each its own field)
  *   body                                     replaced
  *   quotes block       annotation quotes     kept, after the body
  *   pasted blocks      <pasted_text …>…      kept, last (split off first, so
  *                                            no parser above reads inside them)
  */
 
-import { parseAskAnswer, stripTurnNote } from './askAnswer';
+import { parseAskAnswer, parseAskAnswers, stripTurnNote } from './askAnswer';
 import { splitQuotesBlock } from './annotations';
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
 import { parseSkillBlock } from '../lib/skill-parsing';
@@ -59,7 +62,8 @@ export function splitUserWire(content: string): UserWireParts {
   const { question, rest } = parseAskAnswer(s3);
   // The ask prefix always leads the text (formatAskAnswer); only then is it
   // a prefix that can be cut off and put back.
-  const afterPrefix = question !== null && s3.endsWith(rest) ? rest : s3;
+  const combined = parseAskAnswers(s3).length > 1;
+  const afterPrefix = !combined && question !== null && s3.endsWith(rest) ? rest : s3;
   const prefix = s0.slice(0, s0.length - afterPrefix.length);
   const region = dropPasteSeparator(afterPrefix, sep);
   const { text, quotes } = splitQuotesBlock(region);

@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, it, expect } from 'vitest';
-import { formatAskAnswer, parseAskAnswer, stripTurnNote, displayAnswerText } from './askAnswer';
+import {
+  formatAskAnswer, formatAskAnswers, parseAskAnswer, parseAskAnswers, plainAnswers, stripTurnNote, displayAnswerText,
+} from './askAnswer';
 
 describe('stripTurnNote (spec 160 round 4)', () => {
   it('hides the one-turn daemon note; the answer still parses', () => {
@@ -47,5 +49,29 @@ describe('displayAnswerText — pasted text', () => {
     expect(displayAnswerText('fix this\n\n<pasted_text chars="3">\nabc\n</pasted_text>')).toBe('fix this');
     expect(displayAnswerText('<pasted_text chars="3">\nabc\n</pasted_text>')).toBe('abc');
     expect(displayAnswerText('fix this\n\n<pasted_text chars="900">\nab')).toBe('fix this');
+  });
+});
+
+describe('several answers in one message', () => {
+  const TWO = [
+    { id: 'abc123', question: 'Use "A" or "B"?', words: 'A\n\nfor now' },
+    { id: 'def456', question: '哪一天？', words: '周二' },
+  ];
+  const wire = formatAskAnswers(TWO);
+
+  it('round-trips as pairs, blank lines in an answer included', () => {
+    expect(parseAskAnswers(wire)).toEqual(TWO);
+  });
+  it('is the single form for one answer, byte for byte', () => {
+    expect(formatAskAnswers([TWO[1]])).toBe(formatAskAnswer('def456', '哪一天？', '周二'));
+  });
+  it('is no pair when the text only mentions one', () => {
+    expect(parseAskAnswers(`see\n\n${wire}`)).toEqual([]);
+    expect(parseAskAnswers('hello')).toEqual([]);
+  });
+  it('quotes the words on one line, and copies as questions over answers', () => {
+    expect(displayAnswerText(wire)).toBe('A\n\nfor now · 周二');
+    expect(plainAnswers(wire)).toBe('Use "A" or "B"?\nA\n\nfor now\n\n哪一天？\n周二');
+    expect(plainAnswers('hello')).toBe('hello');
   });
 });

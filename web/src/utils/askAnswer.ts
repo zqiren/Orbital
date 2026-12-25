@@ -19,6 +19,44 @@ export function parseAskAnswer(content: string): { question: string | null; rest
   return { question: match[1], rest: content.replace(ANSWER_RE, '') };
 }
 
+/** One answered ask. */
+export interface AskAnswer {
+  id: string;
+  question: string;
+  words: string;
+}
+
+/** Several answers in one message: the single form repeated, a blank line
+ *  between, so an older client (and a model) already knows how to read it. */
+export function formatAskAnswers(answers: readonly AskAnswer[]): string {
+  return answers.map((a) => formatAskAnswer(a.id, a.question, a.words)).join('\n\n');
+}
+
+const PAIR_RE = /(^|\n\n)\[Answer to ask ([0-9a-f]{6}), already closed: "([^\n]*)"\]\n/g;
+
+/** The question/answer pairs of a message that answers asks; [] for any other
+ *  message (the wire form always leads the text). */
+export function parseAskAnswers(content: string): AskAnswer[] {
+  const heads = [...content.matchAll(PAIR_RE)];
+  if (heads.length === 0 || heads[0].index !== 0) return [];
+  return heads.map((m, i) => ({
+    id: m[2],
+    question: m[3],
+    words: content.slice(m.index + m[0].length, heads[i + 1]?.index ?? content.length),
+  }));
+}
+
+/** Several answers as plain text a person can read and copy: each question
+ *  over its answer. Any other text comes back as it is. */
+export function plainAnswers(content: string): string {
+  const pairs = parseAskAnswers(content);
+  if (pairs.length < 2) return content;
+  return pairs.map((p) => `${p.question}\n${p.words.trim()}`).join('\n\n');
+}
+
+/** The words of several answers on one line (a queue row, a quote). */
+export const ANSWER_JOINER = ' · ';
+
 /** Spec 160 round 4: the one-turn daemon note the inject route folds into an
  *  answer to the import scan's confirm card. The model reads it on that turn;
  *  the chat never shows it. Round 5: the same for the approval a 对，做第 1 步
@@ -34,7 +72,11 @@ export function displayAnswerText(content: string): string {
   // typed words, or the pasted text when there are none.
   // A cut-short quote cannot hold a whole block: cut at its tag.
   const { head, pasted } = splitPastedBlocks(content);
-  const rest = parseAskAnswer(stripTurnNote(head)).rest.trim();
+  const wire = stripTurnNote(head);
+  const pairs = parseAskAnswers(wire);
+  const rest = pairs.length > 1
+    ? pairs.map((p) => p.words.trim()).join(ANSWER_JOINER)
+    : parseAskAnswer(wire).rest.trim();
   const words = pasted.length > 0 || !rest ? rest : (pastedAwareName(rest) ?? '');
   return words || pasted[0]?.trim() || content;
 }

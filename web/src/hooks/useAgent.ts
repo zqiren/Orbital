@@ -8,6 +8,12 @@ import { api } from '../config';
 import { askToNotify } from '../lib/systemNotify';
 import type { SubAgentTranscriptResult } from '../types';
 
+/** An ask this message answers, in the user's own words. */
+export interface AskReply {
+  id: string;
+  words: string;
+}
+
 interface ActionResult {
   status: string;
 }
@@ -152,8 +158,9 @@ export function useAgent() {
       // Spec 132: the skill picked in the `/` menu; the backend re-resolves
       // `path` against the project's skill catalog and adds the block.
       skill?: { key: string; path: string },
-      // Spec 146: this message answers the ask in the composer's tray.
-      answering?: { id: string; words: string },
+      // Spec 146: this message answers the ask in the composer's tray; a list
+      // when the card sent several answers together.
+      answering?: AskReply | readonly AskReply[],
       // Spec 180: the Workbench route chose this project ('model' |
       // 'fallback'); the daemon stamps it only when this send creates the
       // session, and an older daemon ignores it.
@@ -166,6 +173,8 @@ export function useAgent() {
       // daemon links them after the send. An older daemon ignores it.
       todoId?: string,
     ) => {
+      const answers: readonly AskReply[] =
+        answering === undefined ? [] : 'id' in answering ? [answering] : answering;
       const result = await api<InjectResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/inject`,
         {
@@ -178,7 +187,12 @@ export function useAgent() {
             ...(sessionId !== undefined && { session_id: sessionId }),
             ...(pinned && { pinned: true }),
             ...(skill && { skill }),
-            ...(answering && { ask_id: answering.id, ask_answer: answering.words }),
+            // The single fields too when there are several: a daemon that
+            // does not know the list closes at least the first.
+            ...(answers.length > 0 && { ask_id: answers[0].id, ask_answer: answers[0].words }),
+            ...(answers.length > 1 && {
+              ask_answers: answers.map((a) => ({ id: a.id, answer: a.words })),
+            }),
             ...(routedBy && { routed_by: routedBy }),
             ...(worktree && { worktree }),
             ...(todoId && { todo_id: todoId }),

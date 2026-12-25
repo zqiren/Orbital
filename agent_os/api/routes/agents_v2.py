@@ -273,6 +273,13 @@ class InjectWorktree(BaseModel):
     path: str | None = None
 
 
+class InjectAskAnswer(BaseModel):
+    """One answered ask: its id and the user's own words."""
+
+    id: str
+    answer: str
+
+
 class InjectRequest(BaseModel):
     content: str
     target: str | None = None
@@ -288,6 +295,10 @@ class InjectRequest(BaseModel):
     # client builds the row's wording; the daemon closes the ask.
     ask_id: str | None = None
     ask_answer: str | None = None  # the user's own words, without the wire prefix
+    # Several asks answered in one message (the composer's card lists them
+    # all). Wins over the two fields above, which the client still fills with
+    # the first answer for a daemon that does not know this one.
+    ask_answers: list[InjectAskAnswer] | None = None
     # Spec 225: this send hands a to-do (an ask id in this project) to a new
     # session. After the send, the session gets the ask's card row, so the
     # To-do page links the to-do to it. Unlike ``ask_id`` the ask stays open.
@@ -1931,6 +1942,15 @@ async def inject_message(project_id: str, req: InjectRequest):
     return body
 
 
+def _answers_of(req: InjectRequest) -> list[tuple[str, str]]:
+    """The asks this message answers, as ``(id, words)``, in card order."""
+    if req.ask_answers:
+        return [(a.id, a.answer) for a in req.ask_answers if a.id]
+    if req.ask_id:
+        return [(req.ask_id, req.ask_answer or req.content)]
+    return []
+
+
 async def _inject_message(project_id: str, req: InjectRequest):
     # Spec 225: a to-do handed to an agent. The send goes through exactly as
     # any other; the link is written after it, into the session it reached.
@@ -1974,13 +1994,18 @@ async def _inject_message(project_id: str, req: InjectRequest):
     inject_session_id = req.session_id
 
     turn_note = ""
-    if req.ask_id:
+    answered = _answers_of(req)
+    if answered:
         from agent_os.api.routes.workbench import close_answered_ask
         from agent_os.onboarding.import_scan import (
             classify_answer, guess_lang, picked_step_block, scan_ask_of, turn_note_block,
         )
-        scan_ask = scan_ask_of(project, req.ask_id)
-        close_answered_ask(project, req.ask_id, req.ask_answer or req.content)
+        scan_ask, scan_words = None, ""
+        for ask_id, words in answered:
+            rec = scan_ask_of(project, ask_id)
+            if rec is not None:
+                scan_ask, scan_words = rec, words
+            close_answered_ask(project, ask_id, words)
         if scan_ask is not None:
             # Spec 160 round 4/5: the import scan's confirm card.
             # * yes / not-now (or a bare 对 typed): the daemon alone, no run;
@@ -1989,9 +2014,11 @@ async def _inject_message(project_id: str, req: InjectRequest):
             # * needs-changes: one turn with the orbital-only instruction
             #   folded into this message only;
             # * anything else typed: the user's own message, as is.
+            # Answered together with other asks, a yes needs no run of its
+            # own but the other answers do: the message goes out as usual.
             lang = guess_lang(project)
-            kind = classify_answer(scan_ask, req.ask_answer or req.content, lang)
-            if kind == "yes":
+            kind = classify_answer(scan_ask, scan_words, lang)
+            if kind == "yes" and len(answered) == 1:
                 return await _record_scan_yes(project_id, req)
             if kind == "go":
                 turn_note = "\n\n" + picked_step_block(lang, scan_ask["steps"][0])
