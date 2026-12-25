@@ -40,12 +40,14 @@ export interface BackgroundImportState {
   finished: number;
   /** `failed` with an answer: how many projects did not come in. */
   left?: number;
+  /** Of those, the folders macOS keeps closed to Orbital (their paths). */
+  blocked?: string[];
 }
 
 export type BackgroundImportEvent =
   | { type: 'start'; request: ImportRequest }
   | { type: 'settled' }
-  | { type: 'incomplete'; request: ImportRequest; left: number }
+  | { type: 'incomplete'; request: ImportRequest; left: number; blocked?: string[] }
   | { type: 'failed' }
   | { type: 'dismiss' };
 
@@ -62,7 +64,7 @@ export function importReducer(s: BackgroundImportState, e: BackgroundImportEvent
       if (s.status !== 'pending') return s;
       return { status: 'idle', request: s.request, finished: s.finished + 1 };
     case 'incomplete':
-      return { status: 'failed', request: e.request, finished: s.finished + 1, left: e.left };
+      return { status: 'failed', request: e.request, finished: s.finished + 1, left: e.left, blocked: e.blocked };
     case 'failed':
       if (s.status !== 'pending') return s;
       return { status: 'failed', request: s.request, finished: s.finished + 1 };
@@ -73,8 +75,8 @@ export function importReducer(s: BackgroundImportState, e: BackgroundImportEvent
 }
 
 /** What the sidebar's 项目 header and notice show for a state. */
-export function importIndicator(s: BackgroundImportState): { spinner: boolean; failed: boolean; left?: number } {
-  return { spinner: s.status === 'pending', failed: s.status === 'failed', left: s.left };
+export function importIndicator(s: BackgroundImportState): { spinner: boolean; failed: boolean; left?: number; blocked?: string[] } {
+  return { spinner: s.status === 'pending', failed: s.status === 'failed', left: s.left, blocked: s.blocked };
 }
 
 export function isEmptyImport(r: ImportRequest | null | undefined): boolean {
@@ -88,6 +90,12 @@ const ALREADY_IN = new Set(['already_imported', 'worktree_of_project']);
 export function notImported(result: ImportResult | undefined): number {
   const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
   return skipped.filter((s) => !ALREADY_IN.has(s.reason)).length;
+}
+
+/** The folders macOS refused: only System Settings opens them. */
+export function blockedByMacos(result: ImportResult | undefined): string[] {
+  const skipped = Array.isArray(result?.skipped) ? result.skipped : [];
+  return skipped.filter((s) => s.blocked_by === 'macos').map((s) => s.path);
 }
 
 // ── the store ──
@@ -120,7 +128,7 @@ export function startBackgroundImport(request: ImportRequest): Promise<void> {
   return api<ImportResult>('/api/v2/onboarding/import', { method: 'POST', body: JSON.stringify(request) })
     .then((result) => {
       const left = notImported(result);
-      dispatch(left ? { type: 'incomplete', request, left } : { type: 'settled' });
+      dispatch(left ? { type: 'incomplete', request, left, blocked: blockedByMacos(result) } : { type: 'settled' });
     }, () => dispatch({ type: 'failed' }));
 }
 
@@ -128,7 +136,7 @@ export function startBackgroundImport(request: ImportRequest): Promise<void> {
  *  notice, with the same Try again. */
 export function noteImportAnswer(request: ImportRequest, result: ImportResult): void {
   const left = notImported(result);
-  if (left && state.status !== 'pending') dispatch({ type: 'incomplete', request, left });
+  if (left && state.status !== 'pending') dispatch({ type: 'incomplete', request, left, blocked: blockedByMacos(result) });
 }
 
 /** Retry: the same selection again. */

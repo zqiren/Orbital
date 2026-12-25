@@ -8,7 +8,7 @@ const apiMock = vi.hoisted(() => vi.fn());
 vi.mock('../config', () => ({ api: apiMock }));
 
 import {
-  dismissBackgroundImport, getBackgroundImport, IDLE_IMPORT, importIndicator, importReducer, noteImportAnswer, notImported,
+  dismissBackgroundImport, getBackgroundImport, IDLE_IMPORT, importIndicator, importReducer, blockedByMacos, noteImportAnswer, notImported,
   resetBackgroundImportForTests, retryBackgroundImport, startBackgroundImport,
 } from './backgroundImport';
 
@@ -83,8 +83,8 @@ describe('a project that did not come in is never silent (2026-12-24)', () => {
   it('the answer leaves the notice with the count; Try again sends the same selection', async () => {
     apiMock.mockResolvedValueOnce(skipped('denied', 'already_imported'));
     await startBackgroundImport(REQ);
-    expect(getBackgroundImport()).toEqual({ status: 'failed', request: REQ, finished: 1, left: 1 });
-    expect(importIndicator(getBackgroundImport())).toEqual({ spinner: false, failed: true, left: 1 });
+    expect(getBackgroundImport()).toEqual({ status: 'failed', request: REQ, finished: 1, left: 1, blocked: [] });
+    expect(importIndicator(getBackgroundImport())).toEqual({ spinner: false, failed: true, left: 1, blocked: [] });
     apiMock.mockResolvedValueOnce(skipped('already_imported'));
     await retryBackgroundImport();
     expect(apiMock.mock.calls[1][1].body).toBe(JSON.stringify(REQ));
@@ -151,5 +151,16 @@ describe('the store', () => {
     await startBackgroundImport(REQ);
     dismissBackgroundImport();
     expect(getBackgroundImport().status).toBe('idle');
+  });
+});
+
+describe('blockedByMacos', () => {
+  it('lists only the folders macOS refused', () => {
+    expect(blockedByMacos({ created: [], skipped: [
+      { path: '/x/Thesis', reason: 'denied', blocked_by: 'macos' },
+      { path: '/x/gone', reason: 'missing' },
+      { path: 'C:\\locked', reason: 'denied' },
+    ] })).toEqual(['/x/Thesis']);
+    expect(blockedByMacos(undefined)).toEqual([]);
   });
 });
