@@ -112,7 +112,7 @@ function NavRow({ icon: Icon, label, current, dot, count, countLabel, onClick, t
       onClick={onClick}
       data-testid={testId}
       aria-current={current ? 'page' : undefined}
-      className={`side-row${current ? ' is-sel' : ''}`}
+      className={`side-row side-nav${current ? ' is-sel' : ''}`}
     >
       <span className="side-ic">
         <Icon size={14} aria-hidden="true" />
