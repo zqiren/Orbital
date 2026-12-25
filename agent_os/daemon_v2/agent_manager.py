@@ -344,6 +344,9 @@ class AgentManager:
         # (project, session) → which asks its workers wrote (asks.AskAuthor),
         # from the first pinned send on.
         self._worker_ask_authors: dict[tuple[str, str], asks_mod.AskAuthor] = {}
+        # (project_id, answers) → the asks reopened; set by the routes, which
+        # own the ASKS.md writes of the user's actions.
+        self.on_answers_withdrawn = None
         if process_manager is not None:
             process_manager.on_worker_tool = self._note_worker_ask_call
         # ``_idle_poll_tasks`` is keyed by ``SessionKey`` so each session in
@@ -5168,6 +5171,9 @@ class AgentManager:
                         entry["text"] = meta["text"]
                     if meta.get("attachments"):
                         entry["attachments"] = meta["attachments"]
+                    if meta.get("answers"):
+                        entry["answers"] = [{"id": a["id"], "answer": a["answer"]}
+                                            for a in meta["answers"]]
                 out.append(entry)
         # Messages held back behind an outside agent's current task (kind
         # "worker"; older clients only read kind "same").
@@ -5195,19 +5201,44 @@ class AgentManager:
         race (§12 R2). Broadcasts ``chat.pending_cancelled``.
         """
         removed_any = False
+        reopened: list[dict] | None = None
         if nonce is not None:
             handle = self._handles.get(make_session_key(project_id, session_id))
             if handle is not None and handle.session is not None:
                 remover = getattr(handle.session, "remove_queued_message", None)
+                answers = self._queued_answers_of(handle.session, nonce)
                 if remover is not None and remover(nonce) is not None:
                     removed_any = True
+                    reopened = self._withdraw_answers(project_id, answers)
         self._broadcast(project_id, {
             "type": "chat.pending_cancelled",
             "project_id": project_id,
             "session_id": session_id,
             "nonce": nonce,
         }, session_id=session_id)
-        return {"status": "cancelled", "removed": removed_any}
+        return {"status": "cancelled", "removed": removed_any,
+                **({"reopened": reopened} if reopened is not None else {})}
+
+    @staticmethod
+    def _queued_answers_of(session, nonce: str | None) -> list[dict]:
+        """The asks a queued message of this session answers."""
+        read = getattr(session, "queued_meta", None)
+        meta = read(nonce) if nonce and callable(read) else None
+        answers = meta.get("answers") if isinstance(meta, dict) else None
+        return answers if isinstance(answers, list) else []
+
+    def _withdraw_answers(self, project_id: str, answers: list[dict]) -> list[dict] | None:
+        """A queued message was removed before it went out: reopen the asks it
+        had closed (the routes own ASKS.md writes; None when it answered
+        none). Never raises: the message is already gone."""
+        reopen = getattr(self, "on_answers_withdrawn", None)
+        if not answers or not callable(reopen):
+            return None
+        try:
+            return reopen(project_id, answers)
+        except Exception:
+            logger.exception("could not reopen the asks of a removed message (%s)", project_id)
+            return None
 
     async def cancel_pending(self, project_id: str, session_id: str, *,
                              nonce: str | None = None,
@@ -5219,8 +5250,13 @@ class AgentManager:
         if dispatch_id is None:
             return self.cancel_pending_inject(project_id, session_id, nonce=nonce)
         remover = getattr(self._sub_agent_manager, "remove_queued_prompt", None)
+        # Read before the removal: the answers go with the prompt.
+        answers_of = getattr(self._sub_agent_manager, "queued_answers", None)
+        answers = answers_of(project_id, session_id, dispatch_id) if callable(answers_of) else []
         removed = bool(callable(remover) and await remover(
             project_id, session_id, dispatch_id))
+        reopened = (self._withdraw_answers(project_id, answers)
+                    if removed and isinstance(answers, list) else None)
         self._broadcast(project_id, {
             "type": "chat.pending_cancelled",
             "project_id": project_id,
@@ -5228,7 +5264,8 @@ class AgentManager:
             "nonce": nonce,
             "dispatch_id": dispatch_id,
         }, session_id=session_id)
-        return {"status": "cancelled", "removed": removed}
+        return {"status": "cancelled", "removed": removed,
+                **({"reopened": reopened} if reopened is not None else {})}
 
     async def send_queued_now(self, project_id: str, session_id: str, *,
                               nonce: str | None = None,
@@ -5304,6 +5341,9 @@ class AgentManager:
             return
         for _content, nonce in leftover:
             if nonce:
+                # Never delivered: what it answered is still being asked.
+                self._withdraw_answers(
+                    project_id, self._queued_answers_of(handle.session, nonce))
                 self._broadcast(project_id, {
                     "type": "chat.pending_cancelled",
                     "project_id": project_id,

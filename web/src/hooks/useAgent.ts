@@ -68,6 +68,8 @@ export interface PendingEntry {
    *  its edit); absent on an entry the daemon has no record of them for. */
   text?: string;
   attachments?: Array<{ path: string; mime: string; size: number; local?: boolean }> | null;
+  /** The asks this message answers, in the user's words. */
+  answers?: Array<{ id: string; answer: string }>;
   /** When it queued (the block's row order). */
   queued_at?: string;
   /** kind `worker` only. */
@@ -90,6 +92,8 @@ export interface PendingListResult {
  */
 export interface CancelPendingResult extends ActionResult {
   removed: boolean;
+  /** The asks the removed message had closed, open again. */
+  reopened?: Array<{ id: string; answer: string }>;
 }
 
 /** POST /agents/{id}/pending/send-now: `sent` is false when the message had

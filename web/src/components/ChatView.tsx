@@ -1190,7 +1190,8 @@ import QueueBlock from './QueueBlock';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import SendButton from './SendButton';
 import {
-  fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome, type QueueRow, type QueuedChip,
+  fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome, takeAnswersBack,
+  type QueueRow, type QueuedAnswer, type QueuedChip,
   type SendNowAnswer,
 } from '../utils/composerQueue';
 import SubAgentStatusBar from './SubAgentStatusBar';
@@ -1319,6 +1320,8 @@ interface QueuedSend {
   /** Its "send now" steers into the worker's running turn instead of
    *  stopping it (queue first, 2026-12-01). */
   steers?: boolean;
+  /** The asks it answers: back on the card on edit. */
+  answers?: readonly QueuedAnswer[];
 }
 
 /** Steering (2026-11-26): the daemon's `steers` flag on a queued worker
@@ -1371,6 +1374,8 @@ interface PendingInputEntry {
   editable: boolean;
   queuedAt: string;
   skill?: SkillCatalogEntry | null;
+  /** The asks it answers: back on the card on edit. */
+  answers?: readonly QueuedAnswer[];
 }
 
 /** One attachment on the /inject wire. `local` (desktop app): `path` is the
@@ -1409,6 +1414,9 @@ interface InjectSend {
   /** The send failed (the editor puts its text back in the composer). */
   onFailed?: () => void;
 }
+
+/** A queued message the user took back. */
+type TakenBack = Pick<QueuedSend, 'content' | 'text' | 'chips' | 'skill' | 'answers'>;
 
 type MessageRow = Extract<DisplayItem, { type: 'user_message' | 'agent_message' | 'sub_agent_message' }>;
 
@@ -2703,6 +2711,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // still waiting (`removed: true`). `removed: false` means it already went
   // out: nothing is loaded (no double send) and its row just leaves.
   const [queueBusyKey, setQueueBusyKey] = useState<string | null>(null);
+  // Set where the ask card lives, below: a removed message's asks are open
+  // again, and on edit its words go back where they were written.
+  const takenBackRef = useRef<(entry: TakenBack, reopened: readonly string[], edit: boolean) => void>(() => {});
   const takeQueued = useCallback(
     async (row: QueueRow, mode: 'edit' | 'delete') => {
       if (sessionId === undefined) return;
@@ -2714,7 +2725,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           const res = await cancelPendingInput(projectId, entry?.sessionId ?? sessionId, nonce);
           if (res?.removed === true) {
             localNoncesRef.current.delete(nonce);
-            if (mode === 'edit' && entry) restoreIntoComposer(entry.text, entry.chips, entry.skill);
+            if (entry) takenBackRef.current(entry, (res.reopened ?? []).map((a) => a.id), mode === 'edit');
           }
           if (res?.removed === true || res?.removed === false) dropOwnQueued(nonce);
         } else {
@@ -2723,7 +2734,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           const res = await cancelPendingInput(projectId, q?.sessionId ?? sessionId, undefined, dispatchId);
           if (res?.removed === true) {
             if (q?.nonce) localNoncesRef.current.delete(q.nonce);
-            if (mode === 'edit' && q) restoreIntoComposer(q.text, q.chips, q.skill);
+            if (q) takenBackRef.current(q, (res.reopened ?? []).map((a) => a.id), mode === 'edit');
           }
           if (res?.removed === true || res?.removed === false) clearQueuedClock(dispatchId);
         }
@@ -2735,7 +2746,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     },
     // t is unstable; the error copy is read at call time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId, sessionId, cancelPendingInput, restoreIntoComposer, dropOwnQueued, clearQueuedClock],
+    [projectId, sessionId, cancelPendingInput, dropOwnQueued, clearQueuedClock],
   );
 
   // Send now: the daemon stops what is running and sends this one next, or,
@@ -2803,6 +2814,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 text: parsed.text,
                 chips: parsed.chips,
                 editable: parsed.editable,
+                answers: parsed.answers,
                 queuedAt: p.queued_at || new Date().toISOString(),
               });
             }
@@ -2819,6 +2831,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 text: parsed.text,
                 chips: parsed.chips,
                 editable: parsed.editable,
+                answers: parsed.answers,
                 queuedAt: p.queued_at || new Date(Date.now() - 1000 + p.position).toISOString(),
               }]);
             }
@@ -4829,6 +4842,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // the words and the caret go with it to its own field. Back to one: the
   // caret goes to the composer.
   const askListFocusRef = useRef(false);
+  /** The composer's words already went to their ask (a queued answer taken
+   *  back): what it holds now is a plain draft. */
+  const composerMovedRef = useRef(false);
   const askShapeRef = useRef<{ sessionId?: string; single: string | null; list: boolean }>({ single: null, list: false });
   useLayoutEffect(() => {
     const prev = askShapeRef.current;
@@ -4840,10 +4856,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       if (askListFocusRef.current) box?.focus({ preventScroll: true });
       return;
     }
+    const moved = composerMovedRef.current;
+    composerMovedRef.current = false;
     const id = prev.single;
     if (id === null || !listedAsks.some((a) => a.id === id)) return;
     const caret = box && document.activeElement === box ? box.selectionStart : null;
-    if (inputText.trim()) {
+    if (inputText.trim() && !moved) {
       askDrafts.setDraft(id, { picked: null, text: inputText });
       setInputText('');
     }
@@ -4865,6 +4883,46 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const showAsksAgain = (ids: readonly string[]) => setAsksLater((prev) => (
     prev && { ...prev, ids: new Set([...prev.ids].filter((id) => !ids.includes(id))) }
   ));
+  // An answer taken back from the queue: the caret goes to its field once the
+  // card lists it again.
+  const focusAskRef = useRef<string | null>(null);
+  useEffect(() => {
+    const id = focusAskRef.current;
+    if (id === null || !askList) return;
+    const field = composerRef.current?.querySelector<HTMLTextAreaElement>(`[data-ask="${id}"] textarea`);
+    if (!field) return;
+    focusAskRef.current = null;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(field.value.length, field.value.length);
+  });
+  takenBackRef.current = (entry, reopened, edit) => {
+    if (reopened.length > 0) {
+      showAsksAgain(reopened);
+      // The daemon says so too; this window need not wait for it.
+      window.dispatchEvent(new Event('orbital:workbench-changed'));
+    }
+    if (!edit) return;
+    if (!entry.answers || entry.answers.length === 0) {
+      restoreIntoComposer(entry.text, entry.chips, entry.skill);
+      return;
+    }
+    const back = takeAnswersBack(entry.answers, reopened, entry.content);
+    // Alone again, an ask is answered in the composer, as it was.
+    const alone = back.card.length === 1 && listedAsks.every((a) => a.id === back.card[0].id);
+    if (alone || back.card.length === 0) {
+      restoreIntoComposer([...back.card.map((a) => a.words), back.composer].filter(Boolean).join('\n'),
+        entry.chips, entry.skill);
+      return;
+    }
+    if (cardAsk) {
+      if (inputText.trim()) askDrafts.setDraft(cardAsk.id, { picked: null, text: inputText });
+      setInputText('');
+      composerMovedRef.current = true;
+    }
+    askDrafts.restore(back.card);
+    focusAskRef.current = back.card[0].id;
+    restoreIntoComposer(back.composer, entry.chips, entry.skill);
+  };
   const closeCardAsk = (id: string, kind: 'fulfilled' | 'irrelevant') => {
     askDrafts.clearDrafts([id]);
     if (carriedAsk?.id === id) setAskReply(null);
@@ -5096,7 +5154,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
     // What edit puts back if the message queues: the typed words (an
     // annotated send keeps its quotes); the pasted texts come back as chips.
-    const editableText = pendingAnnotations.length > 0 ? content : text;
+    // An answer goes back to its ask instead (takeAnswersBack).
+    const editableText = pendingAnnotations.length > 0 && answers.length === 0 ? content : text;
     // Pasted texts last, one block each (lib/pasted-text.ts).
     content = appendPastedBlocks(content, pasted);
 
@@ -5235,6 +5294,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // whose blocks came inside `content` (retry, the editor) has no chips to
     // restore; it stays editable only when it carries no attachments.
     const queuedChips = send.chips ?? [];
+    const queuedAnswers: readonly QueuedAnswer[] | undefined = send.answering
+      && ('id' in send.answering ? [send.answering] : send.answering);
     const queuedEditable = send.chips !== undefined || !hasMachineBlocks(wireContent);
     if (!likelyQueued) paint();
     // The user's own send always re-arms auto-follow and jumps to the bottom,
@@ -5308,6 +5369,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           editable: queuedEditable,
           queuedAt: optimisticTimestamp,
           skill: send.skillEntry ?? null,
+          answers: queuedAnswers,
           steers: (result as typeof result & SteersFlag).steers === true,
         };
         if (held) unpaint();
@@ -5340,6 +5402,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             editable: queuedEditable,
             queuedAt: optimisticTimestamp,
             skill: send.skillEntry ?? null,
+            answers: queuedAnswers,
           });
           return next;
         });

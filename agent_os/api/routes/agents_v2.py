@@ -472,6 +472,9 @@ def configure(project_store, agent_manager, ws_manager, sub_agent_manager=None,
     # the observer's pinned-terminal hook so every suppressed terminal event
     # starts/resets the quiet-period timer.
     if agent_manager is not None:
+        # A queued answer the user takes back reopens the asks it closed.
+        from agent_os.api.routes.workbench import reopen_answers
+        agent_manager.on_answers_withdrawn = reopen_answers
         from agent_os.daemon_v2.pinned_consolidation import (
             PinnedConsolidationCoordinator,
         )
@@ -1995,6 +1998,9 @@ async def _inject_message(project_id: str, req: InjectRequest):
 
     turn_note = ""
     answered = _answers_of(req)
+    # What this message answered, and which of those it closed: kept with it
+    # while it waits in a queue, so taking it back can reopen them.
+    answer_meta: list[dict] = []
     if answered:
         from agent_os.api.routes.workbench import close_answered_ask
         from agent_os.onboarding.import_scan import (
@@ -2005,7 +2011,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
             rec = scan_ask_of(project, ask_id)
             if rec is not None:
                 scan_ask, scan_words = rec, words
-            close_answered_ask(project, ask_id, words)
+            closed = close_answered_ask(project, ask_id, words)
+            answer_meta.append({"id": ask_id.lower(), "answer": words, "closed": closed})
         if scan_ask is not None:
             # Spec 160 round 4/5: the import scan's confirm card.
             # * yes / not-now (or a bare 对 typed): the daemon alone, no run;
@@ -2145,7 +2152,7 @@ async def _inject_message(project_id: str, req: InjectRequest):
 
             held_row = HeldUserRow(
                 row=user_msg, persist_fn=_persist_held, text=req.content,
-                attachments=attachment_dicts)
+                attachments=attachment_dicts, answers=answer_meta)
             mention_session_id = inject_session_id
         try:
             if held_row is None:
@@ -2318,11 +2325,13 @@ async def _inject_message(project_id: str, req: InjectRequest):
                 session_id=req.session_id,
                 **({"routed_by": req.routed_by} if req.routed_by else {}),
                 **({"worktree": new_worktree} if new_worktree else {}),
-                # A message that queues keeps its attachments (in memory) so
-                # the composer's queue block can restore its chips on edit.
+                # A message that queues keeps its attachments and the asks it
+                # answers (in memory) so the composer's queue block can put
+                # both back on edit.
                 **({"queue_meta": {"text": req.content,
-                                   "attachments": attachment_dicts}}
-                   if attachment_dicts else {}),
+                                   "attachments": attachment_dicts,
+                                   **({"answers": answer_meta} if answer_meta else {})}}
+                   if attachment_dicts or answer_meta else {}),
             )
         except ProviderConfigError as e:
             # Auto-start could not construct the LLM provider (missing/invalid
@@ -2556,7 +2565,9 @@ async def cancel_pending(project_id: str, req: PendingCancelRequest) -> dict:
     Drops the still-queued entry and broadcasts ``chat.pending_cancelled``. Returns
     ``{"status": "cancelled", "removed": bool}`` where ``removed`` is True only
     when an actually-still-queued entry was dequeued — the FE relies on this to
-    avoid a recall-vs-dispatch double-send (spec 006 §12 R2).
+    avoid a recall-vs-dispatch double-send (spec 006 §12 R2). A removed message
+    that answered asks also returns ``reopened``: the asks it had closed, open
+    again, each ``{id, answer}``.
     """
     return await _agent_manager.cancel_pending(
         project_id, req.session_id, nonce=req.nonce, dispatch_id=req.dispatch_id,

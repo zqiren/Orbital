@@ -2528,8 +2528,8 @@ describe('ChatView: the composer queue block (spec 006, 2026-11-24)', () => {
 });
 
 describe('item 160: an open ask takes the composer, Claude Code style', () => {
-  const ASK = { id: 'abc123', text: 'Keep the 9,800 creator?', due: null, options: [] as string[], detail: '' };
-  const CHOICE = { id: 'def456', text: 'Which venue?', due: null, options: ['Rooftop', 'Hall'], detail: '' };
+  const ASK = { id: 'abc123', text: 'Keep the 9,800 creator?', due: null as string | null, options: [] as string[], detail: '' };
+  const CHOICE = { id: 'def456', text: 'Which venue?', due: null as string | null, options: ['Rooftop', 'Hall'], detail: '' };
 
   let sent: unknown[] = [];
   function sendCall() {
@@ -2618,7 +2618,7 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
 
   // ---- two or more open asks: one card, one Send ----
 
-  const WHEN = { id: 'fed789', text: 'How many seats?', due: '2027-01-05', options: [] as string[], detail: 'The **hall** holds 60.' };
+  const WHEN = { id: 'fed789', text: 'How many seats?', due: '2027-01-05' as string | null, options: [] as string[], detail: 'The **hall** holds 60.' };
   const listed = () => [...container.querySelectorAll<HTMLElement>('[data-testid="ask-list-item"]')].map((el) => el.dataset.ask);
   const field = (id: string) => container.querySelector<HTMLTextAreaElement>(`[data-ask="${id}"] textarea`)!;
   const option = (id: string, label: string) => [...container.querySelectorAll<HTMLButtonElement>(`[data-ask="${id}"] [data-testid="ask-list-option"]`)]
@@ -2635,15 +2635,15 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     await act(async () => { el.click(); });
     await flushEffects();
   }
-  async function asksNow(next: Array<typeof ASK | typeof WHEN>) {
-    sessionAsksResponse = { asks: next as (typeof ASK)[] };
+  async function asksNow(next: Array<typeof ASK>) {
+    sessionAsksResponse = { asks: next };
     await act(async () => { window.dispatchEvent(new Event('orbital:workbench-changed')); });
     await flushEffects();
   }
   const frame = () => act(async () => { await new Promise((r) => requestAnimationFrame(() => r(null))); });
 
   it('two or more open asks are all on the card, and one Send delivers the filled answers together', async () => {
-    await withAsk([ASK, CHOICE, WHEN] as (typeof ASK)[]);
+    await withAsk([ASK, CHOICE, WHEN]);
     expect(listed()).toEqual(['abc123', 'def456', 'fed789']);
     expect(container.textContent).toContain('by 2027-01-05');
     expect(sendButton().disabled).toBe(true);
@@ -2695,7 +2695,7 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
   });
 
   it('Done and Not needed close one ask; Later sets all of them aside', async () => {
-    await withAsk([ASK, CHOICE, WHEN] as (typeof ASK)[]);
+    await withAsk([ASK, CHOICE, WHEN]);
     const button = (root: ParentNode, label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
     sessionAsksResponse = { asks: [ASK, WHEN] };
     await press(button(container.querySelector('[data-ask="def456"]')!, 'Not needed'));
@@ -2761,7 +2761,7 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     await withAsk([ASK, CHOICE]);
     await fill(field('abc123'), 'Keep');
     // Another session, whose own asks have not been read yet.
-    sessionAsksResponse = { asks: [WHEN, { ...CHOICE, id: 'aaa111' }] as (typeof ASK)[] };
+    sessionAsksResponse = { asks: [WHEN, { ...CHOICE, id: 'aaa111' }] };
     await renderChat({ agentStatus: 'idle', sessionId: 's2' });
     await flushEffects();
     expect(listed()).toEqual(['fed789', 'aaa111']);
@@ -2789,6 +2789,109 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     await frame();
     expect(field('aaa222').value).toBe('需要改：');
     expect(document.activeElement).toBe(field('aaa222'));
+  });
+
+  // ---- a queued answer taken back ----
+
+  const rowButton = (which: 'edit' | 'delete') => container.querySelector<HTMLButtonElement>(`[data-testid="queue-row-${which}"]`)!;
+  const askListOrCard = () => container.querySelector('[data-testid="ask-list"], [data-testid="ask-card"]');
+  /** The agent is working: the answers queue, and their asks are gone. */
+  async function queueAnswers(fillIn: () => Promise<void>, open = [ASK, CHOICE], left: (typeof ASK)[] = []) {
+    sessionAsksResponse = { asks: open };
+    injectMessageMock = async (...args: unknown[]) => {
+      sent = args;
+      sessionAsksResponse = { asks: left };
+      return { status: 'queued_same_session' };
+    };
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    await fillIn();
+    await press(sendButton());
+  }
+  function takeBack(reopened: Array<{ id: string; answer: string }>, asks: (typeof ASK)[]) {
+    cancelPendingInputMock = async () => {
+      sessionAsksResponse = { asks };
+      return { status: 'cancelled', removed: true, reopened };
+    };
+  }
+
+  it('the queued row reads as the answers, and deleting it brings the card back empty', async () => {
+    await queueAnswers(async () => {
+      await fill(field('abc123'), 'Keep');
+      await press(option('def456', 'Hall'));
+    });
+    expect(container.querySelector('[data-testid="queue-row-text"]')?.textContent).toBe('Keep · Hall');
+    expect(askListOrCard()).toBeNull();
+    takeBack([{ id: 'abc123', answer: 'Keep' }, { id: 'def456', answer: 'Hall' }], [ASK, CHOICE]);
+    await press(rowButton('delete'));
+    expect(listed()).toEqual(['abc123', 'def456']);
+    expect(field('abc123').value).toBe('');
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('editing it puts each answer back on its ask', async () => {
+    await queueAnswers(async () => {
+      await fill(field('abc123'), 'Keep');
+      await press(option('def456', 'Hall'));
+      await fill(field('def456'), 'if free');
+    });
+    takeBack([{ id: 'abc123', answer: 'Keep' }, { id: 'def456', answer: 'Hall\nif free' }], [ASK, CHOICE]);
+    await press(rowButton('edit'));
+    expect(field('abc123').value).toBe('Keep');
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
+    expect(field('def456').value).toBe('if free');
+    expect(document.activeElement).toBe(field('abc123'));
+    expect(composerLine().value).toBe('');
+  });
+
+  it('editing the answer to the only ask puts it back under that ask', async () => {
+    await queueAnswers(async () => { await fill(composerLine(), 'Keep them'); }, [ASK]);
+    takeBack([{ id: 'abc123', answer: 'Keep them' }], [ASK]);
+    await press(rowButton('edit'));
+    expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('Keep the 9,800 creator?');
+    expect(composerLine().value).toBe('Keep them');
+  });
+
+  it('an ask closed some other way stays closed: its words come back as a plain draft', async () => {
+    await queueAnswers(async () => {
+      await fill(field('abc123'), 'Keep');
+      await press(option('def456', 'Hall'));
+    }, [ASK, CHOICE, WHEN] as (typeof ASK)[], [WHEN]);
+    takeBack([{ id: 'def456', answer: 'Hall' }], [CHOICE, WHEN]);
+    // Meanwhile the ask that stayed is being answered in the composer.
+    await fill(composerLine(), 'about 40');
+    await press(rowButton('edit'));
+    expect(listed().sort()).toEqual(['def456', 'fed789']);
+    expect(field('fed789').value).toBe('about 40');
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
+    expect(composerLine().value).toBe('Keep');
+  });
+
+  it('a message that already went out brings nothing back', async () => {
+    await queueAnswers(async () => { await fill(field('abc123'), 'Keep'); await press(option('def456', 'Hall')); });
+    cancelPendingInputMock = async () => ({ status: 'cancelled', removed: false });
+    await press(rowButton('edit'));
+    expect(askListOrCard()).toBeNull();
+    expect(composerLine().value).toBe('');
+  });
+
+  it('after a reload the row and its answers come from the daemon', async () => {
+    getPendingMock = async () => ({ holder: null, pending: [{
+      session_id: 's1', nonce: 'nq', kind: 'same', position: 1, queued_at: '2026-12-25T00:00:00Z',
+      content: '[Answer to ask abc123, already closed: "Keep the 9,800 creator?"]\nKeep\n\n'
+        + '[Answer to ask def456, already closed: "Which venue?"]\nHall',
+      text: '[Answer to ask abc123, already closed: "Keep the 9,800 creator?"]\nKeep\n\n'
+        + '[Answer to ask def456, already closed: "Which venue?"]\nHall',
+      answers: [{ id: 'abc123', answer: 'Keep' }, { id: 'def456', answer: 'Hall' }],
+    }] });
+    await renderChat({ agentStatus: 'running', sessionId: 's1' });
+    await flushEffects();
+    expect(container.querySelector('[data-testid="queue-row-text"]')?.textContent).toBe('Keep · Hall');
+    takeBack([{ id: 'abc123', answer: 'Keep' }, { id: 'def456', answer: 'Hall' }], [ASK, CHOICE]);
+    await press(rowButton('edit'));
+    expect(field('abc123').value).toBe('Keep');
+    // The option is only known once the ask is read again; it is tapped then.
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
   });
 
   it('Later hides only the asks open then: an ask the agent opens afterwards takes the composer', async () => {

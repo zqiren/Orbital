@@ -4,6 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SessionAsk } from './useSessionAsks';
+import { mergeIntoDraft } from '../utils/composerQueue';
 
 /** An answer being filled on the ask card: a tapped option, words, or both. */
 export interface AskDraft {
@@ -17,6 +18,13 @@ export const EMPTY_DRAFT: AskDraft = { picked: null, text: '' };
 export function draftWords(d: AskDraft | undefined): string {
   if (!d) return '';
   return [d.picked ?? '', d.text.trim()].filter(Boolean).join('\n');
+}
+
+/** A sent answer back as a draft: its option tapped again, its words in the
+ *  field. */
+export function draftFrom(words: string, options: readonly string[]): AskDraft {
+  const [first, ...rest] = words.split('\n');
+  return options.includes(first) ? { picked: first, text: rest.join('\n') } : { picked: null, text: words };
 }
 
 interface SessionDrafts {
@@ -61,8 +69,15 @@ export function useAskDrafts(projectId: string, sessionId: string | undefined, a
     const cur = store.get(key) ?? NONE;
     if (asks.every((a) => cur.seen.get(a.id) === a)) return;
     const seen = new Map(cur.seen);
-    for (const a of asks) seen.set(a.id, a);
-    write(key, { ...cur, seen });
+    const drafts = { ...cur.drafts };
+    for (const a of asks) {
+      // An answer put back before its ask was read (after a reload).
+      if (!cur.seen.has(a.id) && drafts[a.id]?.picked === null) {
+        drafts[a.id] = draftFrom(drafts[a.id].text, a.options ?? []);
+      }
+      seen.set(a.id, a);
+    }
+    write(key, { drafts, seen });
   }, [key, asks]);
 
   const listed = useMemo(() => {
@@ -91,5 +106,17 @@ export function useAskDrafts(projectId: string, sessionId: string | undefined, a
     write(key, { ...cur, drafts });
   }, [key]);
 
-  return { listed, drafts: entry.drafts, setDraft, clearDrafts };
+  /** Put sent answers back on the card (the queued message was taken back). */
+  const restore = useCallback((answers: readonly { id: string; words: string }[]) => {
+    const cur = store.get(key) ?? NONE;
+    const drafts = { ...cur.drafts };
+    for (const a of answers) {
+      const back = draftFrom(a.words, cur.seen.get(a.id)?.options ?? []);
+      const started = drafts[a.id];
+      drafts[a.id] = draftWords(started) ? { ...started, text: mergeIntoDraft(started.text, a.words) } : back;
+    }
+    write(key, { ...cur, drafts });
+  }, [key]);
+
+  return { listed, drafts: entry.drafts, setDraft, clearDrafts, restore };
 }

@@ -18,6 +18,7 @@
 
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
 import { pastedByteSize } from '../lib/pasted-text';
+import { displayAnswerText, parseAskAnswers, type AskAnswer } from './askAnswer';
 import { splitUserWire } from './editMessage';
 
 /** One attachment of a queued message, enough to restore it as a chip. */
@@ -179,6 +180,8 @@ export interface PendingWire {
   content: string;
   text?: string;
   attachments?: WireAttachment[] | null;
+  /** The asks it answers. */
+  answers?: Array<{ id: string; answer: string }>;
 }
 
 /**
@@ -188,7 +191,9 @@ export interface PendingWire {
  * is editable only if it carries no attachments (a chip without its exact
  * size could not be sent again).
  */
-export function fromPendingWire(p: PendingWire): { text: string; chips: QueuedChip[]; editable: boolean } {
+export function fromPendingWire(p: PendingWire): {
+  text: string; chips: QueuedChip[]; editable: boolean; answers?: QueuedAnswer[];
+} {
   const files = chipsFromWire(p.attachments ?? undefined);
   const text = typeof p.text === 'string' ? p.text : splitUserWire(p.content).body;
   const unrecoverable = files.length === 0 && parseAttachmentsBlock(p.content).attachments.length > 0;
@@ -198,7 +203,36 @@ export function fromPendingWire(p: PendingWire): { text: string; chips: QueuedCh
     // The chip and the queue row name it in the UI language themselves.
     filename: 'Pasted text', mime: 'text/plain', size: pastedByteSize(s), pastedText: s,
   }));
-  return { text: parts.body, chips: [...files, ...pasted], editable: !unrecoverable };
+  return {
+    text: parseAskAnswers(parts.body).length > 1 ? displayAnswerText(parts.body) : parts.body,
+    chips: [...files, ...pasted],
+    editable: !unrecoverable,
+    ...(p.answers && p.answers.length > 0 && {
+      answers: p.answers.map((a) => ({ id: a.id, words: a.answer })),
+    }),
+  };
+}
+
+/** An ask a queued message answers, in the user's words. */
+export type QueuedAnswer = Pick<AskAnswer, 'id' | 'words'>;
+
+/**
+ * Editing a queued message that answered asks: the answers whose asks are
+ * open again go back on the card, the rest of its words into the composer
+ * (an ask closed some other way since has no place on the card). The quotes
+ * of an annotated send stay with its last answer, where they were.
+ */
+export function takeAnswersBack(
+  answers: readonly QueuedAnswer[], reopened: readonly string[], content: string,
+): { card: QueuedAnswer[]; composer: string } {
+  const quotes = splitUserWire(content).quotes;
+  const all = answers.map((a, i) => (quotes !== null && i === answers.length - 1
+    ? { id: a.id, words: `${a.words}\n\n${quotes}` }
+    : { id: a.id, words: a.words }));
+  return {
+    card: all.filter((a) => reopened.includes(a.id)),
+    composer: all.filter((a) => !reopened.includes(a.id)).map((a) => a.words).join('\n'),
+  };
 }
 
 /** An edited message goes back into the composer; a draft already there

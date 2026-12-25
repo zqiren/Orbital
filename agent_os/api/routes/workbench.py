@@ -277,9 +277,10 @@ class ExitRequest(BaseModel):
     reason: str = ""
 
 
-def _append(project: dict, kind: str, ask_id: str, note: str, by: str = "user") -> None:
+def _append(project: dict, kind: str, ask_id: str, note: str, by: str = "user") -> bool:
+    """True when it wrote an event (an ask already in that state writes none)."""
     try:
-        asks.append_event(
+        line = asks.append_event(
             _orbital_dir(project.get("workspace", "")), kind, ask_id, note,
             by, today=_project_today(project),
         )
@@ -288,6 +289,7 @@ def _append(project: dict, kind: str, ask_id: str, note: str, by: str = "user") 
     if _calendar_hub is not None:
         _calendar_hub.refresh()
     _announce_change(project)
+    return line is not None
 
 
 def _announce_change(project: dict) -> None:
@@ -296,17 +298,48 @@ def _announce_change(project: dict) -> None:
         _ws_manager.broadcast(project_id, {"type": "workbench.changed", "project_id": project_id})
 
 
-def close_answered_ask(project: dict, ask_id: str, words: str) -> None:
+def _answer_note(words: str) -> str:
+    return " ".join(words.split())[:200]
+
+
+def close_answered_ask(project: dict, ask_id: str, words: str) -> bool:
     """The user answered this ask from the composer: it closes in their words.
     An unknown or already closed ask never blocks the message itself.
 
     Spec 225: written ``by:answer``, not ``by:user`` — answering clears the
     composer's tray and the session's "?", but the to-do stays on the To-do
-    list until the user ticks it."""
+    list until the user ticks it.
+
+    True when this answer is what closed it (``reopen_answers``)."""
     try:
-        _append(project, "done", ask_id, " ".join(words.split())[:200], by="answer")
+        return _append(project, "done", ask_id, _answer_note(words), by="answer")
     except HTTPException:
         logger.info("answered ask %s is not in this project", ask_id)
+        return False
+
+
+def reopen_answers(project_id: str, answers: list[dict]) -> list[dict]:
+    """The queued message carrying ``answers`` was taken back before it went
+    out: reopen the asks it closed. Returns the ones that are open again, as
+    ``{id, answer}``, for the composer to put the words back on the card."""
+    project = _project_store.get_project(project_id) if _project_store else None
+    if not project or not project.get("workspace"):
+        return []
+    orbital, today = _orbital_dir(project["workspace"]), _project_today(project)
+    out = []
+    for a in answers:
+        if not a.get("closed"):
+            continue
+        try:
+            if asks.reopen_answered(orbital, a["id"], _answer_note(a["answer"]), today=today):
+                out.append({"id": a["id"], "answer": a["answer"]})
+        except Exception:
+            logger.warning("could not reopen ask %s", a.get("id"), exc_info=True)
+    if out:
+        if _calendar_hub is not None:
+            _calendar_hub.refresh()
+        _announce_change(project)
+    return out
 
 
 def _session_ask_ids(workspace: str, session_id: str) -> list[str]:

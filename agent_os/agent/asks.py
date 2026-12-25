@@ -636,6 +636,25 @@ def append_event(
     return _append_lines(orbital_dir, build, today)
 
 
+def reopen_answered(
+    orbital_dir: str, ask_id: str, note: str, *, today: str | None = None,
+) -> bool:
+    """The user took back the message that answered ``ask_id`` before it went
+    out: reopen it, but only while that answer (``note``) is still what
+    closed it. Ticked, dropped or answered again since, it stays closed."""
+    today = today or _today()
+    ask_id = (ask_id or "").lower()
+
+    def build(by_id):
+        ask = by_id.get(ask_id)
+        if (ask is None or ask.is_open or ask.closed_by != "answer"
+                or _norm(ask.note) != _norm(note)):
+            return [], False
+        return [render_event(Event("reopen", ask_id, today, "user", ""))], True
+
+    return _append_lines(orbital_dir, build, today)
+
+
 def is_ticked(ask: Ask) -> bool:
     """The user ticked it off: its last event is a close ``by:user``."""
     return ask.state in CLOSE_KINDS and ask.closed_by == "user"
