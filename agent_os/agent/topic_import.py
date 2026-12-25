@@ -100,25 +100,50 @@ def _todo(files: list[File], known: dict) -> list[File]:
 
 
 def folders(workspace: str) -> list[dict]:
-    """Every folder of notes another agent keeps for this project: whose,
-    how many, how large, and how far its merge is."""
+    """Every folder of notes another agent keeps for this project: whose, how
+    many notes and how many of them are not merged, how large, and how far its
+    merge is. An agent's own index file is no note and is not counted, but it
+    is read too (``unread``: files not read yet, that one included)."""
     merged = topics.read_state(workspace).get("merged") or {}
     out = []
     for f in agent_notes.find(workspace).folders:
         files = _files(_full(workspace, f.path), f.owner)
         state = merged.get(f.path)
-        left = _todo(files, (state or {}).get("files") or {})
+        unread = _todo(files, (state or {}).get("files") or {})
+        notes = [x for x in files if not x.index] or files
         out.append({
-            "path": f.path, "owner": f.owner, "agent": f.agent, "count": len([x for x in files if not x.index]),
-            "tokens": int(sum(os.path.getsize(x.path) for x in left) / 4),
-            "total": len(files), "left": len(left),
+            "path": f.path, "owner": f.owner, "agent": f.agent, "count": len(notes),
+            "left": len([x for x in notes if x in unread]), "unread": len(unread),
+            "tokens": int(sum(os.path.getsize(x.path) for x in unread) / 4),
             "state": "found" if state is None else "merged" if state.get("done") else "merging"})
     return out
 
 
-def start(workspace: str) -> bool:
-    """The user's click: merge every folder found now. False: nothing to do."""
+def left_out(workspace: str) -> list[str]:
+    """Names of the files a merge left out because they look like they hold a
+    key or a password, until the user has seen them (``left_out_seen``)."""
+    merged = topics.read_state(workspace).get("merged") or {}
+    return sorted({name for m in merged.values() for name, f in m["files"].items()
+                   if f.get("how") == "secret" and not f.get("seen")})
+
+
+def left_out_seen(workspace: str) -> None:
     with topics.lock(workspace):
+        merged = topics.read_state(workspace).get("merged") or {}
+        for m in merged.values():
+            for f in m["files"].values():
+                if f.get("how") == "secret":
+                    f["seen"] = True
+        topics.update_state(workspace, merged=merged or None)
+
+
+def start(workspace: str) -> bool:
+    """The user's click: merge every folder found now, or go on with a merge
+    that stopped. True when it is a new one."""
+    with topics.lock(workspace):
+        if merging(workspace):
+            topics.update_state(workspace, failed=None, pause_until=None, fails=None)
+            return False
         merged = topics.read_state(workspace).get("merged") or {}
         new = [f for f in folders(workspace) if f["path"] not in merged]
         for f in new:
@@ -140,7 +165,7 @@ def own_memory_replaced(workspace: str, owner: str) -> bool:
     try:
         pick_up(workspace)
         mine = [f for f in folders(workspace) if f["owner"] == owner]
-        return bool(mine) and all(f["state"] == "merged" and not f["left"] for f in mine)
+        return bool(mine) and all(f["state"] == "merged" and not f["unread"] for f in mine)
     except OSError:
         return False
 
@@ -239,12 +264,15 @@ def jobs(workspace: str):
     yield plan
     if plan is not None and not tidy._known_topics(workspace):
         return
+    # One that was given up, or has nothing new in it, does not hold up the rest.
     short = [x for x in todo if _short(x[1])]
-    if short:
-        yield _copy_job(workspace, short)
-    long = [x for x in todo if not _short(x[1])]
-    if long:
-        yield _read_job(workspace, *long[0])
+    while short:
+        job, taken = _copy_job(workspace, short)
+        yield job
+        short = short[taken:]
+    for folder, f in todo:
+        if not _short(f):
+            yield _read_job(workspace, folder, f)
 
 
 def _plan_job(workspace: str, todo: list[tuple[str, File]]):
@@ -269,6 +297,7 @@ def _plan_job(workspace: str, todo: list[tuple[str, File]]):
 
 
 def _copy_job(workspace: str, todo: list[tuple[str, File]]):
+    """The question about the first files of ``todo``, and how many they are."""
     from agent_os.agent import topic_tidy as tidy
     batch: dict[str, tuple[str, File, list[str]]] = {}
     shown, used = [], 0.0
@@ -351,7 +380,8 @@ def _copy_job(workspace: str, todo: list[tuple[str, File]]):
                 folder, f, _n = batch[i]
                 _handled(workspace, folder, f, "copied" if i in settled else
                          str(raw[i]["leave_out"]) if i in out else "empty")
-    return tidy.Job("import:copy", ",".join(f"{f.path}:{f.stamp}" for _d, f, _n in batch.values()), prompt, apply)
+    return tidy.Job(f"import:copy:{todo[0][1].path}",
+                    ",".join(f"{f.path}:{f.stamp}" for _d, f, _n in batch.values()), prompt, apply), len(batch)
 
 
 def _read_job(workspace: str, folder: str, f: File):
@@ -426,7 +456,7 @@ def _read_job(workspace: str, folder: str, f: File):
         with topics.lock(workspace):
             _handled(workspace, folder, f, "read", lines=list(was.get("lines") or ()))
         return None
-    return tidy.Job("import:read", f"{f.path}:{f.stamp}:{len(read)}", prompt, apply)
+    return tidy.Job(f"import:read:{f.path}", f"{f.path}:{f.stamp}:{len(read)}", prompt, apply)
 
 
 # --- notes that look like the user's rules ------------------------------------

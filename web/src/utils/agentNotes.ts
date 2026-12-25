@@ -10,11 +10,11 @@ export interface AgentNotesFolder {
   agent: string;
   /** Notes, not counting the agent's own index file. */
   count: number;
-  /** Files, and how many of them are not merged. */
-  total: number;
+  /** How many of them are not merged. */
   left: number;
   tokens: number;
-  state: 'found' | 'merging' | 'merged';
+  /** 'stopped': not finished, and nobody is working on it. */
+  state: 'found' | 'merging' | 'stopped' | 'merged';
 }
 
 export interface AgentNotes {
@@ -23,6 +23,11 @@ export interface AgentNotes {
   runsOn: string | null;
   folders: AgentNotesFolder[];
   rules: { id: string; text: string }[];
+  /** Files a merge left out because they look like they hold a password or key. */
+  leftOut: string[];
+  /** Tokens of old notes the user was asked about and has not said yes to. */
+  unsorted: number;
+  sorting: boolean;
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : 0);
@@ -37,21 +42,27 @@ export function parseAgentNotes(raw: unknown): AgentNotes | null {
     folders: (r.folders as Record<string, unknown>[]).map((f) => ({
       agent: typeof f.agent === 'string' ? f.agent : '',
       count: num(f.count),
-      total: num(f.total),
       left: num(f.left),
       tokens: num(f.tokens),
-      state: f.state === 'merging' || f.state === 'merged' ? f.state : 'found',
+      state: f.state === 'merging' || f.state === 'stopped' || f.state === 'merged' ? f.state : 'found',
     })),
     rules: (r.rules as Record<string, unknown>[])
       .filter((x) => typeof x.id === 'string' && typeof x.text === 'string')
       .map((x) => ({ id: x.id as string, text: x.text as string })),
+    leftOut: Array.isArray(r.left_out) ? r.left_out.filter((x): x is string => typeof x === 'string') : [],
+    unsorted: num(r.unsorted),
+    sorting: r.sorting === true,
   };
 }
 
-/** Files done of all files being merged, or null when no merge runs. */
-export function mergeProgress(notes: AgentNotes): { done: number; total: number } | null {
-  const running = notes.folders.filter((f) => f.state === 'merging');
-  if (running.length === 0) return null;
-  const total = running.reduce((sum, f) => sum + f.total, 0);
-  return { done: total - running.reduce((sum, f) => sum + f.left, 0), total };
+/** Notes done of all notes being merged, or null when no merge is under way. */
+export function mergeProgress(notes: AgentNotes): { done: number; total: number; stopped: boolean } | null {
+  const open = notes.folders.filter((f) => f.state === 'merging' || f.state === 'stopped');
+  if (open.length === 0) return null;
+  const total = open.reduce((sum, f) => sum + f.count, 0);
+  return {
+    done: total - open.reduce((sum, f) => sum + f.left, 0),
+    total,
+    stopped: open.every((f) => f.state === 'stopped'),
+  };
 }

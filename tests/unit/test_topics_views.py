@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_os.agent import sub_agent_prompt, topic_views, topics
+from agent_os.agent import sub_agent_prompt, topic_tidy, topic_views, topics
 from agent_os.agent.context import ContextManager
 from agent_os.agent.prompt_builder import Autonomy, PromptBuilder, PromptContext
 from agent_os.agent.session import Session
@@ -226,3 +226,26 @@ def test_a_project_not_changed_yet_keeps_todays_view(topic_ws):
     os.remove(os.path.join(topic_ws, "orbital", topics.STATE_FILENAME))
     session, cm = _context(topic_ws)
     assert "[PROJECT_STATE.md — snapshot" in json.dumps(_run(session, cm, "one"), ensure_ascii=False)
+
+
+@pytest.mark.parametrize("raw", ["# 索引\n- `a/` — 中文\n- `web/` - plain\n".encode("gbk"),
+                                 "# INDEX\n- `web/` - plain\n".encode("utf-16")])
+def test_an_index_that_is_not_utf8_hides_no_topic_and_is_left_alone(topic_ws, raw):
+    path = topics.index_path(topic_ws)
+    with open(path, encoding="utf-8") as f:
+        want = [ln for ln in topics.split_index(f.read())[1] if ln.strip()]
+    assert any("topics/" in ln for ln in want)
+    with open(path, "wb") as f:
+        f.write(raw)
+    topics.reconcile(topic_ws)
+    with open(path, "rb") as f:
+        assert f.read() == raw
+    lines = topic_views.index_lines(topic_ws)
+    for ln in want:
+        assert topic_views.absolute(ln, topic_ws) in lines
+    assert not any("\ufffd" in ln or "\0" in ln for ln in lines)
+    text = topic_views.start_text(topic_ws, topic_views.collect(topic_ws))
+    assert "topics/" in text
+    assert topic_tidy._key_lines(topic_ws) == []
+    if raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+        assert "- `web/` - plain" in lines

@@ -191,3 +191,26 @@ async def test_own_agent_tools_are_closed_and_it_is_asked_once_more(ws):
     await agent_loop.run()
     assert llm.calls == 4
     assert tools.executed == [] and text(ws, "topics/flying.md") == before
+
+
+def test_code_in_a_recorded_note_is_kept_whole(ws):
+    done = do(ws, add("flying", "- Rebuild like this:\n  ```sh\n  rm -rf x\n\n  # then install\n  npm ci\n  ```\n"
+                                "  kind: lesson\n- Next note\n\n```\n# at the margin\n- run: x\n```"))
+    assert done.added == 2
+    said = [topics.words(b) for b in topics.read_page(ws, "flying").notes]
+    assert "Rebuild like this: ```sh rm -rf x # then install npm ci ```" in said
+    assert next(b for b in topics.read_page(ws, "flying").notes if "Rebuild" in b.text).fields["kind"] == "lesson"
+    assert "# at the margin" in text(ws, "topics/flying.md") and "- run: x" in text(ws, "topics/flying.md")
+
+
+def test_a_page_found_empty_sends_the_note_to_the_tray(tmp_path):
+    folder = tmp_path / "orbital" / "topics"
+    folder.mkdir(parents=True)
+    (folder / "releasing.md").write_text("", encoding="utf-8")
+    added, said = topic_record.add_from_reply(
+        str(tmp_path), "releasing", ["- Tag first.", "- Then publish."],
+        agent="claude-code", session_id="s", attrib=None)
+    assert added == 2 and "tray" in said[0]
+    notes = topics.read_page(str(tmp_path), topics.TRAY).notes
+    assert {topics.words(b) for b in notes} == {"Tag first.", "Then publish."}
+    assert (folder / "releasing.md").read_text(encoding="utf-8") == ""

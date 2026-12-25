@@ -166,6 +166,70 @@ def test_a_new_project_gets_the_layout_and_no_backup(tmp_path):
     assert topic_tidy.next_job(ws) is None
 
 
+REST = ("- Second\n  <!--mem id:s2 created:2026-03-02-->\n  - its detail\n\n- Third, no id\n\n## Tests\n"
+        "- Fourth\n  <!--mem id:s4 created:2026-03-04-->\n")
+
+
+@pytest.mark.parametrize("mark", ["```", "~~~", "````"])
+@pytest.mark.parametrize("name,code,own", [
+    ("a comment", "  {m}sh\n  rm -rf x\n  # then install\n  npm ci\n  {m}\n", True),
+    ("a blank line", "  {m}sh\n  rm -rf x\n\n  npm ci\n  {m}\n", True),
+    ("both, more than once", "  {m}\n\n  # a\n\n  # b\n  c\n\n  {m}\n  after it\n", True),
+    ("a list inside", "  {m}yaml\n  steps:\n\n  - run: npm ci\n  {m}\n", True),
+    ("on a detail line", "  - {m}sh\n    a\n\n    b\n    {m}\n", True),
+    ("two blocks", "  {m}\n  # a\n  {m}\n  and\n  {m}\n\n  b\n  {m}\n", True),
+    ("after a blank line", "\n  {m}sh\n  a\n\n  # b\n  {m}\n", True),
+    ("at the margin", "\n{m}sh\nrm -rf x\n# then install\n\nnpm ci\n- run: x\n{m}\n\n", True),
+    ("text after a margin block", "{m}\na\n{m}\n\n", True),
+    ("the closing mark not indented", "  {m}sh\n  a\n  # b\n{m}\n", True),
+    ("never closed", "  {m}sh\n  a\n  # b\n\n  c\n", True),
+    ("never closed at the margin", "\n{m}sh\na\n# b\n\n", True),
+    ("never closed, right before a note", "{m}\n", True),
+    ("one stray mark", "  {m} \n", True),
+    ("marks on one line", "  {m}npm ci{m}\n  # b\n", True),
+])
+@pytest.mark.parametrize("later", ["", "- Fifth\n  {m}sh\n  x\n  {m}\n", "- Fifth\n\n{m}sh\nx\n\ny\n{m}\n",
+                                   "- Fifth\n  {m}\n\n- Sixth\n  # x\n  {m}\n"])
+def test_code_in_a_note_never_takes_the_notes_after_it(tmp_path, mark, name, code, own, later):
+    ws = str(tmp_path)
+    text = "# LESSONS\n\n## Build\n- Rebuild from cold.\n  <!--mem id:first created:2026-03-01-->\n" + \
+        code.replace("{m}", mark) + REST + later.replace("{m}", mark)
+    put(ws, "LESSONS.md", text)
+    assert topic_move.adopt(ws)
+    topic_move.check_same_text(text, get(ws, "LESSONS.md"))
+    notes = topic_move.old_notes(ws, "LESSONS.md")
+    said = {topics.words(b): b for b in notes}
+    assert "Second - its detail" in said and "Third, no id" in said and "Fourth" in said
+    assert said["Second - its detail"].id == "s2" and said["Fourth"].id == "s4"
+    first = next(b for b in notes if b.id == "first")
+    assert not any(w in topics.words(first) for w in ("Second", "Third", "Fourth", "Fifth"))
+    if "never" not in name and "marks on" not in name and "stray" not in name:
+        want = [ln.strip() for ln in code.replace("{m}", mark).split("\n") if ln.strip()]
+        assert [ln.strip() for ln in first.content_lines[1:]] == want     # its code came along whole
+    drain(ws, StandIn(1))
+    assert_nothing_lost(ws, said)
+
+
+def test_the_hidden_line_under_a_code_block_stays_with_its_note(tmp_path):
+    ws = str(tmp_path)
+    put(ws, "LESSONS.md", "- One\n  ```\n  a\n\n  b\n  ```\n  <!--mem id:one created:2026-03-01-->\n- Two\n")
+    topic_move.adopt(ws)
+    assert [(b.id, b.text) for b in topic_move.old_notes(ws, "LESSONS.md")] == [("one", "One ``` a b ```"), ("two", "Two")]
+
+
+def test_a_note_with_a_blank_line_in_its_code_moves_whole_and_unchanged(tmp_path):
+    """Written by hand or with an agent's own tools on a page."""
+    ws = started(str(tmp_path))
+    code = "  ```sh\n  a\n\n  # then\n  b\n  ```\n"
+    put(ws, "topics/_tray.md", "- Do it cold\n  <!--mem id:cold-->\n" + code + "- Next\n  <!--mem id:next-->\n")
+    topics.add_notes(ws, "build", [topics.make_note("x")], title="Build", when="Before a build")
+    b = topics.read_page(ws, topics.TRAY).notes[0]
+    topics.add_notes(ws, "build", [b.lines])
+    topics.drop_notes(ws, topics.TRAY, [b])
+    assert code in get(ws, "topics/build.md") and [n.id for n in topics.read_page(ws, "build").notes][0] == "cold"
+    assert "then" not in get(ws, "topics/_tray.md") and "- Next" in get(ws, "topics/_tray.md")
+
+
 # --- stopped at any point ----------------------------------------------------
 
 class Killed(BaseException):
@@ -279,6 +343,43 @@ def test_what_an_older_orbital_or_an_open_chat_adds_goes_to_the_tray(tmp_path):
     assert_nothing_lost(ws, notes)
     for name in topics.topic_names(ws):
         assert f"orbital/topics/{name}.md" in get(ws, "INDEX.md")
+
+
+@pytest.mark.parametrize("under", ["", "  - put under it by an agent\n"])
+def test_our_own_line_never_becomes_a_note(tmp_path, under):
+    """An older Orbital turns the line that says where the notes went into a
+    note, with an id and all."""
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    drain(ws, StandIn(2))
+    for f in (*topic_move.LIVE, "LESSONS_ARCHIVE.md"):
+        put(ws, f, f"<!--format old header-->\n# {f}\n\n- {topic_move.MOVED_LINE}\n"
+                   f"  <!--mem id:the-notes-{f[0].lower()} created:2026-12-26 touched:2026-12-26-->\n{under}\n"
+                   f"## Newer\n- Written by the old one in {f}\n  <!--mem id:old-{f[0]} created:2026-12-26-->\n")
+    topic_move.settle(ws)
+    now = all_words(ws)
+    assert not any("notes of this file are" in w for w in now)
+    assert "Written by the old one in LESSONS.md" in now
+    assert ("put under it by an agent" in now) is bool(under)
+    assert "notes of this file are" not in get(ws, "INDEX.md")
+    assert get(ws, "LESSONS.md").count(topic_move.MOVED_LINE) == 1
+    was = get(ws, "LESSONS.md")
+    topic_move.settle(ws)
+    assert get(ws, "LESSONS.md") == was
+
+
+def test_text_typed_into_an_old_file_does_not_leave_with_its_last_note(tmp_path):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    topics.add_notes(ws, topics.TRAY, [b.lines for b in topic_move.old_notes(ws, "LESSONS.md")])
+    put(ws, "LESSONS.md", get(ws, "LESSONS.md") + "\nTyped just now, on its own.\n")
+    topic_move.remove_old(ws, "LESSONS.md", [b for b in topic_move.old_notes(ws, "LESSONS.md") if b.id])
+    assert "Typed just now, on its own." in get(ws, "LESSONS.md")
+    topic_move.settle(ws)
+    assert "Typed just now, on its own." in all_words(ws)
+    assert get(ws, "LESSONS.md").count(topic_move.MOVED_LINE) == 1
 
 
 def test_going_back_to_an_older_version_that_puts_the_old_files_back(tmp_path):
@@ -445,6 +546,140 @@ def test_a_change_that_would_lose_a_note_is_undone(tmp_path, monkeypatch):
         {"stays": {"title": "One", "when": "x"}, "new": {"name": "two", "title": "Two", "when": "y"},
          "move": ids[:10]}))) is False
     assert {n: get(ws, f"topics/{n}") for n in os.listdir(os.path.join(ws, ORBITAL, "topics"))} == was
+
+
+# --- somebody saves a file while a job writes ---------------------------------
+
+def busy_project(ws, kind, monkeypatch):
+    """A project whose next job is of ``kind``, and the answer to it."""
+    if kind == "old":
+        old_project(ws, 3, live=12, gone=6)
+        topic_move.adopt(ws)
+        run(ws, {"topics": [{"name": "t1", "title": "T1", "when": "Before t1"}, {"name": "t2", "title": "T2", "when": "Before t2"}]})
+        return StandIn(3)
+    started(ws)
+    put(ws, "INDEX.md", "# INDEX\n\n- `src/` — the code\n- `web/` — the pages\n")
+    for i in range(6):
+        topics.add_notes(ws, f"small{i}", [topics.make_note(f"Small fact {i}.{k}", ["more of it"], also="small0" if i else "")
+                                           for k in range(3)], title=f"S{i}", when=f"Before {i}")
+    if kind == "tray":
+        tray(ws, 12)
+    elif kind == "split":
+        topic_tidy._mark_compared(ws, big_page(ws))
+    elif kind == "compare":
+        topics.add_notes(ws, "small1", [topics.make_note(f"Newer {k}", before="doing it" if k == 1 else "") for k in range(5)])
+    elif kind.startswith("index"):
+        monkeypatch.setattr(topic_tidy, "INDEX_LINES", 3)
+        topic_tidy._mark_compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
+        topics.update_state(ws, index_step={"index:files": 0, "index:join": 1, "index:group": 2}[kind])
+    topics.reconcile(ws)
+    return StandIn(5)
+
+
+def lines_of(ws):
+    """Every line a person could read in the memory files, by file."""
+    return {p: get(ws, os.path.relpath(p, os.path.join(ws, ORBITAL))) for p in topic_tidy._files(ws) if os.path.isfile(p)}
+
+
+HAND = {
+    "a new note": lambda t: t.rstrip("\n") + "\n- Typed by hand just now\n",
+    "a new note on top": lambda t: t.replace("\n- ", "\n- Typed by hand just now\n- ", 1),
+    "a paragraph": lambda t: t.rstrip("\n") + "\n\nTyped by hand just now, on its own.\n",
+    "other words in a note": lambda t: t.replace("\n- ", "\n- Typed by hand just now: ", 1),
+    "other words in every note": lambda t: t.replace("\n- ", "\n- Typed by hand just now: "),
+}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("hand", HAND)
+@pytest.mark.parametrize("kind", ["old", "tray", "split", "compare", "index:files", "index:join", "index:group"])
+def test_what_somebody_saves_while_a_job_writes_is_never_undone(tmp_path, kind, hand, fails):
+    """The save lands before every write of the job in turn, on each kind of
+    file; the job then goes through or fails at its end."""
+    turned_back, went_through = 0, 0
+    for at in range(60):
+        r = random.Random(f"{kind}{hand}{at}")
+        ws = str(tmp_path / f"p{at}")
+        with pytest.MonkeyPatch.context() as m:
+            model = busy_project(ws, kind, m)
+            job = topic_tidy.next_job(ws)
+            assert job.key.startswith(kind)
+            before, was = all_words(ws), lines_of(ws)
+            count, saved = [0], []
+
+            def meddle():
+                count[0] += 1
+                if count[0] == at + 1:
+                    files = [p for p in topic_tidy._files(ws) if os.path.isfile(p) and "/history/" not in p
+                             and "_group" not in p and (p.endswith("INDEX.md") or "\n- " in open(p).read())]
+                    path = r.choice(files)
+                    # An editor saves what it has open: the text now, or the text from before the job.
+                    text = was[path] if path in was and r.random() < 0.4 else open(path, encoding="utf-8").read()
+                    new = HAND[hand](text)
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(new)
+                    saved.append((path, text, new))
+
+            replace, remove, inventory = topics._replace, topics._remove, topic_tidy.inventory
+            m.setattr(topics, "_replace", lambda *a, **k: (meddle(), replace(*a, **k))[1])
+            m.setattr(topics, "_remove", lambda *a, **k: (meddle(), remove(*a, **k))[1])
+
+            def last_check(w):
+                if fails:
+                    raise OSError("disk full")
+                return inventory(w)
+            m.setattr(topic_tidy, "inventory", last_check)
+            ok = asyncio.run(topic_tidy.run_job(ws, job, model))
+            m.setattr(topic_tidy, "inventory", inventory)
+            m.setattr(topics, "_replace", replace)
+            m.setattr(topics, "_remove", remove)
+        went_through += ok
+        turned_back += not ok
+        assert not (ok and fails)
+        if not saved:
+            break
+        topic_move.settle(ws)
+        path, text, new = saved[0]
+        everything = "\n".join(lines_of(ws).values())
+        typed = [ln.strip() for ln in new.split("\n") if "Typed by hand" in ln
+                 and not topics._TOPIC_LINE_RE.search(ln)]          # those lines Orbital builds from the pages
+        for ln in typed:
+            assert ln in everything, (at, path)
+        now = all_words(ws)
+        # Every note is there but the ones the person reworded.
+        reworded = {topics.words(b) for b in topics.parse_page(text.encode(), "", "").notes} - {
+            topics.words(b) for b in topics.parse_page(new.encode(), "", "").notes}
+        for n in before - reworded:
+            assert n in now or topic_tidy._halves_there(ws, n), (at, path, n)
+    assert not saved and at > 1
+    assert turned_back if fails else went_through
+
+
+def test_a_job_that_is_undone_alone_leaves_every_byte_as_it_was(tmp_path):
+    for kind in ("old", "tray", "split", "compare", "index:files", "index:join", "index:group"):
+        ws = str(tmp_path / kind.replace(":", "-"))
+        with pytest.MonkeyPatch.context() as m:
+            model = busy_project(ws, kind, m)
+            job = topic_tidy.next_job(ws)
+            state = topics.read_state(ws)
+            was = {p: topics._read_bytes(p) for p in topic_tidy._files(ws)}
+            m.setattr(topic_tidy, "inventory", lambda w: 1 / 0)
+            assert not asyncio.run(topic_tidy.run_job(ws, job, model))
+        assert {p: topics._read_bytes(p) for p in topic_tidy._files(ws)} == was
+        now = topics.read_state(ws)
+        assert {k: v for k, v in now.items() if k not in ("failed", "fails", "pause_until")} == state
+
+
+def test_a_when_line_the_user_wrote_meanwhile_stays(tmp_path):
+    ws = started(str(tmp_path))
+    ids = big_page(ws)
+    topic_tidy._mark_compared(ws, ids)
+    job = topic_tidy.next_job(ws)
+    put(ws, "topics/big.md", get(ws, "topics/big.md").replace("when: Before big things", "when: Before MY things"))
+    mine = get(ws, "topics/big.md")
+    assert not asyncio.run(topic_tidy.run_job(ws, job, answer(
+        {"stays": {"title": "One", "when": "x"}, "new": {"name": "two", "title": "Two", "when": "y"}, "move": ids[:10]})))
+    assert get(ws, "topics/big.md") == mine and topics.topic_names(ws) == ["big"]
 
 
 def test_comparing_retires_a_replaced_note_and_keeps_its_warning(tmp_path):

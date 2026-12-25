@@ -33,11 +33,13 @@ between leaves a duplicate, which ``reconcile`` removes by id.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import re
+import tempfile
 import threading
 from dataclasses import dataclass, field
 
@@ -73,12 +75,14 @@ TOPICS_OPEN = "<!--topics:start (built by Orbital from the topic files)-->"
 TOPICS_CLOSE = "<!--topics:end-->"
 TOPICS_HEADING = "## Topics: open the file before you start"
 TRAY_HEADING = "### Not sorted yet: details in `orbital/topics/_tray.md`"
+HISTORY_LINE = "- Replaced notes that no topic page links to; only for searching →"
 LINKS_OPEN = "<!--links:start (built by Orbital)-->"
 LINKS_CLOSE = "<!--links:end-->"
 
 _OPEN_RE = re.compile(r"^\s*<!--\s*topics:start\b")
 _CLOSE_RE = re.compile(r"^\s*<!--\s*topics:end\b")
 _LINKS_RE = re.compile(r"\n*^<!--links:start\b.*?^<!--links:end-->[ \t]*$", re.DOTALL | re.MULTILINE)
+_LINK_ROW_RE = re.compile(r"^\* .* → `[^`]+\.md` in this folder\s*$")
 _TOPIC_LINE_RE = re.compile(r"→ `orbital/topics/(?P<name>[^`/]+)\.md`\s*$")
 _HEADER_KEY_RE = re.compile(r"^(?P<key>[A-Za-z_][\w-]*):[ \t]*(?P<value>.*)$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
@@ -299,9 +303,76 @@ def _header(text: str) -> tuple[list[str], dict[str, str], str]:
     return [*lines[:last + 1], "---"], fields, "\n".join(lines[last + 1:])
 
 
+_FENCE_RE = re.compile(r"^(?P<pad>\s*)(?:(?:[-*+]|\d+[.)])\s+)*(?P<mark>`{3,}|~{3,})(?P<info>.*)$")
+
+
+def starts_note(line: str) -> bool:
+    return state_blocks.is_bullet_line(line) or bool(re.match(r"^[*+]\s", line))
+
+
+def code_spans(lines: list[str]) -> list[tuple[int, int]]:
+    """``(first line, last line)`` of every code block between ``` or ~~~
+    marks. An indented one belongs to the note above it and ends at the
+    latest where that note does. A mark nobody closed must not take the notes
+    after it along: one at the margin holds the lines right under it, an
+    indented one nothing."""
+    marks = {i: m for i, ln in enumerate(lines) if (m := _FENCE_RE.match(ln))
+             and not (m.group("mark")[0] == "`" and "`" in m.group("info"))}
+
+    def closes(j: int, m) -> bool:
+        k = marks.get(j)
+        return bool(k and not k.group("info").strip() and lines[j].strip() == k.group("mark")
+                    and k.group("mark")[0] == m.group("mark")[0] and len(k.group("mark")) >= len(m.group("mark")))
+
+    def end_of(i: int, m) -> int | None:
+        if lines[i][:1] != m.group("mark")[0]:                       # inside a note
+            for j in range(i + 1, len(lines)):
+                if closes(j, m) and lines[j][:1].isspace():
+                    return j
+                if lines[j].strip() and not lines[j][:1].isspace():
+                    break
+        j = next((j for j in range(i + 1, len(lines)) if closes(j, m)), None)
+        if j is None:
+            return None
+        inside = lines[i + 1:j]
+        if not any(starts_note(ln) or not ln.strip() for ln in inside):
+            return j
+        # Notes or paragraphs in between: code only when every mark at the
+        # margin from here on has its partner.
+        margin = [k for k in marks if k >= i and lines[k][:1] in "`~"]
+        if i not in margin or j not in margin or len(margin) % 2:
+            return j if i in margin and j not in margin and not any(map(starts_note, inside)) else None
+        return None if any(i < k < j and marks[k].group("info").strip() for k in margin) else j
+
+    out, i = [], 0
+    while i < len(lines):
+        m = marks.get(i)
+        z = end_of(i, m) if m else None
+        if m and z is None and lines[i][:1] in "`~":
+            z = i
+            while z + 1 < len(lines) and lines[z + 1].strip() and not starts_note(lines[z + 1]) \
+                    and state_blocks.heading_level(lines[z + 1]) < 2:
+                z += 1
+        if z is not None:
+            out.append((i, z))
+            i = z
+        i += 1
+    return out
+
+
 def _notes_in(body: str) -> tuple[str, list[str], list[state_blocks.Block]]:
     body = memory_entries.reattach_hidden_lines(body) or ""
     lines, blocks = state_blocks.parse(body)
+    if "```" in body or "~~~" in body:
+        # A blank or "# " line inside its code does not end a note.
+        for a, z in code_spans(lines):
+            k = next((k for k, b in enumerate(blocks) if b.start <= a <= b.end < z), None)
+            if k is not None and not any(ln.strip() and not ln[:1].isspace() for ln in lines[a + 1:z + 1]):
+                b = blocks[k]
+                while z + 1 < len(lines) and state_blocks._is_block_line(lines[z + 1]) \
+                        and not state_blocks._HEADING_RE.match(lines[z + 1]):
+                    z += 1
+                blocks[k] = state_blocks._make_block(lines, b.start, z, b.prefix)
     return body, lines, blocks
 
 
@@ -313,6 +384,11 @@ def _read_bytes(path: str) -> bytes | None:
         return b""
     except OSError:
         return None
+
+
+def plain_text(raw: bytes) -> str:
+    from agent_os.utils.text_io import decode_lenient
+    return decode_lenient(raw)[0].replace("\r\n", "\n").replace("\r", "\n")
 
 
 def parse_page(raw: bytes | None, name: str, path: str) -> Page:
@@ -412,12 +488,18 @@ def insert_notes(body: str, new: list[list[str]]) -> str:
     return "\n".join([*lines[:rest_at], *first, *others, *lines[rest_at:]])
 
 
-def remove_notes(body: str, ids: set[str]) -> str:
-    """``body`` without the notes with these ids, nothing else changed."""
+def key(b: state_blocks.Block) -> tuple[str | None, str]:
+    """What a caller names a note by when it takes it away: with its words, so
+    a note someone changed meanwhile is another note and stays."""
+    return b.id, words(b)
+
+
+def remove_notes(body: str, gone_keys: set[tuple[str | None, str]]) -> str:
+    """``body`` without the notes with these keys, nothing else changed."""
     body, lines, blocks = _notes_in(body)
     gone: set[int] = set()
     for b in blocks:
-        if b.id in ids:
+        if key(b) in gone_keys:
             gone.update(range(b.start, b.end + 1))
     if not gone:
         return body
@@ -431,13 +513,44 @@ def remove_notes(body: str, ids: set[str]) -> str:
     return "\n".join(out)
 
 
-def replace_note(body: str, eid: str, new: list[str]) -> str:
+def replace_note(body: str, was: state_blocks.Block, new: list[str]) -> str:
+    """``body`` with ``new`` in the place of the note ``was``. Raises
+    ``Changed`` when that note does not stand there with the same words."""
     body, lines, blocks = _notes_in(body)
-    b = next(b for b in blocks if b.id == eid)
+    b = next((b for b in blocks if key(b) == key(was)), None)
+    if b is None:
+        raise Changed(f"note {was.id}")
     return "\n".join([*lines[:b.start], *new, *lines[b.end + 1:]])
 
 
 # --- writing ---------------------------------------------------------------
+
+_tls = threading.local()
+
+
+class Journal:
+    """What one change wrote, step by step, so that it alone can be undone."""
+
+    def __init__(self):
+        self.steps: list[tuple[str, bytes, bytes]] = []    # path, before, after; b"" = no file
+        self.edited: list[str] = []                        # notes someone changed while they moved
+
+
+@contextlib.contextmanager
+def journal():
+    """Every write of this thread until the end, as a ``Journal``."""
+    _tls.journal = j = Journal()
+    try:
+        yield j
+    finally:
+        _tls.journal = None
+
+
+def _noted(path: str, before: bytes, after: bytes) -> None:
+    j = getattr(_tls, "journal", None)
+    if j is not None:
+        j.steps.append((path, before, after))
+
 
 def _replace(path: str, seen: bytes | None, text: str, attrib: dict | None = None) -> bool:
     """Write ``text`` when the file still holds ``seen`` (``b""`` = no file).
@@ -451,8 +564,40 @@ def _replace(path: str, seen: bytes | None, text: str, attrib: dict | None = Non
         return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with history.recording(path, attrib or history.ORBITAL_ATTRIB):
+        if _read_bytes(path) != seen:          # saved by someone while the history was waited for
+            raise Changed(path)
         memory_entries._atomic_write(path, data)
+    _noted(path, now, data.replace("\n", os.linesep).encode("utf-8"))
     return True
+
+
+def _remove(path: str, seen: bytes | None, attrib: dict | None = None) -> None:
+    """Delete the file when it still holds ``seen``. Raises ``Changed``."""
+    from agent_os import history
+    with history.recording(path, attrib or history.ORBITAL_ATTRIB):
+        if seen is None or _read_bytes(path) != seen:
+            raise Changed(path)
+        os.remove(path)
+    _noted(path, seen, b"")
+
+
+def _replace_bytes(path: str, seen: bytes, data: bytes) -> None:
+    """Put back the exact bytes a file had. Raises ``Changed``."""
+    from agent_os import history
+    with history.recording(path, history.ORBITAL_ATTRIB):
+        folder = os.path.dirname(path)
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            if _read_bytes(path) != seen:
+                raise Changed(path)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
 
 
 def _retry(change):
@@ -612,19 +757,33 @@ def add_history(workspace: str, name: str, notes: list[list[str]], *, title: str
         _retry(change)
 
 
-def drop_notes(workspace: str, name: str, ids: set[str], *, attrib: dict | None = None) -> None:
+def still_there(here: list[state_blocks.Block], keys: set[tuple[str | None, str]]) -> bool:
+    """Does any of the notes ``keys`` still stand ``here``? One that has other
+    words now is not taken away; a journalled change is told about it."""
+    j = getattr(_tls, "journal", None)
+    if j is not None:
+        ids, there = {i for i, _w in keys if i}, {key(b) for b in here}
+        j.edited += [b.id for b in here if b.id in ids and key(b) not in keys
+                     and not any(k in there for k in keys if k[0] == b.id)]
+    return any(key(b) in keys for b in here)
+
+
+def drop_notes(workspace: str, name: str, notes, *, attrib: dict | None = None) -> None:
     """Take notes off a page; they must already be written elsewhere. A topic
     left with nothing on it is removed, a page with other text on it stays."""
+    keys = {key(b) for b in notes}
+
     def change():
         page = read_page(workspace, name)
-        if not page.raw or not ids & {b.id for b in page.notes}:
+        if not page.raw or not still_there(page.notes, keys):
             return
-        body = remove_notes(page.body, ids)
-        write_page(page, body, attrib=attrib)
-        if not _LINKS_RE.sub("", "\n" + body).strip():
-            from agent_os import history
-            with history.recording(page.path, attrib or history.ORBITAL_ATTRIB):
-                os.remove(page.path)
+        if not page.writable:
+            raise ReadOnly(page.path)
+        body = remove_notes(page.body, keys)
+        if _LINKS_RE.sub("", "\n" + body).strip():
+            write_page(page, body, attrib=attrib)
+        else:
+            _remove(page.path, page.raw, attrib)
     with lock(workspace):
         _retry(change)
 
@@ -654,7 +813,7 @@ def retire(workspace: str, eid: str, *, replaced_by: str = "", today: str | None
             return False
         note = set_labels(b.lines, {"retired": today, "replaced_by": replaced_by or None})
         add_history(workspace, name, [note], title=page.title, attrib=attrib)
-        drop_notes(workspace, name, {eid}, attrib=attrib)
+        drop_notes(workspace, name, [b], attrib=attrib)
         return True
 
 
@@ -683,7 +842,12 @@ def refresh_links(workspace: str, all_pages: list[Page]) -> None:
         if os.path.isfile(history_path(workspace, p.name)):
             rows.append(f"* Replaced notes of this topic → `history/{p.name}.md` in this folder")
         text = "\n" + p.body
+        # What a person wrote between the two marks moves above them.
+        own = [ln for m in _LINKS_RE.finditer(text) for ln in m.group(0).split("\n")
+               if ln.strip() and ln not in (LINKS_OPEN, LINKS_CLOSE, "See also:") and not _LINK_ROW_RE.match(ln)]
         bare = _LINKS_RE.sub("", text)[1:].rstrip("\n")
+        if own:
+            bare += "\n\n" + "\n".join(own)
         body = bare if not rows else "\n".join([bare, "", LINKS_OPEN, "See also:", *rows, LINKS_CLOSE])
         if body.rstrip("\n") != p.body.rstrip("\n"):
             try:
@@ -705,7 +869,8 @@ def split_index(text: str | None) -> tuple[str, list[str]]:
     else:
         end = b if b is not None else len(lines)
         key, region = lines[:a] + lines[end + 1:], lines[a + 1:end]
-    key = [ln for ln in key if not _TOPIC_LINE_RE.search(ln) and ln.strip() != TOPICS_HEADING]
+    key = [ln for ln in key if not _TOPIC_LINE_RE.search(ln) and ln.strip() != TOPICS_HEADING
+           and not ln.startswith(HISTORY_LINE)]
     return "\n".join(key).rstrip("\n"), region
 
 
@@ -735,6 +900,14 @@ def _groups(all_pages: list[Page]) -> dict[str, list[Page]]:
     return {g: ps for g, ps in out.items() if len(ps) > 1}
 
 
+def _history_names(workspace: str) -> list[str]:
+    try:
+        return sorted(n[:-3] for n in os.listdir(os.path.join(topics_dir(workspace), "history"))
+                      if n.endswith(".md") and n[0] != ".")
+    except OSError:
+        return []
+
+
 def _group_name(title: str) -> str:
     return GROUP_PREFIX + new_topic_name("", title, ())
 
@@ -761,6 +934,9 @@ def build_region(workspace: str, all_pages: list[Page], prev: list[str]) -> list
         for b in tray.notes:
             w = clean_label(b.fields.get("before", ""))
             rows.append(f"- {_headline(b)}" + (f" **Warning before:** {w}" if w else ""))
+    alone = [n for n in _history_names(workspace) if n not in {p.name for p in all_pages}]
+    if alone:
+        rows += ["", f"{HISTORY_LINE} " + ", ".join(f"`{rel_page('history/' + n)}`" for n in alone)]
     return [TOPICS_OPEN, TOPICS_HEADING, *(rows or ["- No topics yet."]), TOPICS_CLOSE]
 
 
@@ -778,7 +954,8 @@ def _write_groups(workspace: str, all_pages: list[Page]) -> None:
         _replace(path, _read_bytes(path), text)
     for n in present:
         if n[:-3] not in groups:
-            os.remove(os.path.join(folder, n))
+            path = os.path.join(folder, n)
+            _remove(path, _read_bytes(path))
 
 
 def refresh_index(workspace: str) -> bool:
@@ -806,7 +983,7 @@ def refresh_index(workspace: str) -> bool:
             if ours:
                 foreign = [ln for ln in prev if ln.strip() and ln not in region
                            and not any(o.startswith(ln) for o in ours)      # ours, or ours cut short
-                           and not _TOPIC_LINE_RE.search(ln) and not ln.startswith("[...")]
+                           and not _TOPIC_LINE_RE.search(ln) and not ln.startswith(("[...", HISTORY_LINE))]
                 if foreign:
                     key = key + "\n" + "\n".join(foreign)
             if not key.strip():
@@ -839,11 +1016,15 @@ def update_state(workspace: str, **changes) -> dict:
                 data.pop(k, None)
             else:
                 data[k] = v
-        os.makedirs(orbital_dir(workspace), exist_ok=True)
-        memory_entries._atomic_write(
-            os.path.join(orbital_dir(workspace), STATE_FILENAME),
-            json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+        write_state(workspace, data)
         return data
+
+
+def write_state(workspace: str, data: dict) -> None:
+    os.makedirs(orbital_dir(workspace), exist_ok=True)
+    memory_entries._atomic_write(
+        os.path.join(orbital_dir(workspace), STATE_FILENAME),
+        json.dumps(data, ensure_ascii=False, indent=1) + "\n")
 
 
 def active(workspace: str | None) -> bool:
@@ -914,15 +1095,15 @@ def reconcile(workspace: str) -> None:
                 for b in page.notes:
                     seen.setdefault(b.id or "", (name, words(b)))
                 continue
-            again = {b.id for b in page.notes if b.id in seen and seen[b.id][1] == words(b)}
-            clash = [b for b in page.notes if b.id in seen and b.id not in again]
+            again = [b for b in page.notes if b.id in seen and seen[b.id][1] == words(b)]
+            clash = [b for b in page.notes if b.id in seen and seen[b.id][1] != words(b)]
             if clash:
                 taken = project_ids(workspace)
                 body = page.body
                 for b in clash:
                     fresh = memory_entries.new_entry_id(memory_entries._entry_title(b), taken)
                     taken.add(fresh)
-                    body = replace_note(body, b.id, set_labels(b.lines, {"id": fresh}))
+                    body = replace_note(body, b, set_labels(b.lines, {"id": fresh}))
                 try:
                     write_page(page, body)
                 except Changed:

@@ -6239,15 +6239,22 @@ def _topic_workspace(project_id: str) -> str:
 
 
 async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
-    from agent_os.agent import topic_import
+    from agent_os.agent import topic_import, topic_tidy
     if not workspace:
-        return {"active": False, "runs_on": None, "folders": [], "rules": []}
-    folders, rules = await asyncio.to_thread(
-        lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace)))
+        return {"active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0,
+                "sorting": False}
+    folders, rules, left_out, unsorted, sorting = await asyncio.to_thread(
+        lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace),
+                 topic_import.left_out(workspace), topic_tidy.waiting_to_sort(workspace),
+                 topic_tidy.sorting(workspace)))
+    keeper = _agent_manager.topic_keeper
+    if not keeper.running(project_id):         # nobody is at it: it stopped before the end
+        folders = [{**f, "state": "stopped"} if f["state"] == "merging" else f for f in folders]
     return {"active": True,
-            "runs_on": await _agent_manager.topic_keeper.merge_runs_on(project_id, agent),
-            "folders": [{k: v for k, v in f.items() if k != "path"} for f in folders],
-            "rules": rules}
+            "runs_on": await keeper.merge_runs_on(project_id, agent),
+            "folders": [{k: v for k, v in f.items() if k not in ("path", "unread")} for f in folders],
+            "rules": rules, "left_out": left_out, "unsorted": unsorted,
+            "sorting": sorting and keeper.running(project_id)}
 
 
 @router.get("/projects/{project_id}/agent-notes")
@@ -6261,13 +6268,40 @@ async def list_agent_notes(project_id: str, agent: str = ""):
 
 @router.post("/projects/{project_id}/agent-notes/merge")
 async def merge_agent_notes(project_id: str, req: MergeAgentNotesRequest):
-    """The user's click, and the only thing that starts a merge."""
+    """The user's click, and the only thing that starts a merge or goes on
+    with one that stopped."""
     from agent_os.agent import topic_import
     workspace = _topic_workspace(project_id)
     if not workspace or await _agent_manager.topic_keeper.merge_runs_on(project_id, req.agent) is None:
         raise HTTPException(status_code=409, detail="No agent here can merge these notes")
     await asyncio.to_thread(topic_import.start, workspace)
     _agent_manager.topic_upkeep(project_id, None, req.agent)
+    return await _agent_notes(project_id, workspace, req.agent)
+
+
+@router.post("/projects/{project_id}/agent-notes/sort")
+async def sort_old_notes(project_id: str, req: MergeAgentNotesRequest):
+    """The user starts sorting the old notes after "not now"."""
+    from agent_os.agent import topic_tidy, topics
+    from agent_os.api.routes.workbench import close_answered_ask
+    workspace = _topic_workspace(project_id)
+    if not workspace or await _agent_manager.topic_keeper.merge_runs_on(project_id, req.agent) is None:
+        raise HTTPException(status_code=409, detail="No agent here can sort these notes")
+    ask = topics.read_state(workspace).get("ask") or {}
+    await asyncio.to_thread(topic_tidy.sort_now, workspace)
+    if ask.get("id"):
+        close_answered_ask(_project_store.get_project(project_id), ask["id"], ask.get("yes", ""))
+    _agent_manager.topic_upkeep(project_id, None, req.agent)
+    return await _agent_notes(project_id, workspace, req.agent)
+
+
+@router.post("/projects/{project_id}/agent-notes/left-out-seen")
+async def agent_notes_left_out_seen(project_id: str, req: MergeAgentNotesRequest):
+    """The user has seen which files a merge left out."""
+    from agent_os.agent import topic_import
+    workspace = _topic_workspace(project_id)
+    if workspace:
+        await asyncio.to_thread(topic_import.left_out_seen, workspace)
     return await _agent_notes(project_id, workspace, req.agent)
 
 

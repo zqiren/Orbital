@@ -111,10 +111,16 @@ def _other_agents(workspace: str, handle: str) -> list[str]:
 
 
 def index_lines(workspace: str, handle: str = "") -> list[str]:
-    """The index as shown: the key files, every topic line, never cut."""
-    text = read_text_lenient(topics.index_path(workspace)) or ""
-    key, region = topics.split_index(memory_entries.strip_format_header(text))
+    """The index as shown: the key files, every topic line, never cut. A file
+    that is not valid text is not rewritten, so its topic lines are built here
+    and of the rest only what can be read is shown."""
+    path = topics.index_path(workspace)
+    page = topics.parse_page(topics._read_bytes(path), "INDEX", path)
+    key, region = topics.split_index(memory_entries.strip_format_header(page.text))
     key_lines = [ln.rstrip() for ln in key.split("\n") if ln.strip() and ln.strip() != "# INDEX"]
+    if not page.writable:
+        region = topics.build_region(workspace, topics.pages(workspace), region)
+        key_lines = [ln for ln in key_lines if "\ufffd" not in ln and "\0" not in ln]
     others = _other_agents(workspace, handle)
     lines = [*key_lines, *(ln for ln in region if ln.strip())]
     if others:

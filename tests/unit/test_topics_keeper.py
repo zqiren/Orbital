@@ -37,6 +37,9 @@ class Manager:
         self.asked.append((slug, cwd))
         return await self.model(prompt)
 
+    def user_file_paths(self):
+        return "", ""
+
     def manager_ready(self, pid):
         return self.keyed
 
@@ -159,6 +162,89 @@ def test_the_question_for_a_very_large_project_is_asked_once(tmp_path, monkeypat
     assert topic_keeper.answered(ws, ask.id.upper(), "sort them")
     rounds(am, 1, "claude-code")
     assert len(am.asked) == 1
+
+
+@pytest.mark.parametrize("close", [
+    lambda o, i: asks.append_event(o, "dropped", i, ""),                       # Not needed
+    lambda o, i: asks.append_event(o, "done", i, ""),                          # Done
+    lambda o, i: None,                                                         # Later: it only leaves the composer
+    lambda o, i: asks.append_event(o, "done", i, "maybe next week", by="answer"),
+    "Leave them",
+])
+def test_every_way_to_close_the_question_means_not_now(tmp_path, monkeypatch, close):
+    from agent_os.api.routes import agents_v2 as api, workbench
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 100)
+    am = Manager(ws, keyed=True, model=StandIn(1))
+    am.topic_keeper = TopicKeeper(am)
+    am.topic_upkeep = am.topic_keeper.after_round
+    for module in (api, workbench):
+        monkeypatch.setattr(module, "_project_store", am._project_store)
+    monkeypatch.setattr(api, "_agent_manager", am)
+    rounds(am)
+    orbital = os.path.join(ws, "orbital")
+    ask = [a for a in asks.read_asks(orbital) if a.is_open][0]
+    if isinstance(close, str):
+        assert topic_keeper.answered(ws, ask.id, close)
+    else:
+        close(orbital, ask.id)
+        assert not topic_keeper.answered(ws, ask.id, "maybe next week")
+    monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 10**9)      # not even when it is small by now
+    rounds(am, 2)
+    assert am.model.asked == [] and len(am.rows) == 1
+    was = all_words(ws)
+
+    async def later():
+        seen = await api.list_agent_notes("p", "")
+        assert seen["unsorted"] > 100 and not seen["sorting"]
+        began = await api.sort_old_notes("p", api.MergeAgentNotesRequest())
+        assert began["unsorted"] == 0 and began["sorting"]
+        while am._background_tasks:
+            await asyncio.gather(*am._background_tasks)
+        return await api.list_agent_notes("p", "")
+    done = asyncio.run(later())
+    assert topic_move.pending(ws) == {} and not done["sorting"] and done["unsorted"] == 0
+    assert_nothing_lost(ws, was)
+    assert not [a for a in asks.read_asks(orbital) if a.is_open]
+
+
+def rules_project(ws, n=60):
+    topic_move.adopt(ws)
+    topics.add_notes(ws, "releasing", [topics.make_note("x")], title="Releasing", when="Before a release")
+    put(ws, "instructions/user_directives.md", "# Rules\n\n" + "".join(
+        f"- Rule number {i}: {'tag only on Tuesday' if i == 2 else 'be kind'} " + "word " * 40 + "\n" for i in range(1, n + 1)))
+
+
+def test_long_rules_are_told_once_with_what_could_move_and_nothing_moves(tmp_path):
+    ws = str(tmp_path)
+    rules_project(ws)
+    was = get(ws, "instructions/user_directives.md")
+    asked = []
+
+    async def model(prompt):
+        asked.append(prompt)
+        return '{"rules": {"2": "releasing", "3": "no-such", "99": "releasing"}}'
+    am = Manager(ws, keyed=False, model=model)
+    rounds(am, 3, "claude-code")
+    assert len(asked) == 1 and len(am.rows) == 1
+    ask = [a for a in asks.read_asks(os.path.join(ws, "orbital")) if a.is_open][0]
+    assert "tokens" in ask.text and "tag only on Tuesday" in ask.detail and "→ Releasing" in ask.detail
+    assert "Rule number 3" not in ask.detail
+    assert get(ws, "instructions/user_directives.md") == was
+
+
+def test_long_rules_are_told_without_a_suggestion_when_no_agent_can_make_one(tmp_path):
+    ws = str(tmp_path)
+    rules_project(ws)
+    am = Manager(ws, keyed=False, model=StandIn(1), one_off=False)
+    rounds(am, 2, "gemini")
+    assert am.asked == [] and len(am.rows) == 1
+    rules_project(str(tmp_path / "short"), 5)
+    am = Manager(str(tmp_path / "short"), keyed=False, model=StandIn(1), one_off=False)
+    rounds(am, 2, "gemini")
+    assert am.rows == []
 
 
 def test_the_old_tidy_pass_leaves_a_topic_project_to_the_new_one(tmp_path):

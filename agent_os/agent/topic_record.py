@@ -288,7 +288,7 @@ def replace_old(workspace: str, page: str, new_id: str, wanted: str, attrib: dic
         if b is not None and target.writable:
             ids = list(dict.fromkeys([*topics.split_ids(b.fields.get("replaces")), old]))
             topics.write_page(target, topics.replace_note(
-                target.body, new_id, topics.set_labels(b.lines, {"replaces": ",".join(ids)})),
+                target.body, b, topics.set_labels(b.lines, {"replaces": ",".join(ids)})),
                 attrib=attrib)
     return ""
 
@@ -309,8 +309,11 @@ def absorb(workspace: str) -> None:
                 if not labels and not wanted:
                     continue
                 now = topics.read_page(workspace, name)
-                topics.write_page(now, topics.replace_note(
-                    now.body, b.id, topics.set_labels(lines, labels)))
+                try:
+                    topics.write_page(now, topics.replace_note(
+                        now.body, b, topics.set_labels(lines, labels)))
+                except topics.Changed:
+                    continue               # edited this moment; the next record sees it
                 if wanted and (why := replace_old(workspace, name, b.id, wanted)):
                     logger.info("memory record (%s): %s", name, why)
         topics.reconcile(workspace)
@@ -327,7 +330,7 @@ def too_long(blocks) -> list[str]:
     """First lines of the notes in topic ``blocks`` that are over the limit."""
     out = []
     for lines in blocks:
-        for b in state_blocks.parse("\n".join(lines))[1]:
+        for b in topics._notes_in("\n".join(lines))[2]:
             if memory_entries.est_tokens("\n".join(b.content_lines)) > NOTE_TOKENS:
                 out.append(b.content_lines[0][:120])
     return out
@@ -338,7 +341,7 @@ def add_from_reply(workspace: str, name: str, lines: list[str], *, agent: str,
     """The notes of one add block into topic ``name``: ``(how many, remarks)``.
     A note whose words the project already has is not added again."""
     said: list[str] = []
-    _all, blocks = state_blocks.parse("\n".join(_as_notes(lines)))
+    _body, _all, blocks = topics._notes_in("\n".join(_as_notes(lines)))
     added = 0
     with topics.lock(workspace):
         if name != topics.TRAY and not topics.read_page(workspace, name).writable:
@@ -353,7 +356,14 @@ def add_from_reply(workspace: str, name: str, lines: list[str], *, agent: str,
             labels = {k: v for k, v in labels.items() if not (k == "also" and v == name)}
             stamp = topics.make_note(note[0][len(b.prefix):], note[1:], by=agent,
                                      session=session_id or "", **labels)
-            ids = topics.add_notes(workspace, name, [stamp], attrib=attrib, today=today)
+            try:
+                ids = topics.add_notes(workspace, name, [stamp], attrib=attrib, today=today)
+            except FileNotFoundError:
+                # Deleted or emptied by the user, or caught empty while another
+                # program saves it: one page never costs the whole record.
+                said.append(f"{name}.md is missing or empty; the note went to the tray")
+                name = topics.TRAY
+                ids = topics.add_notes(workspace, name, [stamp], attrib=attrib, today=today)
             have.add(topics.words(note))
             added += 1
             if wanted and (why := replace_old(workspace, name, ids[0], wanted, attrib)):
@@ -365,7 +375,15 @@ def _as_notes(lines: list[str]) -> list[str]:
     """Plain paragraphs in an add block become notes; headings are dropped
     (a page has none)."""
     out: list[str] = []
-    for ln in lines:
+    spans = topics.code_spans(lines)
+    first = {a for a, _z in spans if not state_blocks.is_bullet_line(lines[a])}
+    code = {k for a, z in spans for k in range(a + 1, z + 1)}
+    for i, ln in enumerate(lines):
+        if out and (i in first or i in code):
+            while i in first and len(out) > 1 and not out[-1].strip():
+                out.pop()                          # code after a blank line belongs to the note above it
+            out.append(ln if ln[:1].isspace() or not ln.strip() else "    " + ln)
+            continue
         if state_blocks.heading_level(ln):
             continue
         if ln.strip() and not ln[:1].isspace() and not state_blocks.is_bullet_line(ln):

@@ -17,7 +17,7 @@ import AgentNotesCard from './AgentNotesCard';
 import { LocaleProvider } from '../i18n/LocaleContext';
 
 const folder = (more: object = {}) => ({
-  owner: 'claude', agent: 'Claude Code', count: 30, total: 31, left: 31, tokens: 12345, state: 'found', ...more,
+  owner: 'claude', agent: 'Claude Code', count: 30, left: 30, tokens: 12345, state: 'found', ...more,
 });
 const answerWith = (more: object = {}) => ({ active: true, runs_on: '', folders: [folder()], rules: [], ...more });
 
@@ -66,7 +66,7 @@ describe('AgentNotesCard', () => {
     expect(posts).toEqual([]);
     fireEvent.click(screen.getByText('Merge into project memory'));
     expect((await screen.findByTestId('agent-notes-merging')).textContent)
-      .toBe('Merging notes into project memory: 11 of 31');
+      .toBe('Merging notes into project memory: 10 of 30');
     expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/merge', { agent: 'codex' }]]);
   });
 
@@ -105,7 +105,7 @@ describe('AgentNotesCard', () => {
     get = answerWith({ folders: [folder({ state: 'merging', left: 1 })] });
     show();
     await act(async () => {});
-    expect(screen.getByTestId('agent-notes-merging').textContent).toContain('30 of 31');
+    expect(screen.getByTestId('agent-notes-merging').textContent).toContain('29 of 30');
     get = answerWith({
       folders: [folder({ state: 'merged', left: 0 })],
       rules: [{ id: 'a1', text: 'Never deploy on Friday' }, { id: 'b2', text: 'Use pnpm' }],
@@ -118,6 +118,47 @@ describe('AgentNotesCard', () => {
     await act(async () => { fireEvent.click(save); });
     expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/rules', { ids: ['a1'] }]]);
     expect(screen.queryByTestId('agent-notes-rules')).toBeNull();
+  });
+
+  it('counts notes the same way before and during a merge', async () => {
+    get = answerWith({ folders: [folder({ count: 12, left: 12 })] });
+    post = answerWith({ folders: [folder({ count: 12, left: 12, state: 'merging' })] });
+    show();
+    expect((await screen.findByTestId('agent-notes-card')).textContent).toContain('kept 12 notes');
+    fireEvent.click(screen.getByText('Merge into project memory'));
+    expect((await screen.findByTestId('agent-notes-merging')).textContent).toContain('0 of 12');
+  });
+
+  it('says that a merge stopped and goes on with it on a click', async () => {
+    get = answerWith({ folders: [folder({ state: 'stopped', left: 12 })] });
+    post = answerWith({ folders: [folder({ state: 'merging', left: 12 })] });
+    show('claude-code');
+    expect((await screen.findByTestId('agent-notes-stopped')).textContent).toContain('Merging stopped at 18 of 30 notes');
+    fireEvent.click(screen.getByText('Try again'));
+    await screen.findByTestId('agent-notes-merging');
+    expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/merge', { agent: 'claude-code' }]]);
+  });
+
+  it('names the files that were left out, on the same card, until they were seen', async () => {
+    get = answerWith({ folders: [folder({ state: 'merging', left: 1 })], left_out: ['keys.md', 'wifi.md'] });
+    show(null, true);
+    const line = await screen.findByTestId('agent-notes-left-out');
+    expect(line.textContent).toContain('有 2 个文件没有合并，因为看起来含有密码或密钥：keys.md、wifi.md');
+    expect(screen.getByTestId('agent-notes').contains(screen.getByTestId('agent-notes-merging'))).toBe(true);
+    post = answerWith({ folders: [folder({ state: 'merged', left: 0 })] });
+    fireEvent.click(screen.getByText('知道了'));
+    await waitFor(() => expect(screen.queryByTestId('agent-notes')).toBeNull());
+    expect(posts[0][0]).toBe('/api/v2/projects/p1/agent-notes/left-out-seen');
+  });
+
+  it('keeps the way to sort the old notes after "not now"', async () => {
+    get = answerWith({ folders: [], unsorted: 120000 });
+    post = answerWith({ folders: [], sorting: true });
+    show('claude-code');
+    expect((await screen.findByTestId('agent-notes-unsorted')).textContent).toContain('About 120,000 tokens of older memory');
+    fireEvent.click(screen.getByText('Sort them'));
+    await screen.findByTestId('agent-notes-sorting');
+    expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/sort', { agent: 'claude-code' }]]);
   });
 
   it('shows what was there before where memory is not in topic files', async () => {

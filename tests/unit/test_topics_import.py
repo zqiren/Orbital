@@ -202,6 +202,7 @@ def test_one_click_merges_everything_with_a_key_or_on_the_pinned_agents_plan(ws,
         seen = await api.list_agent_notes("p", agent)
         assert seen["runs_on"] == runs_on and {f["state"] for f in seen["folders"]} == {"found"}
         assert not any("path" in f for f in seen["folders"])
+        assert next(f for f in seen["folders"] if f["owner"] == "claude")["left"] == 45      # the notes, not the index file
         am.topic_upkeep("p", "s", agent)                   # a round is not a click
         await asyncio.gather(*am._background_tasks)
         assert am.model.asked == [] and "merged" not in topics.read_state(ws)
@@ -225,11 +226,81 @@ def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest(agent="gemini")))
     monkeypatch.setattr(topics, "ENABLED", False)
     assert asyncio.run(api.list_agent_notes("p", "")) == {
-        "active": False, "runs_on": None, "folders": [], "rules": []}
+        "active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0, "sorting": False}
     with pytest.raises(HTTPException):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest()))
     with pytest.raises(HTTPException):
         asyncio.run(api.answer_agent_notes_rules("p", api.AgentNotesRulesRequest(ids=["x"])))
+
+
+def merge_with(ws, monkeypatch, model, clicks=1):
+    """The card after each click, once everything that ran has ended."""
+    api, am = routes(ws, monkeypatch, keyed=True)
+    am.model = model
+
+    async def go():
+        seen = []
+        for _ in range(clicks):
+            began = await api.merge_agent_notes("p", api.MergeAgentNotesRequest())
+            assert "merging" in {f["state"] for f in began["folders"]}
+            while am._background_tasks:
+                await asyncio.gather(*am._background_tasks)
+            seen.append(await api.list_agent_notes("p", ""))
+        return seen
+    return asyncio.run(go())
+
+
+def test_one_long_file_with_nothing_new_does_not_hold_up_the_next(ws, monkeypatch):
+    write(claude(ws), "2026-01-01.md", "# 2026-01-01\n\n")
+    write(claude(ws), "2026-01-02.md", "- Learned a thing because of a reason\n")
+    write(claude(ws), "2026-01-03.md", "\n")
+    write(claude(ws), "2026-01-04.md", "- Learned another thing because of a reason\n")
+    topics.add_notes(ws, "t", [topics.make_note("x")], title="T", when="Before t")
+    done, = merge_with(ws, monkeypatch, StandIn(1))
+    assert {f["state"] for f in done["folders"]} == {"merged"}
+    assert sum("Learned" in w for w in every(ws)) == 2
+
+
+def test_a_file_no_model_can_read_stops_only_itself_and_the_card_says_so(ws, monkeypatch):
+    some_notes(ws, 4)
+    for day in range(1, 4):
+        write(claude(ws), f"2026-02-0{day}.md", f"- Diary line {day} long enough to be a fact\n")
+    good, broken = StandIn(1), [True]
+
+    async def model(prompt):
+        if broken[0] and "2026-02-01.md" in prompt and '"facts"' in prompt:
+            return "I cannot."
+        return await good(prompt)
+    first, again = merge_with(ws, monkeypatch, model, clicks=2)
+    for seen in (first, again):
+        at = next(f for f in seen["folders"] if f["owner"] == "claude")
+        assert (at["state"], at["count"], at["left"]) == ("stopped", 7, 1)
+    broken[0] = False
+    done, = merge_with(ws, monkeypatch, model)
+    assert {f["state"] for f in done["folders"]} == {"merged"}
+
+
+def test_a_merge_stops_at_once_when_nobody_answers(ws, monkeypatch):
+    some_notes(ws, 4)
+    asked = []
+
+    async def model(prompt):
+        asked.append(prompt)
+        raise RuntimeError("limit reached")
+    seen, = merge_with(ws, monkeypatch, model)
+    assert len(asked) == 1 and "stopped" in {f["state"] for f in seen["folders"]}
+
+
+def test_the_files_left_out_are_named_until_the_user_has_seen_them(ws, monkeypatch):
+    some_notes(ws, 2)
+    write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter2hunter2\n")
+    done, = merge_with(ws, monkeypatch, StandIn(1))
+    assert done["left_out"] == ["keys.md"] and "hunter2" not in json.dumps(done)
+    api, _am = routes(ws, monkeypatch, keyed=True)
+    assert asyncio.run(api.agent_notes_left_out_seen("p", api.MergeAgentNotesRequest()))["left_out"] == []
+    write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter3hunter3 now\n")
+    topic_import.pick_up(ws)                               # changed, and still left out: said again
+    assert topic_import.left_out(ws) == ["keys.md"]
 
 
 def test_claude_goes_without_its_own_notes_only_when_all_are_merged(ws):

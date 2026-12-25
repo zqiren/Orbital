@@ -4,7 +4,7 @@ import re
 
 import pytest
 
-from agent_os.agent import state_blocks, topics
+from agent_os.agent import state_blocks, topic_move, topics
 
 ORBITAL = "orbital"
 
@@ -274,9 +274,42 @@ def test_also_puts_a_link_on_the_other_page(ws):
     assert "A fact for both" not in get(b.path)
 
 
+def test_history_that_no_page_links_to_is_in_the_index(ws):
+    put(ws, "a.md", HEAD + "\n- A\n  <!--mem id:x-->\n- A2\n  <!--mem id:y-->\n")
+    put(ws, "b.md", HEAD + "\n- B\n  <!--mem id:z-->\n")
+    topics.add_notes(ws, topics.TRAY, [note("T")])
+    topics.add_history(ws, "_unsorted", [note("Old")], title="not known")
+    for i in ("x", "z", topics.read_page(ws, topics.TRAY).notes[0].id):
+        assert topics.retire(ws, i)                         # b and the tray are gone, their history stays
+    topics.reconcile(ws)
+    line = [ln for ln in index(ws).splitlines() if "history/" in ln]
+    assert line == [f"{topics.HISTORY_LINE} `orbital/topics/history/_tray.md`, "
+                    "`orbital/topics/history/_unsorted.md`, `orbital/topics/history/b.md`"]
+    assert "`history/a.md`" in get(topics.page_path(ws, "a"))
+    # both marks deleted by hand: the line is built again, not kept twice
+    put(ws, "INDEX.md", "\n".join(ln for ln in index(ws).split("\n") if "topics:" not in ln), sub="")
+    topics.reconcile(ws)
+    assert index(ws).count(topics.HISTORY_LINE) == 1
+
+
+def test_a_line_a_person_put_among_the_links_of_a_page_is_kept(ws):
+    put(ws, "a.md", HEAD + "\n- A\n  <!--mem id:x also:b-->\n")
+    put(ws, "b.md", HEAD + "\n- B\n  <!--mem id:y-->\n")
+    topics.reconcile(ws)
+    path = topics.page_path(ws, "b")
+    put(ws, "b.md", get(path).replace("See also:", "See also:\n- My own note\n* My own star line\nand prose"))
+    topics.reconcile(ws)
+    text = get(path)
+    assert [b.text for b in topics.read_page(ws, "b").notes][:2] == ["B", "My own note"]
+    assert "* My own star line" in text and "and prose" in text and text.index("and prose") < text.index(topics.LINKS_OPEN)
+    assert text.count("A → `a.md`") == 1
+    topics.reconcile(ws)
+    assert get(path) == text
+
+
 def test_the_tray_file_leaves_with_its_last_note(ws):
-    ids = topics.add_notes(ws, topics.TRAY, [note("One")])
-    topics.drop_notes(ws, topics.TRAY, set(ids))
+    topics.add_notes(ws, topics.TRAY, [note("One")])
+    topics.drop_notes(ws, topics.TRAY, topics.read_page(ws, topics.TRAY).notes)
     assert not os.path.exists(topics.page_path(ws, topics.TRAY))
 
 
@@ -304,3 +337,14 @@ def test_file_history_tracks_topic_pages_but_not_the_rest_of_orbital(ws):
         assert not rules.is_denied(rel) and not rules.is_layer1(rel)
     for rel in ("orbital/sessions/a.md", "orbital/backups/topics/a.md", "orbital/topics/x/a.md", "orbital/.topics.json"):
         assert rules.is_denied(rel)
+
+
+def test_a_long_old_file_is_read_once_not_once_per_note(ws, monkeypatch):
+    os.makedirs(os.path.join(ws, "orbital"), exist_ok=True)
+    with open(os.path.join(ws, "orbital", "DECISIONS.md"), "w", encoding="utf-8") as f:
+        f.write("# Decisions\n" + "".join(f"- Hull {i} is blue.\n" for i in range(60)))
+    read = []
+    real = topic_move.old_notes
+    monkeypatch.setattr(topic_move, "old_notes", lambda *a: read.append(a) or real(*a))
+    topic_move.first_use(ws)
+    assert len(topic_move.pending(ws)["DECISIONS.md"]) == 60 and len(read) < 10

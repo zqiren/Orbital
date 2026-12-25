@@ -54,6 +54,7 @@ class Job:
     seen: str                   # what the content was; a change starts afresh
     prompt: str
     apply: Callable[[dict], None]
+    unanswered: bool = False    # nobody answered: the next question would fail too
 
 
 class BadAnswer(ValueError):
@@ -85,39 +86,146 @@ def inventory(workspace: str) -> set[str]:
     return notes
 
 
+def _notes_of(path: str, raw: bytes) -> set[str]:
+    name = os.path.basename(path)
+    if name == "INDEX.md" or name.startswith(topics.GROUP_PREFIX) or not raw:
+        return set()
+    return {topics.words(b) for b in topic_move._entries(topics.parse_page(raw, name, path))}
+
+
 @contextlib.contextmanager
 def guarded(workspace: str, *, may_split: tuple[str, ...] = ()):
     """Run a change with the project's file lock held and undo it when a note
-    is gone afterwards. ``may_split``: the words of notes it may cut in two;
-    their words are counted instead."""
-    with topics.lock(workspace):
-        before = {p: topics._read_bytes(p) for p in _files(workspace)}
-        notes = inventory(workspace)
+    it took from somewhere is gone afterwards. ``may_split``: the words of
+    notes it may cut in two; their words are counted instead.
+
+    People and agents write these files without the lock, also while this
+    runs. A note they changed or deleted themselves is not the change's loss,
+    and undoing takes back only what the change wrote (``_put_back``)."""
+    with topics.lock(workspace), topics.journal() as did:
+        state = topics.read_state(workspace)
         try:
             yield
             now = inventory(workspace)
-            lost = [n for n in notes if n not in now
+            taken = [n for path, was, is_now in did.steps
+                     for n in _notes_of(path, was) - _notes_of(path, is_now)]
+            lost = [n for n in taken if n not in now
                     and not (n in may_split and _halves_there(workspace, n))]
             if lost:
                 raise topic_move.MoveFailed(f"{len(lost)} notes would be lost: {lost[0][:120]}")
+            if did.edited:
+                raise topic_move.MoveFailed(f"note {did.edited[0]} was edited while it was being moved")
         except BaseException:
-            _put_back(before, _files(workspace))
+            _put_back(workspace, list(did.steps), state)
             raise
 
 
-def _put_back(before: dict[str, bytes | None], now: list[str]) -> None:
-    for path in {*before, *now}:
-        was = before.get(path)
-        if topics._read_bytes(path) == was or was is None and path in before:
-            continue
-        if was:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(was)
-            os.replace(tmp, path)
-        elif os.path.exists(path):
-            os.remove(path)
+def _put_back(workspace: str, steps: list[tuple[str, bytes, bytes]], state: dict) -> None:
+    """Take back ``steps`` and nothing else. A file nobody touched since gets
+    its old bytes. In one that somebody else wrote to, their text stays and
+    only our own changes are reversed. Files that get notes back come first,
+    so a stop in between leaves a second copy, never a missing note."""
+    by_path: dict[str, list[tuple[bytes, bytes]]] = {}
+    for path, was, is_now in steps:
+        by_path.setdefault(path, []).append((was, is_now))
+    order = sorted(by_path, key=lambda p: not any(_notes_of(p, w) - _notes_of(p, n) for w, n in by_path[p]))
+    shared = False
+    for path in order:
+        try:
+            shared |= topics._retry(lambda: _undo_file(path, by_path[path]))
+        except (OSError, topics.Changed):
+            logger.error("memory tidy: %s could not be put back; notes may stand twice", path, exc_info=True)
+            shared = True
+            break
+    region = topics.read_state(workspace).get("region")
+    if topics.read_state(workspace) != state:
+        topics.write_state(workspace, state)
+    if shared:
+        # The index may hold lines from before and from the change: all ours.
+        topics.update_state(workspace, region=[*(state.get("region") or []), *(region or [])])
+        try:
+            topics.reconcile(workspace)
+        except (OSError, topics.Changed):
+            logger.warning("memory tidy: index of %s not rebuilt after an undo", workspace, exc_info=True)
+
+
+def _undo_file(path: str, steps: list[tuple[bytes, bytes]]) -> bool:
+    """Reverse our writes to one file; True when somebody else wrote to it."""
+    seen = topics._read_bytes(path)
+    if seen is None:
+        raise OSError(f"{path} cannot be read")
+    ours = seen == steps[-1][1] and all(a[1] == b[0] for a, b in zip(steps, steps[1:]))
+    if ours:
+        if steps[0][0]:
+            topics._replace_bytes(path, seen, steps[0][0])
+        elif seen or os.path.exists(path):
+            topics._remove(path, seen)
+        return False
+    text = topics.plain_text(seen)
+    for was, is_now in reversed(steps):
+        text = _without_change(topics.plain_text(was), topics.plain_text(is_now), text)
+    if text.strip():
+        topics._replace(path, seen, text)
+    elif seen:
+        topics._remove(path, seen)
+    return True
+
+
+def _units(text: str) -> list[tuple[tuple, str]]:
+    """The text in pieces that change as a whole: ``(name, piece)`` for each
+    note (by id), header line (by key) and other line (by its words)."""
+    head, _fields, _body = topics._header(text)
+    _t, lines, blocks = topics._notes_in(text)
+    out: list[tuple[tuple, str]] = []
+    count: dict[tuple, int] = {}
+    starts = {b.start: b for b in blocks}
+    i = 0
+    while i < len(lines):
+        b = starts.get(i)
+        piece = "\n".join(lines[i:b.end + 1]) if b else lines[i]
+        m = topics._HEADER_KEY_RE.match(piece) if i < len(head) else None
+        name = ("id", b.id) if b and b.id else ("header", m.group("key") if m else "") if i < len(head) \
+            else ("line", piece)
+        count[name] = count.get(name, 0) + 1
+        out.append(((*name, count[name]), piece))
+        i = b.end + 1 if b else i + 1
+    return out
+
+
+def _without_change(was: str, is_now: str, text: str) -> str:
+    """``text``, which came from ``is_now`` by somebody else's edits, with the
+    change from ``was`` to ``is_now`` reversed. Where both touched one piece,
+    theirs stays; a note both changed is kept in both wordings."""
+    before, after = dict(_units(was)), dict(_units(is_now))
+    theirs = _units(text)
+    out: list[tuple[tuple, str]] = []
+    said = {topics.words(p.split("\n")) for _n, p in theirs if state_blocks.is_bullet_line(p)}
+    for name, piece in theirs:
+        if after.get(name) != piece or before.get(name) == piece or not piece.strip():
+            out.append((name, piece))                      # theirs, or never ours
+        elif name in before:
+            out.append((name, before[name]))
+        elif name[0] == "header" and not was:
+            out.append((name, piece))                      # the page we made stays a page if text is left
+    have = {n for n, _p in out}
+    last = None
+    for name, piece in before.items():
+        # Ours to give back: what the change took away, not what they took.
+        if name not in have and name not in after and piece.strip() and not (
+                name[0] == "id" and topics.words(piece.split("\n")) in said):
+            at = 0 if last is None else next(i for i, (n, _p) in enumerate(out) if n == last) + 1
+            out.insert(at, (name, piece))
+            have.add(name)
+        elif name[0] == "id" and name in have and name not in after:
+            mine = next(p for n, p in out if n == name)
+            if topics.words(mine.split("\n")) != topics.words(piece.split("\n")):
+                at = next(i for i, (n, _p) in enumerate(out) if n == name) + 1
+                out.insert(at, ((*name, "ours"), piece))
+        if name in have:
+            last = name
+    if all(n[0] == "header" or not p.strip() for n, p in out) and not was:
+        return ""
+    return "\n".join(p for _n, p in out)
 
 
 def _halves_there(workspace: str, whole: str) -> bool:
@@ -444,7 +552,7 @@ def _old_job(workspace: str) -> Job | None:
             else:
                 # Old notes are the ones later notes are compared with.
                 _mark_compared(workspace, _write_filed(workspace, by_topic, known))
-            topic_move.remove_old(workspace, f, settled)
+            topic_move.remove_old(workspace, f, [blocks[i][1] for i in settled])
             topic_move.settle(workspace)
             topics.update_state(workspace, unfiled=tries or None)
     return Job(f"old:{f}", ",".join(ids), prompt, apply)
@@ -494,7 +602,7 @@ def _tray_job(workspace: str) -> Job | None:
         moved = {state_blocks.parse("\n".join(n))[1][0].id for ns in by_topic.values() for n in ns}
         with guarded(workspace):
             _write_filed(workspace, by_topic, every)
-            topics.drop_notes(workspace, topics.TRAY, moved)
+            topics.drop_notes(workspace, topics.TRAY, [here[i] for i in moved])
             topics.reconcile(workspace)
             topics.update_state(workspace, tray_seen=[
                 b.id for b in topics.read_page(workspace, topics.TRAY).notes
@@ -531,17 +639,21 @@ def _split_job(workspace: str, page: topics.Page) -> Job | None:
                                          [*topics.topic_names(workspace), page.name])
             topics.add_notes(workspace, name, [here[i].lines for i in move],
                              title=new["title"], when=new["when"])
-            topics.drop_notes(workspace, page.name, set(move))
-            _set_header(workspace, page.name, title=stays["title"], when=stays["when"])
+            topics.drop_notes(workspace, page.name, [here[i] for i in move])
+            _set_header(workspace, page.name, page, title=stays["title"], when=stays["when"])
             topics.reconcile(workspace)
     return Job(f"split:{page.name}", ",".join(ids), prompt, apply)
 
 
-def _set_header(workspace: str, name: str, **fields: str | None) -> None:
+def _set_header(workspace: str, name: str, asked: topics.Page | None = None, **fields: str | None) -> None:
+    """``asked``: the page the question showed. A title or when line someone
+    wrote since then is not overwritten: the change is undone and asked again."""
     def change():
         p = topics.read_page(workspace, name)
         if not p.raw or not p.writable:
             return
+        if asked and (p.title, p.when) != (asked.title, asked.when):
+            raise topic_move.MoveFailed(f"the header of {name}.md was edited meanwhile")
         for k, v in fields.items():
             p.head = topics.with_header_field(p, k, v)
         topics._replace(p.path, p.raw, "\n".join([*p.head, p.body]))
@@ -588,7 +700,7 @@ def _compare_job(workspace: str, page: topics.Page) -> Job | None:
                         _label(workspace, page.name, a, "disagrees", b)
             when = topics.clean_label(answer.get("when") or "", 240) if isinstance(answer.get("when"), str) else ""
             if when:
-                _set_header(workspace, page.name, when=when)
+                _set_header(workspace, page.name, page, when=when)
             _mark_compared(workspace, ids)
             topics.reconcile(workspace)
     return Job(f"compare:{page.name}", ",".join(ids), prompt, apply)
@@ -603,7 +715,7 @@ def _label(workspace: str, name: str, eid: str, key: str, value: str) -> None:
     have = topics.split_ids(b.fields.get(key))
     if value not in have:
         topics.write_page(p, topics.replace_note(
-            p.body, eid, topics.set_labels(b.lines, {key: ",".join([*have, value])})))
+            p.body, b, topics.set_labels(b.lines, {key: ",".join([*have, value])})))
 
 
 def _hand_over_warning(workspace: str, name: str, old: state_blocks.Block, by: str) -> None:
@@ -615,7 +727,7 @@ def _hand_over_warning(workspace: str, name: str, old: state_blocks.Block, by: s
     b = next((b for b in p.notes if b.id == by), None)
     if b is not None and not b.fields.get("before"):
         topics.write_page(p, topics.replace_note(
-            p.body, by, topics.set_labels(b.lines, {"before": old.fields["before"]})))
+            p.body, b, topics.set_labels(b.lines, {"before": old.fields["before"]})))
 
 
 # --- the index ---------------------------------------------------------------
@@ -628,8 +740,10 @@ def index_size(workspace: str) -> tuple[int, int]:
 
 
 def _key_lines(workspace: str) -> list[str]:
-    key, _ = topics.split_index(topics.parse_page(
-        topics._read_bytes(topics.index_path(workspace)), "", "").text)
+    page = topics.parse_page(topics._read_bytes(topics.index_path(workspace)), "", "")
+    if not page.writable:
+        return []                              # nothing can be taken out of it
+    key, _ = topics.split_index(page.text)
     return [ln for ln in key.split("\n") if re.match(r"^[-*]\s+\S", ln) and "_ARCHIVE.md" not in ln]
 
 
@@ -684,7 +798,7 @@ def _index_job(workspace: str) -> Job | None:
 
     if step == 1:
         small = [p for p in pages if p.tokens < PAGE_TOKENS / 2 and not topics._LINKS_RE.sub(
-            "", "\n" + topics.remove_notes(p.body, {b.id for b in p.notes})).strip()]
+            "", "\n" + topics.remove_notes(p.body, set(map(topics.key, p.notes)))).strip()]
         rows = "\n".join(f"{p.name} (about {int(p.tokens)} tokens): {p.title}. When: {p.when}" for p in small)
         prompt = (_HEAD + "\nThe index is too long. These topic pages are small. Join pages that are needed at the same\n"
                   f"moment. A joined page may hold at most {PAGE_TOKENS} tokens. Join nothing that is needed at\n"
@@ -709,8 +823,9 @@ def _index_job(workspace: str) -> Job | None:
                         continue
                     used |= group
                     for n in dict.fromkeys(others):
-                        _join(workspace, into, n)
-                    _set_header(workspace, into, title=info["title"], when=info["when"])
+                        _join(workspace, into, next(p for p in small if p.name == n))
+                    _set_header(workspace, into, next(p for p in small if p.name == into),
+                                title=info["title"], when=info["when"])
                 topics.reconcile(workspace)
                 next_step()
         if len(small) < 2:
@@ -761,16 +876,23 @@ def _drop_key_lines(workspace: str, lines: set[str]) -> None:
     topics._retry(change)
 
 
-def _join(workspace: str, into: str, name: str) -> None:
-    """All notes of topic ``name``, and its history, become ``into``'s."""
+def _join(workspace: str, into: str, asked: topics.Page) -> None:
+    """All notes of topic ``asked``, and its history, become ``into``'s."""
+    name = asked.name
     page, hist = topics.read_page(workspace, name), topics.read_history(workspace, name)
+    if (page.title, page.when) != (asked.title, asked.when):
+        raise topic_move.MoveFailed(f"the header of {name}.md was edited meanwhile")
     topics.add_notes(workspace, into, [b.lines for b in page.notes])
     if hist.notes:
         topics.add_history(workspace, into, [b.lines for b in hist.notes],
                            title=topics.read_page(workspace, into).title)
-    topics.drop_notes(workspace, name, {b.id for b in page.notes})
-    if hist.notes and os.path.isfile(hist.path):
-        os.remove(hist.path)
+    topics.drop_notes(workspace, name, page.notes)
+    if hist.notes and hist.writable:
+        rest = topics.remove_notes(hist.body, set(map(topics.key, hist.notes)))
+        if rest.strip():                       # something a person wrote there
+            topics.write_page(hist, rest)
+        else:
+            topics._remove(hist.path, hist.raw)
     for other in (*topics.topic_names(workspace), topics.TRAY):
         p = topics.read_page(workspace, other)
         for b in p.notes:
@@ -779,15 +901,68 @@ def _join(workspace: str, into: str, name: str) -> None:
                 also = [x for x in dict.fromkeys(into if x == name else x for x in also) if x != other]
                 now = topics.read_page(workspace, other)
                 topics.write_page(now, topics.replace_note(
-                    now.body, b.id, topics.set_labels(b.lines, {"also": ",".join(also) or None})))
+                    now.body, b, topics.set_labels(b.lines, {"also": ",".join(also) or None})))
+
+
+# --- the user's rules --------------------------------------------------------
+
+def project_rules(workspace: str) -> list[state_blocks.Block]:
+    from agent_os.agent.project_paths import ProjectPaths
+    path = ProjectPaths(workspace).user_directives
+    return topics.parse_page(topics._read_bytes(path), "", path).notes
+
+
+def rules_job(workspace: str) -> Job | None:
+    """Which of the project's rules matter to one topic only: a suggestion for
+    the user, kept as ``rule_hints``. The rules themselves are not touched.
+    None when there is nothing to choose from or it was tried enough."""
+    rules, known = project_rules(workspace), [p for p in topics.pages(workspace) if p.writable]
+    failed = (topics.read_state(workspace).get("failed") or {}).get("rules") or {}
+    if not rules or not known or failed.get("n", 0) >= GIVE_UP_AFTER:
+        return None
+    titles = {p.name: p.title for p in known}
+    prompt = (_HEAD + "\nEvery agent reads the user's rules below at every start, and they have grown long. Name the\n"
+              "rules that matter only at the moment one topic is for, so they could stand on its page. A rule\n"
+              "that can matter in any work stays: leave it out of the answer. When unsure, leave it out.\n"
+              "\nTopics:\n" + _data(_list([{"name": p.name, "title": p.title, "when": p.when} for p in known]))
+              + "\nRules:\n" + _data("\n".join(f"[{i}] {b.text}" for i, b in enumerate(rules, 1)))
+              + _TAIL + '{"rules": {"<rule number>": "<topic name>"}}\n')
+
+    def apply(answer: dict) -> None:
+        raw = answer.get("rules")
+        if not isinstance(raw, dict):
+            raise BadAnswer("no rules in the answer")
+        topics.update_state(workspace, rule_hints=[
+            [rules[int(k) - 1].text, titles[v]] for k, v in raw.items()
+            if str(k).isdigit() and 0 < int(k) <= len(rules) and isinstance(v, str) and v in titles])
+    return Job("rules", str(len(rules)), prompt, apply)
 
 
 # --- choosing and running ----------------------------------------------------
 
 def ask_first(workspace: str) -> bool:
-    """Must the user say yes before the old notes are sorted?"""
-    return (topics.read_state(workspace).get("sort_ok") is None
-            and topic_move.pending_tokens(workspace) > ASK_FIRST_TOKENS)
+    """Must the user say yes before the old notes are sorted? Once asked,
+    only a yes starts it, whatever became of the question."""
+    state = topics.read_state(workspace)
+    return state.get("sort_ok") is None and bool(
+        state.get("ask") or topic_move.pending_tokens(workspace) > ASK_FIRST_TOKENS)
+
+
+def waiting_to_sort(workspace: str) -> int:
+    """Tokens of old notes the user was asked about and has not said yes to."""
+    state = topics.read_state(workspace)
+    return 0 if state.get("sort_ok") or not state.get("ask") else topic_move.pending_tokens(workspace)
+
+
+def sorting(workspace: str) -> bool:
+    """Did the user say yes to sorting, with old notes still to sort?"""
+    state = topics.read_state(workspace)
+    return bool(state.get("ask") and state.get("sort_ok") and topic_move.pending(workspace))
+
+
+def sort_now(workspace: str) -> None:
+    """The user started the sorting after "not now"."""
+    topics.update_state(workspace, sort_ok=True, failed=None, pause_until=None, fails=None)
 
 
 def _candidates(workspace: str):
@@ -836,7 +1011,9 @@ async def run_job(workspace: str, job: Job, ask) -> bool:
 
     from agent_os.agent import memory_editor
     try:
+        job.unanswered = True
         reply = await ask(job.prompt)
+        job.unanswered = False
         async with memory_editor.record_lock(workspace):
             await asyncio.to_thread(lambda: job.apply(read_answer(reply)))
         with topics.lock(workspace):

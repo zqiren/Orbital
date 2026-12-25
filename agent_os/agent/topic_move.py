@@ -35,8 +35,6 @@ UNSORTED_HISTORY = "_unsorted"
 BACKUP_PREFIX = "before-topics-"          # not a prefix the pruning knows
 MOVED_LINE = "The notes of this file are in the topic files now; `orbital/INDEX.md` says which."
 
-_FENCE_RE = re.compile(r"^\s*(```|~~~)")
-
 
 class MoveFailed(RuntimeError):
     """The project stays as it was and is tried again later."""
@@ -104,7 +102,10 @@ def canonical(text: str, taken: set[str], *, day: str) -> str:
     by_start = {b.start: b for b in blocks}
     out: list[str] = []
     last_note: int | None = None          # where in ``out`` a detail line may still go
-    contents = fenced = False
+    contents = False
+    spans = topics.code_spans(lines)
+    code = {k for a, z in spans for k in range(a + 1, z + 1)}
+    ends = {z for _a, z in spans}
     i = 0
     while i < len(lines):
         ln = lines[i]
@@ -116,14 +117,19 @@ def canonical(text: str, taken: set[str], *, day: str) -> str:
             i += 1
             continue
         b = by_start.get(i)
-        if b is not None and not fenced:
+        if b is not None and i not in code:
             out.extend(b.lines)
             last_note = len(out)
             i = b.end + 1
             continue
-        level = 0 if fenced else state_blocks.heading_level(ln)
+        level = 0 if i in code else state_blocks.heading_level(ln)
+        if i - 1 in ends and last_note is not None and ln[:1].isspace() and memory_entries._is_comment_only(ln):
+            out.insert(last_note, ln)            # the hidden line of the note that holds the code
+            last_note += 1
+            i += 1
+            continue
         if not ln.strip() or (level and not _lonely(lines, i, level)) or (
-                not fenced and (memory_entries._FORMAT_LINE_RE.match(ln)
+                i not in code and (memory_entries._FORMAT_LINE_RE.match(ln)
                                 or memory_entries._is_comment_only(ln)
                                 or ln.strip() in (MOVED_LINE, "---")
                                 or _known_pointer(ln, taken))):
@@ -132,9 +138,7 @@ def canonical(text: str, taken: set[str], *, day: str) -> str:
                 last_note = None
             i += 1
             continue
-        if _FENCE_RE.match(ln):
-            fenced = not fenced
-        if last_note is not None and (ln[:1].isspace() or _FENCE_RE.match(ln) or fenced):
+        if last_note is not None and (ln[:1].isspace() or i in code or ln.startswith(("```", "~~~"))):
             pad = "" if ln[:1].isspace() and not state_blocks._HEADING_RE.match(ln) else "    "
             out.insert(last_note, pad + ln)
             last_note += 1
@@ -146,8 +150,6 @@ def canonical(text: str, taken: set[str], *, day: str) -> str:
         while i < len(lines) and lines[i].strip() and i not in by_start and not level \
                 and not state_blocks.heading_level(lines[i]) and not re.match(r"^[*+]\s", lines[i]):
             body.append(lines[i])
-            if _FENCE_RE.match(lines[i]):
-                fenced = not fenced
             i += 1
         out.append("- " + body[0])
         out.extend("    " + x.strip() if state_blocks._HEADING_RE.match("  " + x.strip())
@@ -376,18 +378,39 @@ def pending_tokens(workspace: str) -> int:
                    for b in old_notes(workspace, f) if b.id in ids))
 
 
-def remove_old(workspace: str, filename: str, ids: set[str], attrib: dict | None = None) -> None:
+def _plain_text_lines(lines: list[str]) -> list[str]:
+    """The lines outside an archive's generated contents table."""
+    out, contents = [], False
+    for ln in lines:
+        contents |= ln.strip() == memory_entries.CONTENTS_OPEN
+        if not contents:
+            out.append(ln)
+        contents &= ln.strip() != memory_entries.CONTENTS_CLOSE
+    return out
+
+
+def _is_text(line: str) -> bool:
+    """Words somebody put between the notes: they wait to become a note of
+    their own (``canonical``) and never go with the last one."""
+    return bool(line.strip()) and not state_blocks.heading_level(line) and line.strip() not in (MOVED_LINE, "---") \
+        and not memory_entries._is_pointer(line) and not memory_entries._is_comment_only(line) \
+        and not line.startswith("<!--format ")
+
+
+def remove_old(workspace: str, filename: str, notes, attrib: dict | None = None) -> None:
     """Take notes out of an old file; they are written elsewhere already. The
     last one leaves a line that says where they went."""
+    keys = {topics.key(b) for b in notes}
+
     def change():
         page = _page(workspace, filename)
         if not page.raw or not page.writable:
             return
-        body = topics.remove_notes(page.body, ids)
-        if body == page.body:
+        if not topics.still_there(_entries(page), keys):
             return
+        body = topics.remove_notes(page.body, keys)
         left = topics.parse_page(body.encode("utf-8"), filename, "")
-        if not _entries(left):
+        if not _entries(left) and not any(map(_is_text, _plain_text_lines(left.lines))):
             title = next((ln for ln in page.lines if state_blocks.heading_level(ln) == 1),
                          f"# {filename}")
             body, head = f"{title}\n\n{MOVED_LINE}\n", []
@@ -405,7 +428,7 @@ def retire_old(workspace: str, filename: str, eid: str, page: str, new_id: str,
     note = next(b for b in old_notes(workspace, filename) if b.id == eid)
     topics.add_history(workspace, page, [topics.set_labels(
         note.lines, {"retired": memory_entries._today(), "replaced_by": new_id})], attrib=attrib)
-    remove_old(workspace, filename, {eid}, attrib)
+    remove_old(workspace, filename, [note], attrib)
 
 
 def moved_note(page: topics.Page, b: state_blocks.Block, where: dict[int, dict[str, str]],
@@ -480,15 +503,21 @@ def settle(workspace: str) -> None:
             _canonical_file(workspace, f, topics.project_ids(workspace))
             page = _page(workspace, f)
             where = context_of(page)
-            done, fresh = set(), []
+            done, fresh = [], []
             for b in _entries(page):
-                if topics.words(b) in said or (
+                first, *rest = b.content_lines
+                if first[len(b.prefix):].strip() == MOVED_LINE:
+                    # Our own line; an older Orbital makes a note of it.
+                    if rest:
+                        fresh.append(topics.make_note(re.sub(r"^\s*(?:[-*+]\s+)?", "", rest[0]), rest[1:]))
+                    done.append(b)
+                elif topics.words(b) in said or (
                         b.id in halves and _parts_whole(halves[b.id], b)):
-                    done.add(b.id)
+                    done.append(b)
                 elif b.id not in known.get(f, ()):
                     if f in LIVE:
                         fresh.append(moved_note(page, b, where, f))
-                        done.add(b.id)
+                        done.append(b)
                     else:
                         known.setdefault(f, []).append(b.id)
             if fresh:
@@ -498,8 +527,8 @@ def settle(workspace: str) -> None:
             if done:
                 remove_old(workspace, f, done)
         _file_replaced(workspace, known)
-        known = {f: [i for i in ids if i in {b.id for b in old_notes(workspace, f)}]
-                 for f, ids in known.items()}
+        left = {f: {b.id for b in old_notes(workspace, f)} for f in known}      # read each file once
+        known = {f: [i for i in ids if i in left[f]] for f, ids in known.items()}
         known = {f: ids for f, ids in known.items() if ids}
         if known != had:
             topics.update_state(workspace, pending=known or None)
@@ -529,7 +558,7 @@ def _file_replaced(workspace: str, known: dict[str, list[str]]) -> None:
                                    title=topics.read_page(workspace, topic).title)
                 moved = True
             if by_topic:
-                remove_old(workspace, f, {b.id for bs in by_topic.values() for b in bs})
+                remove_old(workspace, f, [b for bs in by_topic.values() for b in bs])
 
 
 def _drop_index_archive_lines(workspace: str) -> None:
