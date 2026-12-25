@@ -988,6 +988,17 @@ describe('WelcomePage — honest status (2026-11-25)', () => {
     }
   });
 
+  it('a missing dependency can be checked again, and the agent turns ready', async () => {
+    const agent = { slug: 'codex', name: 'Codex', installed: true, credentials_configured: true };
+    mockApi({ agents: [{ ...agent, ready: false,
+      not_ready: { reason: 'missing_dependency', detail: 'Node.js' } }] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    const again = await waitFor(() => screen.getByTestId('welcome-agent-recheck-codex'));
+    mockApi({ agents: [{ ...agent, ready: true, not_ready: null }] });
+    fireEvent.click(again);
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-codex')).toBeTruthy());
+  });
+
   it('a too-old agent offers Update, which runs its updater job', async () => {
     mockApi({ agents: [{
       slug: 'claude-code', name: 'Claude Code', installed: true, credentials_configured: true,

@@ -39,11 +39,12 @@ export function isSignInReason(reason: string | null | undefined): boolean {
 }
 
 /** Reasons a fresh check can change: a refused turn, a failed handshake, a
- *  sign-in done in a terminal, a reason the UI does not know. Offered "Check
- *  again". */
+ *  dependency installed since, a sign-in done in a terminal, a reason the UI
+ *  does not know. Offered "Check again". */
 export function issueRechecks(reason: string | null | undefined): boolean {
   return !reason || !(reason in LABEL) || reason === 'region_unavailable'
-    || reason === 'handshake_failed' || isSignInReason(reason);
+    || reason === 'handshake_failed' || reason === 'missing_dependency'
+    || isSignInReason(reason);
 }
 
 /** The daemon's `not_ready` when it is a usable object, else null. */

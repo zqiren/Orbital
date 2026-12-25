@@ -2791,7 +2791,16 @@ class SetupEngine:
         """Run a single dependency check_command.
 
         Returns True if the command succeeds (and version >= min_version if specified).
+        A check that runs out of time says nothing about the dependency, so it
+        does not count as missing: a slow first start must not turn a working
+        agent off. If it really is missing, the agent's own start says so.
         """
+        started = time.monotonic()
+
+        def log(level: int, outcome: str) -> None:
+            logger.log(level, "dependency check `%s`: %s (%.1fs)",
+                       check_command, outcome, time.monotonic() - started)
+
         try:
             result = subprocess.run(
                 check_command,
@@ -2804,13 +2813,20 @@ class SetupEngine:
                 creationflags=win_no_window_flags(),
             )
             if result.returncode != 0:
+                log(logging.INFO, f"exit code {result.returncode}")
                 return False
             if min_version and result.stdout.strip():
                 detected = self._extract_version(result.stdout.strip())
                 if detected and not self._version_gte(detected, min_version):
+                    log(logging.INFO, f"{detected} is older than {min_version}")
                     return False
+            log(logging.DEBUG, "ok")
             return True
-        except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        except subprocess.TimeoutExpired:
+            log(logging.WARNING, "timed out, not counted as missing")
+            return True
+        except OSError as exc:
+            log(logging.INFO, f"could not run: {exc}")
             return False
 
     @staticmethod
