@@ -6023,6 +6023,8 @@ class AgentManager:
 
         ``session_id`` selects the chat session; defaults to the
         single-loop default session.
+
+        Raises ``KeyError`` when this agent does not hold ``tool_call_id``.
         """
         session_id = self._sid_read(project_id, session_id)
         handle = self._handles.get(make_session_key(project_id, session_id))
@@ -6037,20 +6039,25 @@ class AgentManager:
             except (asyncio.TimeoutError, Exception):
                 pass
 
+        # Not this agent's card (a worker's in the same session, or already
+        # answered): refuse it like approve() does, so the route goes on to
+        # the worker that is waiting.
+        pending = handle.interceptor.get_pending(tool_call_id)
+        if pending is None:
+            raise KeyError(f"No pending approval for tool_call_id '{tool_call_id}'")
+
         # This resolution beats any hands-off auto-deny timer scheduled for
         # this tool_call_id — cancel it so it can't double-fire later.
         self._cancel_network_approval_timer(tool_call_id)
 
         # Record denial in approval history
-        pending = handle.interceptor.get_pending(tool_call_id)
-        if pending:
-            self._record_approval_decision(
-                project_id, pending["tool_name"], pending["tool_args"],
-                "denied", deny_reason=reason,
-                session_id=session_id,
-            )
+        self._record_approval_decision(
+            project_id, pending["tool_name"], pending["tool_args"],
+            "denied", deny_reason=reason,
+            session_id=session_id,
+        )
 
-        if pending and pending.get("kind") == UNSANDBOXED_RUN_KIND:
+        if pending.get("kind") == UNSANDBOXED_RUN_KIND:
             # Spec 117: a synthetic pending — a system row, never an orphan
             # tool result the provider would reject.
             handle.session.append_system(
