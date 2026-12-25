@@ -807,8 +807,7 @@ function renderChat(props: {
 
 describe('ChatView: starters in a project before the first message', () => {
   const TWO = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
-  // The session goes to Orbital here (no pin), so the first ready agent is named.
-  const THREE = ['What did I last work on here?', 'Ask every agent to say hi', 'Ask Claude Code to review my last change'];
+  const THREE = ["Combine my agents' notes on this project into one shared memory", 'Ask every agent to say hi', 'What did I last work on here?'];
   const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="starters"] button'));
   const texts = () => rows().map((c) => c.textContent);
 
@@ -858,7 +857,7 @@ describe('ChatView: starters in a project before the first message', () => {
           sessionId={undefined} landing={<div data-testid="tree" />} landingStart={landingStart} />,
       );
     });
-    const NEW = ['Help me set the goals for this project', 'Ask every agent to say hi', 'Ask Claude Code to suggest a first step'];
+    const NEW = ['Help me set the goals for this project', 'Ask every agent to say hi', 'What was I working on last week?'];
     const follows = (a: string, b: string) => !!(container.querySelector(a)!
       .compareDocumentPosition(container.querySelector(b)!) & Node.DOCUMENT_POSITION_FOLLOWING);
     await show('unknown');
@@ -873,7 +872,7 @@ describe('ChatView: starters in a project before the first message', () => {
 
     // Files in the folder and no session: the page has its tree, the composer its foot.
     await show('untouched');
-    expect(texts()).toEqual(NEW);
+    expect(texts()).toEqual(['Read the files here and tell me what this project is about', NEW[1], NEW[2]]);
     expect(container.querySelector('[data-testid="landing-greeting"]')).toBeNull();
     expect(follows('[data-testid="starters"]', '[data-testid="composer-box"]')).toBe(true);
 

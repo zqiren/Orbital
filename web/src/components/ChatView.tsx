@@ -1850,14 +1850,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // at the foot of the page when they go), under it in an empty project, or in
   // the middle of an empty chat.
   const firstRun = useBeforeFirstSend();
-  const newProject = landing !== undefined && (landingStart === 'empty' || landingStart === 'untouched');
+  const starterPlace = landing === undefined ? 'project'
+    : landingStart === 'empty' ? 'empty' : landingStart === 'untouched' ? 'files' : 'project';
   const starters = useMemo(() => (firstRun ? startersFor({
-    place: newProject ? 'new' : 'project',
+    place: starterPlace,
     recipient: pinnedTarget ?? null,
     managerReady,
     agents: pinAgents,
     availability: agentAvailability,
-  }) : []), [firstRun, newProject, pinnedTarget, managerReady, pinAgents, agentAvailability]);
+  }) : []), [firstRun, starterPlace, pinnedTarget, managerReady, pinAgents, agentAvailability]);
   /** Switch to the agent the button under a stopped reply names, and leave the
    *  caret in the composer: the next words go to it. */
   const continueWith = useCallback((slug: string, accountId?: string) => {
