@@ -275,6 +275,13 @@ class InjectWorktree(BaseModel):
     path: str | None = None
 
 
+class InjectAskAnswer(BaseModel):
+    """One answered ask: its id and the user's own words."""
+
+    id: str
+    answer: str
+
+
 class InjectRequest(BaseModel):
     content: str
     target: str | None = None
@@ -290,6 +297,10 @@ class InjectRequest(BaseModel):
     # client builds the row's wording; the daemon closes the ask.
     ask_id: str | None = None
     ask_answer: str | None = None  # the user's own words, without the wire prefix
+    # Several asks answered in one message (the composer's card lists them
+    # all). Wins over the two fields above, which the client still fills with
+    # the first answer for a daemon that does not know this one.
+    ask_answers: list[InjectAskAnswer] | None = None
     # Spec 225: this send hands a to-do (an ask id in this project) to a new
     # session. After the send, the session gets the ask's card row, so the
     # To-do page links the to-do to it. Unlike ``ask_id`` the ask stays open.
@@ -466,6 +477,9 @@ def configure(project_store, agent_manager, ws_manager, sub_agent_manager=None,
     # the observer's pinned-terminal hook so every suppressed terminal event
     # starts/resets the quiet-period timer.
     if agent_manager is not None:
+        # A queued answer the user takes back reopens the asks it closed.
+        from agent_os.api.routes.workbench import reopen_answers
+        agent_manager.on_answers_withdrawn = reopen_answers
         from agent_os.daemon_v2.pinned_consolidation import (
             PinnedConsolidationCoordinator,
         )
@@ -1936,6 +1950,15 @@ async def inject_message(project_id: str, req: InjectRequest):
     return body
 
 
+def _answers_of(req: InjectRequest) -> list[tuple[str, str]]:
+    """The asks this message answers, as ``(id, words)``, in card order."""
+    if req.ask_answers:
+        return [(a.id, a.answer) for a in req.ask_answers if a.id]
+    if req.ask_id:
+        return [(req.ask_id, req.ask_answer or req.content)]
+    return []
+
+
 async def _inject_message(project_id: str, req: InjectRequest):
     # Spec 225: a to-do handed to an agent. The send goes through exactly as
     # any other; the link is written after it, into the session it reached.
@@ -1984,13 +2007,22 @@ async def _inject_message(project_id: str, req: InjectRequest):
         people.current().person_wrote(req.session_id)
 
     turn_note = ""
-    if req.ask_id:
+    answered = _answers_of(req)
+    # What this message answered, and which of those it closed: kept with it
+    # while it waits in a queue, so taking it back can reopen them.
+    answer_meta: list[dict] = []
+    if answered:
         from agent_os.api.routes.workbench import close_answered_ask
         from agent_os.onboarding.import_scan import (
             classify_answer, guess_lang, picked_step_block, scan_ask_of, turn_note_block,
         )
-        scan_ask = scan_ask_of(project, req.ask_id)
-        close_answered_ask(project, req.ask_id, req.ask_answer or req.content)
+        scan_ask, scan_words = None, ""
+        for ask_id, words in answered:
+            rec = scan_ask_of(project, ask_id)
+            if rec is not None:
+                scan_ask, scan_words = rec, words
+            closed = close_answered_ask(project, ask_id, words)
+            answer_meta.append({"id": ask_id.lower(), "answer": words, "closed": closed})
         if scan_ask is not None:
             # Spec 160 round 4/5: the import scan's confirm card.
             # * yes / not-now (or a bare 对 typed): the daemon alone, no run;
@@ -1999,9 +2031,11 @@ async def _inject_message(project_id: str, req: InjectRequest):
             # * needs-changes: one turn with the orbital-only instruction
             #   folded into this message only;
             # * anything else typed: the user's own message, as is.
+            # Answered together with other asks, a yes needs no run of its
+            # own but the other answers do: the message goes out as usual.
             lang = guess_lang(project)
-            kind = classify_answer(scan_ask, req.ask_answer or req.content, lang)
-            if kind == "yes":
+            kind = classify_answer(scan_ask, scan_words, lang)
+            if kind == "yes" and len(answered) == 1:
                 return await _record_scan_yes(project_id, req)
             if kind == "go":
                 turn_note = "\n\n" + picked_step_block(lang, scan_ask["steps"][0])
@@ -2130,7 +2164,7 @@ async def _inject_message(project_id: str, req: InjectRequest):
 
             held_row = HeldUserRow(
                 row=user_msg, persist_fn=_persist_held, text=req.content,
-                attachments=attachment_dicts)
+                attachments=attachment_dicts, answers=answer_meta)
             mention_session_id = inject_session_id
         try:
             if held_row is None:
@@ -2303,11 +2337,13 @@ async def _inject_message(project_id: str, req: InjectRequest):
                 session_id=req.session_id,
                 **({"routed_by": req.routed_by} if req.routed_by else {}),
                 **({"worktree": new_worktree} if new_worktree else {}),
-                # A message that queues keeps its attachments (in memory) so
-                # the composer's queue block can restore its chips on edit.
+                # A message that queues keeps its attachments and the asks it
+                # answers (in memory) so the composer's queue block can put
+                # both back on edit.
                 **({"queue_meta": {"text": req.content,
-                                   "attachments": attachment_dicts}}
-                   if attachment_dicts else {}),
+                                   "attachments": attachment_dicts,
+                                   **({"answers": answer_meta} if answer_meta else {})}}
+                   if attachment_dicts or answer_meta else {}),
             )
         except ProviderConfigError as e:
             # Auto-start could not construct the LLM provider (missing/invalid
@@ -2541,7 +2577,9 @@ async def cancel_pending(project_id: str, req: PendingCancelRequest) -> dict:
     Drops the still-queued entry and broadcasts ``chat.pending_cancelled``. Returns
     ``{"status": "cancelled", "removed": bool}`` where ``removed`` is True only
     when an actually-still-queued entry was dequeued — the FE relies on this to
-    avoid a recall-vs-dispatch double-send (spec 006 §12 R2).
+    avoid a recall-vs-dispatch double-send (spec 006 §12 R2). A removed message
+    that answered asks also returns ``reopened``: the asks it had closed, open
+    again, each ``{id, answer}``.
     """
     return await _agent_manager.cancel_pending(
         project_id, req.session_id, nonce=req.nonce, dispatch_id=req.dispatch_id,
@@ -2550,12 +2588,12 @@ async def cancel_pending(project_id: str, req: PendingCancelRequest) -> dict:
 
 @router.post("/agents/{project_id}/pending/send-now")
 async def send_pending_now(project_id: str, req: PendingCancelRequest) -> dict:
-    """The queue block's "send now": stop what is running and send this
-    queued message next (the others keep their order behind it).
+    """The queue block's "send now": send this queued message next (the
+    others keep their order behind it).
 
-    ``nonce``: a message queued behind this chat's own agent; the turn is
-    stopped the way the Stop button stops it, and the stop's drain sends this
-    one first. ``dispatch_id``: a message waiting behind an outside agent;
+    ``nonce``: a message queued behind this chat's own agent; the step in
+    progress is cut short (its partial reply or output is kept) and the same
+    run takes this one first. ``dispatch_id``: a message waiting behind an outside agent;
     that agent's current task is stopped (the card's Stop) and this one goes
     out first; a worker that takes messages mid-turn (Claude Code, Codex,
     Pi, running the user's own turn) is not stopped: the message goes into

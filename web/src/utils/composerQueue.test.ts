@@ -4,10 +4,11 @@
 
 import { describe, expect, it } from 'vitest';
 import {
-  chipsFromWire, fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome,
+  chipsFromWire, fromPendingWire, mergeIntoDraft, queueRows, sendNowOutcome, takeAnswersBack,
   type OwnQueued, type WorkerQueued,
 } from './composerQueue';
 import { STRINGS } from '../i18n/strings';
+import { QUOTES_HEADING } from './annotations';
 import { appendPastedBlocks } from '../lib/pasted-text';
 
 const own = (sessionId: string, text: string, queuedAt: string): OwnQueued => ({
@@ -36,7 +37,7 @@ describe('queueRows', () => {
     expect(queueRows(new Map([['n', own('s1', 'a', 't')]]), [], undefined)).toEqual([]);
   });
 
-  it('offers send now on every worker row; it steers where the worker takes one mid-turn', () => {
+  it('send now goes into the running turn of our own agent, and of a worker that takes one mid-turn', () => {
     const rows = queueRows(
       new Map([['n1', own('s1', 'to my agent', '2026-11-24T10:00:01Z')]]),
       [
@@ -45,8 +46,8 @@ describe('queueRows', () => {
       ],
       's1',
     );
-    expect(rows.map((r) => [r.key, r.canSendNow, r.sendNowSteers])).toEqual([
-      ['n:n1', false, false], ['d:d1', true, false], ['d:d2', true, true],
+    expect(rows.map((r) => [r.key, r.sendNowSteers])).toEqual([
+      ['n:n1', true], ['d:d1', false], ['d:d2', true],
     ]);
   });
 });
@@ -147,5 +148,21 @@ describe('sendNowOutcome', () => {
       expect(STRINGS[key].en).toBeTruthy();
       expect(STRINGS[key].zh).toBeTruthy();
     }
+  });
+});
+
+describe('takeAnswersBack', () => {
+  const answers = [{ id: 'aaaaaa', words: 'Hall' }, { id: 'bbbbbb', words: '40' }];
+  const wire = '[Answer to ask aaaaaa, already closed: "Q1?"]\nHall\n\n[Answer to ask bbbbbb, already closed: "Q2?"]\n40';
+
+  it('splits the answers by what is open again', () => {
+    expect(takeAnswersBack(answers, ['aaaaaa', 'bbbbbb'], wire)).toEqual({ card: answers, composer: '' });
+    expect(takeAnswersBack(answers, ['bbbbbb'], wire)).toEqual({ card: [answers[1]], composer: 'Hall' });
+    expect(takeAnswersBack(answers, [], wire)).toEqual({ card: [], composer: 'Hall\n40' });
+  });
+
+  it('keeps the annotations the message carried', () => {
+    const quotes = `${QUOTES_HEADING}\n[1] notes.md lines 3–4\n    > first`;
+    expect(takeAnswersBack(answers, ['aaaaaa', 'bbbbbb'], `${wire}\n\n${quotes}`).card[1].words).toBe(`40\n\n${quotes}`);
   });
 });

@@ -584,6 +584,8 @@ class SDKTransport(AgentTransport):
         self.record_reply = "\n".join(self._dispatch_text)
         return cause
 
+    #: ``run_fork``'s ``on_write``: hears each allowed write's arguments.
+    on_record_write = None
     #: The fork's reply text (for the log line), set by ``run_record_turn``.
     record_reply: str = ""
 
@@ -618,6 +620,8 @@ class SDKTransport(AgentTransport):
             path = tool_input.get("file_path") or tool_input.get("notebook_path")
             if callable(allow_write) and allow_write(path):
                 decision, why = "allow", "a project memory file"
+                if callable(self.on_record_write):
+                    self.on_record_write(tool_input)
             else:
                 decision, why = "deny", ("This turn records project memory: it may "
                                          "write only the orbital/ memory files.")

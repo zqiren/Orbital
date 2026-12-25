@@ -14,6 +14,7 @@ from agent_os.platform.proc_runner import (
     keep_log,
     kill_process_tree,
     read_bounded,
+    wait_interruptible,
 )
 from agent_os.platform.types import (
     CommandResult,
@@ -560,7 +561,7 @@ class ProcessLauncher:
         logger.info("Process pid=%d terminated and handles closed", handle.pid)
         return True
 
-    def wait(self, handle: ProcessHandle, timeout_sec: int | None = None) -> int | None:
+    def wait(self, handle: ProcessHandle, timeout_sec: float | None = None) -> int | None:
         """Wait for the process to exit and return its exit code.
 
         Args:
@@ -578,7 +579,7 @@ class ProcessLauncher:
         if not handle._native_handles.get("process_handle"):
             return handle._native_handles.get("exit_code")
 
-        timeout_ms = INFINITE if timeout_sec is None else timeout_sec * 1000
+        timeout_ms = INFINITE if timeout_sec is None else int(timeout_sec * 1000)
 
         result = _WaitForSingleObject(handle._native_handles["process_handle"], timeout_ms)
         if result == WAIT_TIMEOUT:
@@ -651,12 +652,19 @@ class ProcessLauncher:
                 job.assign(handle._native_handles["process_handle"])
 
             try:
-                try:
-                    exit_code = self.wait(handle, timeout_sec=timeout_sec)
-                except TimeoutError:
+                def _wait(seconds: float) -> int | None:
+                    try:
+                        return self.wait(handle, timeout_sec=seconds)
+                    except TimeoutError:
+                        return None
+
+                code = wait_interruptible(_wait, timeout_sec)
+                if code is not None:
+                    exit_code = code
+                else:
                     timed_out = True
-                    logger.info("pid=%d timed out after %ss; killing its tree",
-                                handle.pid, timeout_sec)
+                    logger.info("pid=%d timed out (%ss) or was interrupted; "
+                                "killing its tree", handle.pid, timeout_sec)
                     kill_process_tree(handle.pid, job=job)
                     _TerminateProcess(handle._native_handles["process_handle"], 1)
                     _WaitForSingleObject(handle._native_handles["process_handle"], 5000)

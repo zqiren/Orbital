@@ -9,11 +9,13 @@ reaches the model; answering closes it in the user's own words."""
 import asyncio
 import json
 import os
+import subprocess
 
 import pytest
 
 from agent_os.agent import asks
 from agent_os.agent.context import ASK_CARD_KIND
+from agent_os.agent.tools.base import ToolResult
 from agent_os.api.routes import workbench
 from tests.unit.test_memory_record_turn import (
     _ScriptedLLM, _reply, _rig, _tool_calls,
@@ -28,9 +30,11 @@ def _ask_rows(session):
     return [m for m in session.get_messages() if m.get("_kind") == ASK_CARD_KIND]
 
 
-def _run_with_ask(tmp_path, *, text="Keep the 9,800 creator?", write=None):
+def _run_with_ask(tmp_path, *, text="Keep the 9,800 creator?"):
+    """A run whose own shell command appends the ask, unstamped."""
     llm = _ScriptedLLM([
-        _tool_calls(("t1", "read", {"path": "x"})),
+        _tool_calls(("t1", "shell", {
+            "command": f"echo '- open {text}' >> orbital/ASKS.md"})),
         _reply("Two things need your call."),
         _reply("nothing to record"),
     ])
@@ -38,33 +42,23 @@ def _run_with_ask(tmp_path, *, text="Keep the 9,800 creator?", write=None):
     real = tools.execute
 
     def execute(name, args):
-        (write or (lambda: asks.open_ask(_orbital(tmp_path), text)))()
-        tools.execute = real
-        return real(name, args)
+        if name != "shell":
+            return real(name, args)
+        subprocess.run(args["command"], shell=True, check=True, cwd=str(tmp_path))
+        return ToolResult(content="")
 
     tools.execute = execute
     return session, loop, llm
 
 
 @pytest.mark.asyncio
-async def test_an_ask_written_in_a_tool_batch_gets_one_row(tmp_path):
+async def test_a_shell_append_with_no_stamp_gets_one_row(tmp_path):
     session, loop, _ = _run_with_ask(tmp_path)
     await loop.run()
     rows = _ask_rows(session)
     assert len(rows) == 1
     assert rows[0]["_meta"]["event"] == "ask_opened"
     assert rows[0]["content"] == "Keep the 9,800 creator?"
-
-
-@pytest.mark.asyncio
-async def test_a_shell_append_with_no_stamp_is_caught_too(tmp_path):
-    def shell_append():
-        with open(asks.asks_path(_orbital(tmp_path)), "a", encoding="utf-8") as f:
-            f.write("\n- open Pick the launch date\n")
-
-    session, loop, _ = _run_with_ask(tmp_path, write=shell_append)
-    await loop.run()
-    assert [r["content"] for r in _ask_rows(session)] == ["Pick the launch date"]
 
 
 @pytest.mark.asyncio
@@ -84,8 +78,10 @@ async def test_the_row_never_reaches_the_model(tmp_path):
     await asyncio.sleep(0)
     llm_followup = _ScriptedLLM([_reply("ok"), _reply("nothing")])
     loop._llm = llm_followup
-    sent = json.dumps(loop._context_manager.prepare(), ensure_ascii=False)
-    assert "Keep the 9,800 creator?" not in sent
+    sent = loop._context_manager.prepare()
+    assert not [m for m in sent if m.get("_kind") == ASK_CARD_KIND]
+    # Once: the agent's own command, never the card row's copy.
+    assert json.dumps(sent, ensure_ascii=False).count("Keep the 9,800 creator?") == 1
 
 
 @pytest.mark.asyncio

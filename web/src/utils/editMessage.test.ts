@@ -13,7 +13,7 @@ import {
 } from './editMessage';
 import { buildAttachmentsBlock } from '../lib/attachment-parsing';
 import { buildInlineSkillBlock, buildSkillBlock } from '../lib/skill-parsing';
-import { formatAskAnswer } from './askAnswer';
+import { formatAskAnswer, formatAskAnswers } from './askAnswer';
 import { QUOTES_HEADING } from './annotations';
 import { translate } from '../i18n/useT';
 import { appendPastedBlocks, buildPastedBlock } from '../lib/pasted-text';
@@ -68,6 +68,17 @@ describe('rebuildEditedContent (spec 156 §5.2)', () => {
     const rebuilt = rebuildEditedContent(original, '只分两期。');
     expect(rebuilt).toBe(ATT + SKILL + formatAskAnswer('abcdef', 'Q?', '只分两期。') + `\n\n${QUOTES}`);
     expect(splitUserWire(original).body).toBe(body);
+  });
+
+  it('several answers are the body, each with its header; the blocks around them stay', () => {
+    const pairs = [{ id: 'aaaaaa', question: 'Q1?', words: 'one' }, { id: 'bbbbbb', question: 'Q2?', words: 'two' }];
+    const original = `${ATT}${SKILL}${formatAskAnswers(pairs)}\n\n${QUOTES}`;
+    const parts = splitUserWire(original);
+    expect(parts.prefix).toBe(ATT + SKILL);
+    expect(parts.body).toBe(formatAskAnswers(pairs));
+    expect(rebuildEditedContent(original, parts.body)).toBe(original);
+    const edited = formatAskAnswers([pairs[0], { ...pairs[1], words: 'three' }]);
+    expect(rebuildEditedContent(original, edited)).toBe(`${ATT}${SKILL}${edited}\n\n${QUOTES}`);
   });
 
   it('unchanged text gives back the original', () => {

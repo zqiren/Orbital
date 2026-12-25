@@ -15,7 +15,7 @@ import os
 import secrets
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from agent_os import people, telemetry
@@ -79,6 +79,9 @@ class HeldUserRow:
     persist_fn: object  # async (row) -> object
     text: str = ""
     attachments: list | None = None
+    # The asks this message answers ({id, answer, closed}): taking it back
+    # while it waits reopens the ones it closed.
+    answers: list = field(default_factory=list)
     queued_at: str = ""
     persisted: bool = False
 
@@ -3507,6 +3510,8 @@ class SubAgentManager:
                     # Its "send now" steers into the running turn (the
                     # user's own); otherwise it stops that turn and sends.
                     "steers": steers,
+                    **({"answers": [{"id": a["id"], "answer": a["answer"]}
+                                    for a in held.answers]} if held.answers else {}),
                 })
         return out
 
@@ -3518,6 +3523,14 @@ class SubAgentManager:
                 if getattr(prompt, "dispatch_id", None) == dispatch_id:
                     return (pid, sid, handle), queue, prompt
         return None, None, None
+
+    def queued_answers(self, project_id: str, session_id: str | None,
+                       dispatch_id: str) -> list[dict]:
+        """The asks a still-waiting message of the user's answers."""
+        _key, _queue, prompt = self._find_queued(
+            project_id, self._resolve_session_id(session_id), dispatch_id)
+        held = getattr(prompt, "held_row", None)
+        return list(held.answers) if isinstance(held, HeldUserRow) else []
 
     async def remove_queued_prompt(self, project_id: str, session_id: str | None,
                                    dispatch_id: str) -> bool:
