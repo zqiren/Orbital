@@ -9,8 +9,8 @@
  * folded to a 20px strip and the session column that took its place, so a
  * conversation in any project is one click from anywhere.
  *
- * A project row: the name opens the project's page and opens the row; the
- * folder only folds and unfolds (on hover it turns into the chevron); "+"
+ * A project row: the name and the folder fold and unfold it, and move the
+ * user nowhere (on hover the folder turns into the chevron); "+"
  * opens the project's page to start a conversation; "…" and a right-click
  * offer Automations and Settings (both buttons show on hover); dragging
  * reorders. Sessions
@@ -81,7 +81,6 @@ export interface DesktopSidebarProps {
   /** Absent while an import is out. */
   onImportProjects?: () => void;
   onReorderProjects: (orderedIds: string[]) => Promise<unknown>;
-  onOpenProject: (projectId: string) => void;
   /** The project's page with its composer focused. */
   onNewInProject: (projectId: string) => void;
   onOpenAutomations: (projectId: string) => void;
@@ -226,10 +225,8 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
           data-testid={`sidebar-project-name-${id}`}
           aria-current={selected ? 'page' : undefined}
           title={[name, statusSummaries[id]].filter(Boolean).join('\n')}
-          onClick={() => {
-            setOpen(id, true);
-            props.onOpenProject(id);
-          }}
+          aria-expanded={isOpen}
+          onClick={() => setOpen(id, !isOpen)}
           className="side-name"
           style={{ fontWeight: projectNameWeight(name) }}
         >
