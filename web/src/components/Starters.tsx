@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 /**
- * Starters — three plain sentences the user could ask, in their own words,
+ * Starters — a few plain sentences the user could ask, in their own words,
  * next to the composer until their first message (hooks/useFirstSend). A click
  * fills the composer and never sends.
  */
 
-import { ArrowUp, Clock, Eye, MessageSquarePlus, type LucideIcon } from './icons';
+import { ArrowUp, Clock, Eye, FileText, Layers, ListChecks, MessageSquarePlus, type LucideIcon } from './icons';
 import { useT } from '../i18n/useT';
 import { starterText, type Starter, type StarterKey } from '../utils/starters';
 
@@ -16,6 +16,9 @@ const ICON: Record<StarterKey, LucideIcon> = {
   'starter.lastWeek': Clock,
   'starter.here': Clock,
   'starter.review': Eye,
+  'starter.goals': ListChecks,
+  'starter.files': FileText,
+  'starter.notes': Layers,
 };
 
 export default function Starters({ starters, onPick, hidden = false, className = '' }: {

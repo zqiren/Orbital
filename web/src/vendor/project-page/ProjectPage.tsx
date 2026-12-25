@@ -70,7 +70,8 @@ function Landing({ data: all, t, locale, theme, openFile, openSession, agentName
   const agents = useMemo(() => pictureAgents(data), [data]);
   const grown = useRef(false);
   const [ownView, setOwnView] = useState<Picture>(readPicture);
-  const can = pictures(data);
+  // a folder that already holds files has its picture before any agent worked there
+  const can = pictures(all);
   // a picture the project cannot draw (the orbit, before any artifact) gives way to the one it can
   const view: Picture = can.includes(picture?.view ?? ownView) ? (picture?.view ?? ownView) : 'tree';
   const [sheet, setSheet] = useState<Sheet>(() => initialSheet === 'artifacts' ? { kind: 'artifacts', folder: null }
@@ -132,7 +133,7 @@ function Landing({ data: all, t, locale, theme, openFile, openSession, agentName
         <ArtifactSheet data={data} sheet={sheet} tab={tab} onClearFolder={() => setSheet({ kind: 'artifacts', folder: null })} onClose={closeSheet}
           openFile={openFile} t={t} Logo={Logo} covered={covered} />
       </section>
-      <Nav data={data} sheet={sheet} tabs={tabs ?? []} onSheet={(s) => setSheet((cur) => (same(cur, s) ? null : s))} openFile={openFile} t={t} memory={!rooted && !orbit} />
+      {(data.artifacts.length > 0 || hasRoots(data) || !!tabs?.length) && <Nav data={data} sheet={sheet} tabs={tabs ?? []} onSheet={(s) => setSheet((cur) => (same(cur, s) ? null : s))} openFile={openFile} t={t} memory={!rooted && !orbit && hasRoots(data)} />}
     </>
   );
 }
@@ -248,7 +249,8 @@ function PictureSwitch({ view, onView, t }: { view: Picture; onView: (v: Picture
   );
 }
 
-/** One quiet line: the four memory files, then the host's items and 产出 at the end. A memory file not written yet (a
+/** One quiet line: the four memory files, then the host's items and 产出 at the end. The four show once one of them is
+ *  written, and the line itself once it has something to open. A memory file not written yet (a
  *  new project's) is named but is not a link: there is nothing to open. */
 function Nav({ data, sheet, tabs, onSheet, openFile, t, memory = true }: {
   data: ProjectPageData; sheet: Sheet; tabs: PageTab[]; onSheet: (s: Sheet) => void; openFile: (rel: string) => void; t: T;

@@ -807,8 +807,7 @@ function renderChat(props: {
 
 describe('ChatView: starters in a project before the first message', () => {
   const TWO = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
-  // The session goes to Orbital here (no pin), so the first ready agent is named.
-  const THREE = ['What did I last work on here?', 'Ask every agent to say hi', 'Ask Claude Code to review my last change'];
+  const THREE = ["Help me bring my agents' notes into this project's shared memory", 'Ask every agent to say hi', 'What did I last work on here?'];
   const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="starters"] button'));
   const texts = () => rows().map((c) => c.textContent);
 
@@ -849,6 +848,38 @@ describe('ChatView: starters in a project before the first message', () => {
     expect(row.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await act(async () => { noteSent(); });
     expect(rows()).toEqual([]);
+  });
+
+  it('an empty project: the greeting, the composer, then questions that need no past work; one box throughout', async () => {
+    const show = (landingStart: 'unknown' | 'empty' | 'untouched' | 'used') => act(async () => {
+      root.render(
+        <ChatView projectId="p1" project={project} agentStatus={'idle' as never} agents={TWO}
+          sessionId={undefined} landing={<div data-testid="tree" />} landingStart={landingStart} />,
+      );
+    });
+    const NEW = ['Help me set the goals for this project', 'Ask every agent to say hi'];
+    const follows = (a: string, b: string) => !!(container.querySelector(a)!
+      .compareDocumentPosition(container.querySelector(b)!) & Node.DOCUMENT_POSITION_FOLLOWING);
+    await show('unknown');
+    await flushEffects();
+    expect(rows()).toEqual([]);
+    const textarea = container.querySelector('textarea');
+
+    await show('empty');
+    expect(texts()).toEqual(NEW);
+    expect(follows('[data-testid="landing-greeting"]', '[data-testid="composer-box"]')).toBe(true);
+    expect(follows('[data-testid="composer-box"]', '[data-testid="starters"]')).toBe(true);
+
+    // Files in the folder and no session: the page has its tree, the composer its foot.
+    await show('untouched');
+    expect(texts()).toEqual(['Read the files here and tell me what this project is about', 'Ask every agent to say hi', 'What was I working on last week?']);
+    expect(container.querySelector('[data-testid="landing-greeting"]')).toBeNull();
+    expect(follows('[data-testid="starters"]', '[data-testid="composer-box"]')).toBe(true);
+
+    await show('used');
+    expect(texts()).toEqual(THREE);
+    // The text box is never remounted: words and caret survive the move.
+    expect(container.querySelector('textarea')).toBe(textarea);
   });
 
   it('does not offer them in Quick Tasks (no "this folder" / "this project" there)', async () => {

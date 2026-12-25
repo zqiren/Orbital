@@ -16,10 +16,9 @@ const base = {
 const third = (over = {}) => startersFor({ ...base, ...over })[2];
 
 describe('startersFor', () => {
-  it('three on each page: looking back, every agent, one agent asking another', () => {
+  it('three on the New session page: looking back, every agent, one agent asking another', () => {
     const review = { key: 'starter.review', agent: 'Codex' };
     expect(startersFor(base)).toEqual([{ key: 'starter.lastWeek' }, { key: 'starter.hi' }, review]);
-    expect(startersFor({ ...base, place: 'project' })).toEqual([{ key: 'starter.here' }, { key: 'starter.hi' }, review]);
   });
 
   it('Claude Code and Codex name each other; anyone else the first ready agent in the list', () => {
@@ -38,6 +37,14 @@ describe('startersFor', () => {
     ['nothing known yet', { availability: {} }],
   ])('still three when no agent can ask another: %s', (_why, over) => {
     expect(startersFor({ ...base, ...over }).map((s) => s.key)).toEqual(['starter.lastWeek', 'starter.hi', 'starter.here']);
-    expect(startersFor({ ...base, ...over, place: 'project' }).map((s) => s.key)).toEqual(['starter.here', 'starter.hi', 'starter.lastWeek']);
+  });
+
+  it.each([
+    ['project', ['starter.notes', 'starter.hi', 'starter.here']],
+    ['files', ['starter.files', 'starter.hi', 'starter.lastWeek']],
+    ['empty', ['starter.goals', 'starter.hi']],
+  ] as const)('a project (%s) offers what it can answer, whoever is ready', (place, keys) => {
+    expect(startersFor({ ...base, place }).map((s) => s.key)).toEqual(keys);
+    expect(startersFor({ ...base, place, availability: {} }).map((s) => s.key)).toEqual(keys);
   });
 });

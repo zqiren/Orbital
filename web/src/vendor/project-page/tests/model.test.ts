@@ -101,10 +101,13 @@ test("the folder's own files (no agent): quiet leaves in the tree only; the rest
     'the tree draws all three; a recent file of the folder is not fresh');
   eq(tree.born, Date.parse('2026-11-20T00:00:00Z'), 'born at the first agent write, not the oldest file');
   eq(growthOrder(d)('old.pdf'), 0, 'the ground is there from the start');
-  // the folder's files alone with a session: both pictures; a project with nothing else stays blank
+  // the folder's files alone with a session: both pictures; so do the files alone, before any agent worked there
   const only = page({ sessions: [sess('s', null, null)], artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] });
   eq(pictures(only), ['tree', 'orbit'], 'both');
-  ok(isBlank(page({ artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] })), 'a new project with files only is blank');
+  const fresh = page({ artifacts: [ground('a.md', '2026-11-01T00:00:00Z')] });
+  ok(!isBlank(fresh), 'a new project whose folder holds files is not blank');
+  eq(pictures(fresh), ['tree', 'orbit'], 'and has its pictures');
+  ok(isBlank(agentMade(fresh)), 'but no figures: nothing an agent made');
 });
 
 test('artifacts: the most edited first, then the latest', () => {
