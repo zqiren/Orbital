@@ -241,6 +241,8 @@ describe('DesktopSidebar — menus', () => {
 
   it('a project’s + starts a conversation there, and opens a folded project', () => {
     render(<Harness />);
+    expect(id('sidebar-project-new-p1').className).toContain('is-kept'); // open: always shown
+    expect(id('sidebar-project-new-p2').className).not.toContain('is-kept');
     fireEvent.click(id('sidebar-project-new-p2'));
     expect(spies.onNewInProject).toHaveBeenCalledWith('p2');
     expect(has('project-sessions-p2')).toBe(true);
