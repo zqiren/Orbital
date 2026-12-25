@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * The composer's mic. Idle: a mic. Recording: the mic in the recording tone
+ * The composer's mic. Idle: a mic. Starting (the mic does not hear yet): a
+ * spinner. Recording: the mic in the recording tone
  * with a ring that follows the voice. Transcribing: a spinner. With no model
  * yet, the click opens a small card above it with the two models to
  * download; the card closes by itself once one is in place.
@@ -107,9 +108,9 @@ export default function DictationControl({ dictation, snapshot }: Props) {
             style={{ transform: `scale(${(1 + level * 0.45).toFixed(3)})` }}
           />
         )}
-        {busy
+        {busy || phase === 'starting'
           ? <Loader2 size={18} className="animate-spin" aria-hidden="true" />
-          : <Mic size={18} className={`relative ${phase === 'starting' ? 'animate-pulse' : ''}`} aria-hidden="true" />}
+          : <Mic size={18} className="relative" aria-hidden="true" />}
       </button>
       {error && !showOffer && (
         <span
