@@ -64,7 +64,7 @@ _ORBITAL_PATH_RE = re.compile(r"(?<![\w/\\.\-])orbital/")
 def absolute(text: str, workspace: str) -> str:
     """``orbital/…`` in ``text`` as a full path: a session that works in a git
     worktree has no ``orbital/`` folder of its own."""
-    root = os.path.join(workspace, "orbital").replace("\\", "/")
+    root = topics.shown_path(os.path.join(workspace, "orbital"))
     return _ORBITAL_PATH_RE.sub(lambda _m: root + "/", text)
 
 
@@ -80,7 +80,7 @@ def rules(workspace: str, preferences_path: str = "", user_memory_path: str = ""
     ):
         text = (read_text_lenient(path) or "").strip() if path else ""
         if text:
-            out[f"{label} [{path}]"] = text
+            out[f"{label} [{topics.shown_path(path)}]"] = text
     return out
 
 
@@ -111,9 +111,9 @@ def _other_agents(workspace: str, handle: str) -> list[str]:
         path = f.path if os.path.isabs(f.path) else os.path.join(workspace, f.path)
         whose = f"{f.agent}'s own notes" if f.agent else "Notes"
         out.append(f"- {whose} on this project, not part of the topics; search them by keyword "
-                   f"→ `{path}`")
+                   f"→ `{topics.shown_path(path)}`")
     if found.instructions:
-        names = ", ".join(f"`{os.path.join(workspace, n.path)}`" for n in found.instructions)
+        names = ", ".join(f"`{topics.shown_path(os.path.join(workspace, n.path))}`" for n in found.instructions)
         out.append(f"- Instructions the user keeps for agents → {names}")
     return out
 
@@ -148,12 +148,13 @@ def collect(workspace: str, handle: str = "", *, preferences_path: str = "",
         key = memory_entries._BASENAME_TO_KEY[name]
         text = read_text_lenient(path)
         view = old_view(key, text) if old_view else \
-            memory_entries.newest_view(text, key, OLD_FILE_TOKENS, path)
+            memory_entries.newest_view(text, key, OLD_FILE_TOKENS, topics.shown_path(path))
         if view:
-            old[path] = view
+            old[topics.shown_path(path)] = view
     budget = NOW_TOKENS_UNSORTED if old else NOW_TOKENS
     now = memory_entries.newest_view(
-        read_text_lenient(paths.project_state), "state", budget, paths.project_state)
+        read_text_lenient(paths.project_state), "state", budget,
+        topics.shown_path(paths.project_state))
     return {
         "rules": rules(workspace, preferences_path, user_memory_path) if with_rules else {},
         "now": absolute(now, workspace) if now else "",
@@ -167,11 +168,12 @@ def start_text(workspace: str, parts: dict, header: str = HEADER) -> str:
     for label, text in parts["rules"].items():
         out.append(f"[{label}]\n{text}")
     if parts["index"]:
-        out.append(f"[Index: {ProjectPaths(workspace).index}]\n{HOW}\n" + "\n".join(parts["index"]))
+        out.append(f"[Index: {topics.shown_path(ProjectPaths(workspace).index)}]\n{HOW}\n" + "\n".join(parts["index"]))
     for path, view in parts["old"].items():
         out.append(f"[{path}, being sorted into topic files]\n{view}")
     if parts["now"]:
-        out.append(f"[Current status: {ProjectPaths(workspace).project_state}]\n{parts['now']}")
+        status = topics.shown_path(ProjectPaths(workspace).project_state)
+        out.append(f"[Current status: {status}]\n{parts['now']}")
     return "\n\n".join([*out, FOOTER]) if len(out) > 1 else ""
 
 
