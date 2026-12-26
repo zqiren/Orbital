@@ -250,6 +250,7 @@ def killed_after(monkeypatch, writes):
             return real(*a, **k)
         return change
     monkeypatch.setattr(memory_entries, "_atomic_write", step(write))
+    monkeypatch.setattr(topics, "_write_bytes", step(topics._write_bytes))
     monkeypatch.setattr(os, "remove", step(remove))
     monkeypatch.setattr(topic_tidy, "_put_back", lambda *a: None)
     return count

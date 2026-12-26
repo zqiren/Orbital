@@ -162,7 +162,7 @@ def _newest_notes(workspace: str) -> str:
 def _absolute(text: str, memory_dir: str | None) -> str:
     if not memory_dir:
         return text
-    base = memory_dir.rstrip("/\\").replace("\\", "/") + "/"
+    base = topics.shown_path(memory_dir).rstrip("/") + "/"
     return re.sub(r"(?<![\w/])orbital/", lambda _m: base, text)
 
 

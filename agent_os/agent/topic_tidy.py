@@ -133,7 +133,7 @@ def _put_back(workspace: str, steps: list[tuple[str, bytes, bytes]], state: dict
     for path in order:
         try:
             shared |= topics._retry(lambda: _undo_file(path, by_path[path]))
-        except (OSError, topics.Changed):
+        except (OSError, topics.Changed, topics.ReadOnly):
             logger.error("memory tidy: %s could not be put back; notes may stand twice", path, exc_info=True)
             shared = True
             break
@@ -161,6 +161,8 @@ def _undo_file(path: str, steps: list[tuple[bytes, bytes]]) -> bool:
         elif seen or os.path.exists(path):
             topics._remove(path, seen)
         return False
+    if not topics.is_utf8(seen):
+        raise topics.ReadOnly(path)            # somebody else's bytes, which a rewrite would lose
     text = topics.plain_text(seen)
     for was, is_now in reversed(steps):
         text = _without_change(topics.plain_text(was), topics.plain_text(is_now), text)

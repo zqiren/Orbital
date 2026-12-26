@@ -221,8 +221,10 @@ def own_memory_replaced(workspace: str, owner: str) -> bool:
 # --- notes made from files ----------------------------------------------------
 
 def _source(path: str) -> str:
-    home = os.path.expanduser("~")
-    return ("~" + path[len(home):] if path.startswith(home + os.sep) else path).replace("\\", "/")
+    # On Windows the folder comes with "/" and the file name behind a "\\".
+    path, home = topics.shown_path(path), topics.shown_path(os.path.expanduser("~")).rstrip("/") + "/"
+    inside = os.path.normcase(path).startswith(os.path.normcase(home))
+    return "~/" + path[len(home):] if inside else path
 
 
 def copy_note(f: File, **labels: str) -> list[str] | None:

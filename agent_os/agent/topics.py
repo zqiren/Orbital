@@ -27,12 +27,15 @@ not valid UTF-8, is shown and indexed but never rewritten.
 
 Every write here compares the file with what was read just before replacing
 it (``_replace``), because agents and people write these files without any
-lock. Moves write the destination first and the source second: a stop in
-between leaves a duplicate, which ``reconcile`` removes by id.
+lock. A file keeps the line endings and the byte order mark it has; a new one
+gets LF on every system, so a project synced between computers stays the same.
+Moves write the destination first and the source second: a stop in between
+leaves a duplicate, which ``reconcile`` removes by id.
 """
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import hashlib
 import json
@@ -41,6 +44,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass, field
 
 from agent_os.agent import memory_entries, state_blocks, user_flags
@@ -137,6 +141,13 @@ def index_path(workspace: str) -> str:
 
 def rel_page(name: str) -> str:
     return f"orbital/topics/{name}.md"
+
+
+def shown_path(path: str) -> str:
+    """``path`` as agents are shown it: with ``/`` throughout. On Windows that
+    opens in every tool and shell agents use there, Git Bash included, which
+    takes a ``\\`` for an escape. Elsewhere a ``\\`` is part of a name and stays."""
+    return path.replace(os.sep, "/")
 
 
 def page_name_for_path(resolved_path: str, workspace: str) -> str | None:
@@ -391,14 +402,19 @@ def plain_text(raw: bytes) -> str:
     return decode_lenient(raw)[0].replace("\r\n", "\n").replace("\r", "\n")
 
 
+def is_utf8(raw: bytes) -> bool:
+    from agent_os.utils.text_io import decode_lenient
+    return not decode_lenient(raw)[1]
+
+
 def parse_page(raw: bytes | None, name: str, path: str) -> Page:
     from agent_os.utils.text_io import decode_lenient
     writable = raw is not None
     text = ""
     if raw is not None:
         text, fallbacks = decode_lenient(raw, path)
-        if fallbacks and "\ufffd" in text:
-            writable = False                   # rewriting would lose the bytes
+        if fallbacks:                          # not UTF-8. Windows reads it by a guessed code
+            writable = False                   # page, so a clean result says nothing
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     head, fields, body = _header(text)
     number = fields.get("format", "")
@@ -553,22 +569,54 @@ def _noted(path: str, before: bytes, after: bytes) -> None:
         j.steps.append((path, before, after))
 
 
+def _encoded(text: str, was: bytes) -> bytes:
+    """``text`` as bytes, with the line endings (the more frequent ones, when
+    mixed) and the byte order mark of ``was``."""
+    crlf = was.count(b"\r\n")
+    if crlf * 2 > was.count(b"\n"):
+        text = text.replace("\n", "\r\n")
+    return (codecs.BOM_UTF8 if was.startswith(codecs.BOM_UTF8) else b"") + text.encode("utf-8")
+
+
+def _write_bytes(path: str, seen: bytes | None, data: bytes) -> None:
+    """Put ``data`` in place of ``seen`` in one step. Raises ``Changed``."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        for attempt in range(5):
+            if _read_bytes(path) != seen:      # saved by someone meanwhile
+                raise Changed(path)
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:            # Windows: open in another program for a moment
+                if not memory_entries._IS_WINDOWS or attempt == 4:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
 def _replace(path: str, seen: bytes | None, text: str, attrib: dict | None = None) -> bool:
-    """Write ``text`` when the file still holds ``seen`` (``b""`` = no file).
-    False when there was nothing to change. Raises ``Changed``."""
+    """Write ``text`` (LF) when the file still holds ``seen`` (``b""`` = no
+    file). False when there was nothing to change; line endings alone are no
+    change. Raises ``Changed``."""
     from agent_os import history
     now = _read_bytes(path)
     if now is None or now != seen:
         raise Changed(path)
     data = text if not text or text.endswith("\n") else text + "\n"
-    if now.decode("utf-8", errors="replace") == data:
+    if is_utf8(now) and plain_text(now) == data:
         return False
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    after = _encoded(data, now)
     with history.recording(path, attrib or history.ORBITAL_ATTRIB):
-        if _read_bytes(path) != seen:          # saved by someone while the history was waited for
-            raise Changed(path)
-        memory_entries._atomic_write(path, data)
-    _noted(path, now, data.replace("\n", os.linesep).encode("utf-8"))
+        _write_bytes(path, seen, after)
+    _noted(path, now, after)
     return True
 
 
@@ -586,19 +634,7 @@ def _replace_bytes(path: str, seen: bytes, data: bytes) -> None:
     """Put back the exact bytes a file had. Raises ``Changed``."""
     from agent_os import history
     with history.recording(path, history.ORBITAL_ATTRIB):
-        folder = os.path.dirname(path)
-        os.makedirs(folder, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            if _read_bytes(path) != seen:
-                raise Changed(path)
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.remove(tmp)
-            raise
+        _write_bytes(path, seen, data)
 
 
 def _retry(change):

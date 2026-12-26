@@ -45,8 +45,8 @@ def test_start_holds_rules_index_with_full_paths_and_status(topic_ws, tmp_path):
     parts = topic_views.collect(topic_ws, "codex", preferences_path=str(prefs))
     text = topic_views.start_text(topic_ws, parts)
     assert "Always say please." in text and "x" * 30_000 in text       # whole, never cut
-    assert f"- Flying a kite. → `{topic_ws}/orbital/topics/flying.md`" in text
-    assert f"`{topic_ws}/orbital/skills/x/SKILL.md`" in text and "`src/`" in text
+    assert f"- Flying a kite. → `{topics.shown_path(topic_ws)}/orbital/topics/flying.md`" in text
+    assert f"`{topics.shown_path(topic_ws)}/orbital/skills/x/SKILL.md`" in text and "`src/`" in text
     assert "Shipping the kite app." in text
     assert "Never fly in a storm" not in text                          # that is on the page
     assert "<!--" not in text
@@ -70,7 +70,7 @@ def test_other_agents_notes_have_one_line_until_merged(topic_ws):
         with open(os.path.join(d, f"{i}.md"), "w", encoding="utf-8") as f:
             f.write("- The string is forty metres long.\n")
     lines = [ln for ln in topic_views.index_lines(topic_ws) if "workbuddy" in ln.lower()]
-    assert len(lines) == 1 and d in lines[0]
+    assert len(lines) == 1 and f"`{topics.shown_path(d)}`" in lines[0]
     topics.update_state(topic_ws, merged={".workbuddy/memory": {"done": True}})
     assert not [ln for ln in topic_views.index_lines(topic_ws) if "workbuddy" in ln.lower()]
 
