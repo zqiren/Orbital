@@ -218,15 +218,21 @@ def _sender(tmp_path, phones):
     return sender, subs, post
 
 
+async def _event(sender, project_id, payload):
+    """The hook, then the sends it queued."""
+    await sender.on_event(project_id, payload)
+    await asyncio.gather(*sender._senders.values())
+
+
 def test_pinned_worker_finish_reaches_the_phone_once_with_its_session(tmp_path):
     phones = PhoneStore(tmp_path / "paired.json")
     pid, _ = phones.redeem(phones.issue_grant(), "iPhone")
     sender, subs, post = _sender(tmp_path, phones)
     sub, key, auth = _phone_sub("http://127.0.0.1:9/push/1")
     subs.put(pid, sub)
-    asyncio.run(sender.on_event(P, {"type": "sub_agent.completed", "project_id": P,
-                                    "handle": H, "summary": "Wrote hello.txt",
-                                    "session_id": S, "pinned": True}))
+    asyncio.run(_event(sender, P, {"type": "sub_agent.completed", "project_id": P,
+                                   "handle": H, "summary": "Wrote hello.txt",
+                                   "session_id": S, "pinned": True}))
     assert len(post.calls) == 1
     msg = json.loads(webpush.decrypt(post.calls[0][2], key, auth))
     assert msg == {"title": "Garden · Task completed", "body": "Wrote hello.txt",
@@ -242,12 +248,12 @@ def test_dispatched_worker_then_management_idle_is_one_push(tmp_path):
     subs.put(pid, _phone_sub("http://127.0.0.1:9/push/1")[0])
 
     async def run():
-        await sender.on_event(P, {"type": "agent.status", "status": "running",
-                                  "source": "management", "session_id": S})
-        await sender.on_event(P, {"type": "sub_agent.completed", "handle": H,
-                                  "summary": "done", "session_id": S})
-        await sender.on_event(P, {"type": "agent.status", "status": "idle",
-                                  "source": "management", "session_id": S})
+        await _event(sender, P, {"type": "agent.status", "status": "running",
+                                 "source": "management", "session_id": S})
+        await _event(sender, P, {"type": "sub_agent.completed", "handle": H,
+                                 "summary": "done", "session_id": S})
+        await _event(sender, P, {"type": "agent.status", "status": "idle",
+                                 "source": "management", "session_id": S})
     asyncio.run(run())
     assert len(post.calls) == 1
 
@@ -339,14 +345,14 @@ class TestWatching:
         s.register_socket(pid, closer)
         s.note_heard(pid, closer)
         ev = {"type": "approval.request", "what": "Run: ls"}
-        asyncio.run(sender.on_event(P, ev))
+        asyncio.run(_event(sender, P, ev))
         assert post.calls == []                 # on screen: it sees the card
         s.note_heard(pid, closer, hidden=True)  # locked
-        asyncio.run(sender.on_event(P, ev))
+        asyncio.run(_event(sender, P, ev))
         assert len(post.calls) == 1
         s.note_heard(pid, closer, hidden=False)
         clock.t += paired_phones.WATCH_WINDOW_S + 1   # suspended, never said so
-        asyncio.run(sender.on_event(P, ev))
+        asyncio.run(_event(sender, P, ev))
         assert len(post.calls) == 2
 
 
