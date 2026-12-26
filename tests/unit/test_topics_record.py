@@ -58,7 +58,7 @@ def test_note_is_filed_with_its_labels_and_shows_in_the_index(ws):
     assert {k: b.fields.get(k) for k in ("kind", "before", "also", "by", "session")} == {
         "kind": "lesson", "before": "flying outdoors", "also": "buying", "by": "codex", "session": "s9"}
     assert b.id and b.created
-    assert "**Warnings before:** flying outdoors" in text(ws, "INDEX.md")
+    assert "flying outdoors" not in text(ws, "INDEX.md")
     assert "Never fly near a power line" in text(ws, "topics/buying.md")
 
 
@@ -126,7 +126,7 @@ def test_agents_own_file_tools(ws):
     assert topics.read_history(ws, "flying").notes[0].id == "wind"
     t, = topics.read_page(ws, topics.TRAY).notes
     assert t.text == "A loose end before: lunch"           # no kind: it is just text
-    assert "Warnings before:** launching" in text(ws, "INDEX.md")
+    assert b.fields["before"] == "launching" and "launching" not in text(ws, "INDEX.md")
     assert os.path.exists(p)
 
 

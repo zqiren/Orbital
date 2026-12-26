@@ -207,15 +207,16 @@ def test_topic_names():
 
 # --- the index --------------------------------------------------------------
 
-def test_index_lines_warnings_tray_and_key_part(ws):
+def test_index_lines_tray_and_key_part(ws):
     put(ws, "INDEX.md", "# INDEX\n\n## Key files\n- `CLAUDE.md` — how to build\n", sub="")
     put(ws, "releasing.md", HEAD + "\n- A\n  <!--mem id:a before:\"tagging a release\"-->\n- B\n  <!--mem id:b before:\"Tagging a release\"-->\n")
     topics.add_notes(ws, topics.TRAY, [note("Loose end", before="rebooting")])
     topics.refresh_index(ws)
     text = index(ws)
     assert text.startswith("# INDEX\n\n## Key files\n- `CLAUDE.md` — how to build\n\n<!--topics:start")
-    assert "- Releasing a version. **Warnings before:** tagging a release → `orbital/topics/releasing.md`" in text
-    assert "- Loose end **Warning before:** rebooting" in text
+    assert "- Releasing a version. → `orbital/topics/releasing.md`" in text
+    assert "- Loose end\n" in text
+    assert "tagging a release" not in text.lower() and "rebooting" not in text   # warnings stay on the page
     assert text.rstrip().endswith("<!--topics:end-->")
     before = os.stat(topics.index_path(ws)).st_mtime_ns
     assert topics.refresh_index(ws) is False
@@ -246,10 +247,10 @@ def test_an_index_cut_from_the_end_is_rebuilt(ws):
     assert index(ws) == full
 
 
-def test_groups_never_hide_a_warning(ws):
+def test_grouped_pages_share_one_line(ws):
     for n in ("a", "b", "c"):
-        warn = ' before:"x"' if n == "c" else ""
-        put(ws, f"{n}.md", f"---\nformat: 1\ntitle: T{n}\nwhen: When {n}\ngroup: Old work\n---\n\n- N{n}\n  <!--mem id:{n}{warn}-->\n")
+        group = "" if n == "c" else "group: Old work\n"
+        put(ws, f"{n}.md", f"---\nformat: 1\ntitle: T{n}\nwhen: When {n}\n{group}---\n\n- N{n}\n  <!--mem id:{n} before:\"x\"-->\n")
     topics.reconcile(ws)
     text = index(ws)
     assert "- Old work: Ta; Tb → `orbital/topics/_group-old-work.md`" in text

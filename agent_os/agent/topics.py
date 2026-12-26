@@ -60,7 +60,7 @@ LABELS = (
     "kind",         # lesson | decision | fact | file
     "by",           # the agent that wrote it
     "source",       # where an imported note came from
-    "before",       # the action this note warns about
+    "before",       # the action this note warns about; it leads its page
     "also",         # another topic it belongs to as well (comma separated)
     "replaces",     # id(s) of the note(s) it replaced
     "replaced_by",  # on a note in history: the id that replaced it
@@ -875,27 +875,17 @@ def split_index(text: str | None) -> tuple[str, list[str]]:
 
 
 def _topic_line(page: Page) -> str:
-    warn: list[str] = []
-    for b in page.notes:
-        w = clean_label(b.fields.get("before", ""))
-        if w and w.lower() not in (x.lower() for x in warn):
-            warn.append(w)
     when = clean_label(page.when, 240).rstrip(".。;；")
-    danger = f" **Warnings before:** {'; '.join(warn)}" if warn else ""
-    return f"- {when}.{danger} → `{rel_page(page.name)}`"
-
-
-def has_warning(page: Page) -> bool:
-    return any(b.fields.get("before") for b in page.notes)
+    return f"- {when}. → `{rel_page(page.name)}`"
 
 
 def _groups(all_pages: list[Page]) -> dict[str, list[Page]]:
-    """Pages folded under one index line, by the ``group`` in their header. A
-    page that warns is never folded, and one page alone is no group."""
+    """Pages folded under one index line, by the ``group`` in their header. One
+    page alone is no group."""
     out: dict[str, list[Page]] = {}
     for p in all_pages:
         g = p.fields.get("group", "")
-        if g and p.readable and not has_warning(p):
+        if g and p.readable:
             out.setdefault(g, []).append(p)
     return {g: ps for g, ps in out.items() if len(ps) > 1}
 
@@ -932,8 +922,7 @@ def build_region(workspace: str, all_pages: list[Page], prev: list[str]) -> list
     if tray.notes:
         rows += ["", TRAY_HEADING]
         for b in tray.notes:
-            w = clean_label(b.fields.get("before", ""))
-            rows.append(f"- {_headline(b)}" + (f" **Warning before:** {w}" if w else ""))
+            rows.append(f"- {_headline(b)}")
     alone = [n for n in _history_names(workspace) if n not in {p.name for p in all_pages}]
     if alone:
         rows += ["", f"{HISTORY_LINE} " + ", ".join(f"`{rel_page('history/' + n)}`" for n in alone)]

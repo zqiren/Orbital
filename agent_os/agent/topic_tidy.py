@@ -518,8 +518,8 @@ def _old_job(workspace: str) -> Job | None:
     else:
         ask = ("\nFile each note under the topic whose \"when\" line names the moment a later agent will\n"
                "need it. If two topics fit, choose one and name the other in \"also\". If none fits, use\n"
-               "\"tray\". Do not make new topics. \"before\" is shown to every agent at the start, so give it\n"
-               "for a note that warns against an action and name the moment just before the harm.\n" + _SPLIT_RULE)
+               "\"tray\". Do not make new topics. \"before\" puts a note at the top of its\n"
+               "page. Give it only when doing the action does harm; most notes, and decisions, have none.\n" + _SPLIT_RULE)
         form = _FILE_FORM
     prompt = (_HEAD + ask + "\nTopics:\n" + _data(_list(known)) + "\nNotes:\n"
               + _data("\n\n".join(map(_shown, batch))) + _TAIL + form)
@@ -691,7 +691,6 @@ def _compare_job(workspace: str, page: topics.Page) -> Job | None:
                 gone[eid] = by
         with guarded(workspace):
             for eid, by in gone.items():
-                _hand_over_warning(workspace, page.name, here[eid], by)
                 topics.retire(workspace, eid, replaced_by=by)
             for pair in answer.get("disagree") or []:
                 if isinstance(pair, list) and len(pair) == 2 and set(pair) <= set(here) - set(gone) \
@@ -716,18 +715,6 @@ def _label(workspace: str, name: str, eid: str, key: str, value: str) -> None:
     if value not in have:
         topics.write_page(p, topics.replace_note(
             p.body, b, topics.set_labels(b.lines, {key: ",".join([*have, value])})))
-
-
-def _hand_over_warning(workspace: str, name: str, old: state_blocks.Block, by: str) -> None:
-    """The action a leaving note warned about stays in the index: the note
-    that takes its place warns about it unless it names one itself."""
-    if not old.fields.get("before"):
-        return
-    p = topics.read_page(workspace, name)
-    b = next((b for b in p.notes if b.id == by), None)
-    if b is not None and not b.fields.get("before"):
-        topics.write_page(p, topics.replace_note(
-            p.body, b, topics.set_labels(b.lines, {"before": old.fields["before"]})))
 
 
 # --- the index ---------------------------------------------------------------
@@ -833,7 +820,7 @@ def _index_job(workspace: str) -> Job | None:
             return _index_job(workspace)
         return Job("index:join", ",".join(p.name for p in small), prompt, apply)
 
-    calm = sorted((p for p in pages if not topics.has_warning(p) and not p.fields.get("group")),
+    calm = sorted((p for p in pages if not p.fields.get("group")),
                   key=lambda p: p.touched())
     calm = calm[: max(4, len(calm) // 2)]
     groups = sorted({p.fields["group"] for p in pages if p.fields.get("group")})

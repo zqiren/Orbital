@@ -45,8 +45,7 @@ def test_start_holds_rules_index_with_full_paths_and_status(topic_ws, tmp_path):
     parts = topic_views.collect(topic_ws, "codex", preferences_path=str(prefs))
     text = topic_views.start_text(topic_ws, parts)
     assert "Always say please." in text and "x" * 30_000 in text       # whole, never cut
-    assert (f"- Flying a kite. **Warnings before:** flying outdoors → "
-            f"`{topic_ws}/orbital/topics/flying.md`") in text
+    assert f"- Flying a kite. → `{topic_ws}/orbital/topics/flying.md`" in text
     assert f"`{topic_ws}/orbital/skills/x/SKILL.md`" in text and "`src/`" in text
     assert "Shipping the kite app." in text
     assert "Never fly in a storm" not in text                          # that is on the page

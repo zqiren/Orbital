@@ -682,7 +682,7 @@ def test_a_when_line_the_user_wrote_meanwhile_stays(tmp_path):
     assert get(ws, "topics/big.md") == mine and topics.topic_names(ws) == ["big"]
 
 
-def test_comparing_retires_a_replaced_note_and_keeps_its_warning(tmp_path):
+def test_comparing_retires_a_replaced_note_and_its_warning(tmp_path):
     ws = started(str(tmp_path))
     ids = topics.add_notes(ws, "ci", [
         topics.make_note("The runner is macos-14", before="changing the CI runner"),
@@ -695,21 +695,21 @@ def test_comparing_retires_a_replaced_note_and_keeps_its_warning(tmp_path):
     assert ok == ("compare:ci", True)
     page = {b.id: b for b in topics.read_page(ws, "ci").notes}
     assert set(page) == set(ids[1:])
-    assert page[ids[1]].fields["before"] == "changing the CI runner"
+    assert "before" not in page[ids[1]].fields             # what replaces a warning is no warning
     assert page[ids[2]].fields["disagrees"] == ids[3] and page[ids[3]].fields["disagrees"] == ids[2]
     gone = topics.read_history(ws, "ci").notes
     assert [(b.id, b.fields["replaced_by"]) for b in gone] == [(ids[0], ids[1])]
-    assert "Before changing CI. **Warnings before:** changing the CI runner" in get(ws, "INDEX.md")
+    assert "- Before changing CI. →" in get(ws, "INDEX.md")
     assert topic_tidy.next_job(ws) is None
 
 
 # --- the index --------------------------------------------------------------
 
-def test_a_long_index_is_shortened_in_three_steps_and_warnings_stay_visible(tmp_path):
+def test_a_long_index_is_shortened_in_three_steps(tmp_path):
     ws = started(str(tmp_path))
     put(ws, "INDEX.md", "# INDEX\n\n- `web/ci.yml` — the pipeline\n")
     for i in range(90):
-        topics.add_notes(ws, f"t{i:02}", [topics.make_note(f"Fact {i}", before="danger 7" if i == 7 else "")],
+        topics.add_notes(ws, f"t{i:02}", [topics.make_note(f"Fact {i}")],
                          title=f"Topic {i}", when=f"Before thing {i}", today=f"2026-01-{1 + i % 28:02}")
     topics.reconcile(ws)
     notes = all_words(ws)
@@ -719,7 +719,7 @@ def test_a_long_index_is_shortened_in_three_steps_and_warnings_stay_visible(tmp_
     assert_nothing_lost(ws, notes)
     assert topic_tidy.index_size(ws)[0] <= 80
     index = get(ws, "INDEX.md")
-    assert "danger 7" in index and "web/ci.yml" not in index
+    assert "web/ci.yml" not in index
     assert "`web/ci.yml` — the pipeline" in all_words(ws)
     listed = index + "".join(get(ws, f"topics/{n}") for n in os.listdir(os.path.join(ws, ORBITAL, "topics"))
                              if n.startswith("_group-"))
