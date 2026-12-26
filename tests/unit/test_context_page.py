@@ -174,7 +174,30 @@ def test_versions_keep_writes_with_one_session(tmp_path):
         ("a.md", "create", ["s1"]), ("a.md", "modify", []), ("c.pdf", "create", ["s2"]),
         ("orbital/DECISIONS.md", "modify", []),
     ]
-    assert art.memory_writers(rows, "orbital/DECISIONS.md")["you"] is True
+    assert art.memory_writers(rows, ["orbital/DECISIONS.md"])["you"] is True
+
+
+def test_a_project_with_topic_files_shows_the_same_four_names(tmp_path, monkeypatch):
+    from agent_os.agent import topic_move, topics
+    from tests.unit.test_topics_tidy import drain, old_project
+    from tests.unit.test_context_page_shape import EXTRAS, _checker
+    from tests.unit.topic_standin import StandIn
+    monkeypatch.setattr(topics, "ENABLED", True)
+    ws = str(tmp_path)
+    old_project(ws)
+    before = {f["key"]: len(f["entries"]) for f in memory.read_memory(ws)["files"]}
+    topic_move.adopt(ws)
+    drain(ws, StandIn(1))
+    mem = memory.read_memory(ws)
+    files = {f["key"]: f for f in mem["files"]}
+    assert list(files) == list(memory.FILES)
+    assert files["decisions"]["entries"] and files["lessons"]["entries"]
+    assert sum(len(files[k]["entries"]) for k in ("decisions", "lessons")) >= before["decisions"] + before["lessons"]
+    assert files["lessons"]["path"] == "orbital/INDEX.md" and files["lessons"]["loads"] > 0
+    out = page.project_context({"project_id": "p", "workspace": ws}, [])
+    assert _checker().problems(json.loads(json.dumps(out)), EXTRAS) == []
+    row = next(f for f in out["memory"]["files"] if f["key"] == "lessons")
+    assert row["path"] == "orbital/INDEX.md" and "paths" not in row
 
 
 # -------------------------------------------------------------- assembly

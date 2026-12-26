@@ -25,6 +25,7 @@ from agent_os.telemetry.diagnostics import (
     error_class_of,
     install_kind_of,
 )
+from agent_os.agent import topic_move, topics
 from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
@@ -2303,6 +2304,10 @@ class SubAgentManager:
         # workspace launcher; the env attributes them to this session.
         jobs_enabled = self._prepare_worker_jobs(
             manifest, project_id, session_id, handle, workspace, env)
+        # Before the switch below: a new project's first chat counts too.
+        if workspace and not (project or {}).get("is_scratch"):
+            await asyncio.to_thread(topic_move.first_use, workspace)
+        await self._own_memory_off(manifest, workspace, env)
         transport_kind = getattr(manifest.runtime, "transport", None)
         jobs_hint = (worker_instructions(detect_os(), codex=transport_kind == "codex-appserver")
                      if jobs_enabled else None)
@@ -2386,7 +2391,9 @@ class SubAgentManager:
                         "(transport=%s mode=%s does not forward system_prompt).",
                         project_id, handle, transport_hint, runtime_mode,
                     )
-                else:
+                elif not await asyncio.to_thread(topics.active, workspace):
+                    # A project with topic pages has one memory for every
+                    # agent and none of an agent's own.
                     # F4 / dispatch 2026-05-20 §5: lock-guarded variant. Two
                     # concurrent dispatches of the same sub-agent within one
                     # project will serialize through ``_memory_write_locks``.
@@ -2743,6 +2750,18 @@ class SubAgentManager:
     # Spec 134 Part B (d): workers whose shell is their own start background
     # jobs with the workspace launcher (claude-code keeps run_in_background).
     _JOB_LAUNCHER_TRANSPORTS = ("codex-appserver", "pi-rpc")
+
+    async def _own_memory_off(self, manifest, workspace: str, env: dict) -> None:
+        """Claude Code goes without its own notes about this project when none
+        of them is missing from the project's memory (``topic_import``): from
+        the start in a new project, after the merge in one where it kept some.
+        Its variable turns off reading and writing; its files stay as they
+        are. No other agent's switch is known to work."""
+        if getattr(manifest, "slug", None) != "claude-code" or not workspace:
+            return
+        from agent_os.agent import topic_import
+        if await asyncio.to_thread(topic_import.own_memory_replaced, workspace, "claude"):
+            env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
 
     def _prepare_worker_jobs(self, manifest, project_id: str, session_id: str,
                              handle: str, workspace: str, env: dict) -> bool:
@@ -3675,6 +3694,7 @@ class SubAgentManager:
         self._note_turn_owner(prompt)
         self._note_hidden_turn(prompt, project_id, session_id, handle)
         carries_start_memory = False
+        topic_memory_sent = None
         self._process_manager.set_active_dispatch(
             project_id, handle, prompt.dispatch_id, session_id=session_id)
         if self._sends_alone(prompt):
@@ -3707,10 +3727,16 @@ class SubAgentManager:
                 session_search=self._offers_session_search(adapter, prompt.initiator))
             skills_note = await self._worker_skills_note(
                 adapter, project_id, session_id, handle)
-            user_files = await self._worker_user_files_note(
-                adapter, project_id, session_id, handle)
-            carries_start_memory, start_memory = await self._worker_start_memory(
+            topic_memory = await self._worker_topic_memory(
                 adapter, prompt, project_id, session_id, handle)
+            if topic_memory is None:
+                user_files = await self._worker_user_files_note(
+                    adapter, project_id, session_id, handle)
+                carries_start_memory, start_memory = await self._worker_start_memory(
+                    adapter, prompt, project_id, session_id, handle)
+            else:                              # the user's rules are in it as text
+                user_files = ""
+                start_memory, topic_memory_sent = topic_memory
             if start_memory:
                 preamble = f"{start_memory}\n\n{preamble}"
             if user_files:
@@ -3733,6 +3759,8 @@ class SubAgentManager:
             raise
         if carries_start_memory:
             self._mark_start_memory_sent(adapter, (project_id, session_id, handle))
+        if topic_memory_sent is not None:
+            await asyncio.to_thread(topic_memory_sent)
 
         if self._lifecycle_observer:
             await self._lifecycle_observer.on_message_routed(
@@ -3880,6 +3908,62 @@ class SubAgentManager:
             logger.warning("project memory block failed for %s/%s — dispatching without",
                            project_id, handle, exc_info=True)
             return False, ""
+
+    async def _worker_topic_memory(self, adapter, prompt: _QueuedPrompt, project_id: str,
+                                   session_id: str, handle: str):
+        """For a project with topic pages: ``(block or "", what to call once
+        the message went out)``; None for every other project.
+
+        Everything on a thread's first message, then only what changed in the
+        rules and the index, and everything again after a set amount of
+        conversation (``topic_views.for_worker``). Every worker gets it, the
+        pinned one and the dispatched ones, because a warning is only useful
+        to the agent about to act. A turn the daemon sends carries none.
+        Never raises: a failure dispatches without it."""
+        store = self._project_store
+        if store is None:
+            return None
+
+        def build():
+            from agent_os.agent import topic_views, topics
+            project = store.get_project(project_id) or {}
+            workspace = project.get("workspace") or ""
+            if project.get("is_scratch"):
+                return None
+            topic_move.first_use(workspace)      # a chat open since before the update
+            if not topics.active(workspace):
+                return None
+            if prompt.daemon_turn or getattr(prompt, "hidden", False):
+                return "", None
+            views = self.__dict__.get("_topic_views_sent")
+            if views is None:
+                folder = getattr(store, "_data_dir", None)
+                views = self._topic_views_sent = topic_views.SentViews(
+                    folder if isinstance(folder, str) else None)
+            key = (project_id, session_id, handle)
+            status = getattr(adapter, "_resume_status", None)
+            fresh = (isinstance(status, tuple) and bool(status) and status[0] == "fresh"
+                     and getattr(adapter, "_topic_memory_primed", None) is not True)
+            path = str(getattr(self._transcripts.get(key), "filepath", "") or "")
+            size = os.path.getsize(path) if path and os.path.isfile(path) else 0
+            prefs, user_memory = self._user_file_paths()
+            sent = views.get(key)
+            text, parts, whole = topic_views.for_worker(
+                workspace, handle, sent, new_thread=fresh, size=size, transcript=path,
+                preferences_path=prefs, user_memory_path=user_memory)
+
+            def went_out():
+                adapter._topic_memory_primed = True
+                views.put(key, parts, size if whole else sent["size"],
+                          path if whole else sent["transcript"])
+            return text, went_out
+
+        try:
+            return await asyncio.to_thread(build)
+        except Exception:
+            logger.warning("project memory failed for %s/%s — dispatching without",
+                           project_id, handle, exc_info=True)
+            return "", None
 
     def _mark_start_memory_sent(self, adapter, key: tuple) -> None:
         """The worker's first pinned message went out (called only after the

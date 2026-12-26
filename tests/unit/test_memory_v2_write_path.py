@@ -68,10 +68,10 @@ def test_format_headers_state_the_one_shape_and_index_granularity():
     assert "source of truth" in idx and "*_ARCHIVE.md" in idx
 
 
-def test_prompt_memory_section_carries_the_new_contract():
+def test_prompt_memory_section_carries_the_new_contract(tmp_path):
     from agent_os.agent.prompt_builder import Autonomy, PromptBuilder, PromptContext
     _, semi, _ = PromptBuilder().build(PromptContext(
-        workspace="/tmp/ws", model="m", autonomy=Autonomy.HANDS_OFF, enabled_agents=[],
+        workspace=str(tmp_path), model="m", autonomy=Autonomy.HANDS_OFF, enabled_agents=[],
         tool_names=["read", "write", "edit"], os_type="macos", datetime_now="2026-10-20T00:00:00",
     ))
     assert "Do not update the memory files during a run." in semi

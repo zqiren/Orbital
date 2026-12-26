@@ -318,7 +318,7 @@ export function defaultChecked(file: TurnFile): boolean {
 }
 
 /**
- * The four Layer-1 memory files (D11). The memory record writes them as
+ * The Layer-1 memory files (D11) and the topic pages. The memory record writes them as
  * Orbital's own bookkeeping, so they never count as "what the agent did to my
  * files": not in the changed-files line, and in the undo sheet listed last,
  * unchecked, under 记忆, so undoing a turn never silently rewinds memory.
@@ -331,7 +331,8 @@ const MEMORY_FILES = new Set([
 ]);
 
 export function isMemoryFile(path: string): boolean {
-  return MEMORY_FILES.has(path.replace(/^\.\//, ''));
+  const p = path.replace(/^\.\//, '');
+  return MEMORY_FILES.has(p) || p.startsWith('orbital/topics/');
 }
 
 export function splitTurnFiles(files: TurnFile[]): { work: TurnFile[]; memory: TurnFile[] } {

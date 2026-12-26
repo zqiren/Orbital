@@ -46,7 +46,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from agent_os.agent import memory_entries as _mem
+from agent_os.agent import memory_entries as _mem, topics
 from agent_os.utils.text_io import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -1112,7 +1112,9 @@ class IndexNotes:
 
 
 def _index_text(workspace: str) -> str | None:
-    return read_text_lenient(os.path.join(workspace, "orbital", FILE_BY_KEY["index"]))
+    """INDEX.md, without the topic lines Orbital builds itself (``topics``)."""
+    text = read_text_lenient(os.path.join(workspace, "orbital", FILE_BY_KEY["index"]))
+    return topics.split_index(text)[0] if text and topics.active(workspace) else text
 
 
 def index_notes(workspace: str, changed_files, *, files_root: str | None = None,
@@ -1289,7 +1291,7 @@ def keep_index_archive_lines(workspace: str, before: str | None) -> bool:
     pass's own rule (``_keep_archive_lines``) against the INDEX text from
     before the turn. Writes through the daemon's write path. Returns True
     when a line came back. Never raises."""
-    if not workspace or before is None:
+    if not workspace or before is None or topics.active(workspace):
         return False
     try:
         from agent_os.agent.workspace_files import WorkspaceFileManager

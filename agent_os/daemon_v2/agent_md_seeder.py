@@ -84,30 +84,36 @@ brand-new project this file may be the only one present.
   `- done <id> "<the user's own words>"`; when they decline it,
   `- dropped <id> "<their words>"`. Close only with the user's own words, and
   never re-propose a dropped ask. The file's first line repeats this grammar.
-- **`orbital/DECISIONS.md`** — settled decisions and the reasoning behind
-  them. Read before re-litigating anything that sounds already decided.
-- **`orbital/LESSONS.md`** — hard-won gotchas and playbooks from past
-  failures.
-- **`orbital/INDEX.md`** — the navigation map: one line per path. Start here
-  when you do not know where something lives.
+- **`orbital/INDEX.md`** — the project's key files, and one line per topic
+  that says when to read it. Read it at the start, and again when the work
+  changes direction.
+- **`orbital/topics/`** — what the project learned, one file per topic:
+  decisions with their reasons, lessons, facts. Open a topic file when its
+  line in INDEX.md matches what you are about to do. `history/` in it holds
+  notes that were replaced.
 - **`orbital/instructions/`** — standing goals, scope, and the user's own
   directives for whoever operates this workspace. Read these to understand
   *why* the conventions here exist.
 - **`orbital/skills/`** — reusable multi-step procedures, captured once a
   workflow has repeated. Check here before inventing an approach from scratch.
-- **`orbital/sub_agents/<slug>/MEMORY.md`** — private memory for one
-  sub-agent. If you are that agent, this file is yours to read and append to
-  across dispatches.
+
+This is the one memory of the project, shared by every agent that works in it.
+Do not keep notes about the project in a memory of your own: no other agent
+would see them. Orbital saves what you learn when it runs you. If you were
+started without Orbital, add what a later agent needs to
+`orbital/topics/_tray.md`, one `- ` line per fact with its reason; Orbital
+sorts it into a topic later.
 
 `orbital/INDEX.md` describes the layout as it actually is today. Where this
 file's map has drifted from it, believe INDEX.md.
 
 ## Write posture
 
-Read everything above freely. `PROJECT_STATE.md`, `DECISIONS.md`,
-`LESSONS.md`, `INDEX.md` and `orbital/instructions/` are kept by Orbital:
+Read everything above freely. `PROJECT_STATE.md`, `INDEX.md`,
+`orbital/topics/` and `orbital/instructions/` are kept by Orbital:
 change them only when Orbital asks you to record (a message that starts with
-`[Orbital memory]`) or the user asks you to. Put the work itself in the
+`[Orbital memory]`) or the user asks you to. The one exception is the
+tray line above. Put the work itself in the
 workspace, where it fits. `orbital/ASKS.md` follows its own append-only rule
 above.
 
@@ -126,9 +132,8 @@ depends on.
 
 1. `orbital/PROJECT_STATE.md` — where things stand.
 2. `orbital/ASKS.md` — what is waiting on the user.
-3. `orbital/DECISIONS.md` — what is already settled.
-4. `orbital/LESSONS.md` — recent entries especially.
-5. `orbital/INDEX.md` — where everything lives.
+3. `orbital/INDEX.md` — where everything lives, and which topic files match
+   what you are about to do.
 """
 
 
@@ -378,9 +383,99 @@ depends on.
 5. `orbital/INDEX.md` — where everything lives.
 """
 
+# Up to v0.29.0: before the topic files.
+_TEMPLATE_V0_29 = """# AGENTS.md — read this first
+
+Onboarding for any agentic tool landing in this project — Claude Code, Codex,
+Cursor, Copilot, or otherwise. Read this before touching anything.
+
+Orbital generated this file when the project was created, and never rewrites
+it. Edit it freely; your changes will not be overwritten. Where it disagrees
+with a hand-authored `CLAUDE.md` or anything under `orbital/instructions/`,
+those win.
+
+## This project
+
+- **Project:** {project_name}
+- **Orbital agent:** {agent_name}
+- **Workspace:** the directory this file sits in.
+
+## The memory system
+
+Orbital is an agent orchestration platform: a management agent works on this
+project across many sessions and keeps what it learns on disk instead of
+starting cold each time. That memory lives in `orbital/`, beside this file.
+Read it to recover context.
+
+These files accumulate as the project runs. One that does not exist yet simply
+means nothing has been recorded there; it is not a broken install. In a
+brand-new project this file may be the only one present.
+
+- **`orbital/PROJECT_STATE.md`** — what is true *right now*: current focus,
+  work in progress, blockers, next steps. Read it first, every session.
+- **`orbital/ASKS.md`** — what is waiting on the user: decisions they have
+  not made, things they said they will do themselves, dated commitments. It
+  is an append-only log, one line per event, and the one file here whose
+  lines you must never edit or delete. Open an ask only for something that
+  has to outlive the conversation (a question you can ask in chat stays in
+  chat): something with a date, something the user said they will do
+  themselves, or a decision the user put off for later ("I'll decide after
+  …") while you carry on. A TBD note in a file or in chat is not an ask —
+  only ASKS.md reaches the user's Workbench. Add `- open <text>` or
+  `- open due:YYYY-MM-DD <text>` and Orbital stamps the id and date. When the user answers or completes one, add
+  `- done <id> "<the user's own words>"`; when they decline it,
+  `- dropped <id> "<their words>"`. Close only with the user's own words, and
+  never re-propose a dropped ask. The file's first line repeats this grammar.
+- **`orbital/DECISIONS.md`** — settled decisions and the reasoning behind
+  them. Read before re-litigating anything that sounds already decided.
+- **`orbital/LESSONS.md`** — hard-won gotchas and playbooks from past
+  failures.
+- **`orbital/INDEX.md`** — the navigation map: one line per path. Start here
+  when you do not know where something lives.
+- **`orbital/instructions/`** — standing goals, scope, and the user's own
+  directives for whoever operates this workspace. Read these to understand
+  *why* the conventions here exist.
+- **`orbital/skills/`** — reusable multi-step procedures, captured once a
+  workflow has repeated. Check here before inventing an approach from scratch.
+- **`orbital/sub_agents/<slug>/MEMORY.md`** — private memory for one
+  sub-agent. If you are that agent, this file is yours to read and append to
+  across dispatches.
+
+`orbital/INDEX.md` describes the layout as it actually is today. Where this
+file's map has drifted from it, believe INDEX.md.
+
+## Write posture
+
+Read everything above freely. `PROJECT_STATE.md`, `DECISIONS.md`,
+`LESSONS.md`, `INDEX.md` and `orbital/instructions/` are kept by Orbital:
+change them only when Orbital asks you to record (a message that starts with
+`[Orbital memory]`) or the user asks you to. Put the work itself in the
+workspace, where it fits. `orbital/ASKS.md` follows its own append-only rule
+above.
+
+The one hands-off zone is machine-managed runtime state, which nobody
+hand-edits — agent or human:
+
+- `orbital/sessions/` — session transcripts
+- `orbital/ledger/` — cost and usage records
+- `orbital/tool-results/` — captured tool output
+- `orbital/sub_agents/*/*.jsonl` — sub-agent dispatch transcripts
+
+Reading those while debugging is fine; editing them corrupts state Orbital
+depends on.
+
+## Recovering context
+
+1. `orbital/PROJECT_STATE.md` — where things stand.
+2. `orbital/ASKS.md` — what is waiting on the user.
+3. `orbital/DECISIONS.md` — what is already settled.
+4. `orbital/LESSONS.md` — recent entries especially.
+5. `orbital/INDEX.md` — where everything lives.
+"""
+
 _HISTORICAL_TEMPLATES: tuple[str, ...] = (_TEMPLATE_PRE_ASKS,)
 #: Seeds recognised as unedited but left as they are by the reseed.
-_KEPT_TEMPLATES: tuple[str, ...] = (_TEMPLATE_V0_21,)
+_KEPT_TEMPLATES: tuple[str, ...] = (_TEMPLATE_V0_21, _TEMPLATE_V0_29)
 
 
 # The two lines of a seeded file that vary per project. Everything else is the

@@ -32,6 +32,14 @@ def _skill(folder, name, description="Does a thing."):
     return os.path.join(folder, name, "SKILL.md")
 
 
+@pytest.fixture(autouse=True)
+def old_files(monkeypatch):
+    """A project that still keeps DECISIONS.md and LESSONS.md: one Orbital
+    could not change to topic files. The rest is in test_topics_views.py."""
+    from agent_os.agent import topics
+    monkeypatch.setattr(topics, "ENABLED", False)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     home = tmp_path / "home"

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { capsuleSummaryText } from '../components/ChatView';
 import { describe, it, expect } from 'vitest';
 import {
   transformChatHistory,
@@ -3089,6 +3090,19 @@ describe('transformChatHistory — the tidy pass row (_kind: memory_tidy)', () =
       expect(failed.memory_tidy).toEqual({ outcome: 'failed', archived: 0, restored: 0, error: 'turn timed out' });
       expect(failed.status).toBe('error');
     }
+  });
+
+  it('keeps where the copy is on the row that says the memory is being organized by topic', () => {
+    const items = transformChatHistory([
+      user('go', TS),
+      asst({ content: 'Done.', timestamp: TS2 }),
+      tidyRow({ outcome: 'topics_started', backup: 'orbital/backup-x' }, 'Organizing', TS3),
+    ]);
+    const row = items[2];
+    expect(row.type === 'agent_run' && row.memory_tidy).toEqual(
+      { outcome: 'topics_started', archived: 0, restored: 0, backup: 'orbital/backup-x' });
+    expect(row.type === 'agent_run' && capsuleSummaryText(row)).toBe(
+      "Organizing this project's memory by topic · full copy in orbital/backup-x");
   });
 
   it('never interrupts an open management capsule: the tidy row closes it first', () => {

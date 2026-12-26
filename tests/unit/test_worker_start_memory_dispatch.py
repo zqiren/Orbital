@@ -39,6 +39,14 @@ def _write(ws, files):
             f.write(text)
 
 
+@pytest.fixture(autouse=True)
+def old_files(monkeypatch):
+    """A project that still keeps DECISIONS.md and LESSONS.md: one Orbital
+    could not change to topic files. The rest is in test_topics_views.py."""
+    from agent_os.agent import topics
+    monkeypatch.setattr(topics, "ENABLED", False)
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     home, ws = tmp_path / "home", tmp_path / "ws"

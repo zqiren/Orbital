@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from agent_os.agent.providers.types import is_rejected_credential
 from agent_os.agent import asks as asks_mod
+from agent_os.agent import topic_move, topics
 from agent_os.agent.context import (
     ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager,
     ask_card_row,
@@ -33,6 +34,7 @@ from agent_os.agent.loop import (
     classify_written_path,
     maybe_raise_unsandboxed_run,
     project_goals_missing,
+    user_texts,
 )
 from agent_os.agent.prompt_builder import PromptBuilder, PromptContext
 from agent_os.agent.providers.openai_compat import LLMProvider
@@ -64,6 +66,7 @@ from agent_os.daemon_v2.provider_errors import (
     classify_llm_error,
 )
 from agent_os.daemon_v2.settings_store import card_display_name
+from agent_os.daemon_v2.topic_keeper import TopicKeeper
 from agent_os.daemon_v2.models import (
     AgentConfig,
     SessionKey,
@@ -1759,6 +1762,9 @@ class AgentManager:
         working_dir = self._working_dir_of(config.workspace, session)
         if working_dir != config.workspace:
             config = dataclasses.replace(config, working_dir=working_dir)
+
+        if not config.is_scratch:
+            await asyncio.to_thread(topic_move.first_use, config.workspace)
 
         # Guard: check platform capabilities (skip for NullProvider / no isolation)
         if self._platform_provider is not None:
@@ -3642,6 +3648,7 @@ class AgentManager:
             if isinstance(project, dict) and project.get("is_scratch"):
                 return
             if not self._worker_record_transport_eligible(project_id, session_id, handle):
+                self.topic_upkeep(project_id, session_id, handle)
                 return
             if not self._worker_quiescent(project_id, session_id, handle):
                 return
@@ -3664,6 +3671,7 @@ class AgentManager:
             if wrote_memory and not goals_missing:
                 # The turn recorded itself: the next record starts after it.
                 self._set_recorded_through(project_id, session_id, handle, through)
+                self._schedule_topic_absorb(project_id, session_id, handle)
                 return
             if goals_missing:
                 self._stamp_goals_pending(project_id, True)
@@ -3718,7 +3726,7 @@ class AgentManager:
             fork=False, workspace=workspace, files_root=files_root, until=until)
         text = build_worker_memory_record_text(
             changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes,
-            record_files=files, boundary=record_fork.boundary_line(span))
+            record_files=files, boundary=record_fork.boundary_line(span), workspace=workspace)
         key = (project_id, session_id, handle)
         before = memory_editor.read_index(workspace) if workspace else None
         if before is not None:
@@ -3885,7 +3893,7 @@ class AgentManager:
                     if record_fork.RECORD_VIA == record_fork.RECORD_BY_REPLY:
                         outcome, recorded = await self._record_in_reply(
                             project_id, session_id, handle, changed, asked,
-                            workspace=workspace, store=store, cut=cut)
+                            workspace=workspace, store=store, cut=cut, session=session)
                         path = "reply"
                         record_fork.add_usage(usage, outcome.usage)
                         if outcome.ok and not recorded:
@@ -3893,11 +3901,14 @@ class AgentManager:
                     if outcome is None:
                         outcome = await self._sub_agent_manager.run_record_fork(
                             project_id, session_id, handle,
-                            build_worker_memory_record_text(changed, **asked),
+                            build_worker_memory_record_text(changed, **asked, workspace=workspace),
                             workspace=workspace, store=store, cut=cut,
                             on_write=lambda args: self._note_worker_ask_call(
                                 project_id, session_id, args))
                         record_fork.add_usage(usage, getattr(outcome, "usage", None))
+                        if topics.active(workspace):
+                            from agent_os.agent import topic_record
+                            await asyncio.to_thread(topic_record.absorb, workspace)
                     logger.info("memory record of %s/%s (%s) by %s: %s", project_id,
                                 session_id, handle, path, record_fork.usage_text(usage))
                 if not getattr(outcome, "ok", False):
@@ -3922,10 +3933,11 @@ class AgentManager:
             return
         await self._after_fork_record(project_id, session_id, workspace,
                                       goals_draft=goals_draft)
+        self.topic_upkeep(project_id, session_id, handle)
 
     async def _record_in_reply(self, project_id: str, session_id: str | None, handle: str,
                                changed: list[str], asked: dict, *, workspace: str,
-                               store, cut: str):
+                               store, cut: str, session=None):
         """The record in one model call: a fork whose tools are refused
         answers in the ``<orbit-record>`` form, and Orbital writes it into the
         memory files. ``(the fork's outcome, whether the reply held a
@@ -3955,7 +3967,8 @@ class AgentManager:
         author = asks_mod.bind_author(self._worker_ask_authors.get((project_id, session_id or "")))
         try:
             done = await asyncio.to_thread(
-                record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+                record_reply.apply, workspace, record, session_id=session_id, agent=handle,
+                user_texts=user_texts(session.get_messages()) if session is not None else ())
         finally:
             asks_mod.unbind_author(author)
         logger.info("memory record of %s/%s (%s): added %d, removed %d in %s", project_id,
@@ -4009,6 +4022,10 @@ class AgentManager:
         Never raises."""
         try:
             meta = row.get("_meta") or {}
+            if (row.get("_kind") == MEMORY_RECORD_KIND and isinstance(meta, dict)
+                    and meta.get("event") == "sub_agent_terminal"):
+                self._schedule_topic_absorb(project_id, session_id,
+                                            _terminal_handle(meta, row.get("content")))
             if (not self._worker_index_before or row.get("_kind") != MEMORY_RECORD_KIND
                     or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal"):
                 return
@@ -4024,6 +4041,40 @@ class AgentManager:
         except Exception:  # noqa: BLE001 — bookkeeping after a completion
             logger.warning("index upkeep: archive-line check failed for %s/%s",
                            project_id, session_id, exc_info=True)
+
+    _topic_keeper: "TopicKeeper | None" = None
+
+    def topic_upkeep(self, project_id: str, session_id: str | None, handle: str = "") -> None:
+        """A round is over: one look at whether the topic pages need work."""
+        self.topic_keeper.after_round(project_id, session_id, handle)
+
+    @property
+    def topic_keeper(self) -> TopicKeeper:
+        if self._topic_keeper is None:
+            self._topic_keeper = TopicKeeper(self)
+        return self._topic_keeper
+
+    def _schedule_topic_absorb(self, project_id: str, session_id: str | None,
+                               handle: str) -> None:
+        """A worker wrote topic pages with its own tools: turn the label lines
+        into hidden ones and rebuild the index, under the record lock. Then
+        the round is over."""
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace", "") if isinstance(project, dict) else ""
+        if not topics.active(workspace):
+            return
+
+        async def run():
+            from agent_os.agent import memory_editor, topic_record
+            try:
+                async with memory_editor.record_lock(workspace):
+                    await asyncio.to_thread(topic_record.absorb, workspace)
+            except Exception:  # noqa: BLE001 — bookkeeping after a completion
+                logger.warning("topic pages of %s not brought in order", project_id, exc_info=True)
+            self.topic_upkeep(project_id, session_id, handle or "")
+        task = asyncio.ensure_future(run())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _maybe_confirm_worker_goals(self, project_id: str, session_id: str | None,
                                     row: dict) -> None:
@@ -8833,6 +8884,8 @@ class AgentManager:
                     "status": "idle",
                     "source": "management",
                 }, session_id=session_id)
+                if not _is_memory_session(handle.session):
+                    self.topic_upkeep(project_id, session_id)
 
             # Allow system sleep again if no agents remain.
             self._allow_sleep_if_idle()

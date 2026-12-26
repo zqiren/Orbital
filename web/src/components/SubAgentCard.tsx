@@ -42,6 +42,8 @@ interface Props {
  *
  * A disabled agent still renders — dimmed, body collapsed — but stays
  * expandable so its memory remains editable.
+ *
+ * Where all agents share the project's memory there is nothing to expand.
  */
 export default function SubAgentCard({
   projectId,
@@ -55,6 +57,7 @@ export default function SubAgentCard({
 }: Props) {
   const t = useT();
   const [expanded, setExpanded] = useState(false);
+  const shared = memory?.shared === true;
 
   const sizeBytes = memory?.size_bytes ?? 0;
   const lastModified = memory?.last_modified ?? null;
@@ -98,10 +101,11 @@ export default function SubAgentCard({
         {/* Header — clicking expands the memory body. */}
         <button
           type="button"
+          disabled={shared}
           onClick={() => setExpanded((x) => !x)}
           className="flex-1 min-w-0 flex items-center justify-between gap-3 text-left max-md:min-h-[44px]"
-          aria-expanded={expanded}
-          aria-label={`${agentName} memory`}
+          aria-expanded={shared ? undefined : expanded}
+          aria-label={shared ? undefined : `${agentName} memory`}
         >
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
@@ -117,7 +121,7 @@ export default function SubAgentCard({
                 </span>
               )}
             </div>
-            <div className="mt-1 flex items-center gap-2 text-caption flex-wrap">
+            {!shared && <div className="mt-1 flex items-center gap-2 text-caption flex-wrap">
               <span
                 className={
                   sizeBytes > MEMORY_TARGET_BYTES
@@ -127,9 +131,9 @@ export default function SubAgentCard({
               >
                 {memorySummary}
               </span>
-            </div>
+            </div>}
           </div>
-          <span
+          {!shared && <span
             className={`shrink-0 text-secondary transition-transform duration-150 ${
               expanded ? 'rotate-90' : ''
             }`}
@@ -148,11 +152,11 @@ export default function SubAgentCard({
             >
               <polyline points="9 18 15 12 9 6" />
             </svg>
-          </span>
+          </span>}
         </button>
       </div>
 
-      {expanded && (
+      {expanded && !shared && (
         <div className="border-t border-border px-4 py-3">
           <SubAgentMemoryEditor
             projectId={projectId}
