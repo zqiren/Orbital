@@ -61,7 +61,7 @@ def _manager(platform_provider=None):
 
 
 def _recording_build(seen: list[int], config=None, delay: float = 0.0):
-    def build(_project_id):
+    def build(_project_id, _session_id=None):
         seen.append(threading.get_ident())
         if delay:
             time.sleep(delay)
@@ -362,7 +362,7 @@ async def test_worker_dispatch_does_not_write_into_a_session_started_meanwhile(t
     mgr = MagicMock()
     mgr._handles = {}
 
-    def build(pid):
+    def build(pid, _sid=None):
         mgr._handles[make_session_key("proj_1", "sess_q")] = _running_handle()
         return AgentConfig(workspace=str(tmp_path), model="m", api_key="k")
 
@@ -426,7 +426,7 @@ async def test_memory_session_started_meanwhile_wins_over_a_fresh_one(tmp_path):
     mgr.list_sessions = MagicMock(return_value=[])
     live = Session.new("mem_live", str(tmp_path), session_id="mem_live", origin="memory")
 
-    def build(pid):
+    def build(pid, _sid=None):
         mgr._handles[make_session_key("proj_1", "mem_live")] = SimpleNamespace(
             session=live, task=None)
         return AgentConfig(workspace=str(tmp_path), model="m", api_key="k")

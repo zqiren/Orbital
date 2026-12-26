@@ -346,6 +346,16 @@ class Session:
         # layered over Settings at dispatch. Same session_start-meta
         # persistence as ``pinned_target``; absent reads as none.
         self.sub_agent_params: dict[str, dict[str, str]] = {}
+        # 2026-12-26: models belong to the session. ``manager_card_id`` is the
+        # card Orbital's own agent runs on here (None = the global default)
+        # once ``manager_card_set``; ``sub_agent_params_own`` says
+        # ``sub_agent_params`` is this session's whole answer (a slug absent
+        # follows Settings, not the project). Both are False on a log written
+        # before this: such a session reads the project's
+        # ``session_model_base`` (project_store.py).
+        self.manager_card_set: bool = False
+        self.manager_card_id: str | None = None
+        self.sub_agent_params_own: bool = False
         # 2026-12-09: this conversation's permission mode per worker slug
         # (the agent's own mode id). Its own meta field, never inside
         # ``sub_agent_params``: an older build refuses unknown keys there.
@@ -533,6 +543,11 @@ class Session:
                                     for slug, p in msg["sub_agent_params"].items()
                                     if isinstance(p, dict)
                                 }
+                            if "manager_card_id" in msg:
+                                session.manager_card_set = True
+                                session.manager_card_id = msg["manager_card_id"] or None
+                            session.sub_agent_params_own = (
+                                msg.get("sub_agent_params_own") is True)
                             if isinstance(msg.get("sub_agent_modes"), dict):
                                 session.sub_agent_modes = {
                                     str(slug): str(m)
@@ -973,6 +988,21 @@ class Session:
             updated.pop(slug, None)
         self.sub_agent_params = updated
         self._apply_meta_fields(sub_agent_params=updated)
+
+    def own_sub_agent_params(self, params: dict[str, dict[str, str]]) -> None:
+        """Make ``params`` this session's whole answer for every worker's
+        model / thinking: from here on the project's picks do not reach it."""
+        self.sub_agent_params = {s: dict(p) for s, p in params.items() if p}
+        self.sub_agent_params_own = True
+        self._apply_meta_fields(sub_agent_params=self.sub_agent_params,
+                                sub_agent_params_own=True)
+
+    def set_manager_card(self, card_id: str | None) -> None:
+        """The card Orbital's own agent runs on in this session (None = the
+        global default card, whatever it is at run time)."""
+        self.manager_card_set = True
+        self.manager_card_id = card_id or None
+        self._apply_meta_fields(manager_card_id=self.manager_card_id)
 
     def set_sub_agent_mode(self, slug: str, mode: str | None) -> None:
         """This conversation's permission mode for ``slug`` (None clears),
@@ -1592,6 +1622,9 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
     meta["pinned_target"] = target if isinstance(target, str) and target else None
     if isinstance(parent.get("sub_agent_params"), dict) and parent["sub_agent_params"]:
         meta["sub_agent_params"] = parent["sub_agent_params"]
+    for key in ("manager_card_id", "sub_agent_params_own"):
+        if key in parent:
+            meta[key] = parent[key]
     if isinstance(parent.get("sub_agent_modes"), dict) and parent["sub_agent_modes"]:
         meta["sub_agent_modes"] = parent["sub_agent_modes"]
     # Spec 212: a fork goes on with its parent's accounts.

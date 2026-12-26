@@ -59,7 +59,7 @@ def _manager(workspace, statuses, *, manifests=None, disabled=()):
         "name": "proj", "workspace": workspace, "disabled_sub_agents": list(disabled)}
     mgr._platform_provider = None
     keyless = _config(workspace, key="")
-    mgr._build_agent_config_from_project = lambda pid: keyless
+    mgr._build_agent_config_from_project = lambda pid, sid=None: keyless
     mgr.start_agent = MagicMock(side_effect=AssertionError("must not start"))
     return mgr
 
@@ -133,7 +133,7 @@ async def test_a_ready_worker_keeps_missing_api_key(tmp_path):
 async def test_with_a_key_nothing_is_refused(tmp_path):
     ws = str(tmp_path)
     mgr = _manager(ws, [_status("claude-code", "Claude Code", signed_in=False)])
-    mgr._build_agent_config_from_project = lambda pid: _config(ws)
+    mgr._build_agent_config_from_project = lambda pid, sid=None: _config(ws)
     started = []
 
     async def start(project_id, config, **kwargs):

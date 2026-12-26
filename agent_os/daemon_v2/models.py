@@ -176,6 +176,9 @@ class AgentConfig:
     # resolved (a project on a fresh install with nothing configured).
     card_id: str = ""
     card_name: str = ""
+    # 2026-12-26: what a session created from this config is stamped with
+    # (``AgentManager._models_for_session``). None: nothing to stamp.
+    session_models: dict | None = None
     # Spec 072 — auth-fallback rung: a wholesale snapshot of the GLOBAL default
     # (provider/model/key/base_url/sdk), attached by the config builder only
     # when it is materially usable AND its key differs from the resolved
