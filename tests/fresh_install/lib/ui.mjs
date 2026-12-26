@@ -581,6 +581,12 @@ export async function openSession(page, sessionId) {
     const expand = page.getByTestId('session-rail-expand');
     if (await expand.isVisible().catch(() => false)) await expand.click();
   }
+  // From batch 1225 on, clicking the name of a project that is already open
+  // goes to its page and folds its sessions; the arrow unfolds them again.
+  if (!(await row.isVisible().catch(() => false))) {
+    const folded = page.locator('[data-testid^="sidebar-fold-"][aria-expanded="false"]');
+    for (const arrow of await folded.all()) await arrow.click().catch(() => {});
+  }
   await row.waitFor({ timeout: LONG });
   await row.click();
   await page.getByTestId('landing-scroll').waitFor({ state: 'hidden', timeout: 30_000 }).catch(() => {});
