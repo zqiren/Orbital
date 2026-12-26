@@ -34,7 +34,8 @@ vi.mock('../config', () => ({
 }));
 
 import {
-  OPTIMISTIC_SESSION_TTL_MS, __resetOptimisticSessions, addOptimisticSession, useSessions,
+  OPTIMISTIC_SESSION_TTL_MS, __resetOptimisticSessions, addOptimisticSession, fetchSessions, useListedSessions,
+  useSessions,
 } from './useSessions';
 import type { SessionListEntry } from '../types';
 
@@ -413,7 +414,7 @@ describe('useSessions', () => {
     expect(apiFn.mock.calls.length - baseline).toBe(2);
   });
 
-  it('the explicit refresh() is not coalesced (rename/pin revert paths need an immediate fetch)', async () => {
+  it('an explicit refresh() during a request is answered by one started after the call, never by that one', async () => {
     const pending: Array<(v: SessionListEntry[]) => void> = [];
     apiFn = vi.fn(
       () =>
@@ -439,10 +440,13 @@ describe('useSessions', () => {
     await act(async () => {
       explicit = result.current.refresh();
     });
-    // The explicit call went out immediately despite the in-flight WS refetch.
+    // The running request can predate the change: the call waits for the next.
+    expect(apiFn.mock.calls.length - baseline).toBe(1);
+    await act(async () => {
+      pending[1]([makeSession({ session_id: 'stale' })]);
+    });
     expect(apiFn.mock.calls.length - baseline).toBe(2);
     await act(async () => {
-      pending[1]([]);
       pending[2]([makeSession({ session_id: 'fresh' })]);
     });
     await expect(explicit!).resolves.toEqual([makeSession({ session_id: 'fresh' })]);
@@ -457,6 +461,183 @@ describe('useSessions', () => {
     const { result } = renderHook(() => useSessions('proj-name'));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.sessions[0].name).toBe('My Login Flow');
+  });
+});
+
+describe('useSessions — one request per project, shared by every caller', () => {
+  type Pending = { path: string; resolve: (v: SessionListEntry[]) => void; reject: (e: Error) => void };
+  let pending: Pending[];
+  beforeEach(() => {
+    onMock.mockClear();
+    offMock.mockClear();
+    pending = [];
+    apiFn = vi.fn((path: string) => new Promise<SessionListEntry[]>((resolve, reject) => {
+      pending.push({ path, resolve, reject });
+    }));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const row = (id: string) => [makeSession({ session_id: id })];
+  const mount3 = (pid: string) => [1, 2, 3].map(() => renderHook(() => useSessions(pid)));
+  const answer = (i: number, rows: SessionListEntry[]) => act(async () => { pending[i].resolve(rows); });
+  /** One event as the socket delivers it: the same object to every handler still subscribed. */
+  const fire = (pid: string, type = 'agent.status') => act(async () => {
+    const event = { type, project_id: pid, status: 'idle' };
+    const off = new Set(offMock.mock.calls.filter((c) => c[0] === type).map((c) => c[1]));
+    const handlers = new Set(onMock.mock.calls.filter((c) => c[0] === type).map((c) => c[1]));
+    handlers.forEach((h) => { if (!off.has(h)) (h as (e: unknown) => void)(event); });
+  });
+
+  it('three hooks mounting on a project with no cache send one request, and all get its rows', async () => {
+    const hooks = mount3('proj-share-mount');
+    expect(pending).toHaveLength(1);
+    hooks.forEach((h) => expect(h.result.current.loading).toBe(true));
+    await answer(0, row('a'));
+    hooks.forEach((h) => {
+      expect(h.result.current.sessions).toEqual(row('a'));
+      expect(h.result.current.loading).toBe(false);
+      expect(h.result.current.settled).toBe(true);
+    });
+    expect(pending).toHaveLength(1);
+  });
+
+  it('one event heard by three hooks sends one request; a burst during it, one trailing', async () => {
+    const hooks = mount3('proj-share-event');
+    await answer(0, row('a'));
+
+    await fire('proj-share-event');
+    expect(pending).toHaveLength(2);
+    await answer(1, row('b'));
+    hooks.forEach((h) => expect(h.result.current.sessions).toEqual(row('b')));
+    expect(pending).toHaveLength(2);
+
+    await fire('proj-share-event', 'sub_agent.dispatched');
+    await fire('proj-share-event', 'sub_agent.started');
+    await fire('proj-share-event', 'sub_agent.completed');
+    expect(pending).toHaveLength(3);
+    await answer(2, row('c'));
+    expect(pending).toHaveLength(4);
+    await answer(3, row('d'));
+    hooks.forEach((h) => {
+      expect(h.result.current.sessions).toEqual(row('d'));
+      expect(h.result.current.loading).toBe(false);
+    });
+    expect(pending).toHaveLength(4);
+  });
+
+  it('an event during the mount request is not answered by it', async () => {
+    const [h] = mount3('proj-share-mount-event');
+    await fire('proj-share-mount-event');
+    expect(pending).toHaveLength(1);
+    await answer(0, row('before'));
+    expect(pending).toHaveLength(2);
+    expect(h.result.current.loading).toBe(true);
+    await answer(1, row('after'));
+    expect(h.result.current.sessions).toEqual(row('after'));
+    expect(h.result.current.loading).toBe(false);
+  });
+
+  it('a caller that needs a current list joins the running request, or the trailing one once a change is known', async () => {
+    mount3('proj-share-join');
+    const first = fetchSessions('proj-share-join');
+    expect(pending).toHaveLength(1);
+    await fire('proj-share-join');
+    const second = fetchSessions('proj-share-join');
+    await answer(0, row('before'));
+    await answer(1, row('after'));
+    await expect(first).resolves.toEqual(row('before'));
+    await expect(second).resolves.toEqual(row('after'));
+    expect(pending).toHaveLength(2);
+  });
+
+  it('projects do not share requests', async () => {
+    const a = renderHook(() => useSessions('proj-share-a'));
+    const b = renderHook(() => useSessions('proj-share-b'));
+    expect(pending.map((p) => p.path)).toEqual([
+      '/api/v2/projects/proj-share-a/sessions', '/api/v2/projects/proj-share-b/sessions',
+    ]);
+    await answer(1, row('b'));
+    expect(a.result.current.loading).toBe(true);
+    await answer(0, row('a'));
+    expect(a.result.current.sessions).toEqual(row('a'));
+    expect(b.result.current.sessions).toEqual(row('b'));
+    await fire('proj-share-a');
+    expect(pending).toHaveLength(3);
+    expect(pending[2].path).toContain('proj-share-a');
+    await answer(2, row('a'));
+  });
+
+  it('a failed request settles every waiter, and the next ask sends a new one', async () => {
+    const hooks = mount3('proj-share-fail');
+    await act(async () => { pending[0].reject(new Error('offline')); });
+    hooks.forEach((h) => {
+      expect(h.result.current.error).toBe('offline');
+      expect(h.result.current.loading).toBe(false);
+      expect(h.result.current.settled).toBe(true);
+    });
+    expect(pending).toHaveLength(1);
+    await fire('proj-share-fail');
+    expect(pending).toHaveLength(2);
+    await answer(1, row('a'));
+    hooks.forEach((h) => {
+      expect(h.result.current.error).toBeNull();
+      expect(h.result.current.sessions).toEqual(row('a'));
+    });
+  });
+
+  it('a failed request still lets its trailing one run', async () => {
+    const [h] = mount3('proj-share-fail-trailing');
+    await fire('proj-share-fail-trailing');
+    await act(async () => { pending[0].reject(new Error('offline')); });
+    expect(pending).toHaveLength(2);
+    await answer(1, row('a'));
+    expect(h.result.current.error).toBeNull();
+    expect(h.result.current.sessions).toEqual(row('a'));
+  });
+
+  it('a switch during a burst loads the project now selected; the old one\'s late answers never show in it', async () => {
+    const { result, rerender } = renderHook(({ pid }) => useSessions(pid), { initialProps: { pid: 'proj-share-from' } });
+    await answer(0, row('from'));
+    await fire('proj-share-from');
+    await fire('proj-share-from');
+    rerender({ pid: 'proj-share-to' });
+    expect(pending[2].path).toContain('proj-share-to');
+    await answer(2, row('to'));
+    await answer(1, row('from-2'));
+    await answer(3, row('from-3'));
+    expect(result.current.sessions).toEqual(row('to'));
+    expect(result.current.settled).toBe(true);
+    expect(result.current.loading).toBe(false);
+  });
+
+  it('a change that failed to save refetches after the running request, not from it', async () => {
+    const [h] = mount3('proj-share-revert');
+    await answer(0, row('s1'));
+    await fire('proj-share-revert');
+    let renamed!: Promise<string>;
+    await act(async () => {
+      renamed = h.result.current.renameSession('s1', 'x');
+      renamed.catch(() => {});
+    });
+    await act(async () => { pending[2].reject(new Error('422')); }); // the PATCH
+    await expect(renamed).rejects.toThrow('422');
+    expect(pending).toHaveLength(3);
+    await answer(1, row('s1'));
+    expect(pending).toHaveLength(4);
+    await answer(3, row('s1'));
+    expect(h.result.current.sessions).toEqual(row('s1'));
+  });
+
+  it('useListedSessions joins on mount, and asks anew for a session newer than the list it read', async () => {
+    mount3('proj-share-listed');
+    const want = (sessionId: string) => ({ wanted: [{ projectId: 'proj-share-listed', sessionId }] });
+    const { result, rerender } = renderHook(({ wanted }) => useListedSessions(wanted), { initialProps: want('a') });
+    expect(pending).toHaveLength(1);
+    rerender(want('b'));
+    await answer(0, row('a'));
+    expect(pending).toHaveLength(2);
+    await answer(1, [...row('a'), ...row('b')]);
+    expect(result.current('proj-share-listed', 'b')?.session_id).toBe('b');
   });
 });
 
