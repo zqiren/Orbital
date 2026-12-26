@@ -18,6 +18,7 @@ def ws(tmp_path, monkeypatch):
     folder = tmp_path / "project"
     folder.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))         # what Windows reads instead
     claude = home / ".claude" / "projects" / "x" / "memory"
     claude.mkdir(parents=True)
     from agent_os.onboarding import workspace_pointers
