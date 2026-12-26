@@ -18,6 +18,14 @@ enough: a just-locked iPhone's suspended page keeps its socket open until
 TCP breaks, and it must still be buzzed. A phone removed on the Mac gets
 nothing, and its subscription is deleted then. A push service answering 404
 or 410 means the phone dropped the subscription; it is deleted too.
+
+The hook only decides and queues: the broadcast pipeline waits for it, so a
+slow push service must not hold up the live events behind it. Each phone has
+its own queue, sent one at a time in event order, because a newer
+notification of a project replaces the older one on the phone (``tag`` in
+``web/public/sw.js``). Whether the phone is watching is asked again just
+before each send, since the user may have opened the app while it waited.
+At shutdown :meth:`PhonePush.close` drops what is still queued.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ import asyncio
 import json
 import logging
 import os
+from collections import deque
 
 from agent_os.phone_push import webpush
 from agent_os.phone_push.choice import EventChoice, message_for
@@ -35,6 +44,8 @@ logger = logging.getLogger(__name__)
 #: How long a push service keeps an undelivered message (phone off).
 TTL_SECONDS = 24 * 3600
 _POST_TIMEOUT = 15.0
+#: Messages waiting for one phone; past this the oldest is dropped.
+MAX_QUEUED = 50
 
 
 async def _httpx_post(url: str, headers: dict, body: bytes) -> int:
@@ -58,12 +69,19 @@ class PhonePush:
         if allow_loopback_http is None:
             allow_loopback_http = os.environ.get("AGENT_OS_PUSH_ALLOW_LOOPBACK_HTTP") == "1"
         self.allow_loopback_http = allow_loopback_http
+        #: phone_id -> (message, urgency) not sent yet, oldest first.
+        self._queued: dict[str, deque[tuple[bytes, str]]] = {}
+        #: phone_id -> the task sending its queue (the reference keeps it alive).
+        self._senders: dict[str, asyncio.Task] = {}
+        self._closed = False
 
     def endpoint_allowed(self, url: str) -> bool:
         return webpush.endpoint_allowed(url, allow_loopback_http=self.allow_loopback_http)
 
     async def on_event(self, project_id: str, payload: dict) -> None:
-        """Broadcast hook. Never raises."""
+        """Broadcast hook. Never raises, never waits for the network."""
+        if self._closed:
+            return
         try:
             chosen = self._choice.choose(project_id, payload)
             if chosen is None:
@@ -73,19 +91,63 @@ class PhonePush:
                 return
             message = self._message(project_id, payload, chosen)
             phones = self._phones()
-            sends = []
-            for phone_id, sub in subs.items():
+            for phone_id in subs:
                 if phones is None or phones.get(phone_id) is None:
                     self.subscriptions.remove(phone_id)
                     logger.info("phone_push: %s was removed; dropped its subscription", phone_id)
                     continue
                 if phones.watching(phone_id):
                     continue
-                sends.append(self._send(phone_id, sub, message, chosen.get("urgency", "normal")))
-            if sends:
-                await asyncio.gather(*sends)
+                self._enqueue(phone_id, message, chosen.get("urgency", "normal"))
         except Exception:
             logger.warning("phone_push: event hook failed", exc_info=True)
+
+    async def close(self) -> None:
+        """Shutdown: take no more events and end the sends, without waiting
+        for the queued ones to be delivered."""
+        self._closed = True
+        tasks = list(self._senders.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # A task cancelled before its first step never ran its own cleanup.
+        self._queued.clear()
+        self._senders.clear()
+
+    def _enqueue(self, phone_id: str, message: bytes, urgency: str) -> None:
+        queue = self._queued.setdefault(phone_id, deque())
+        if len(queue) >= MAX_QUEUED:
+            queue.popleft()
+            logger.warning("phone_push: %d messages waiting for %s; dropped the oldest",
+                           MAX_QUEUED, phone_id)
+        queue.append((message, urgency))
+        task = self._senders.get(phone_id)
+        if task is None or task.done():
+            self._senders[phone_id] = asyncio.create_task(self._send_queued(phone_id, queue))
+
+    async def _send_queued(self, phone_id: str, queue: deque) -> None:
+        """Send one phone's messages in order until none is left."""
+        try:
+            while queue:
+                message, urgency = queue.popleft()
+                try:
+                    # Read now, not when queued: the phone may have been
+                    # removed or opened, or its subscription dropped or
+                    # renewed, while this waited.
+                    phones = self._phones()
+                    sub = self.subscriptions.get(phone_id)
+                    if sub is None or phones is None or phones.get(phone_id) is None:
+                        continue
+                    if phones.watching(phone_id):
+                        continue
+                    await self._send(phone_id, sub, message, urgency)
+                except Exception:
+                    logger.warning("phone_push: send to %s failed", phone_id, exc_info=True)
+        finally:
+            # No await since the queue was seen empty, so nothing was added.
+            # On a cancel, what still waits is dropped with the queue.
+            self._queued.pop(phone_id, None)
+            self._senders.pop(phone_id, None)
 
     def _message(self, project_id: str, payload: dict, chosen: dict) -> bytes:
         message = message_for(self._projects, project_id, payload, chosen)

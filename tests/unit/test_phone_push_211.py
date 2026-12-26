@@ -265,14 +265,20 @@ def _push(tmp_path, phones, post, prefs=None):
     return sender, subs
 
 
+async def _event(sender, project_id, payload):
+    """The hook, then the sends it queued."""
+    await sender.on_event(project_id, payload)
+    await asyncio.gather(*sender._senders.values())
+
+
 class TestSender:
     def test_sends_encrypted_with_project_name_and_title(self, tmp_path):
         post = RecordingPost()
         sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
         sub, key, auth = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
-        asyncio.run(sender.on_event("p1", {"type": "approval.request", "what": "Run: ls",
-                                           "session_id": "s1"}))
+        asyncio.run(_event(sender, "p1", {"type": "approval.request", "what": "Run: ls",
+                                          "session_id": "s1"}))
         assert len(post.calls) == 1
         url, headers, body = post.calls[0]
         assert url == "http://127.0.0.1:9/push/1"
@@ -292,7 +298,7 @@ class TestSender:
         sub, _, _ = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
         phones.ids.clear()  # Remove on the Mac
-        asyncio.run(sender.on_event("p1", {"type": "approval.request", "what": "x"}))
+        asyncio.run(_event(sender, "p1", {"type": "approval.request", "what": "x"}))
         assert post.calls == []
         assert subs.get("ph_1") is None
 
@@ -303,7 +309,7 @@ class TestSender:
         sender, subs = _push(tmp_path, FakePhones({"ph_1"}, {"ph_1"}), post)
         sub, _, _ = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
-        asyncio.run(sender.on_event("p1", {"type": "approval.request", "what": "x"}))
+        asyncio.run(_event(sender, "p1", {"type": "approval.request", "what": "x"}))
         assert post.calls == []
 
     def test_gone_subscription_is_dropped(self, tmp_path):
@@ -311,7 +317,7 @@ class TestSender:
         sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
         sub, _, _ = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
-        asyncio.run(sender.on_event("p1", {"type": "budget.exhausted"}))
+        asyncio.run(_event(sender, "p1", {"type": "budget.exhausted"}))
         assert len(post.calls) == 1
         assert subs.get("ph_1") is None
 
@@ -320,7 +326,7 @@ class TestSender:
         sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
         sub, _, _ = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
-        asyncio.run(sender.on_event("p1", {"type": "chat.stream_delta", "text": "hi"}))
+        asyncio.run(_event(sender, "p1", {"type": "chat.stream_delta", "text": "hi"}))
         assert post.calls == []
 
     def test_a_failing_post_never_raises(self, tmp_path):
@@ -329,8 +335,210 @@ class TestSender:
         sender, subs = _push(tmp_path, FakePhones({"ph_1"}), boom)
         sub, _, _ = _phone_sub("http://127.0.0.1:9/push/1")
         subs.put("ph_1", sub)
-        asyncio.run(sender.on_event("p1", {"type": "budget.exhausted"}))
+        asyncio.run(_event(sender, "p1", {"type": "budget.exhausted"}))
         assert subs.get("ph_1") is not None
+
+    def test_a_failing_post_is_logged_and_the_next_one_still_goes(self, tmp_path, caplog):
+        sent = []
+
+        async def post(url, headers, body):
+            sent.append(body)
+            if len(sent) == 1:
+                raise OSError("network down")
+            return 201
+        sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
+        subs.put("ph_1", _phone_sub("http://127.0.0.1:9/push/1")[0])
+
+        async def run():
+            await sender.on_event("p1", {"type": "budget.exhausted"})
+            await _event(sender, "p1", {"type": "budget.exhausted"})
+        with caplog.at_level("WARNING", logger="agent_os.phone_push.sender"):
+            asyncio.run(run())
+        assert len(sent) == 2
+        assert any("ph_1 failed: OSError" in r.getMessage() for r in caplog.records)
+
+
+class GatedPost:
+    """A push service that answers nothing until ``gate`` opens."""
+
+    def __init__(self, blocked=None, status=201):
+        self.gate = asyncio.Event()
+        self.started = asyncio.Event()
+        self.blocked = blocked      # only this endpoint; None = all
+        self.status = status
+        self.calls = []
+
+    async def __call__(self, url, headers, body):
+        self.calls.append((url, body))
+        self.started.set()
+        if self.blocked is None or url == self.blocked:
+            await self.gate.wait()
+        return self.status
+
+
+class FakeSocket:
+    def __init__(self):
+        self.got = asyncio.Queue()
+
+    async def send_json(self, payload):
+        self.got.put_nowait(payload)
+
+
+def _approval(what):
+    return {"type": "approval.request", "what": what, "session_id": "s1"}
+
+
+class TestSlowPushService:
+    """The broadcast pipeline waits for its hooks: the push must not."""
+
+    URL_1, URL_2 = "http://127.0.0.1:9/push/1", "http://127.0.0.1:9/push/2"
+
+    def _bodies(self, post, url, key, auth):
+        return [json.loads(webpush.decrypt(b, key, auth))["body"]
+                for u, b in post.calls if u == url]
+
+    @pytest.mark.asyncio
+    async def test_live_events_and_later_hooks_do_not_wait_for_it(self, tmp_path):
+        from agent_os.api.ws import WebSocketManager
+        post = GatedPost()
+        sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
+        subs.put("ph_1", _phone_sub(self.URL_1)[0])
+        ws, sock, seen = WebSocketManager(), FakeSocket(), []
+
+        async def slow_ordered_hook(project_id, payload):
+            """The pipeline still waits for a hook, so it keeps its order."""
+            seen.append(("start", payload["what"]))
+            await asyncio.sleep(0.01)
+            seen.append(("end", payload["what"]))
+        ws.add_broadcast_hook(sender.on_event)
+        ws.add_broadcast_hook(slow_ordered_hook)
+        ws.connect(sock)
+        ws.subscribe(sock, ["p1"])
+        try:
+            for what in ("one", "two", "three"):
+                ws.broadcast("p1", _approval(what))
+            got = [(await asyncio.wait_for(sock.got.get(), 5))["what"] for _ in range(3)]
+            assert got == ["one", "two", "three"]
+            await asyncio.wait_for(post.started.wait(), 5)
+            for _ in range(500):
+                if len(seen) == 6:
+                    break
+                await asyncio.sleep(0.01)
+            assert seen == [(step, what) for what in got for step in ("start", "end")]
+            assert not post.gate.is_set() and len(post.calls) == 1
+            post.gate.set()
+            await asyncio.gather(*sender._senders.values())
+            assert len(post.calls) == 3
+        finally:
+            ws._drain_task.cancel()
+
+    @pytest.mark.asyncio
+    async def test_one_phone_keeps_its_order_and_does_not_hold_up_another(self, tmp_path):
+        post = GatedPost(blocked=self.URL_1)
+        sender, subs = _push(tmp_path, FakePhones({"ph_1", "ph_2"}), post)
+        sub1, key1, auth1 = _phone_sub(self.URL_1)
+        sub2, key2, auth2 = _phone_sub(self.URL_2)
+        subs.put("ph_1", sub1)
+        subs.put("ph_2", sub2)
+        for what in ("one", "two", "three"):
+            await sender.on_event("p1", _approval(what))
+        await asyncio.wait_for(sender._senders["ph_2"], 5)
+        assert self._bodies(post, self.URL_2, key2, auth2) == ["one", "two", "three"]
+        assert self._bodies(post, self.URL_1, key1, auth1) == ["one"]
+        post.gate.set()
+        await asyncio.wait_for(sender._senders["ph_1"], 5)
+        assert self._bodies(post, self.URL_1, key1, auth1) == ["one", "two", "three"]
+        assert sender._queued == {} and sender._senders == {}
+
+    @pytest.mark.asyncio
+    async def test_the_waiting_messages_are_bounded_and_the_newest_are_kept(
+            self, tmp_path, monkeypatch, caplog):
+        monkeypatch.setattr("agent_os.phone_push.sender.MAX_QUEUED", 2)
+        post = GatedPost()
+        sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
+        sub, key, auth = _phone_sub(self.URL_1)
+        subs.put("ph_1", sub)
+        await sender.on_event("p1", _approval("sending"))
+        await asyncio.wait_for(post.started.wait(), 5)
+        with caplog.at_level("WARNING", logger="agent_os.phone_push.sender"):
+            for what in ("one", "two", "three"):
+                await sender.on_event("p1", _approval(what))
+        assert any("dropped the oldest" in r.getMessage() for r in caplog.records)
+        post.gate.set()
+        await asyncio.wait_for(sender._senders["ph_1"], 5)
+        assert self._bodies(post, self.URL_1, key, auth) == ["sending", "two", "three"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("gone", ["removed_on_the_mac", "subscription_expired"])
+    async def test_a_phone_gone_while_messages_wait_gets_no_more(self, tmp_path, gone):
+        post = GatedPost(status=410 if gone == "subscription_expired" else 201)
+        phones = FakePhones({"ph_1"})
+        sender, subs = _push(tmp_path, phones, post)
+        subs.put("ph_1", _phone_sub(self.URL_1)[0])
+        await sender.on_event("p1", _approval("one"))
+        await sender.on_event("p1", _approval("two"))
+        await asyncio.wait_for(post.started.wait(), 5)
+        if gone == "removed_on_the_mac":
+            phones.ids.clear()
+        post.gate.set()
+        await asyncio.wait_for(sender._senders["ph_1"], 5)
+        assert len(post.calls) == 1
+
+    async def _one_sending_two_waiting(self, tmp_path, phones=None):
+        post = GatedPost()
+        sender, subs = _push(tmp_path, phones or FakePhones({"ph_1"}), post)
+        sub, key, auth = _phone_sub(self.URL_1)
+        subs.put("ph_1", sub)
+        for what in ("one", "two", "three"):
+            await sender.on_event("p1", _approval(what))
+        await asyncio.wait_for(post.started.wait(), 5)
+        return sender, post, lambda: self._bodies(post, self.URL_1, key, auth)
+
+    @pytest.mark.asyncio
+    async def test_a_cancelled_sender_leaves_no_queue_or_task(self, tmp_path):
+        sender, post, sent = await self._one_sending_two_waiting(tmp_path)
+        task = sender._senders["ph_1"]
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        assert sender._queued == {} and sender._senders == {}
+        post.gate.set()
+        await _event(sender, "p1", _approval("after"))   # the phone still works
+        assert sent() == ["one", "after"]
+
+    @pytest.mark.asyncio
+    async def test_close_ends_the_sends_without_delivering_the_rest(self, tmp_path):
+        sender, post, sent = await self._one_sending_two_waiting(tmp_path)
+        task = sender._senders["ph_1"]
+        await asyncio.wait_for(sender.close(), 5)        # the gate never opened
+        assert task.cancelled()
+        assert sender._queued == {} and sender._senders == {}
+        post.gate.set()
+        await sender.on_event("p1", _approval("late"))
+        assert sender._queued == {} and sender._senders == {}
+        assert sent() == ["one"]
+        await sender.close()                             # twice is harmless
+
+    @pytest.mark.asyncio
+    async def test_close_before_a_sender_took_its_first_step(self, tmp_path):
+        post = GatedPost()
+        sender, subs = _push(tmp_path, FakePhones({"ph_1"}), post)
+        subs.put("ph_1", _phone_sub(self.URL_1)[0])
+        await sender.on_event("p1", _approval("one"))
+        await asyncio.wait_for(sender.close(), 5)
+        assert post.calls == [] and sender._queued == {} and sender._senders == {}
+
+    @pytest.mark.asyncio
+    async def test_a_phone_opened_while_messages_wait_is_not_buzzed(self, tmp_path):
+        phones = FakePhones({"ph_1"})
+        sender, post, sent = await self._one_sending_two_waiting(tmp_path, phones)
+        phones.on_screen.add("ph_1")
+        post.gate.set()
+        await asyncio.wait_for(sender._senders["ph_1"], 5)
+        assert sent() == ["one"]
+        phones.on_screen.clear()                         # locked again
+        await _event(sender, "p1", _approval("four"))
+        assert sent() == ["one", "four"]
 
 
 # ── routes, behind the spec 210 guard ───────────────────────────────────────
@@ -409,11 +617,11 @@ class TestRoutes:
     def test_remove_on_the_mac_ends_the_subscription(self, rig):
         sub, key, auth = _phone_sub("http://127.0.0.1:9/push/a")
         _phone_client(rig).put("/api/v2/phone-push/subscription", json=sub)
-        asyncio.run(rig["sender"].on_event("p1", {"type": "budget.exhausted"}))
+        asyncio.run(_event(rig["sender"], "p1", {"type": "budget.exhausted"}))
         assert len(rig["post"].calls) == 1
         msg = json.loads(webpush.decrypt(rig["post"].calls[0][2], key, auth))
         assert msg["title"] == "Garden · Budget exhausted"
         rig["phones"].remove(rig["phone_id"])
-        asyncio.run(rig["sender"].on_event("p1", {"type": "budget.exhausted"}))
+        asyncio.run(_event(rig["sender"], "p1", {"type": "budget.exhausted"}))
         assert len(rig["post"].calls) == 1
         assert rig["subs"].get(rig["phone_id"]) is None

@@ -68,6 +68,7 @@ def api(store):
     manager = MagicMock()
     manager._ensure_dispatcher = AsyncMock()
     manager.list_sessions = MagicMock(return_value=[])
+    manager.live_session_uuid = MagicMock(return_value=None)
     manager.materialize_imported_session = MagicMock(return_value="unknown")
     agents_v2.configure(project_store=store, agent_manager=manager, ws_manager=MagicMock())
     app = FastAPI()
