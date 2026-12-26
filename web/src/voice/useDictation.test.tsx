@@ -103,6 +103,34 @@ describe('useDictation', () => {
     expect(calls.some((c) => c.url.endsWith('/voice/transcribe'))).toBe(false);
   });
 
+  it('is not recording until the microphone hears; Esc or leaving then closes it', async () => {
+    __resetVoiceStore(READY);
+    const signals: AbortSignal[] = [];
+    let ready: (r: typeof rec) => void = () => {};
+    startRecording.mockImplementation((o: { signal: AbortSignal }) => {
+      signals.push(o.signal);
+      return new Promise((res) => { ready = res; });
+    });
+    const { hook } = setup();
+    await act(async () => hook.result.current.toggle());
+    expect(hook.result.current.phase).toBe('starting');
+    act(() => hook.result.current.cancel());
+    expect(hook.result.current.phase).toBe('idle');
+    expect(signals[0].aborted).toBe(true);
+    const late = ready;
+    await act(async () => hook.result.current.toggle());
+    // The cancelled take arriving late is dropped, not taken for the new one.
+    await act(async () => late(rec));
+    expect(rec.cancel).toHaveBeenCalledTimes(1);
+    expect(hook.result.current.phase).toBe('starting');
+    await act(async () => ready(rec));
+    expect(hook.result.current.phase).toBe('recording');
+    act(() => hook.result.current.cancel());
+    await act(async () => hook.result.current.toggle());
+    hook.unmount();
+    expect(signals[2].aborted).toBe(true);
+  });
+
   it('Esc when not recording is left alone (it stops a running turn)', () => {
     __resetVoiceStore(READY);
     setup();
