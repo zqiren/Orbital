@@ -552,7 +552,8 @@ class AgentManager:
             return SearchProject(
                 project_id=pid, name=str(name), workspace=workspace,
                 list_sessions=lambda: self.list_sessions(pid),
-                open_imported=lambda sid: self.materialize_imported_session(pid, sid))
+                open_imported=lambda sid: self.materialize_imported_session(pid, sid),
+                read_imported=lambda sid: self.read_imported_session(pid, sid))
 
         store = self._project_store
         own = (store.get_project(project_id) if store is not None else None) or {}
@@ -7374,6 +7375,10 @@ class AgentManager:
             logger.warning("session import: listing failed for %s", project_id,
                            exc_info=True)
             return []
+        # Where each one is, for a search that reads them right after listing
+        # (``read_imported_session``): finding one alone lists the folder again.
+        self.__dict__.setdefault("_listed_natives", {})[project_id] = {
+            native.session_id: native for native in natives}
         entries: list[dict] = []
         for native in natives:
             sid = native.session_id
@@ -7402,6 +7407,22 @@ class AgentManager:
                 "scope": self.get_session_scope(project_id, sid),
             })
         return entries
+
+    def read_imported_session(self, project_id: str, session_id: str) -> list[dict] | None:
+        """The conversation rows ``materialize_imported_session`` would write,
+        writing nothing; None when no native session is behind the id. Reads
+        the agent's own file — call off the event loop."""
+        from agent_os.onboarding import session_import as si
+        native = self.__dict__.get("_listed_natives", {}).get(project_id, {}).get(session_id)
+        if native is None:
+            workspace = self._import_workspace(project_id)
+            native = workspace and si.find_native_session(
+                workspace, session_id, members=self._imported_members(project_id))
+        if not native:
+            return None
+        return si.convert_transcript(native.agent, native.path, handle=native.agent,
+                                     native_id=native.native_id,
+                                     rollout_path=native.rollout_path).rows
 
     def materialize_imported_session(self, project_id: str, session_id: str) -> str:
         """Write an imported session's converted transcript on first open.

@@ -16,7 +16,7 @@ Which projects a caller covers is not decided here: both tools ask for a
 """
 
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -126,6 +126,9 @@ class SearchProject:
     list_sessions: Callable[[], list[dict]]
     #: Write an imported conversation's transcript, as opening it in the app does.
     open_imported: Callable[[str], Any] | None = None
+    #: The rows opening an imported conversation would write, writing nothing;
+    #: None when nothing is behind the id any more.
+    read_imported: Callable[[str], list[dict] | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -315,7 +318,9 @@ class ListSessionsTool(Tool):
             logs = {p.project_id: _SessionLogs(p.workspace) for p in projects}
             limits = {"scope": scope.limited} if scope.limited else {}
             if grep is not None:
-                return ToolResult(content=_search(rows, logs, grep, limit, limits))
+                return ToolResult(content=_search(
+                    rows, logs, grep, limit, limits,
+                    {p.project_id: p.read_imported for p in projects}))
 
             total = len(rows)
             returned = rows[:limit]
@@ -348,37 +353,54 @@ def _sessions_of(project: SearchProject, *, quiet: bool) -> list[dict]:
 
 
 def _search(rows: list[dict], logs: dict[str, "_SessionLogs"], grep: str, limit: int,
-            limits: dict) -> str:
-    """``rows`` (newest first) whose conversation contains ``grep``."""
+            limits: dict,
+            read_imported: dict[str, Callable[[str], list[dict] | None] | None]) -> str:
+    """``rows`` (newest first) whose conversation contains ``grep``.
+
+    An imported conversation nobody has opened has no Orbital log: it is read
+    from its agent's own file, after every log, because those files can be
+    hundreds of MB and must not use up the time the logs need."""
     needle = grep.casefold()
     deadline = time.monotonic() + _GREP_SECONDS
-    matched: list[dict] = []
+    hits: list[tuple[int, dict]] = []
     searched = unopened = left = 0
+    with_log: list[tuple[int, dict, str | None]] = []
+    native: list[tuple[int, dict, str | None]] = []
     for index, row in enumerate(rows):
-        if time.monotonic() > deadline:
-            left = len(rows) - index
-            break
         path = logs[row["project_id"]].path(row.get("session_uuid"))
-        if path is None:
-            # No Orbital log behind the row: an imported conversation nobody
-            # has opened yet, or one deleted since.
-            unopened += row.get("origin") == "imported"
-            continue
+        if path is not None:
+            with_log.append((index, row, path))
+        elif row.get("origin") == "imported":
+            native.append((index, row, None))
+        # else: deleted since it was listed
+    work = with_log + native
+    for done, (index, row, path) in enumerate(work):
+        if time.monotonic() > deadline:
+            left = len(work) - done
+            break
+        if path is not None:
+            try:
+                count, newest = _scan_conversation(path, needle)
+            except OSError:
+                continue  # deleted since it was listed
+        else:
+            records = _imported_rows(read_imported.get(row["project_id"]), row)
+            if records is None:
+                unopened += 1
+                continue
+            count, newest = _scan_records(records, needle)
         searched += 1
-        try:
-            count, newest = _scan_conversation(path, needle)
-        except OSError:
-            continue  # deleted since it was listed
         if count:
-            matched.append({
+            hits.append((index, {
                 **row,
                 "match_count": count,
                 "snippets": [_snippet(by, stamp, text, needle)
                              for by, stamp, text in newest],
-            })
+            }))
+    matched = [row for _index, row in sorted(hits, key=lambda hit: hit[0])]
     if unopened:
         limits = {**limits, "imported_not_searched": unopened}
-    unread = (f"{left} older session{'s' if left != 1 else ''} not searched (time "
+    unread = (f"{left} session{'s' if left != 1 else ''} not searched (time "
               f"limit); add since or project") if left else ""
     if not matched:
         note = (f"No conversation in the {searched} sessions searched "
@@ -414,6 +436,20 @@ def _search(rows: list[dict], logs: dict[str, "_SessionLogs"], grep: str, limit:
         returned = returned[:-1]
         content = render(returned)
     return content
+
+
+def _imported_rows(read: Callable[[str], list[dict] | None] | None,
+                   row: dict) -> list[dict] | None:
+    """An unopened imported conversation's rows, or None when they cannot be
+    read. One agent's broken file must not cost the search the others."""
+    if read is None:
+        return None
+    try:
+        return read(row["session_uuid"])
+    except Exception:
+        logger.warning("session search: cannot read imported session %s",
+                       row.get("session_uuid"), exc_info=True)
+        return None
 
 
 class _SessionLogs:
@@ -550,18 +586,23 @@ def _scan_conversation(path: str, needle: str) -> tuple[int, list[tuple[str, str
     output, most of a log's bytes and never searched, is passed over unparsed.
     (A raw search for the term before json.loads was measured, 2026-12-24: to
     miss nothing it costs more than parsing the rest, so there is none.)"""
+    with open(path, "rb") as stream:
+        return _scan_records(
+            (record for raw in stream if not raw.startswith(_TOOL_ROW)
+             and (record := _parse_row(raw.decode("utf-8", "replace"))) is not None),
+            needle)
+
+
+def _scan_records(records: Iterable[dict], needle: str) -> tuple[int, list[tuple[str, str, str]]]:
+    """``_scan_conversation`` over rows already in hand."""
     count = 0
     newest: deque = deque(maxlen=_SNIPPETS_PER_SESSION)
-    with open(path, "rb") as stream:
-        for raw in stream:
-            if raw.startswith(_TOOL_ROW):
-                continue
-            record = _parse_row(raw.decode("utf-8", "replace"))
-            said = conversation_text(record) if record is not None else None
-            if said is None or needle not in said[1].casefold():
-                continue
-            count += 1
-            newest.append((said[0], record.get("timestamp"), said[1]))
+    for record in records:
+        said = conversation_text(record)
+        if said is None or needle not in said[1].casefold():
+            continue
+        count += 1
+        newest.append((said[0], record.get("timestamp"), said[1]))
     return count, list(newest)
 
 
