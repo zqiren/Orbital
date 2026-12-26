@@ -161,6 +161,64 @@ describe('AgentNotesCard', () => {
     expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/sort', { agent: 'claude-code' }]]);
   });
 
+  describe('the user\'s own rules', () => {
+    const own = (more: object) => answerWith({ folders: [], own_rules: { state: 'hint', tokens: 5230, moved: [], repeats: 0, ...more } });
+
+    it('offers a clean-up that starts on the click only, and says what moved', async () => {
+      get = own({});
+      post = own({ state: 'done', moved: [{ topic: 'Making videos', count: 2 }, { topic: 'Releasing', count: 1 }], repeats: 1 });
+      show('claude-code');
+      expect((await screen.findByTestId('agent-notes-long-rules')).textContent).toContain('about 5,230 tokens');
+      expect(posts).toEqual([]);
+      fireEvent.click(screen.getByText('Clean up'));
+      expect((await screen.findByTestId('agent-notes-cleaned')).textContent).toContain(
+        '2 rules moved to Making videos. 1 rule moved to Releasing. 1 repeated rule was removed; the newer one stays.');
+      expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/clean-rules', { agent: 'claude-code' }]]);
+      post = answerWith({ folders: [] });
+      fireEvent.click(screen.getByText('Got it'));
+      await waitFor(() => expect(screen.queryByTestId('agent-notes-cleaned')).toBeNull());
+      expect(posts[1][0]).toBe('/api/v2/projects/p1/agent-notes/clean-rules-seen');
+    });
+
+    it('can be closed', async () => {
+      get = own({});
+      post = answerWith({ folders: [] });
+      show(null, true);
+      expect((await screen.findByTestId('agent-notes-long-rules')).textContent).toContain('整理规则');
+      fireEvent.click(screen.getByLabelText('关闭'));
+      await waitFor(() => expect(screen.queryByTestId('agent-notes-long-rules')).toBeNull());
+      expect(posts[0][0]).toBe('/api/v2/projects/p1/agent-notes/clean-rules-seen');
+    });
+
+    it('is not offered when nobody can do it, and says when nothing moved or it failed', async () => {
+      get = { ...own({}), runs_on: null };
+      const first = show('gemini');
+      await waitFor(() => expect(apiMock).toHaveBeenCalled());
+      await act(async () => {});
+      expect(first.container.textContent).toBe('');
+      first.unmount();
+      get = own({ state: 'done' });
+      const second = show();
+      expect((await screen.findByTestId('agent-notes-cleaned')).textContent).toContain('No rule could be moved');
+      second.unmount();
+      get = own({ state: 'failed' });
+      show();
+      expect((await screen.findByTestId('agent-notes-long-rules')).textContent).toContain('Your rules are unchanged.');
+      expect(screen.getByText('Try again')).toBeTruthy();
+    });
+
+    it('follows a running clean-up', async () => {
+      vi.useFakeTimers();
+      get = own({ state: 'cleaning' });
+      show();
+      await act(async () => {});
+      expect(screen.getByTestId('agent-notes-cleaning')).toBeTruthy();
+      get = own({ state: 'done' });
+      await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+      expect(screen.getByTestId('agent-notes-cleaned')).toBeTruthy();
+    });
+  });
+
   it('shows what was there before where memory is not in topic files', async () => {
     get = { active: false, runs_on: null, folders: [], rules: [] };
     show();

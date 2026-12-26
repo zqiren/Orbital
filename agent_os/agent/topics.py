@@ -57,7 +57,7 @@ GROUP_PREFIX = "_group-"
 STATE_FILENAME = ".topics.json"
 
 LABELS = (
-    "kind",         # lesson | decision | fact | file
+    "kind",         # lesson | decision | fact | file | rule (the user's own words)
     "by",           # the agent that wrote it
     "source",       # where an imported note came from
     "before",       # the action this note warns about; it leads its page
@@ -69,7 +69,7 @@ LABELS = (
     "section",      # the heading it stood under in the old file
     "split_from",   # the id of the old note it was cut out of
 )
-KINDS = ("lesson", "decision", "fact", "file")
+KINDS = ("lesson", "decision", "fact", "file", "rule")
 
 TOPICS_OPEN = "<!--topics:start (built by Orbital from the topic files)-->"
 TOPICS_CLOSE = "<!--topics:end-->"
@@ -463,29 +463,30 @@ def with_header_field(page: Page, key: str, value: str | None) -> list[str]:
 
 
 def insert_notes(body: str, new: list[list[str]]) -> str:
-    """``body`` with ``new`` notes added, newest at the top: notes that warn
-    go under the warnings already leading the page, the rest right after
-    those. Lines already there keep their order."""
+    """``body`` with ``new`` notes added. The user's rules lead a page, then
+    come notes that warn, then the rest, newest first: a rule or a warning goes
+    under the ones already leading. Lines already there keep their order."""
     if not new:
         return body
     body, lines, blocks = _notes_in(body)
-    warn_at = blocks[0].start if blocks else None
-    rest_at = warn_at
-    for b in blocks:
-        if not b.fields.get("before"):
-            break
-        warn_at = rest_at = b.end + 1
-    def warns(note):
-        return bool(state_blocks.parse("\n".join(note))[1][0].fields.get("before"))
-    first = [ln for n in new if warns(n) for ln in n]
-    others = [ln for n in new if not warns(n) for ln in n]
-    if warn_at is None:                        # no note yet: after what is there
+    def rank(b) -> int:
+        return 0 if b.fields.get("kind") == "rule" else 1 if b.fields.get("before") else 2
+    ranked = [(rank(state_blocks.parse("\n".join(n))[1][0]), n) for n in new]
+    rules, warnings, others = ([ln for r, n in ranked if r == want for ln in n] for want in range(3))
+    if not blocks:                             # no note yet: after what is there
         m = _LINKS_RE.search("\n" + body)
         links = m.group(0).strip("\n") if m else ""
         top = (body.replace(links, "") if links else body).strip("\n")
-        parts = [p for p in (top, "\n".join(first + others), links) if p]
+        parts = [p for p in (top, "\n".join(rules + warnings + others), links) if p]
         return "\n" + "\n\n".join(parts) + "\n"
-    return "\n".join([*lines[:rest_at], *first, *others, *lines[rest_at:]])
+    rules_at = rest_at = blocks[0].start
+    for b in blocks:
+        if rank(b) == 2:
+            break
+        if rank(b) == 0 and rules_at == rest_at:
+            rules_at = b.end + 1
+        rest_at = b.end + 1
+    return "\n".join([*lines[:rules_at], *rules, *lines[rules_at:rest_at], *warnings, *others, *lines[rest_at:]])
 
 
 def key(b: state_blocks.Block) -> tuple[str | None, str]:
@@ -1049,9 +1050,13 @@ def after_write(workspace: str, resolved_path: str) -> None:
         return
     here = os.path.realpath(resolved_path)
     if here.startswith(os.path.realpath(orbital_dir(workspace)) + os.sep) and here.endswith(".md"):
+        from agent_os.agent import topic_record
         try:
-            reconcile(workspace)
-        except (OSError, Changed):
+            if page_name_for_path(resolved_path, workspace):
+                topic_record.absorb(workspace)         # label lines, then the index
+            else:
+                reconcile(workspace)
+        except (OSError, Changed, ReadOnly):
             logger.warning("topic index not rebuilt after a write to %s", resolved_path, exc_info=True)
 
 

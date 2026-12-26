@@ -32,6 +32,10 @@ class StandIn:
             return {"topics": [{"name": f"t{i}", "title": f"Doing thing {i}", "when": f"Before thing {i}"}
                                for i in range(self.topics)] + [{"name": "", "title": ""}, 7]}
         known = re.findall(r"^([\w-]+): ", data[0], re.M)
+        if '"repeated": [[' in prompt:
+            n = [int(x) for x in re.findall(r"^\[(\d+)\] ", data[-1], re.M)]
+            return {"move": {str(i): r.choice([*known, "none"]) for i in n if r.random() < 0.4},
+                    "repeated": [r.sample(n, 2)] if len(n) > 1 else []}
         if '"facts"' in prompt:
             lines = [ln.strip("#- ") for ln in data[-1].split("\n") if len(ln) > 12]
             return {"facts": [{"text": "Fact: " + " ".join(ln.split()[:30]), "topic": r.choice([*known, "tray", "none"]),

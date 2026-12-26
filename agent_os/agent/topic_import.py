@@ -26,8 +26,7 @@ import logging
 import os
 import re
 
-from agent_os.agent import agent_notes, memory_entries, state_blocks, topics
-from agent_os.agent.project_paths import ProjectPaths
+from agent_os.agent import agent_notes, memory_entries, state_blocks, topic_rules, topics
 from agent_os.utils.text_io import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -481,14 +480,8 @@ def answer_rules(workspace: str, ticked: list[str]) -> int:
     with topics.lock(workspace):
         offered = topics.read_state(workspace).get("rule_offers") or []
         found = topics.locate(workspace, [i for i in ticked if i in offered])
-        path = ProjectPaths(workspace).user_directives
         if found:
-            page = topics.parse_page(topics._read_bytes(path), "", path)
-            if not page.writable:
-                raise topics.ReadOnly(path)
-            rows = [ln for i in ticked if i in found for ln in found[i][1].content_lines]
-            topics._replace(path, page.raw, "\n".join([*([page.text.rstrip("\n")] if page.text.strip() else []), *rows]),
-                            {"source": "user"})
+            topic_rules.keep_always(workspace, [found[i][1] for i in ticked if i in found], {"source": "user"})
             for i in found:
                 topics.retire(workspace, i)
         topics.update_state(workspace, rule_offers=None)

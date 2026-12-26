@@ -6239,22 +6239,25 @@ def _topic_workspace(project_id: str) -> str:
 
 
 async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
-    from agent_os.agent import topic_import, topic_tidy
+    from agent_os.agent import topic_import, topic_rules, topic_tidy
     if not workspace:
         return {"active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0,
-                "sorting": False}
-    folders, rules, left_out, unsorted, sorting = await asyncio.to_thread(
+                "sorting": False, "own_rules": None}
+    folders, rules, left_out, unsorted, sorting, own_rules = await asyncio.to_thread(
         lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace),
                  topic_import.left_out(workspace), topic_tidy.waiting_to_sort(workspace),
-                 topic_tidy.sorting(workspace)))
+                 topic_tidy.sorting(workspace),
+                 topic_rules.card(workspace, _agent_manager.user_file_paths())))
     keeper = _agent_manager.topic_keeper
     if not keeper.running(project_id):         # nobody is at it: it stopped before the end
         folders = [{**f, "state": "stopped"} if f["state"] == "merging" else f for f in folders]
+        if own_rules["state"] == "cleaning":
+            own_rules["state"] = "failed"
     return {"active": True,
             "runs_on": await keeper.merge_runs_on(project_id, agent),
             "folders": [{k: v for k, v in f.items() if k not in ("path", "unread")} for f in folders],
             "rules": rules, "left_out": left_out, "unsorted": unsorted,
-            "sorting": sorting and keeper.running(project_id)}
+            "sorting": sorting and keeper.running(project_id), "own_rules": own_rules}
 
 
 @router.get("/projects/{project_id}/agent-notes")
@@ -6292,6 +6295,29 @@ async def sort_old_notes(project_id: str, req: MergeAgentNotesRequest):
     if ask.get("id"):
         close_answered_ask(_project_store.get_project(project_id), ask["id"], ask.get("yes", ""))
     _agent_manager.topic_upkeep(project_id, None, req.agent)
+    return await _agent_notes(project_id, workspace, req.agent)
+
+
+@router.post("/projects/{project_id}/agent-notes/clean-rules")
+async def clean_up_rules(project_id: str, req: MergeAgentNotesRequest):
+    """The user's click, and the only thing that starts a clean-up of the
+    project's rules."""
+    from agent_os.agent import topic_rules
+    workspace = _topic_workspace(project_id)
+    if not workspace or await _agent_manager.topic_keeper.merge_runs_on(project_id, req.agent) is None:
+        raise HTTPException(status_code=409, detail="No agent here can clean up these rules")
+    await asyncio.to_thread(topic_rules.start, workspace)
+    _agent_manager.topic_upkeep(project_id, None, req.agent)
+    return await _agent_notes(project_id, workspace, req.agent)
+
+
+@router.post("/projects/{project_id}/agent-notes/clean-rules-seen")
+async def clean_up_rules_seen(project_id: str, req: MergeAgentNotesRequest):
+    """The user closed the hint or its result."""
+    from agent_os.agent import topic_rules
+    workspace = _topic_workspace(project_id)
+    if workspace:
+        await asyncio.to_thread(topic_rules.dismiss, workspace, _agent_manager.user_file_paths())
     return await _agent_notes(project_id, workspace, req.agent)
 
 

@@ -41,7 +41,10 @@ KEEP_VIEWS_DAYS = 60
 
 HEADER = "Project memory (from Orbital), as of now. The files on disk are the current version."
 HOW = ("Open a topic file before you act when its line matches what you are about to do. Check "
-       "the lines again whenever the work changes direction, not only now.")
+       "the lines again whenever the work changes direction, not only now. Rules the user set for "
+       "one kind of work stand at the top of its file (kind:rule).")
+#: Behind rules that left the list: a clean-up may have moved them.
+MOVED_RULES = "A rule that left this list for the top of a topic file still applies to that kind of work."
 FOOTER = "--- end of project memory ---"
 CHANGED_HEADER = "Project memory (from Orbital): what changed since it was last sent here."
 AGAIN_HEADER = ("Project memory (from Orbital), sent again because this conversation has grown "
@@ -52,6 +55,7 @@ MOVED_HEADER = (
     "to read or write decisions and lessons no longer apply: read the index below, and do not "
     "write to those two files.")
 
+PROJECT_RULES = "The user's rules for this project"
 _ORBITAL_PATH_RE = re.compile(r"(?<![\w/\\.\-])orbital/")
 
 
@@ -70,7 +74,7 @@ def rules(workspace: str, preferences_path: str = "", user_memory_path: str = ""
         ("The user's preferences in every project", preferences_path),
         ("What the user has said about themselves", user_memory_path),
         ("This project's goals", paths.project_goals),
-        ("The user's rules for this project", paths.user_directives),
+        (PROJECT_RULES, paths.user_directives),
     ):
         text = (read_text_lenient(path) or "").strip() if path else ""
         if text:
@@ -185,8 +189,10 @@ def change_text(before: dict, after: dict) -> str:
         if was and text.startswith(was + "\n"):
             out.append(f"Added to [{label}]:\n{text[len(was):].strip()}")
         else:
-            out.append(f"[{label}] now reads, in full:\n{text}")
+            out.append(f"[{label}] now reads, in full:\n{text}"
+                       + (f"\n({MOVED_RULES})" if label.startswith(PROJECT_RULES) and was else ""))
     out += [f"[{label}] is empty now; its rules no longer apply."
+            + (f" {MOVED_RULES}" if label.startswith(PROJECT_RULES) else "")
             for label in old_rules if label not in new_rules]
     old_lines = list(before.get("index") or [])
     known = set(old_lines)

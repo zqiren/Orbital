@@ -693,14 +693,16 @@ class PromptBuilder:
         # the pinned worker's [Orbital memory] message). This section keeps
         # what a run needs while it works.
         from agent_os.agent import topics
-        if topics.active(context.workspace):
+        by_topic = topics.active(context.workspace)
+        if by_topic:
             files = (
                 f"Your long-term memory is in {orbital}/. You are shown the current status and an\n"
                 "index of topic files when a conversation starts, and changes to the index as they\n"
                 "happen.\n"
                 "- topics/*.md: what was decided, learned and found out, one file per topic. Before\n"
                 "  you act, open the file whose index line matches what you are about to do, and\n"
-                "  check the lines again whenever the work changes direction.\n"
+                "  check the lines again whenever the work changes direction. Rules the user set for\n"
+                "  that kind of work stand at the top of the file (kind:rule).\n"
                 "- topics/_tray.md: notes no topic fits yet.\n"
                 "- PROJECT_STATE.md: what is true NOW (focus, in-progress work, blockers, next steps).\n"
                 "- INDEX.md: key files, then one line per topic. Orbital builds the topic lines.\n"
@@ -754,7 +756,16 @@ class PromptBuilder:
             f"project reset. Tool captures (screenshots, PDFs, shell output) land in {orbital}/output/\n"
             "automatically.\n\n"
             'When the user says "remember X", "always do X", or "don\'t do X":\n'
-            f"- If it's a rule for this project → append to {orbital}/instructions/user_directives.md\n"
+            + (
+                "- If it's a rule for this project, ask: does it apply to any task?\n"
+                f"  - Yes → append to {orbital}/instructions/user_directives.md\n"
+                "  - Only to one kind of work, and a topic file's index line names that work → add it to that\n"
+                "    file above its other notes: `- <the user's exact words>`, and `  kind: rule` on the line\n"
+                "    under it. This is the one note you write during a run.\n"
+                "  - No topic fits, or you cannot tell → as with yes. Never topics/_tray.md.\n"
+                if by_topic else
+                f"- If it's a rule for this project → append to {orbital}/instructions/user_directives.md\n"
+            )
             # Spec 073: write/edit resolve against the workspace and the
             # sandbox only grants writes there, so the old "append to
             # ~/orbital/user_preferences.md" instruction could never succeed.
@@ -770,7 +781,8 @@ class PromptBuilder:
             ) +
             '- If unclear → ask: "Should this apply to just this project or all your projects?"\n\n'
             'When the user says "forget X" or "stop doing X":\n'
-            f"- If it's a rule for this project → remove the matching line from {orbital}/instructions/user_directives.md\n"
+            f"- If it's a rule for this project → remove the matching line from {orbital}/instructions/user_directives.md"
+            + (" or the matching\n  `kind:rule` note from its topic file\n" if by_topic else "\n") +
             # The user-level file is outside the workspace and
             # remember_about_user only appends to it.
             "- If it's a personal/global fact → tell the user to remove it in Global Settings → About You\n\n"

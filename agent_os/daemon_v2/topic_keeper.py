@@ -8,8 +8,8 @@ After a round, never on a clock, and one run per project at a time. With an
 Orbital key the jobs run on it, one after the other. Without one the agent
 pinned to the chat answers a single question per round, on the user's plan:
 a one-off session in an empty folder that sees the notes of that job and
-nothing of the chat (``SubAgentManager.ask_once``). A merge the user clicked
-runs through either way. An agent that cannot
+nothing of the chat (``SubAgentManager.ask_once``). A merge or a clean-up of
+the rules the user clicked runs through either way. An agent that cannot
 answer that way without leaving a session in the user's tool is not asked;
 the notes wait.
 
@@ -20,12 +20,13 @@ says so and where the copy is. A very large project is asked about first.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import tempfile
 from datetime import datetime, timezone
 
-from agent_os.agent import topic_import, topic_move, topic_tidy, topics
+from agent_os.agent import topic_import, topic_move, topic_rules, topic_tidy, topics
 from agent_os.agent.context import MEMORY_TIDY_KIND, ask_card_row
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,6 @@ JOBS_PER_ROUND = 40               # with a key; a guard, not a target
 JOBS_PER_MERGE = 400              # the user clicked: go on until it is done
 MERGE_FAILURES = 6                # useless answers in a row before a merge stops
 ANSWER_TIMEOUT_S = 600.0
-RULES_TOKENS = 2500               # the user's rules, preferences and goals together
 
 ASK = {
     "en": ("This project has about {tokens} tokens of older memory notes. Orbital can sort them into "
@@ -50,18 +50,6 @@ ASK = {
            "完整备份已经在 `{backup}`。不整理的话，Agent 继续从 DECISIONS.md 和 LESSONS.md 读旧记忆，"
            "新记忆写进主题文件。以后可以在项目页开始整理。",
            "你配置的模型 key", "你的 {agent} 套餐"),
-}
-
-RULES = {
-    "en": ("Your rules for this project, together with your preferences and the project's goals, are about "
-           "{tokens} tokens, and every agent reads all of them at every start. Should some of them move to a "
-           "topic page?",
-           "These seem to matter to one topic only:",
-           "Nothing moves by itself. Write in your answer which ones to move."),
-    "zh": ("这个项目的规则，加上你的偏好和项目目标，共约 {tokens} token，每个 Agent 每次开始都会全部读一遍。"
-           "要不要把其中一些移到主题文件里？",
-           "下面这些看起来只和一个主题有关：",
-           "不会自动移动。要移动哪几条，在回答里写明。"),
 }
 
 
@@ -121,23 +109,14 @@ class TopicKeeper:
                 return
             job = await asyncio.to_thread(topic_tidy.next_job, workspace)
             asking = await asyncio.to_thread(topic_tidy.ask_first, workspace)
-            # One question at a time: the one about sorting goes first.
-            ask_now = asking and not topics.read_state(workspace).get("ask")
-            rules = await asyncio.to_thread(self._long_rules, workspace) if session_id and not ask_now else 0
-            if job is None and not asking and not rules:
+            if job is None and not asking:
                 return
             keyed = bool(self._am.manager_ready(project_id))
             worker = "" if keyed else await self._pinned_worker(handle)
             if not keyed and not worker:
-                if rules:
-                    await self._tell_rules(project_id, session_id, workspace, rules)
                 return
             if asking and session_id:
                 await self._ask_user(project_id, session_id, workspace, worker)
-            hints = await asyncio.to_thread(topic_tidy.rules_job, workspace) if rules and job is None else None
-            if job is None and rules and hints is None:
-                await self._tell_rules(project_id, session_id, workspace, rules)
-            job = job or hints
             if job is None or not memory_editor.claim(workspace):
                 return
             try:
@@ -151,17 +130,16 @@ class TopicKeeper:
                     done = await topic_tidy.run_job(workspace, job, ask)
                     logger.info("memory upkeep of %s: %s %s (%s)", project_id, job.key,
                                 "done" if done else "failed", worker or "Orbital's key")
-                    if job is hints:
-                        if done:
-                            await self._tell_rules(project_id, session_id, workspace, rules)
-                        break
+                    if job.key == topic_rules.KEY:
+                        await asyncio.to_thread(topic_rules.ended, workspace)
                     n += 1
                     failures = 0 if done else failures + 1
                     # Read each time: the click can come while a run is going.
                     merge = await asyncio.to_thread(topic_import.merging, workspace)
-                    if not done and (not merge or job.unanswered or failures >= MERGE_FAILURES):
+                    clicked = merge or await asyncio.to_thread(topic_rules.asked, workspace)
+                    if not done and (not clicked or job.unanswered or failures >= MERGE_FAILURES):
                         break
-                    if n >= (JOBS_PER_MERGE if merge else JOBS_PER_ROUND if keyed else 1):
+                    if n >= (JOBS_PER_MERGE if clicked else JOBS_PER_ROUND if keyed else 1):
                         break
                     job = await asyncio.to_thread(topic_tidy.next_job, workspace)
             finally:
@@ -169,7 +147,11 @@ class TopicKeeper:
         except Exception:  # noqa: BLE001 — nothing was changed by half
             logger.warning("memory upkeep of %s stopped", project_id, exc_info=True)
         finally:
-            self._running.discard(project_id)
+            try:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(topic_rules.ended, workspace)
+            finally:
+                self._running.discard(project_id)
 
     # -- who answers -----------------------------------------------------------
 
@@ -263,39 +245,11 @@ class TopicKeeper:
         if opened is None:
             return
         topics.update_state(workspace, ask={"id": opened.id, "yes": yes, "no": no})
-        await self._show_ask(project_id, session_id, workspace, opened)
-
-    async def _show_ask(self, project_id: str, session_id: str | None, workspace: str, opened) -> None:
-        from agent_os.agent import asks
         folded = {a.id: a for a in await asyncio.to_thread(asks.read_asks, topics.orbital_dir(workspace))}
         await self._row(project_id, session_id, ask_card_row(folded.get(opened.id, opened)))
         ws = getattr(self._am, "_ws", None)
         if ws is not None:
             ws.broadcast(project_id, {"type": "workbench.changed", "project_id": project_id})
-
-    def _long_rules(self, workspace: str) -> int:
-        """Tokens of all the user's rules when they are over the limit, this
-        project has rules of its own among them, and the user was not told."""
-        from agent_os.agent import memory_entries, topic_views
-        if topics.read_state(workspace).get("rules_told") or not topic_tidy.project_rules(workspace):
-            return 0
-        said = topic_views.rules(workspace, *self._am.user_file_paths())
-        tokens = int(sum(map(memory_entries.est_tokens, said.values())))
-        return tokens if tokens > RULES_TOKENS else 0
-
-    async def _tell_rules(self, project_id: str, session_id: str | None, workspace: str, tokens: int) -> None:
-        """Once per project: the rules are long, and which could belong to a
-        topic. An ordinary ask card; the answer goes to the chat's agent."""
-        from agent_os.agent import asks
-        from agent_os.api.routes.agents_v2 import _card_lang
-        text, some, how = RULES[_card_lang(self._am._project_store.get_project(project_id))]
-        hints = topics.read_state(workspace).get("rule_hints") or []
-        detail = "\n".join([*([some, "", *(f"- {rule} → {topic}" for rule, topic in hints), ""] if hints else []), how])
-        opened = await asyncio.to_thread(asks.open_ask, topics.orbital_dir(workspace),
-                                         text.format(tokens=f"{round(tokens, -2):,}"), detail=detail)
-        topics.update_state(workspace, rules_told=True, rule_hints=None)
-        if opened is not None:
-            await self._show_ask(project_id, session_id, workspace, opened)
 
 
 def answered(workspace: str, ask_id: str, words: str) -> bool:

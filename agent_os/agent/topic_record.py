@@ -25,7 +25,7 @@ import logging
 import os
 import re
 
-from agent_os.agent import memory_entries, state_blocks, topics
+from agent_os.agent import memory_entries, state_blocks, topic_rules, topics
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
@@ -38,6 +38,7 @@ NEWEST_NOTES = 9
 
 _LABEL_RE = re.compile(
     r"^\s+(?:- )?(kind|before|also|replaces|supersedes|unconfirmed)\s*[:：]\s*(\S.*?)\s*$", re.I)
+_QUOTES = " \"'“”「」"
 _RULE_RE = re.compile(r"<rule(?:\s+covers\s*=\s*([\"'])([^\n]*?)\1)?\s*>(.*?)</rule\s*>", re.S | re.I)
 
 
@@ -52,7 +53,7 @@ _NOTE_RULES = (
     "it. If none fits, put it in orbital/topics/_tray.md. Never make a new topic file\n"
     "and never sort or reword other notes. Status goes in PROJECT_STATE.md, not in a note.\n"
     "Under the note, these indented lines (leave out the ones that do not apply):\n"
-    "  kind: lesson | decision | fact | file\n"
+    "  kind: lesson | decision | fact | file | rule (only what 3 below describes)\n"
     "  before: <only if doing an action does harm: that action, in a few words, as in\n"
     "    \"tagging a release\". It puts the note at the top of its page. Most notes, and\n"
     "    decisions, have none>\n"
@@ -63,11 +64,18 @@ _NOTE_RULES = (
 )
 
 _RULE_RULES = (
-    "If the user stated a standing rule for this project in this conversation, give it\n"
-    "in a rule block: the user's own words, copied exactly, and what it covers. Not a\n"
-    "one-time wish (\"don't deploy today\" is status, with its end date), not your own\n"
-    "lesson, and nothing you are unsure about.\n"
+    "Did the user state a standing rule for this project in this conversation? Record it\n"
+    "in the user's own words, copied exactly. Not a one-time wish (\"don't deploy today\"\n"
+    "is status, with its end date), not your own lesson, and nothing you are unsure is a\n"
+    "rule. Ask of it: does it apply to any task?\n"
+    "- Yes: {always}\n"
+    "- Only to one kind of work, and a topic's line below names that work: a note in that\n"
+    "  topic with `kind: rule` that holds the user's words and nothing else. It leads the page.\n"
+    "- No topic fits, or you cannot tell: as with yes. Never put a rule in the tray.\n"
 )
+_ALWAYS_REPLY = "a rule block, with what it covers."
+_ALWAYS_TOOLS = ("one line in orbital/instructions/user_directives.md: the words, then the\n"
+                 "  date and what it covers in brackets.")
 
 _REPLY_TEXT = (
     "{opening} {files}\n"
@@ -82,7 +90,7 @@ _REPLY_TEXT = (
     "where it stands, what is next, which topic holds the detail. No dated history.\n"
     "2. Was something learned that a later agent would need? Add a note.\n"
     + _NOTE_RULES.replace("{", "{{").replace("}", "}}")
-    + "3. " + _RULE_RULES
+    + "3. " + _RULE_RULES.replace("{always}", _ALWAYS_REPLY)
     + "A line in orbital/INDEX.md is only for a file or folder that many topics need:\n"
     + memory_entries.INDEX_LINE_RULE.replace("{", "{{").replace("}", "}}") +
     "{notes_rule}"
@@ -122,9 +130,7 @@ _TOOLS_TEXT = (
     "the notes of the topic file it belongs to (create only orbital/topics/_tray.md if\n"
     "it is missing; it needs no header).\n"
     + _NOTE_RULES.replace("{", "{{").replace("}", "}}")
-    + "3. If the user stated a standing rule for this project, add one line to\n"
-    "orbital/instructions/user_directives.md: the user's own words, the date, and what\n"
-    "it covers. Not a one-time wish, not your own lesson; when unsure, leave it.\n"
+    + "3. " + _RULE_RULES.replace("{always}", _ALWAYS_TOOLS) +
     "A line in orbital/INDEX.md, above its topics part, is only for a file or folder\n"
     "many topics need. Never edit between its topics markers: Orbital builds that.\n"
     "Never write the hidden <!--mem--> lines; Orbital adds them. Edit only the files\n"
@@ -279,6 +285,10 @@ def replace_old(workspace: str, page: str, new_id: str, wanted: str, attrib: dic
         if hit is None:
             return f'no single note has the first line "{wanted[:120]}"; nothing was replaced'
         where, old = hit
+        now = topics.locate(workspace, [old, new_id])
+        if old in now and topic_rules.is_rule(now[old][1]) and not (
+                new_id in now and topic_rules.is_rule(now[new_id][1])):
+            return f"id:{old} is a rule of the user; only a newer rule of theirs replaces it"
         if where in topics._OLD_FILES:
             topic_move.retire_old(workspace, where, old, page, new_id, attrib)
         elif not topics.retire(workspace, old, replaced_by=new_id, attrib=attrib):
@@ -316,13 +326,21 @@ def absorb(workspace: str) -> None:
                     continue               # edited this moment; the next record sees it
                 if wanted and (why := replace_old(workspace, name, b.id, wanted)):
                     logger.info("memory record (%s): %s", name, why)
+            try:
+                topic_rules.lead(workspace, name)
+            except topics.Changed:
+                continue
+        try:
+            topic_rules.tray_to_always(workspace)
+        except topics.ReadOnly:
+            logger.warning("memory record: a rule stays in the tray; user_directives.md cannot be written")
         topics.reconcile(workspace)
 
 
 # --- applying a reply ------------------------------------------------------
 
 def rules_in(body: str) -> list[tuple[str, str]]:
-    return [(" ".join(words.split()).strip(" \"'“”「」"), topics.clean_label(covers))
+    return [(" ".join(words.split()).strip(_QUOTES), topics.clean_label(covers))
             for _q, covers, words in _RULE_RE.findall(body) if words.strip()]
 
 
@@ -331,15 +349,23 @@ def too_long(blocks) -> list[str]:
     out = []
     for lines in blocks:
         for b in topics._notes_in("\n".join(lines))[2]:
+            if any((m := _LABEL_RE.match(ln)) and m.group(1).lower() == "kind" and m.group(2).strip("`").lower() == "rule"
+                   for ln in b.content_lines[1:]):
+                continue                       # the user's words are never shortened
             if memory_entries.est_tokens("\n".join(b.content_lines)) > NOTE_TOKENS:
                 out.append(b.content_lines[0][:120])
     return out
 
 
 def add_from_reply(workspace: str, name: str, lines: list[str], *, agent: str,
-                   session_id: str | None, attrib: dict, today: str | None = None) -> tuple[int, list[str]]:
+                   session_id: str | None, attrib: dict, today: str | None = None,
+                   user_texts=(), always: list[tuple[str, str]] | None = None) -> tuple[int, list[str]]:
     """The notes of one add block into topic ``name``: ``(how many, remarks)``.
-    A note whose words the project already has is not added again."""
+    A note whose words the project already has is not added again. A rule has
+    to be in the user's words, else it is an ordinary note; one that has no
+    topic page to go to is added to ``always`` for ``add_rules``."""
+    heard = [topic_rules.plain(t) for t in user_texts]
+    always = [] if always is None else always
     said: list[str] = []
     _body, _all, blocks = topics._notes_in("\n".join(_as_notes(lines)))
     added = 0
@@ -351,14 +377,30 @@ def add_from_reply(workspace: str, name: str, lines: list[str], *, agent: str,
                 for b in topics.read_page(workspace, n).notes}
         for b in blocks:
             note, labels, wanted = fold(workspace, b.content_lines)
-            if topics.words(note) in have:
-                continue
             labels = {k: v for k, v in labels.items() if not (k == "also" and v == name)}
+            if labels.get("kind") == "rule":
+                words = topics.words(note).strip(_QUOTES)
+                if not any(topic_rules.plain(words) in t for t in heard):
+                    said.append(f'"{words[:120]}" is not in the user\'s messages; kept as a note, not as a rule')
+                    del labels["kind"]
+                elif name == topics.TRAY or not topics.read_page(workspace, name).raw:
+                    always.append((words, ""))
+                    continue
+                elif topic_rules.plain(words) in {*map(topic_rules.plain, _always(workspace)),
+                                                  *topic_rules.on_topics(workspace)}:
+                    continue
+                elif len(note) == 1:
+                    note = ["- " + words]
+            if labels.get("kind") != "rule" and topics.words(note) in have:
+                continue
             stamp = topics.make_note(note[0][len(b.prefix):], note[1:], by=agent,
                                      session=session_id or "", **labels)
             try:
                 ids = topics.add_notes(workspace, name, [stamp], attrib=attrib, today=today)
             except FileNotFoundError:
+                if labels.get("kind") == "rule":
+                    always.append((topics.words(note), ""))
+                    continue
                 # Deleted or emptied by the user, or caught empty while another
                 # program saves it: one page never costs the whole record.
                 said.append(f"{name}.md is missing or empty; the note went to the tray")
@@ -392,12 +434,18 @@ def _as_notes(lines: list[str]) -> list[str]:
     return out
 
 
+def _always(workspace: str) -> list[str]:
+    """The rules in user_directives.md, and its other lines."""
+    path = ProjectPaths(workspace).user_directives
+    page = topics.parse_page(topics._read_bytes(path), "", path)
+    return [*map(topics.words, page.notes), *(ln for ln in page.text.split("\n") if ln.strip())]
+
+
 def add_rules(workspace: str, rules: list[tuple[str, str]], user_texts: list[str], *,
               attrib: dict, today: str | None = None) -> tuple[int, list[str]]:
     """Append the user's standing rules to user_directives.md, in their words:
     a rule whose words no message of theirs holds is refused."""
-    def plain(s: str) -> str:
-        return " ".join(s.split()).casefold()
+    plain = topic_rules.plain
     said, new = [], []
     path = ProjectPaths(workspace).user_directives
     heard = [plain(t) for t in user_texts]
@@ -409,13 +457,14 @@ def add_rules(workspace: str, rules: list[tuple[str, str]], user_texts: list[str
             if not page.writable:
                 said.append("user_directives.md cannot be written; the rule was not added")
                 return 0
-            have = plain(page.text)
+            have = {*map(plain, _always(workspace)), *topic_rules.on_topics(workspace)}
             for words, covers in rules:
                 if not any(plain(words) in t for t in heard):
                     said.append(f'"{words[:120]}" is not in the user\'s messages; not added as a rule')
                 elif plain(words) not in have:
                     note = f"Added {today or memory_entries._today()}" + (f", about {covers}" if covers else "")
                     new.append(f"- {words} ({note}.)")
+                    have.add(plain(words))
             if new:
                 text = page.text.rstrip("\n")
                 topics._replace(path, raw, (text + "\n" if text else "") + "\n".join(new), attrib)

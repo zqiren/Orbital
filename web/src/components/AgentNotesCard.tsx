@@ -11,7 +11,8 @@
  * or that it stopped, and afterwards it asks once which of the notes are the
  * user's rules. It also names the files a merge left out for holding a
  * password or key, and keeps the way to sort a large project's old notes after
- * the user said "not now" to that question.
+ * the user said "not now" to that question. When the user's own rules have
+ * grown long it offers to clean them up, on a click, and says what moved.
  *
  * A project whose memory is not in topic files yet, or with no such notes,
  * shows `fallback`. Nothing renders while the first answer loads.
@@ -23,8 +24,9 @@ import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import { mergeProgress, parseAgentNotes, type AgentNotes } from '../utils/agentNotes';
 import HintSign from './HintSign';
+import { X } from './icons';
 
-const POLL_MS = 4000;             // only while a merge or the sorting is not finished and the card is on screen
+const POLL_MS = 4000;             // only while a merge, the sorting or a clean-up is not finished and the card is on screen
 
 interface AgentNotesCardProps {
   projectId: string;
@@ -63,7 +65,7 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   }, [at, load]);
 
   const progress = notes ? mergeProgress(notes) : null;
-  const running = progress !== null || !!notes?.sorting;
+  const running = progress !== null || !!notes?.sorting || notes?.ownRules?.state === 'cleaning';
   useEffect(() => {
     if (!running) return;
     let cancelled = false;
@@ -88,7 +90,7 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
 
   if (notes === undefined) return null;
   if (!notes?.active || (notes.folders.length === 0 && notes.rules.length === 0
-    && notes.leftOut.length === 0 && notes.unsorted === 0 && !notes.sorting)) {
+    && notes.leftOut.length === 0 && notes.unsorted === 0 && !notes.sorting && !notes.ownRules)) {
     return <>{fallback}</>;
   }
 
@@ -100,7 +102,8 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   const names = notes.leftOut.join(locale === 'zh' ? '、' : ', ');
   const seen = () => void send('left-out-seen', { agent: pinned ?? '' }, refresh);
   const unsorted = notes.unsorted > 0 && notes.runsOn !== null;
-  if (!main && notes.leftOut.length === 0 && !notes.sorting && !unsorted) return null;
+  const own = ownRulesCard(notes);
+  if (!main && notes.leftOut.length === 0 && !notes.sorting && !unsorted && !own) return null;
   return (
     <div className={`flex w-full flex-col gap-2 ${className}`}>
       {(main || notes.leftOut.length > 0) && (
@@ -129,8 +132,52 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
           </button>
         </div>
       )}
+      {own}
     </div>
   );
+
+  function ownRulesCard(notes: AgentNotes): ReactNode {
+    const own = notes.ownRules;
+    if (!own) return null;
+    const post = (path: string) => () => void send(path, { agent: pinned ?? '' }, refresh);
+    if (own.state === 'cleaning') {
+      return <div className={CARD} data-testid="agent-notes-cleaning">{t('agentNotes.clean.running')}</div>;
+    }
+    if (own.state === 'done') {
+      const count = (n: number) => (n === 1 ? 'one' : 'other');
+      const said = own.moved.map((m) => t(`agentNotes.clean.moved.${count(m.count)}`, { n: m.count, topic: m.topic }));
+      if (own.repeats > 0) said.push(t(`agentNotes.clean.repeats.${count(own.repeats)}`, { n: own.repeats }));
+      return (
+        <div className={`${CARD} ${LINE}`} data-testid="agent-notes-cleaned">
+          <span className="min-w-0 flex-1 break-words">
+            {said.join(locale === 'zh' ? '' : ' ') || t('agentNotes.clean.nothing')}
+          </span>
+          <button type="button" className={BUTTON} disabled={busy} onClick={post('clean-rules-seen')}>
+            {t('agentNotes.leftOut.seen')}
+          </button>
+        </div>
+      );
+    }
+    if (notes.runsOn === null) return null;
+    return (
+      <div className={`${CARD} flex items-center gap-1.5 max-md:items-start`} data-testid="agent-notes-long-rules">
+        <div className={`${LINE} min-w-0 flex-1`}>
+          <span className="min-w-0 flex-1">
+            {own.state === 'failed' ? t('agentNotes.clean.failed')
+              : t('agentNotes.clean.waiting', { tokens: own.tokens.toLocaleString('en-US') })}{' '}
+            <HintSign label={t('agentNotes.clean.hintAria')} keepInside>{t('agentNotes.clean.hint', { payer })}</HintSign>
+          </span>
+          <button type="button" className={BUTTON} disabled={busy} onClick={post('clean-rules')}>
+            {t(own.state === 'failed' ? 'agentNotes.retry' : 'agentNotes.clean')}
+          </button>
+        </div>
+        <button type="button" disabled={busy} aria-label={t('agentNotes.clean.dismiss')} onClick={post('clean-rules-seen')}
+          className="-mr-1.5 inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 max-md:-mt-1 max-md:p-2 text-muted transition-colors duration-150 hover:text-primary disabled:opacity-50">
+          <X aria-hidden="true" size={16} />
+        </button>
+      </div>
+    );
+  }
 
   function mergeCard(notes: AgentNotes): ReactNode {
     if (progress) {

@@ -226,7 +226,8 @@ def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest(agent="gemini")))
     monkeypatch.setattr(topics, "ENABLED", False)
     assert asyncio.run(api.list_agent_notes("p", "")) == {
-        "active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0, "sorting": False}
+        "active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0, "sorting": False,
+        "own_rules": None}
     with pytest.raises(HTTPException):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest()))
     with pytest.raises(HTTPException):

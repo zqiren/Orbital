@@ -210,14 +210,29 @@ def test_every_way_to_close_the_question_means_not_now(tmp_path, monkeypatch, cl
     assert not [a for a in asks.read_asks(orbital) if a.is_open]
 
 
-def rules_project(ws, n=60):
+def rules_project(ws, n=120):
     topic_move.adopt(ws)
     topics.add_notes(ws, "releasing", [topics.make_note("x")], title="Releasing", when="Before a release")
     put(ws, "instructions/user_directives.md", "# Rules\n\n" + "".join(
         f"- Rule number {i}: {'tag only on Tuesday' if i == 2 else 'be kind'} " + "word " * 40 + "\n" for i in range(1, n + 1)))
 
 
-def test_long_rules_are_told_once_with_what_could_move_and_nothing_moves(tmp_path):
+def wired(monkeypatch, am):
+    from agent_os.api.routes import agents_v2 as api
+    am.topic_keeper = TopicKeeper(am)
+    am.topic_upkeep = am.topic_keeper.after_round
+    monkeypatch.setattr(api, "_project_store", am._project_store)
+    monkeypatch.setattr(api, "_agent_manager", am)
+    return api
+
+
+async def settled(am):
+    while am._background_tasks:
+        await asyncio.gather(*am._background_tasks)
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_long_rules_open_no_question_and_only_the_click_starts_the_clean_up(tmp_path, monkeypatch, keyed):
     ws = str(tmp_path)
     rules_project(ws)
     was = get(ws, "instructions/user_directives.md")
@@ -225,26 +240,86 @@ def test_long_rules_are_told_once_with_what_could_move_and_nothing_moves(tmp_pat
 
     async def model(prompt):
         asked.append(prompt)
-        return '{"rules": {"2": "releasing", "3": "no-such", "99": "releasing"}}'
-    am = Manager(ws, keyed=False, model=model)
-    rounds(am, 3, "claude-code")
-    assert len(asked) == 1 and len(am.rows) == 1
-    ask = [a for a in asks.read_asks(os.path.join(ws, "orbital")) if a.is_open][0]
-    assert "tokens" in ask.text and "tag only on Tuesday" in ask.detail and "→ Releasing" in ask.detail
-    assert "Rule number 3" not in ask.detail
-    assert get(ws, "instructions/user_directives.md") == was
+        return '{"move": {"2": "releasing", "3": "no-such", "999": "releasing"}, "repeated": []}'
+    am = Manager(ws, keyed=keyed, model=model)
+    agent = "" if keyed else "claude-code"
+    api = wired(monkeypatch, am)
+    rounds(am, 3, agent)
+    assert asked == [] and am.rows == [] and not asks.read_asks(os.path.join(ws, "orbital"))
+
+    async def go():
+        seen = await api.list_agent_notes("p", agent)
+        assert seen["own_rules"]["state"] == "hint" and seen["own_rules"]["tokens"] > 5000 and asked == []
+        began = await api.clean_up_rules("p", api.MergeAgentNotesRequest(agent=agent))
+        assert began["own_rules"]["state"] == "cleaning"
+        await settled(am)
+        done = (await api.list_agent_notes("p", agent))["own_rules"]
+        assert done["state"] == "done" and done["moved"] == [{"topic": "Releasing", "count": 1}]
+        return (await api.clean_up_rules_seen("p", api.MergeAgentNotesRequest(agent=agent)))["own_rules"]
+    assert asyncio.run(go())["state"] == ""                       # still long, and not offered again
+    rounds(am, 2, agent)
+    assert len(asked) == 1 and am.rows == []
+    now = get(ws, "instructions/user_directives.md")
+    line = next(ln for ln in was.split("\n") if "Tuesday" in ln)
+    assert now == was.replace(line + "\n", "")
+    b = topics.read_page(ws, "releasing").notes[0]
+    assert b.fields["kind"] == "rule" and "- " + b.text == line.rstrip()
 
 
-def test_long_rules_are_told_without_a_suggestion_when_no_agent_can_make_one(tmp_path):
+def test_a_clean_up_that_fails_says_so_and_waits_for_the_next_click(tmp_path, monkeypatch):
     ws = str(tmp_path)
     rules_project(ws)
-    am = Manager(ws, keyed=False, model=StandIn(1), one_off=False)
-    rounds(am, 2, "gemini")
-    assert am.asked == [] and len(am.rows) == 1
-    rules_project(str(tmp_path / "short"), 5)
-    am = Manager(str(tmp_path / "short"), keyed=False, model=StandIn(1), one_off=False)
-    rounds(am, 2, "gemini")
-    assert am.rows == []
+    was = get(ws, "instructions/user_directives.md")
+    asked = []
+
+    async def model(prompt):
+        asked.append(prompt)
+        raise RuntimeError("limit reached")
+    am = Manager(ws, keyed=False, model=model)
+    api = wired(monkeypatch, am)
+
+    async def click():
+        await api.clean_up_rules("p", api.MergeAgentNotesRequest(agent="codex"))
+        await settled(am)
+        return (await api.list_agent_notes("p", "codex"))["own_rules"]["state"]
+    for n in range(1, 6):                                    # also after the third time
+        assert asyncio.run(click()) == "failed" and len(asked) == n
+        topics.update_state(ws, pause_until=None)
+        rounds(am, 2, "codex")
+        assert len(asked) == n
+    assert get(ws, "instructions/user_directives.md") == was
+    # Nobody who could do it: no click is taken.
+    am._sub_agent_manager.can_ask_once = lambda slug: False
+
+    async def nobody():
+        assert (await api.list_agent_notes("p", "gemini"))["runs_on"] is None
+        with pytest.raises(api.HTTPException) as e:
+            await api.clean_up_rules("p", api.MergeAgentNotesRequest(agent="gemini"))
+        return e.value.status_code
+    assert asyncio.run(nobody()) == 409
+
+
+def test_a_click_while_another_job_runs_is_done_after_it(tmp_path, monkeypatch):
+    ws = str(tmp_path)
+    rules_project(ws)
+    topics.add_notes(ws, topics.TRAY, [topics.make_note(f"Note {i}") for i in range(12)])
+    kinds = []
+    am = Manager(ws, keyed=False, model=None)
+    api = wired(monkeypatch, am)
+
+    async def model(prompt):
+        kinds.append("rules" if '"repeated": [[' in prompt else "other")
+        if len(kinds) == 1:
+            await api.clean_up_rules("p", api.MergeAgentNotesRequest(agent="codex"))
+            return '{"notes": {}}'
+        return '{"move": {}, "repeated": []}'
+    am.model = model
+
+    async def go():
+        am.topic_keeper.after_round("p", "s", "codex")
+        await settled(am)
+    asyncio.run(go())
+    assert kinds == ["other", "rules"]
 
 
 def test_the_old_tidy_pass_leaves_a_topic_project_to_the_new_one(tmp_path):

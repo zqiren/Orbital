@@ -17,6 +17,15 @@ export interface AgentNotesFolder {
   state: 'found' | 'merging' | 'stopped' | 'merged';
 }
 
+/** The clean-up of the user's rules for the project. */
+export interface OwnRules {
+  state: 'hint' | 'cleaning' | 'failed' | 'done';
+  /** What every agent reads of rules, goals and preferences. */
+  tokens: number;
+  moved: { topic: string; count: number }[];
+  repeats: number;
+}
+
 export interface AgentNotes {
   active: boolean;
   /** Who would merge: '' is Orbital's key, a slug the pinned agent, null nobody. */
@@ -28,9 +37,23 @@ export interface AgentNotes {
   /** Tokens of old notes the user was asked about and has not said yes to. */
   unsorted: number;
   sorting: boolean;
+  /** Null: nothing to show. */
+  ownRules: OwnRules | null;
 }
 
 const num = (v: unknown) => (typeof v === 'number' ? v : 0);
+
+function parseOwnRules(raw: unknown): OwnRules | null {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  if (r.state !== 'hint' && r.state !== 'cleaning' && r.state !== 'failed' && r.state !== 'done') return null;
+  return {
+    state: r.state,
+    tokens: num(r.tokens),
+    moved: (Array.isArray(r.moved) ? r.moved as Record<string, unknown>[] : [])
+      .map((m) => ({ topic: String(m.topic ?? ''), count: num(m.count) })),
+    repeats: num(r.repeats),
+  };
+}
 
 export function parseAgentNotes(raw: unknown): AgentNotes | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -52,6 +75,7 @@ export function parseAgentNotes(raw: unknown): AgentNotes | null {
     leftOut: Array.isArray(r.left_out) ? r.left_out.filter((x): x is string => typeof x === 'string') : [],
     unsorted: num(r.unsorted),
     sorting: r.sorting === true,
+    ownRules: parseOwnRules(r.own_rules),
   };
 }
 

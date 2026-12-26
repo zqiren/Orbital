@@ -263,6 +263,7 @@ def _data(text: str) -> str:
 
 def _shown(b: state_blocks.Block) -> str:
     extra = f"  (warns before: {b.fields['before']})" if b.fields.get("before") else ""
+    extra += "  (a rule the user set: it stays whole and is not replaced)" if b.fields.get("kind") == "rule" else ""
     return f"[{b.id}] {(b.created or '')}{extra}\n" + "\n".join(b.content_lines)
 
 
@@ -380,7 +381,10 @@ def _file_notes(workspace: str, answer: dict, blocks: dict[str, tuple[list[str],
             return None
         labels: dict[str, str] = {}
         have = state_blocks.parse("\n".join(note))[1][0].fields
-        if raw.get("kind") in topics.KINDS:
+        if have.get("kind") == "rule":
+            return name, note
+        # Only the user's own words make a rule, never this answer.
+        if raw.get("kind") in topics.KINDS and raw["kind"] != "rule":
             labels["kind"] = raw["kind"]
         if isinstance(raw.get("before"), str) and raw["before"].strip() and not have.get("before"):
             labels["before"] = topics.clean_label(raw["before"])
@@ -396,7 +400,7 @@ def _file_notes(workspace: str, answer: dict, blocks: dict[str, tuple[list[str],
             continue
         note, b = blocks[eid]
         parts = raw.get("parts")
-        if may_split and isinstance(parts, list) and len(parts) > 1:
+        if may_split and b.fields.get("kind") != "rule" and isinstance(parts, list) and len(parts) > 1:
             texts = [p.get("text") if isinstance(p, dict) else None for p in parts]
             cuts = cut(b, texts)
             placed = [place(p, _piece(note, c, eid, taken)) for p, c in zip(parts, cuts)] if cuts else [None]
@@ -687,7 +691,8 @@ def _compare_job(workspace: str, page: topics.Page) -> Job | None:
         gone: dict[str, str] = {}
         for eid, by in [*pairs(answer.get("replaced"), "by", here),
                         *pairs(answer.get("repeated"), "same_as", here)]:
-            if eid not in gone and by not in gone and eid not in gone.values():
+            if eid not in gone and by not in gone and eid not in gone.values() \
+                    and here[eid].fields.get("kind") != "rule":
                 gone[eid] = by
         with guarded(workspace):
             for eid, by in gone.items():
@@ -891,40 +896,6 @@ def _join(workspace: str, into: str, asked: topics.Page) -> None:
                     now.body, b, topics.set_labels(b.lines, {"also": ",".join(also) or None})))
 
 
-# --- the user's rules --------------------------------------------------------
-
-def project_rules(workspace: str) -> list[state_blocks.Block]:
-    from agent_os.agent.project_paths import ProjectPaths
-    path = ProjectPaths(workspace).user_directives
-    return topics.parse_page(topics._read_bytes(path), "", path).notes
-
-
-def rules_job(workspace: str) -> Job | None:
-    """Which of the project's rules matter to one topic only: a suggestion for
-    the user, kept as ``rule_hints``. The rules themselves are not touched.
-    None when there is nothing to choose from or it was tried enough."""
-    rules, known = project_rules(workspace), [p for p in topics.pages(workspace) if p.writable]
-    failed = (topics.read_state(workspace).get("failed") or {}).get("rules") or {}
-    if not rules or not known or failed.get("n", 0) >= GIVE_UP_AFTER:
-        return None
-    titles = {p.name: p.title for p in known}
-    prompt = (_HEAD + "\nEvery agent reads the user's rules below at every start, and they have grown long. Name the\n"
-              "rules that matter only at the moment one topic is for, so they could stand on its page. A rule\n"
-              "that can matter in any work stays: leave it out of the answer. When unsure, leave it out.\n"
-              "\nTopics:\n" + _data(_list([{"name": p.name, "title": p.title, "when": p.when} for p in known]))
-              + "\nRules:\n" + _data("\n".join(f"[{i}] {b.text}" for i, b in enumerate(rules, 1)))
-              + _TAIL + '{"rules": {"<rule number>": "<topic name>"}}\n')
-
-    def apply(answer: dict) -> None:
-        raw = answer.get("rules")
-        if not isinstance(raw, dict):
-            raise BadAnswer("no rules in the answer")
-        topics.update_state(workspace, rule_hints=[
-            [rules[int(k) - 1].text, titles[v]] for k, v in raw.items()
-            if str(k).isdigit() and 0 < int(k) <= len(rules) and isinstance(v, str) and v in titles])
-    return Job("rules", str(len(rules)), prompt, apply)
-
-
 # --- choosing and running ----------------------------------------------------
 
 def ask_first(workspace: str) -> bool:
@@ -953,7 +924,8 @@ def sort_now(workspace: str) -> None:
 
 
 def _candidates(workspace: str):
-    from agent_os.agent import topic_import
+    from agent_os.agent import topic_import, topic_rules
+    yield topic_rules.job(workspace)           # the user clicked and is waiting
     may_sort = topics.read_state(workspace).get("sort_ok") is not False and not ask_first(workspace)
     if may_sort and topic_move.pending(workspace):
         plan = _plan_job(workspace)

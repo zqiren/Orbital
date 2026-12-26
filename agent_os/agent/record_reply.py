@@ -787,18 +787,19 @@ def apply(workspace: str, record: Record, *, session_id: str | None = None,
 
 def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: str | None,
                   agent: str, attrib: dict, user_texts) -> None:
+    rules = list(record.rules)
     for b in record.blocks:
         if not b.rel.startswith("orbital/topics/"):
             continue
         n, said = topic_record.add_from_reply(
             workspace, os.path.basename(b.rel)[:-3], b.lines, agent=agent,
-            session_id=session_id, attrib=attrib)
+            session_id=session_id, attrib=attrib, user_texts=user_texts, always=rules)
         done.added += n
         done.notes += said
         if n and b.rel not in done.files:
             done.files.append(b.rel)
-    if record.rules:
-        n, said = topic_record.add_rules(workspace, record.rules, list(user_texts), attrib=attrib)
+    if rules:
+        n, said = topic_record.add_rules(workspace, rules, list(user_texts), attrib=attrib)
         done.added += n
         done.notes += said
         if n:
