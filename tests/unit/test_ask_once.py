@@ -16,11 +16,13 @@ workers already run on, in an ``ephemeral`` mode; the CLIs are faked here.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from agent_os.agent.transports import codex_transport
 from agent_os.agent.transports.codex_transport import CodexTransport
 from agent_os.agent.transports.sdk_transport import SDKTransport
 from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
@@ -91,6 +93,35 @@ def test_codex_ephemeral_skips_the_worker_side_reads():
     t = CodexTransport(ephemeral=True)
     assert t._background_reads is False
     assert CodexTransport()._background_reads is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ephemeral, then, reply", [
+    (True, None, "Error: codex is waiting to try again: Reconnecting... 1/5"),
+    (True, "item/started", "done"),     # the connection came back
+    (False, None, "done"),              # a chat waits as Codex does
+])
+async def test_codex_one_off_question_does_not_wait_out_a_refusal(monkeypatch, ephemeral, then, reply):
+    """A refused request (HTTP 429) can make Codex wait for minutes and ask
+    again next to the user's own message. A one-off question gives up."""
+    monkeypatch.setattr(codex_transport, "ONE_OFF_RETRY_WAIT_S", 0.05)
+    t = CodexTransport(ephemeral=ephemeral)
+
+    async def dispatch(_message):
+        t._turn_done = asyncio.Event()
+        await t._on_notification({"method": "error", "params": {
+            "willRetry": True, "error": {"message": "Reconnecting... 1/5"}}})
+        if then:
+            await t._on_notification({"method": then, "params": {"item": {"type": "reasoning"}}})
+
+        async def end():
+            await asyncio.sleep(0.3)
+            t._final_texts = ["done"]
+            t._turn_done.set()
+        dispatch.task = asyncio.ensure_future(end())
+    monkeypatch.setattr(t, "dispatch", dispatch)
+    assert await t.send("q") == reply
+    await dispatch.task
 
 
 # ── SubAgentManager.can_ask_once / ask_once ─────────────────────────────

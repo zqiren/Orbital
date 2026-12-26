@@ -136,8 +136,13 @@ def _excluded_in_secondary(candidate_real: str, root_real: str) -> bool:
 
 
 def memory_file_paths(root_real: str) -> list[str]:
-    """The allowlisted memory files' paths under the (real) project root."""
-    return [os.path.join(root_real, *rel.split("/")) for rel in SECONDARY_MEMORY_FILES]
+    """The allowlisted memory files' paths under the (real) project root; in a
+    project with topic pages, those pages too (its decisions are there)."""
+    from agent_os.agent import topics
+    out = [os.path.join(root_real, *rel.split("/")) for rel in SECONDARY_MEMORY_FILES]
+    if topics.active(root_real):
+        out += [topics.page_path(root_real, n) for n in (*topics.topic_names(root_real), topics.TRAY)]
+    return out
 
 
 def is_memory_file(candidate_real: str, root_real: str) -> bool:

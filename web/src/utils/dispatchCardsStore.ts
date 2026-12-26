@@ -8,15 +8,17 @@
  * (ChatTab) reads the one it shows. Same shape as sessionMessagesStore: two
  * siblings, no prop plumbing, and only the panel re-renders on a step.
  */
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { DispatchCardItem } from './dispatchCards';
+import { LruCache, RECENT_SESSIONS } from './lruCache';
 
 /** What the panel shows: a dispatch card, or one of a fanout's workers. */
 export type WorkerPanelTarget =
   | { kind: 'card'; cardId: string; dispatchId?: string; handle: string }
   | { kind: 'fanout'; handle: string; label: string };
 
-const store = new Map<string, DispatchCardItem[]>();
+// The recent sessions only; one on screen (its ChatView, or a reader) stays.
+const store = new LruCache<DispatchCardItem[]>({ maxEntries: RECENT_SESSIONS });
 const listeners = new Set<() => void>();
 const EMPTY: DispatchCardItem[] = [];
 
@@ -26,15 +28,21 @@ export function publishDispatchCards(key: string, cards: DispatchCardItem[]): vo
   listeners.forEach((l) => l());
 }
 
-function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => {
-    listeners.delete(l);
-  };
+/** Keep this session's cards while it is on screen; returns the release. */
+export function retainDispatchCards(key: string): () => void {
+  return store.retain(key);
 }
 
 export function useDispatchCards(key: string): DispatchCardItem[] {
-  return useSyncExternalStore(subscribe, () => store.get(key) ?? EMPTY, () => EMPTY);
+  const subscribe = useCallback((l: () => void) => {
+    listeners.add(l);
+    const release = store.retain(key);
+    return () => {
+      listeners.delete(l);
+      release();
+    };
+  }, [key]);
+  return useSyncExternalStore(subscribe, () => store.peek(key) ?? EMPTY, () => EMPTY);
 }
 
 /** The card a target names: by dispatch id, then card id (a live card's id

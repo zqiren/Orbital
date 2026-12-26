@@ -19,7 +19,7 @@ from fastapi.responses import PlainTextResponse
 
 from agent_os.api.ws import WebSocketManager
 from agent_os.api import local_callers
-from agent_os.api.middleware import RelayRedactionMiddleware
+from agent_os.api.middleware import RelayRedactionMiddleware, RemoteJsonGzipMiddleware
 from agent_os.api.routes import agents_v2
 from agent_os.api.routes import files_v2
 from agent_os.api.routes import pairing as pairing_routes
@@ -285,6 +285,11 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     # 0a. Relay redaction middleware (strips api_key from responses to a
     # paired phone or a relayed request)
     app.add_middleware(RelayRedactionMiddleware)
+
+    # 0a''. gzip for large JSON answers to a phone. Added after the redaction,
+    # so it wraps it and compresses the rewritten body; added before the guard
+    # below, so the guard has already said who is calling.
+    app.add_middleware(RemoteJsonGzipMiddleware)
 
     # 0a'. Spec 210: who is calling. This computer gets everything, a paired
     # phone everything but the computer-only actions, anyone else the app's
@@ -1057,6 +1062,10 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     ws_manager.add_broadcast_hook(phone_push.on_event)
     phone_push_routes.configure(phone_push)
     app.include_router(phone_push_routes.router)
+
+    @app.on_event("shutdown")
+    async def _stop_phone_push():
+        await phone_push.close()
 
     # The desktop app's own banners, on the same events. Silent until the
     # desktop shell registers a way to show one (never in a dev daemon).

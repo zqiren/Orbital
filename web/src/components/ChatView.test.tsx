@@ -5157,6 +5157,35 @@ describe('Spec 100: a live update re-renders only the row it changed', () => {
   });
 });
 
+describe('The history cache keeps the recent sessions only', () => {
+  const open = async (sid: string) => {
+    await renderChat({ sessionId: sid });
+    await flushEffects();
+  };
+  /** Opens `sid` with its fetch held: true when its chat shows at once. */
+  const paintsAtOnce = async (sid: string) => {
+    let release!: () => void;
+    chatResponseGate = new Promise<void>((r) => { release = r; });
+    await renderChat({ sessionId: sid });
+    const shown = (container.textContent ?? '').includes(`text-of-${sid}.`);
+    release();
+    chatResponseGate = null;
+    await flushEffects();
+    expect(container.textContent).toContain(`text-of-${sid}.`);
+    return shown;
+  };
+
+  it('a recent session shows at once; one 20 sessions back loads as a first visit', async () => {
+    chatResponder = (path: string) => {
+      const sid = /session_id=([^&]+)/.exec(path)![1];
+      return { data: [{ role: 'user', content: `text-of-${sid}.`, source: 'user', timestamp: TS }], total: 1 };
+    };
+    for (let i = 0; i <= 20; i++) await open(`c${i}`);
+    expect(await paintsAtOnce('c1')).toBe(true);
+    expect(await paintsAtOnce('c0')).toBe(false);
+  });
+});
+
 // ─── Spec 105 P2: the composer auto-resize must not force two layouts per key ──
 
 describe('Spec 105: composer auto-resize writes the height only when it changes', () => {
@@ -8288,6 +8317,20 @@ describe('Layout 2b composer', () => {
     await flushEffects();
     expect(apiCalls).toContain('/api/v2/settings/sub-agents');
     expect(apiCalls).toContain('/api/v2/settings');
+  });
+
+  it('picking Orbital\'s model is for this session, not a project save', async () => {
+    seedModels();
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    const model = () => container.querySelector('[data-testid="composer-model"]') as HTMLButtonElement;
+    await act(async () => { model().click(); });
+    const kimi = Array.from(container.querySelectorAll('[role="radio"]')).find((el) => el.textContent?.includes('Kimi K2.5')) as HTMLButtonElement;
+    await act(async () => { kimi.click(); });
+    await flushEffects();
+    expect(apiCalls).toContain('/api/v2/agents/p1/sessions/s1/card');
+    expect(projectPutCalls).toEqual([]);
+    expect(model().textContent).toContain('Kimi K2.5');
   });
 
   it('a pinned worker: no access level, no ring; the model is the worker\'s', async () => {

@@ -277,14 +277,14 @@ def _lean(raw: bytes) -> dict | None:
             "user": akind == "user", "orbital": akind == "orbital"}
 
 
-def memory_writers(rows: list[dict], rel: str) -> dict:
-    """Who wrote a memory file, from its history: ``{"agents": [...],
+def memory_writers(rows: list[dict], rels: list[str]) -> dict:
+    """Who wrote the memory files ``rels``, from their history: ``{"agents": [...],
     "you": bool, "last": iso or None}``."""
     agents: list[str] = []
     you = False
     last = None
     for r in rows:
-        if r["path"] != rel:
+        if r["path"] not in rels:
             continue
         if r["ts"] and (last is None or r["ts"] > last):
             last = r["ts"]

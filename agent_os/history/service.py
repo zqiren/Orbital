@@ -473,7 +473,7 @@ class FileHistory:
         return retry
 
     def _is_member(self, proj: _Project, rel: str, relisted: list | None = None) -> bool:
-        if rules.is_layer1(rel):
+        if rules.is_layer1(rel) or rules.is_topic_page(rel):
             return True
         if rules.is_denied(rel, proj.nested):
             return False
@@ -592,7 +592,7 @@ class FileHistory:
         listing = rules.list_tracked(proj.workspace, proj.nested)
         layer1 = [rel for rel in rules.LAYER1_FILES
                   if os.path.isfile(os.path.join(proj.workspace, rel))]
-        everything = list(dict.fromkeys(listing + layer1))
+        everything = list(dict.fromkeys(listing + layer1 + rules.list_topic_pages(proj.workspace)))
         with store.lock:
             proj.listed, proj.not_listed, proj.listing_stale = set(listing), set(), False
         seen = set(everything)

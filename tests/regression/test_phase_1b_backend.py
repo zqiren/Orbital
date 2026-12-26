@@ -311,7 +311,7 @@ class TestChatSessionIdFilter:
             f.write(json.dumps({"role": "user", "content": "hello from B",
                                 "timestamp": "2026-01-02T00:00:00+00:00"}) + "\n")
 
-        # Plant live handles so list_sessions can resolve F1 → F2 for both.
+        # Plant live handles so the route can resolve F1 → F2 for both.
         from agent_os.daemon_v2.agent_manager import ProjectHandle
 
         def _plant(f1, f2):
@@ -333,9 +333,7 @@ class TestChatSessionIdFilter:
         # Guard: ensure the disk-scan fallback is NOT used. If the fast path
         # F1→F2 mapping fails to resolve, the route would fall through to
         # _find_session_uuid_on_disk; patch THAT to raise so any such
-        # fall-through fails loudly. (We target the fallback function itself
-        # rather than os.listdir, because list_sessions is now disk-backed and
-        # legitimately calls os.listdir on the fast path.)
+        # fall-through fails loudly.
         import agent_os.api.routes.agents_v2 as av2
 
         def _no_fallback(sessions_dir, session_id):

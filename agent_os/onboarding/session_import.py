@@ -1266,7 +1266,8 @@ def _cleaned(text: str) -> str | None:
 
 
 def materialize_session(workspace: str, native: NativeSession, *,
-                        project_id: str = "", now: str | None = None) -> str:
+                        project_id: str = "", now: str | None = None,
+                        models: dict | None = None) -> str:
     """Write ``native`` as an Orbital session JSONL; returns its path.
 
     The file is ``{workspace}/orbital/sessions/{imp id}.jsonl``: the
@@ -1314,6 +1315,10 @@ def materialize_session(workspace: str, native: NativeSession, *,
         **({"name": native.title} if native.title else {}),
         **({"worktree": worktree} if worktree else {}),
     )
+    if models is not None:
+        # First opened now, so it starts on the project's latest models.
+        session.set_manager_card(models.get("card_id"))
+        session.own_sub_agent_params(models.get("sub_agent_params") or {})
     try:
         for row in conv.rows:
             session.append(dict(row))

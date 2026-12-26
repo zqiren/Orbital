@@ -2902,6 +2902,9 @@ def process_on_write(workspace: str, resolved_path: str, content: str, *, today:
     """
     key = memory_key_for_path(resolved_path, workspace)
     if key is None:
+        from agent_os.agent import topics
+        if topics.active(workspace) and (name := topics.page_name_for_path(resolved_path, workspace)):
+            return topics.on_write(workspace, name, content), []
         return content, []
     today = today or _today()
     if "\r" in content:

@@ -134,6 +134,24 @@ def test_the_route_entry_is_additive(client):
     assert "permission-mode" not in by_slug["claude-code"]["param_schema"]
 
 
+def test_the_entry_says_where_the_agent_starts_without_a_pick(client, tmp_path, monkeypatch):
+    """The composer highlights a mode other than ``initial``; a pick moves
+    ``default`` (it is remembered for the agent) and must not move that."""
+    import agent_os.agents.permission_modes as pm
+    monkeypatch.setattr(pm, "claude_saved_default", lambda ws: None)
+
+    def entry():
+        rows = {e["slug"]: e for e in client.get("/api/v2/settings/sub-agents").json()}
+        return rows["claude-code"]["permission_modes"]
+
+    assert (entry()["default"], entry()["initial"]) == ("auto", "auto")
+    pid = _project(client, tmp_path)
+    r = client.patch(f"/api/v2/agents/{pid}/sessions/s1/sub-agent-params",
+                     json={"slug": "claude-code", "mode": "plan"})
+    assert r.status_code == 200, r.text
+    assert (entry()["default"], entry()["initial"]) == ("plan", "auto")
+
+
 def test_orbitals_own_entries_are_valid_picks_only_where_offered(client, tmp_path):
     """"Allow all" / "Ask" (Orbital's entries) for an ACP agent with no list
     of its own; never for an agent with a never-ask mode of its own."""

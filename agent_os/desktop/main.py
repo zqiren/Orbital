@@ -596,6 +596,42 @@ def pick_files_with(open_dialog) -> list[dict]:
     return local_file_entries(list(picked or ()))
 
 
+def pick_folder_in(window, start: str | None = None) -> str | None:
+    """The system's folder window of ``window``: the picked folder, or None on
+    cancel. It opens at ``start`` when that folder exists, else at home.
+
+    Raises when the window could not open, so the page falls back to its own
+    folder browser. On Windows pywebview logs that error and answers None,
+    which reads as a cancel; its log record is what tells the two apart."""
+    import logging
+    import webview
+    kind = getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+    if kind is None:
+        kind = webview.FOLDER_DIALOG
+    if not (isinstance(start, str) and os.path.isdir(start)):
+        start = os.path.expanduser("~")
+    failures: list[str] = []
+
+    class _Watch(logging.Handler):
+        def emit(self, record):
+            message = record.getMessage()
+            if message.startswith("Error invoking"):
+                failures.append(message)
+
+    watch = _Watch(logging.ERROR)
+    log = logging.getLogger("pywebview")
+    log.addHandler(watch)
+    try:
+        picked = window.create_file_dialog(kind, directory=start)
+    finally:
+        log.removeHandler(watch)
+    if picked:
+        return picked[0]
+    if failures:
+        raise RuntimeError(failures[0])
+    return None
+
+
 def dropped_file_entries(event) -> list[dict]:
     """The real paths of files dropped on the window, from pywebview's
     serialized drop event (``dataTransfer.files[i].pywebviewFullPath``)."""
@@ -1411,12 +1447,9 @@ def open_window(port: int, held: bool = False):
     chrome_state = {"strip": None, "fullscreen": False}
 
     class Api:
-        def pick_folder(self):
-            result = window.create_file_dialog(
-                webview.FOLDER_DIALOG,
-                directory=os.path.expanduser("~"),
-            )
-            return result[0] if result else None
+        def pick_folder(self, start=None):
+            """Every "choose a folder" button: the system's folder window."""
+            return pick_folder_in(window, start)
 
         def pick_files(self):
             """Composer attach button (desktop app): pick files, get their

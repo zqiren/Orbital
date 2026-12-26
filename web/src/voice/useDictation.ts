@@ -68,6 +68,7 @@ export function useDictation({ textareaRef, getValue, setValue, enabled }: Dicta
   const phaseRef = useRef<DictationPhase>('idle');
   const recRef = useRef<ActiveRecording | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const startRef = useRef<AbortController | null>(null);
   const selRef = useRef<[number, number]>([0, 0]);
   const opts = useRef({ getValue, setValue, textareaRef });
   opts.current = { getValue, setValue, textareaRef };
@@ -152,6 +153,8 @@ export function useDictation({ textareaRef, getValue, setValue, enabled }: Dicta
     selRef.current = ta ? [ta.selectionStart ?? len, ta.selectionEnd ?? len] : [len, len];
     setError(null);
     go('starting');
+    const ac = new AbortController();
+    startRef.current = ac;
     // Load the model while the user speaks.
     void fetch(`${BASE_URL}/api/v2/voice/prepare`, { method: 'POST' }).catch(() => {});
     try {
@@ -159,14 +162,16 @@ export function useDictation({ textareaRef, getValue, setValue, enabled }: Dicta
         maxSeconds: snap.max_seconds,
         onLevel: setLevel,
         onLimit: () => { void finish(); },
+        signal: ac.signal,
       });
-      if (now() !== 'starting') {
-        rec.cancel(); // Esc during the permission prompt
+      if (ac.signal.aborted) {
+        rec.cancel(); // Esc, or the composer left, while the mic was starting
         return;
       }
       recRef.current = rec;
       go('recording');
     } catch (err) {
+      if (ac.signal.aborted) return; // cancelled: already idle
       go('idle');
       const name = (err as { name?: string })?.name;
       fail(name === 'NotAllowedError' || name === 'SecurityError' ? 'micBlocked' : 'failed');
@@ -182,6 +187,7 @@ export function useDictation({ textareaRef, getValue, setValue, enabled }: Dicta
   const cancel = useCallback(() => {
     const p = phaseRef.current;
     if (p === 'idle') return;
+    startRef.current?.abort();
     recRef.current?.cancel();
     recRef.current = null;
     abortRef.current?.abort();
@@ -221,6 +227,7 @@ export function useDictation({ textareaRef, getValue, setValue, enabled }: Dicta
 
   // Unmount: a live take and an answer in flight are dropped.
   useEffect(() => () => {
+    startRef.current?.abort();
     recRef.current?.cancel();
     abortRef.current?.abort();
     if (errTimer.current) clearTimeout(errTimer.current);

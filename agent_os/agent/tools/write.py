@@ -62,6 +62,9 @@ class WriteTool(Tool):
                 with open(resolved, "w", encoding="utf-8") as f:
                     n = f.write(content)
 
+            from agent_os.agent import topics
+            topics.after_write(self._memory_home or self._workspace, resolved)
+
             payload = {"path": resolved, "status": "success", "bytes": n}
             out = json.dumps(payload)
             if warns:

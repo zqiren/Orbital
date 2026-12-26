@@ -67,6 +67,7 @@ import { noteImportAnswer } from '../utils/backgroundImport';
 import { sendTelemetry } from '../utils/telemetry';
 import type { OnboardingScan } from '../hooks/useOnboardingScan';
 import FolderBrowserPanel from './FolderBrowserPanel';
+import { canPickFolder, pickFolder } from '../lib/pickFolder';
 
 interface ImportProjectsStepProps {
   scan: OnboardingScan;
@@ -220,6 +221,21 @@ export default function ImportProjectsStep({
     }
   }
 
+  async function openAddPicker() {
+    setAddError(null);
+    if (addOpen || !canPickFolder()) { setAddOpen((v) => !v); return; }
+    const pick = await pickFolder();
+    if (pick.kind === 'picked') void addFolder(pick.path);
+    else if (pick.kind === 'unavailable') setAddOpen(true);
+  }
+
+  async function openGroupPicker(id: string, folder: string | null) {
+    if (browsingGroup === id || !canPickFolder()) { setBrowsingGroup((cur) => (cur === id ? null : id)); return; }
+    const pick = await pickFolder(folder);
+    if (pick.kind === 'picked') setChosen((prev) => ({ ...prev, [id]: pick.path }));
+    else if (pick.kind === 'unavailable') setBrowsingGroup(id);
+  }
+
   function renderAdded(b: AddedFolder) {
     if (b.single) {
       return <ul key={b.key} className="mb-2 space-y-2" data-testid={`import-added-${b.path}`}>{b.rows.map(renderFolder)}</ul>;
@@ -367,7 +383,7 @@ export default function ImportProjectsStep({
               </span>
               <button
                 type="button"
-                onClick={() => setBrowsingGroup((cur) => (cur === g.id ? null : g.id))}
+                onClick={() => { void openGroupPicker(g.id, folder); }}
                 aria-expanded={browsingGroup === g.id}
                 data-testid={`import-group-choose-${g.id}`}
                 className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-border px-2.5 py-1 text-caption font-medium text-primary transition-colors duration-150 hover:bg-surface max-md:min-h-[44px]"
@@ -434,7 +450,7 @@ export default function ImportProjectsStep({
             </h2>
             <button
               type="button"
-              onClick={() => { setAddOpen((v) => !v); setAddError(null); }}
+              onClick={() => { void openAddPicker(); }}
               aria-expanded={addOpen}
               data-testid="import-add-folder"
               className="-mr-1 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1 text-caption font-medium text-secondary transition-colors duration-150 hover:text-primary max-md:min-h-[44px]"
@@ -445,11 +461,13 @@ export default function ImportProjectsStep({
               {t('importProjects.addFolder')}
             </button>
           </div>
-          {addOpen && (
+          {(addOpen || addError) && (
             <div className="mb-3">
-              <div className="overflow-hidden rounded-lg border border-border" data-testid="import-add-folder-browser">
-                <FolderBrowserPanel compact onSelect={(path) => { void addFolder(path); }} />
-              </div>
+              {addOpen && (
+                <div className="overflow-hidden rounded-lg border border-border" data-testid="import-add-folder-browser">
+                  <FolderBrowserPanel compact onSelect={(path) => { void addFolder(path); }} />
+                </div>
+              )}
               {addError && (
                 <p className="mt-1.5 px-3 text-caption text-error" role="alert" data-testid="import-add-folder-error">
                   {t(addError === 'empty' ? 'importProjects.addFolder.empty' : 'importProjects.addFolder.unreadable')}

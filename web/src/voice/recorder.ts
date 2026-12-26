@@ -10,6 +10,12 @@
  *
  * The AudioContext is created before the first await, inside the click (or
  * key press): iOS Safari only lets a context run when it starts in a gesture.
+ *
+ * An open microphone is not yet a listening one: in the macOS app the stream
+ * opens in ~50-100 ms, then delivers ~0.7-0.9 s of exact zeros while the
+ * hardware starts (measured 2026-12-26). Words spoken then are lost, so
+ * `startRecording` resolves only once sound arrives, and the caller shows
+ * "recording" from there.
  */
 
 import { concatChunks, downsample, rms } from './audio';
@@ -27,7 +33,15 @@ export interface RecordOptions {
   /** The recording cap (seconds): `onLimit` fires once when reached. */
   maxSeconds: number;
   onLimit?: () => void;
+  /** Aborting while the microphone is still starting closes it at once. */
+  signal?: AbortSignal;
 }
+
+/** A muted or fully silent microphone may send zeros for ever: after this
+ *  long the recording starts anyway. */
+export const LIVE_WAIT_MS = 2000;
+
+const aborted = () => new DOMException('Recording cancelled', 'AbortError');
 
 type AudioContextCtor = typeof AudioContext;
 
@@ -46,15 +60,26 @@ export async function startRecording(opts: RecordOptions): Promise<ActiveRecordi
     void ctx.close();
     throw err;
   }
+  if (opts.signal?.aborted) {
+    stream.getTracks().forEach((t) => t.stop());
+    void ctx.close();
+    throw aborted();
+  }
   const source = ctx.createMediaStreamSource(stream);
   const node = ctx.createScriptProcessor(4096, 1, 1);
   const chunks: Float32Array[] = [];
   let frames = 0;
   let limited = false;
+  let live = false;
+  let markLive = () => {};
   const maxFrames = opts.maxSeconds * ctx.sampleRate;
   node.onaudioprocess = (e) => {
     if (limited) return;
     const block = e.inputBuffer.getChannelData(0);
+    if (!live) {
+      if (!block.some((x) => x !== 0)) return; // the hardware is still starting
+      markLive();
+    }
     chunks.push(new Float32Array(block));
     frames += block.length;
     // Speech sits around 0.02-0.2 RMS: scale so normal speech fills the ring.
@@ -77,6 +102,16 @@ export async function startRecording(opts: RecordOptions): Promise<ActiveRecordi
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close();
   };
+  await new Promise<void>((resolve, reject) => {
+    const settle = () => {
+      clearTimeout(timer);
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => { settle(); close(); reject(aborted()); };
+    markLive = () => { live = true; settle(); resolve(); };
+    const timer = setTimeout(() => markLive(), LIVE_WAIT_MS);
+    opts.signal?.addEventListener('abort', onAbort);
+  });
   return {
     async stop() {
       const rate = ctx.sampleRate;

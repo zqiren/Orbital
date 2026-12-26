@@ -76,6 +76,14 @@ describe('the composer mic', () => {
     expect((screen.getByTestId('composer-mic') as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it('starting: a spinner, not the recording look, until the mic hears', () => {
+    render(withLocale(<DictationControl dictation={dictation({ phase: 'starting' })} snapshot={FRESH} />));
+    const mic = screen.getByTestId('composer-mic');
+    expect(mic.querySelector('.animate-spin')).toBeTruthy();
+    expect(mic.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByTestId('composer-mic-level')).toBeNull();
+  });
+
   it('first use: the card offers Whisper first in English, each with its size', () => {
     render(withLocale(<DictationControl dictation={dictation({ offerOpen: true })} snapshot={FRESH} />));
     expect(screen.getByTestId('voice-offer')).toBeTruthy();

@@ -396,8 +396,8 @@ def build(*, workspace: str, entries: list[dict], ledger: dict[str, dict[str, in
 
     # -- memory: who wrote each file
     files = []
-    for f in mem["files"]:
-        hist = art.memory_writers(versions, f["path"])
+    for f in map(dict, mem["files"]):
+        hist = art.memory_writers(versions, f.pop("paths", None) or [f["path"]])
         writers = list(hist["agents"])
         you = hist["you"]
         last = hist["last"][:10] if hist["last"] else None

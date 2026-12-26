@@ -23,6 +23,7 @@ from uuid import uuid4
 from agent_os.agent.providers.types import is_rejected_credential
 from agent_os import people
 from agent_os.agent import asks as asks_mod
+from agent_os.agent import topic_move, topics
 from agent_os.agent.context import (
     ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager,
     ask_card_row,
@@ -34,6 +35,7 @@ from agent_os.agent.loop import (
     classify_written_path,
     maybe_raise_unsandboxed_run,
     project_goals_missing,
+    user_texts,
 )
 from agent_os.agent.prompt_builder import PromptBuilder, PromptContext
 from agent_os.agent.providers.openai_compat import LLMProvider
@@ -65,6 +67,7 @@ from agent_os.daemon_v2.provider_errors import (
     classify_llm_error,
 )
 from agent_os.daemon_v2.settings_store import card_display_name
+from agent_os.daemon_v2.topic_keeper import TopicKeeper
 from agent_os.daemon_v2.models import (
     AgentConfig,
     SessionKey,
@@ -554,7 +557,8 @@ class AgentManager:
             return SearchProject(
                 project_id=pid, name=str(name), workspace=workspace,
                 list_sessions=lambda: self.list_sessions(pid),
-                open_imported=lambda sid: self.materialize_imported_session(pid, sid))
+                open_imported=lambda sid: self.materialize_imported_session(pid, sid),
+                read_imported=lambda sid: self.read_imported_session(pid, sid))
 
         store = self._project_store
         own = (store.get_project(project_id) if store is not None else None) or {}
@@ -1488,7 +1492,88 @@ class AgentManager:
             session._apply_meta_fields(
                 card_id=config.card_id, card_name=config.card_name,
             )
+        self._stamp_session_models(session, getattr(config, "session_models", None))
         return session
+
+    # ------------------------------------------------------------------
+    # 2026-12-26: a session's own models
+    # ------------------------------------------------------------------
+
+    def _models_for_session(self, project: dict, project_id: str,
+                            session_id: str | None = None) -> dict:
+        """``{"card_id", "sub_agent_params"}`` for the session.
+
+        The card, first match: the session's own; a pick made before its
+        first message; for a session from before models were per session, what
+        the project ran on then (``session_model_base``); the project's
+        latest pick, which every new session starts on. A deleted card reads
+        as the project's. ``sub_agent_params`` is always the project's latest:
+        it only stamps new sessions (``SubAgentManager.session_params``
+        answers for an existing one). Reads at most one log head."""
+        from agent_os.daemon_v2.sub_agent_config_store import clean_worker_params
+        latest = project.get("card_id")
+        out = {"card_id": latest,
+               "sub_agent_params": clean_worker_params(project.get("sub_agent_params"))}
+        if not session_id:
+            return out
+        card_ref, known = latest, False
+        handle = self._handles.get(make_session_key(project_id, session_id))
+        session = getattr(handle, "session", None)
+        old_session = False
+        if session is not None:
+            if getattr(session, "manager_card_set", False) is True:
+                card_ref, known = session.manager_card_id, True
+            else:
+                old_session = getattr(session, "origin", None) != "memory"
+        elif project.get("workspace"):
+            from agent_os.agent.session import read_session_start
+            start = read_session_start(os.path.join(
+                ProjectPaths(project["workspace"]).sessions_dir, f"{session_id}.jsonl"))
+            if start is not None:
+                if "manager_card_id" in start:
+                    card_ref, known = start["manager_card_id"] or None, True
+                else:
+                    # The Memory session is the daemon's own: always current.
+                    old_session = start.get("origin") != "memory"
+        if not known:
+            picks = self.__dict__.get("_unsaved_session_cards") or {}
+            base = project.get("session_model_base")
+            if (project_id, session_id) in picks:
+                card_ref = picks[(project_id, session_id)]
+            elif old_session and isinstance(base, dict):
+                card_ref = base.get("card_id")
+        if card_ref and card_ref != latest and (
+                self._settings_store is None
+                or self._settings_store.resolve_card(card_ref) is None):
+            card_ref = latest
+        out["card_id"] = card_ref
+        return out
+
+    @staticmethod
+    def _stamp_session_models(session, models) -> None:
+        """Give a session being created its own models (one meta line)."""
+        if not isinstance(models, dict):
+            return
+        session.set_manager_card(models.get("card_id"))
+        session.own_sub_agent_params(models.get("sub_agent_params") or {})
+
+    def session_card_id(self, project_id: str, session_id: str) -> str | None:
+        """The card Orbital runs on in this session (None = the default)."""
+        project = self._project_store.get_project(project_id) or {}
+        return self._models_for_session(project, project_id, session_id)["card_id"]
+
+    def set_session_card(self, project_id: str, session_id: str,
+                         card_id: str | None) -> bool:
+        """Pick the card for one session; its next turn uses it. False when
+        the session has no file yet: the pick is held for its first message.
+        Blocking disk I/O."""
+        try:
+            self.patch_session(project_id, session_id, manager_card=card_id)
+            return True
+        except FileNotFoundError:
+            self.__dict__.setdefault("_unsaved_session_cards", {})[
+                (project_id, session_id)] = card_id
+            return False
 
     def _wire_session_observers(self, session: "Session", project_id: str,
                                 session_id: str) -> None:
@@ -1679,6 +1764,9 @@ class AgentManager:
         working_dir = self._working_dir_of(config.workspace, session)
         if working_dir != config.workspace:
             config = dataclasses.replace(config, working_dir=working_dir)
+
+        if not config.is_scratch:
+            await asyncio.to_thread(topic_move.first_use, config.workspace)
 
         # Guard: check platform capabilities (skip for NullProvider / no isolation)
         if self._platform_provider is not None:
@@ -2516,7 +2604,7 @@ class AgentManager:
             if chosen is None:
                 raise LookupError(f"no saved model named {card!r}")
             config = dataclasses.replace(
-                self._build_agent_config_from_project(project_id),
+                self._build_agent_config_from_project(project_id, session_id),
                 utility_model=None, llm_fallback_models=[], auth_fallback=None,
                 **self._card_llm_fields(chosen))
             provider, _, _, _ = self._build_llm_providers(config)
@@ -2524,7 +2612,7 @@ class AgentManager:
         elif utility_provider is not None:
             provider = utility_provider
         else:
-            config = self._build_agent_config_from_project(project_id)
+            config = self._build_agent_config_from_project(project_id, session_id)
             _, _, provider, _ = self._build_llm_providers(config)
             workspace = workspace or config.workspace
 
@@ -2784,8 +2872,13 @@ class AgentManager:
         self._project_store.update_project(
             project_id, {"default_pinned_target": target})
 
-    def _build_agent_config_from_project(self, project_id: str) -> AgentConfig:
+    def _build_agent_config_from_project(self, project_id: str,
+                                         session_id: str | None = None) -> AgentConfig:
         """Construct an AgentConfig for ``project_id`` from the project store.
+
+        ``session_id``: the session it is for, whose own card is used
+        (``_models_for_session``). None: a session about to be created, or no
+        session at all — the project's latest pick.
 
         The single derivation site for EVERY path that starts an agent for a
         project — chat/inject auto-start, the queue items route, scheduled and
@@ -2868,7 +2961,8 @@ class AgentManager:
         from agent_os.daemon_v2.settings_store import resolve_card_endpoint
 
         card = None
-        card_ref = project.get("card_id")
+        session_models = self._models_for_session(project, project_id, session_id)
+        card_ref = session_models["card_id"]
         if cards is not None:
             card = cards.resolve_card(card_ref) if card_ref else None
             if card is None:
@@ -2953,6 +3047,7 @@ class AgentManager:
         prefs_path, memory_path = resolve_user_file_paths(global_settings)
 
         return AgentConfig(
+            session_models=session_models,
             workspace=project["workspace"],
             model=model,
             api_key=api_key,
@@ -3046,7 +3141,8 @@ class AgentManager:
         settings = self._settings_store.get() if self._settings_store else None
         return resolve_user_file_paths(settings)
 
-    async def _abuild_agent_config_from_project(self, project_id: str) -> AgentConfig:
+    async def _abuild_agent_config_from_project(
+            self, project_id: str, session_id: str | None = None) -> AgentConfig:
         """``_build_agent_config_from_project`` off the event loop (spec 101).
 
         The build can block for seconds: a cold ``check_all()`` probes every
@@ -3056,7 +3152,8 @@ class AgentManager:
         thread is safe. Callers re-check handle state after the await, since
         another request may have started this session meanwhile.
         """
-        return await asyncio.to_thread(self._build_agent_config_from_project, project_id)
+        args = (project_id,) if session_id is None else (project_id, session_id)
+        return await asyncio.to_thread(self._build_agent_config_from_project, *args)
 
     async def ensure_agent_started(self, project_id: str) -> bool:
         """Start the agent for ``project_id`` if it is not already running.
@@ -3166,7 +3263,8 @@ class AgentManager:
                 # (wake_if_unread).
                 return "held"
             try:
-                config = await self._abuild_agent_config_from_project(project_id)
+                config = await self._abuild_agent_config_from_project(
+                    project_id, loaded.session_uuid)
                 await self.start_agent(
                     project_id, config, initial_message=None,
                     session_id=loaded.session_uuid, session=loaded,
@@ -3561,6 +3659,7 @@ class AgentManager:
             if isinstance(project, dict) and project.get("is_scratch"):
                 return
             if not self._worker_record_transport_eligible(project_id, session_id, handle):
+                self.topic_upkeep(project_id, session_id, handle)
                 return
             if not self._worker_quiescent(project_id, session_id, handle):
                 return
@@ -3583,6 +3682,7 @@ class AgentManager:
             if wrote_memory and not goals_missing:
                 # The turn recorded itself: the next record starts after it.
                 self._set_recorded_through(project_id, session_id, handle, through)
+                self._schedule_topic_absorb(project_id, session_id, handle)
                 return
             if goals_missing:
                 self._stamp_goals_pending(project_id, True)
@@ -3637,7 +3737,7 @@ class AgentManager:
             fork=False, workspace=workspace, files_root=files_root, until=until)
         text = build_worker_memory_record_text(
             changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes,
-            record_files=files, boundary=record_fork.boundary_line(span))
+            record_files=files, boundary=record_fork.boundary_line(span), workspace=workspace)
         key = (project_id, session_id, handle)
         before = memory_editor.read_index(workspace) if workspace else None
         if before is not None:
@@ -3804,7 +3904,7 @@ class AgentManager:
                     if record_fork.RECORD_VIA == record_fork.RECORD_BY_REPLY:
                         outcome, recorded = await self._record_in_reply(
                             project_id, session_id, handle, changed, asked,
-                            workspace=workspace, store=store, cut=cut)
+                            workspace=workspace, store=store, cut=cut, session=session)
                         path = "reply"
                         record_fork.add_usage(usage, outcome.usage)
                         if outcome.ok and not recorded:
@@ -3812,11 +3912,14 @@ class AgentManager:
                     if outcome is None:
                         outcome = await self._sub_agent_manager.run_record_fork(
                             project_id, session_id, handle,
-                            build_worker_memory_record_text(changed, **asked),
+                            build_worker_memory_record_text(changed, **asked, workspace=workspace),
                             workspace=workspace, store=store, cut=cut,
                             on_write=lambda args: self._note_worker_ask_call(
                                 project_id, session_id, args))
                         record_fork.add_usage(usage, getattr(outcome, "usage", None))
+                        if topics.active(workspace):
+                            from agent_os.agent import topic_record
+                            await asyncio.to_thread(topic_record.absorb, workspace)
                     logger.info("memory record of %s/%s (%s) by %s: %s", project_id,
                                 session_id, handle, path, record_fork.usage_text(usage))
                 if not getattr(outcome, "ok", False):
@@ -3841,10 +3944,11 @@ class AgentManager:
             return
         await self._after_fork_record(project_id, session_id, workspace,
                                       goals_draft=goals_draft)
+        self.topic_upkeep(project_id, session_id, handle)
 
     async def _record_in_reply(self, project_id: str, session_id: str | None, handle: str,
                                changed: list[str], asked: dict, *, workspace: str,
-                               store, cut: str):
+                               store, cut: str, session=None):
         """The record in one model call: a fork whose tools are refused
         answers in the ``<orbit-record>`` form, and Orbital writes it into the
         memory files. ``(the fork's outcome, whether the reply held a
@@ -3874,7 +3978,8 @@ class AgentManager:
         author = asks_mod.bind_author(self._worker_ask_authors.get((project_id, session_id or "")))
         try:
             done = await asyncio.to_thread(
-                record_reply.apply, workspace, record, session_id=session_id, agent=handle)
+                record_reply.apply, workspace, record, session_id=session_id, agent=handle,
+                user_texts=user_texts(session.get_messages()) if session is not None else ())
         finally:
             asks_mod.unbind_author(author)
         logger.info("memory record of %s/%s (%s): added %d, removed %d in %s", project_id,
@@ -3928,6 +4033,10 @@ class AgentManager:
         Never raises."""
         try:
             meta = row.get("_meta") or {}
+            if (row.get("_kind") == MEMORY_RECORD_KIND and isinstance(meta, dict)
+                    and meta.get("event") == "sub_agent_terminal"):
+                self._schedule_topic_absorb(project_id, session_id,
+                                            _terminal_handle(meta, row.get("content")))
             if (not self._worker_index_before or row.get("_kind") != MEMORY_RECORD_KIND
                     or not isinstance(meta, dict) or meta.get("event") != "sub_agent_terminal"):
                 return
@@ -3943,6 +4052,40 @@ class AgentManager:
         except Exception:  # noqa: BLE001 — bookkeeping after a completion
             logger.warning("index upkeep: archive-line check failed for %s/%s",
                            project_id, session_id, exc_info=True)
+
+    _topic_keeper: "TopicKeeper | None" = None
+
+    def topic_upkeep(self, project_id: str, session_id: str | None, handle: str = "") -> None:
+        """A round is over: one look at whether the topic pages need work."""
+        self.topic_keeper.after_round(project_id, session_id, handle)
+
+    @property
+    def topic_keeper(self) -> TopicKeeper:
+        if self._topic_keeper is None:
+            self._topic_keeper = TopicKeeper(self)
+        return self._topic_keeper
+
+    def _schedule_topic_absorb(self, project_id: str, session_id: str | None,
+                               handle: str) -> None:
+        """A worker wrote topic pages with its own tools: turn the label lines
+        into hidden ones and rebuild the index, under the record lock. Then
+        the round is over."""
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace", "") if isinstance(project, dict) else ""
+        if not topics.active(workspace):
+            return
+
+        async def run():
+            from agent_os.agent import memory_editor, topic_record
+            try:
+                async with memory_editor.record_lock(workspace):
+                    await asyncio.to_thread(topic_record.absorb, workspace)
+            except Exception:  # noqa: BLE001 — bookkeeping after a completion
+                logger.warning("topic pages of %s not brought in order", project_id, exc_info=True)
+            self.topic_upkeep(project_id, session_id, handle or "")
+        task = asyncio.ensure_future(run())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _maybe_confirm_worker_goals(self, project_id: str, session_id: str | None,
                                     row: dict) -> None:
@@ -4174,6 +4317,9 @@ class AgentManager:
                            if self._project_store else None)
                 workspace = (project or {}).get("workspace", "") if project else ""
                 session = Session.new(resolved, workspace)
+                if project:
+                    self._stamp_session_models(session, self._models_for_session(
+                        project, project_id, resolved))
                 # A session whose FIRST message is a targeted send is pinned
                 # to that worker (every targeted send is a pin since spec
                 # 091). Stamped on the pending session_start meta, so it lands
@@ -4526,7 +4672,7 @@ class AgentManager:
         if handle is None:
             # Both the config build and the hydrate run off the event loop
             # (spec 101); the session lock and handle registration stay here.
-            config = await self._abuild_agent_config_from_project(project_id)
+            config = await self._abuild_agent_config_from_project(project_id, session_id)
             # Hydrate-on-inject: if a JSONL exists for this identifier (F1 or
             # F2/uuid), load it and CONTINUE the conversation rather than
             # forking a fresh empty session. This is the chat flow's only load
@@ -4714,7 +4860,7 @@ class AgentManager:
             # Re-derive config from the project store via the shared helper —
             # this path is reached when the original handle existed but the
             # session was stopped, so we need a fresh AgentConfig.
-            config = await self._abuild_agent_config_from_project(project_id)
+            config = await self._abuild_agent_config_from_project(project_id, session_id)
             if (self._handles.get(sk) is not None
                     or await self._wait_for_start_in_flight(sk)):
                 return await self.inject_message(
@@ -7069,7 +7215,8 @@ class AgentManager:
                 loaded = await self._hydrate_session(project_id, stem)
                 if loaded is None:
                     return False
-                config = await self._abuild_agent_config_from_project(project_id)
+                config = await self._abuild_agent_config_from_project(
+                    project_id, loaded.session_uuid)
                 await self.start_agent(project_id, config, initial_message=None,
                                        session_id=loaded.session_uuid, session=loaded)
                 return True
@@ -7107,6 +7254,7 @@ class AgentManager:
                       pinned: bool | None = None,
                       pinned_target=_UNSET,
                       clear_routed_by: bool = False,
+                      manager_card=_UNSET,
                       sub_agent_account: tuple[str, str] | None = None) -> dict:
         """Update a session's display state in memory + on disk.
 
@@ -7151,6 +7299,8 @@ class AgentManager:
             if clear_routed_by:
                 # Spec 180: the user opened the card; the mark goes.
                 session.set_routed_by(None)
+            if manager_card is not self._UNSET:
+                session.set_manager_card(manager_card)
 
         # Live handle path: mutate in memory (also rewrites the meta line).
         for (pid, sid), handle in self._handles.items():
@@ -7204,6 +7354,27 @@ class AgentManager:
             proc_pid=proc_pid, proc_create_time=proc_create_time,
             rollout_path=rollout_path,
         )
+
+    @staticmethod
+    def _live_identity(session) -> tuple[str | None, str]:
+        """``(session_uuid, origin)`` of a live session, as the list shows it."""
+        return (getattr(session, "session_uuid", None),
+                getattr(session, "origin", "chat"))
+
+    def live_session_uuid(self, project_id: str, session_id: str) -> str | None:
+        """The ``session_uuid`` ``list_sessions`` gives this live session, read
+        off its handle alone. None when it is not live, or is the Memory
+        session (which the list leaves out).
+
+        A session that is not live needs no list either: a disk entry's
+        ``session_id`` IS its file stem (an imported one's too, once opened),
+        which ``session_index.resolve_session_uuid`` answers with one stat.
+        """
+        handle = self._handles.get(make_session_key(project_id, session_id))
+        if handle is None:
+            return None
+        session_uuid, origin = self._live_identity(handle.session)
+        return None if origin == "memory" else session_uuid
 
     def list_sessions(self, project_id: str, *, include_memory: bool = False) -> list[dict]:
         """Return a list of active/idle sessions for a project.
@@ -7285,16 +7456,17 @@ class AgentManager:
                     if ask_id is not None and ask_id not in ask_ids:
                         ask_ids.append(ask_id)
 
+            session_uuid, origin = self._live_identity(handle.session)
             sessions.append({
                 "session_id": sid,
                 "status": status,
                 # F2 JSONL filename stem (session_uuid), NOT the F1 user-facing
                 # session_id. Consumers (e.g. the /chat session_id filter) build
                 # ``{session_uuid}.jsonl`` from this value, so it MUST be F2.
-                "session_uuid": getattr(handle.session, "session_uuid", None),
+                "session_uuid": session_uuid,
                 # Seam 3 / Phase 4: chat | queue (session switcher visual
                 # distinction; D1's persistent-chat resolver).
-                "origin": getattr(handle.session, "origin", "chat"),
+                "origin": origin,
                 # Automation kind (spec 066 4b): "schedule" / "file_watch"
                 # for trigger-fired sessions, else None.
                 "trigger_type": getattr(handle.session, "trigger_type", None),
@@ -7391,6 +7563,10 @@ class AgentManager:
             logger.warning("session import: listing failed for %s", project_id,
                            exc_info=True)
             return []
+        # Where each one is, for a search that reads them right after listing
+        # (``read_imported_session``): finding one alone lists the folder again.
+        self.__dict__.setdefault("_listed_natives", {})[project_id] = {
+            native.session_id: native for native in natives}
         entries: list[dict] = []
         for native in natives:
             sid = native.session_id
@@ -7420,6 +7596,22 @@ class AgentManager:
             })
         return entries
 
+    def read_imported_session(self, project_id: str, session_id: str) -> list[dict] | None:
+        """The conversation rows ``materialize_imported_session`` would write,
+        writing nothing; None when no native session is behind the id. Reads
+        the agent's own file — call off the event loop."""
+        from agent_os.onboarding import session_import as si
+        native = self.__dict__.get("_listed_natives", {}).get(project_id, {}).get(session_id)
+        if native is None:
+            workspace = self._import_workspace(project_id)
+            native = workspace and si.find_native_session(
+                workspace, session_id, members=self._imported_members(project_id))
+        if not native:
+            return None
+        return si.convert_transcript(native.agent, native.path, handle=native.agent,
+                                     native_id=native.native_id,
+                                     rollout_path=native.rollout_path).rows
+
     def materialize_imported_session(self, project_id: str, session_id: str) -> str:
         """Write an imported session's converted transcript on first open.
 
@@ -7448,7 +7640,10 @@ class AgentManager:
                 workspace, session_id, members=self._imported_members(project_id))
             if native is None:
                 return "unknown"
-            si.materialize_session(workspace, native, project_id=project_id)
+            project = self._project_store.get_project(project_id) or {}
+            si.materialize_session(
+                workspace, native, project_id=project_id,
+                models=self._models_for_session(project, project_id))
             logger.info("session import: materialized %s (%s %s) for %s",
                         session_id, native.agent, native.native_id, project_id)
             return "materialized"
@@ -8242,7 +8437,7 @@ class AgentManager:
         task_before = handle.task
         fresh_cfg = None
         try:
-            fresh_cfg = await self._abuild_agent_config_from_project(project_id)
+            fresh_cfg = await self._abuild_agent_config_from_project(project_id, session_id)
         except Exception:
             logger.warning(
                 "_start_loop(%s): live provider resolution failed; "
@@ -8456,7 +8651,8 @@ class AgentManager:
                 return "nothing"
             logger.info("wake_if_unread(%s/%s): unpinned with a held row; "
                         "hydrating and waking Orbital", project_id, session_id)
-            config = await self._abuild_agent_config_from_project(project_id)
+            config = await self._abuild_agent_config_from_project(
+                project_id, loaded.session_uuid)
             await self.start_agent(
                 project_id, config, initial_message=None,
                 session_id=loaded.session_uuid, session=loaded,
@@ -8705,6 +8901,8 @@ class AgentManager:
                     "status": "idle",
                     "source": "management",
                 }, session_id=session_id)
+                if not _is_memory_session(handle.session):
+                    self.topic_upkeep(project_id, session_id)
 
             # Allow system sleep again if no agents remain.
             self._allow_sleep_if_idle()

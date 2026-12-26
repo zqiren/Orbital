@@ -246,4 +246,21 @@ describe('HoverLabels', () => {
     expect(label()).toBeNull();
     for (const el of document.querySelectorAll('[data-tip]')) expect(el).not.toHaveAttribute('title');
   });
+
+  it('puts a note under the name, and the note alone where the name is on screen', () => {
+    setup();
+    const a = screen.getByTestId('a');
+    a.setAttribute('data-tip-note', 'What it does');
+    hover(a);
+    act(() => { vi.advanceTimersByTime(SHOW_DELAY_MS); });
+    expect(label()).toHaveTextContent('Workbench');
+    expect(label()!.querySelector('.hover-label-note')).toHaveTextContent('What it does');
+    act(() => { fireEvent.pointerDown(a); });
+    fireEvent.pointerOut(a, { relatedTarget: document.body });
+    Object.defineProperty(a, 'innerText', { value: 'Workbench', configurable: true });
+    hover(a);
+    act(() => { vi.advanceTimersByTime(SHOW_DELAY_MS); });
+    expect(label()).not.toHaveTextContent('Workbench');
+    expect(label()).toHaveTextContent('What it does');
+  });
 });

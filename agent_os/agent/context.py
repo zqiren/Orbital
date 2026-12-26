@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
+from agent_os.agent import memory_entries, topics
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.agent.prompt_builder import PromptContext
 from agent_os.agent.token_utils import estimate_message_tokens, estimate_text_tokens
@@ -102,6 +103,11 @@ _PROMPT_DRIFT_LINE = (
     "you made is already in effect, so do not re-read it; read the file only "
     "if someone else changed it and the task depends on it."
 )
+
+
+# The sections of the system prompt that hold the user's rules. In a project
+# with topic pages a change in one is sent with the next message.
+_RULE_PARTS = ("global preferences", "About the User", "project_goals.md", "user_directives.md")
 
 
 @dataclass
@@ -313,6 +319,16 @@ class ContextManager:
         # network section follows the switch, so a flip retakes it.
         self._semi_safe_mode: bool | None = None
         self._semi_drift_memo: tuple[str, list[str]] | None = None
+        # A project with topic pages (``topics``): what the first run of this
+        # conversation was shown, kept across runs so the start of the
+        # conversation never changes, and the later changes, each tied to the
+        # message it is sent after. A compaction starts over.
+        self._topic_parts: dict | None = None
+        self._topic_row: str = ""
+        self._topic_notes: list[tuple[dict, str]] = []
+        self._topic_check: bool = False
+        self._topic_scan: bool = False
+        self._compacted: bool = False
         self._run_start_turn: int | None = None
         # Spec 124 §3.7: Layer-1 rows handed over by another run (the Memory
         # session starts from the triggering run's ``layer1_snapshot()``).
@@ -402,6 +418,7 @@ class ContextManager:
     def note_compacted(self) -> None:
         """The loop just compacted; see should_compact()."""
         self._compaction_hold = True
+        self._compacted = True
 
     def compaction_keep_tokens(self) -> int:
         """Budget for the tail a compaction keeps, in estimate units."""
@@ -560,8 +577,14 @@ class ContextManager:
         the Memory session and external writers keep writing files as before;
         only the bytes injected into the prompt are frozen between boundaries.
         """
+        keep = self._topic_parts is not None and not self._compacted
+        self._compacted = False
+        if keep:
+            self._topic_check = True
+        else:
+            self._topic_parts, self._topic_notes = None, []
+            self._semi_snapshot = None
         self._layer1_snapshot = None
-        self._semi_snapshot = None
         self._semi_drift_memo = None
         if self._adopted_layer1 is not None:
             self._layer1_snapshot = self._install_adopted(self._adopted_layer1)
@@ -686,6 +709,9 @@ class ContextManager:
             self._semi_snapshot = _SemiSnap(
                 semi_fresh, self._semi_parts(ctx), instructions_fresh)
             self._semi_safe_mode = ctx.safe_mode
+        topic_pages = (project_memory and self._workspace_files is not None
+                       and topics.active(workspace))
+        topic_row = self._topic_memory(ctx, semi_fresh, instructions_fresh) if topic_pages else ""
         semi_snap = self._semi_snapshot
         semi_stable = semi_snap.text
         prompt_drift: list[str] = []
@@ -722,7 +748,14 @@ class ContextManager:
         soft_flags: list[str] = []
         over_budget: list[str] = []
         drifted: list[str] = []
-        if self._workspace_files is not None and project_memory:
+        if topic_pages:
+            if topic_row:
+                layer_messages.append({"role": "system", "content": topic_row})
+            state_flag = _mem.soft_flag(self._workspace_files.read("state"), "state",
+                                        refresh=_refresh_view)
+            if state_flag:
+                soft_flags.append(state_flag)
+        elif self._workspace_files is not None and project_memory:
             # Spec 112 A1: the rendering is taken once per run and reused
             # byte-for-byte on every later call (the provider's prefix cache
             # depends on it); the disk is still read every call, but only for
@@ -812,6 +845,9 @@ class ContextManager:
                          if getattr(self._session, "origin", None) == "memory" else None),
         )
 
+        if self._topic_notes and topic_pages:
+            sliding_window = self._with_topic_notes(sliding_window)
+
         # Remap non-standard roles for LLM compatibility
         sliding_window = self._sanitize_roles(sliding_window)
 
@@ -883,7 +919,7 @@ class ContextManager:
                 + _DRIFT_LINE.format(files=", ".join(drifted))
             )
 
-        if prompt_drift:
+        if prompt_drift and not topic_pages:   # there it comes with the next message
             truly_dynamic = (
                 (truly_dynamic + "\n\n" if truly_dynamic else "")
                 + _PROMPT_DRIFT_LINE.format(parts=", ".join(prompt_drift))
@@ -921,6 +957,71 @@ class ContextManager:
         )
 
         return result
+
+    def _topic_memory(self, ctx: PromptContext, semi_fresh: str,
+                      instructions_fresh: str | None) -> str:
+        """The start row of a project with topic pages. Taken on the first
+        run and kept; on a later run's first call what changed since is added
+        after the newest message instead (``_topic_notes``)."""
+        from agent_os.agent import topic_views
+        workspace = self._base_ctx.workspace
+        budgets = memory_entries.budgets_for_window(self._model_context_limit)
+
+        def old_view(key, text):
+            return memory_entries.inject_view(text, key, budgets[key]["hard"])
+
+        def shown() -> dict:
+            parts = topic_views.collect(workspace, with_rules=False, old_view=old_view)
+            by_label = dict(self._semi_parts(ctx) or [])
+            parts["rules"] = {k: by_label[k] for k in _RULE_PARTS if k in by_label}
+            if instructions_fresh:
+                parts["rules"]["instructions/"] = instructions_fresh
+            return parts
+
+        def retake() -> None:
+            self._semi_snapshot = _SemiSnap(semi_fresh, self._semi_parts(ctx), instructions_fresh)
+
+        scan = bool(ctx.cold_start)
+        if self._topic_parts is None:
+            self._topic_parts = shown()
+            # The rules are in the system prompt already.
+            self._topic_row = topic_views.start_text(
+                workspace, {**self._topic_parts, "rules": {}})
+            self._topic_notes, self._topic_scan = [], scan
+            retake()
+        elif self._topic_check:
+            now = shown()
+            old = dict(self._semi_snapshot.parts or [])
+            new = dict(self._semi_parts(ctx) or [])
+            other = {k for k in {*old, *new} if old.get(k) != new.get(k)} - set(_RULE_PARTS)
+            before = self._topic_parts
+            if scan or self._topic_scan or other:
+                # Something else in the system prompt changed (skills, the
+                # agents available): it is rewritten anyway, rules included.
+                retake()
+                before = {**before, "rules": now["rules"]}
+            text = topic_views.change_text(before, now)
+            rows = self._session.get_model_messages()
+            if text and rows:
+                self._topic_notes.append((rows[-1], text))
+            self._topic_parts, self._topic_scan = now, scan
+        self._topic_check = False
+        return self._topic_row
+
+    def _with_topic_notes(self, window: list[dict]) -> list[dict]:
+        """``window`` with each change note right after the message it was
+        first sent with. One whose message is no longer in the window leads
+        it: the change still holds."""
+        places = {id(m): i for i, m in enumerate(window)}
+        at: dict[int, list[dict]] = {}
+        for anchor, text in self._topic_notes:
+            at.setdefault(places.get(id(anchor), -1), []).append(
+                {"role": "system", "content": text})
+        out = list(at.get(-1, []))
+        for i, m in enumerate(window):
+            out.append(m)
+            out.extend(at.get(i, []))
+        return out
 
     def _semi_parts(self, ctx: PromptContext) -> list[tuple[str, str]] | None:
         parts_fn = getattr(self._prompt_builder, "semi_stable_parts", None)

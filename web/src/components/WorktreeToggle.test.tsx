@@ -52,10 +52,12 @@ describe('WorktreeToggle', () => {
     expect(toggle().getAttribute('aria-haspopup')).toBeNull();
     expect(toggle().textContent).toBe('Worktree');
     expect(toggle().getAttribute('aria-label')).toBe('Worktree');
-    expect(screen.getByTestId('composer-folder-label').className).toContain('@max-[600px]/composer:hidden');
+    expect(screen.getByTestId('composer-folder-label').className).toContain('@max-[640px]/composer:hidden');
+    // What it does is on hover only.
+    expect(toggle().getAttribute('data-tip-note')).toContain('For parallel work');
   });
 
-  it('flips on click, and reads pressed with the accent look when on', () => {
+  it('flips on click, and is the highlighted icon alone when on', () => {
     const onChange = vi.fn();
     const { rerender } = render(<WorktreeToggle options={OPTS} on={false} onChange={onChange} />);
     const offClass = toggle().className;
@@ -66,23 +68,27 @@ describe('WorktreeToggle', () => {
     expect(toggle().getAttribute('data-on')).toBe('true');
     expect(toggle().className).toContain('text-accent-text');
     expect(toggle().className).not.toBe(offClass);
+    expect(toggle().textContent).toBe('');
+    expect(toggle().getAttribute('data-tip')).toBe('Worktree');
     fireEvent.click(toggle());
     expect(onChange).toHaveBeenLastCalledWith(false);
   });
 
   it('speaks Chinese', () => {
     localStorage.setItem('orbital.locale', 'zh');
-    render(<LocaleProvider><WorktreeToggle options={OPTS} on onChange={vi.fn()} /></LocaleProvider>);
+    render(<LocaleProvider><WorktreeToggle options={OPTS} on={false} onChange={vi.fn()} /></LocaleProvider>);
     expect(toggle().textContent).toBe('Worktree');
+    expect(toggle().getAttribute('data-tip-note')).toContain('用于并行工作');
   });
 });
 
 describe('BranchMark', () => {
-  it('shows the branch with the full name and path on hover; compact is the icon only', () => {
+  it('is an icon, with the branch and path on hover', () => {
     const { rerender } = render(<BranchMark worktree={{ path: '/wt/a', branch: 'orbital/a-very-long-branch-name-for-a-narrow-row' }} />);
     const mark = screen.getByTestId('composer-branch-mark');
-    expect(mark.textContent).toBe('orbital/a-very-long-branch-name-for-a-narrow-row');
-    expect(mark.getAttribute('title')).toContain('/wt/a');
+    expect(mark.textContent).toBe('');
+    expect(mark.getAttribute('data-tip')).toBe('orbital/a-very-long-branch-name-for-a-narrow-row');
+    expect(mark.getAttribute('data-tip-note')).toBe('/wt/a');
     rerender(<BranchMark worktree={{ path: '/wt/a', branch: null }} compact />);
     const compact = screen.getByTestId('session-branch-mark');
     expect(compact.textContent).toBe('');

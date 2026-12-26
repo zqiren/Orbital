@@ -4,7 +4,8 @@
 
 /**
  * The Projects band when the scan found nothing (1219): one quiet line,
- * Add folder, that opens the folder picker under it. A pick hands the
+ * Add folder, that opens the system's folder window (desktop app) or the
+ * folder browser under it. A pick hands the
  * daemon's rows up; the band then turns into the usual import line.
  */
 
@@ -14,6 +15,7 @@ import { api } from '../../config';
 import { useT } from '../../i18n/useT';
 import type { FolderCandidatesResponse } from '../../utils/onboarding';
 import FolderBrowserPanel from '../FolderBrowserPanel';
+import { canPickFolder, pickFolder } from '../../lib/pickFolder';
 
 export default function AddFolderLine({ onAdded }: { onAdded: (picked: FolderCandidatesResponse) => void }) {
   const t = useT();
@@ -42,11 +44,19 @@ export default function AddFolderLine({ onAdded }: { onAdded: (picked: FolderCan
     }
   }
 
+  async function openPicker() {
+    setError(null);
+    if (open || !canPickFolder()) { setOpen((v) => !v); return; }
+    const pick = await pickFolder();
+    if (pick.kind === 'picked') void add(pick.path);
+    else if (pick.kind === 'unavailable') setOpen(true);
+  }
+
   return (
     <>
       <button
         type="button"
-        onClick={() => { setOpen((v) => !v); setError(null); }}
+        onClick={() => { void openPicker(); }}
         aria-expanded={open}
         data-testid="welcome-add-folder"
         className="flex h-12 w-full min-w-0 items-center gap-2.5 px-3.5 text-left text-body font-medium text-secondary transition-colors duration-150 hover:text-primary"
@@ -59,12 +69,12 @@ export default function AddFolderLine({ onAdded }: { onAdded: (picked: FolderCan
       {open && (
         <div className="border-t border-border/60" data-testid="welcome-add-folder-browser">
           <FolderBrowserPanel compact onSelect={(path) => { void add(path); }} />
-          {error && (
-            <p className="px-3.5 pb-2.5 text-caption text-error" role="alert" data-testid="welcome-add-folder-error">
-              {t(error === 'empty' ? 'importProjects.addFolder.empty' : 'importProjects.addFolder.unreadable')}
-            </p>
-          )}
         </div>
+      )}
+      {error && (
+        <p className="px-3.5 pb-2.5 text-caption text-error" role="alert" data-testid="welcome-add-folder-error">
+          {t(error === 'empty' ? 'importProjects.addFolder.empty' : 'importProjects.addFolder.unreadable')}
+        </p>
       )}
     </>
   );

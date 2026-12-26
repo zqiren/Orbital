@@ -10,8 +10,8 @@
  * it was a second line on each row) onto its own control for whoever the
  * composer talks to:
  *
- *  - Orbital: the project's credential card — the same project PUT Project
- *    Settings makes; Default follows the global default card.
+ *  - Orbital: this session's credential card (the project's pick before the
+ *    first session exists); Default follows the global default card.
  *  - A worker: that worker's model and thinking for this conversation (the
  *    project's pick before the first session exists, 1125), from the
  *    existing `/settings/sub-agents` + `sub-agent-params` data.
@@ -19,7 +19,7 @@
  *
  * A model or card pick applies and closes; a thinking pick applies and stays
  * open (the two are often chosen together). A failed save keeps the menu open
- * and says so. The scope sentence ("applies to this project") is the menu's
+ * and says so. The scope sentence ("used in this session") is the menu's
  * hover title, not on-screen text.
  */
 
@@ -61,10 +61,10 @@ export interface ComposerModels {
    *  failure. Before the project has a session the pick is the project's,
    *  which the first send's session starts on (1125). */
   onWorkerChange: (slug: string, patch: ParamsPatch) => Promise<boolean>;
-  /** Orbital: the project's credential card. Absent = no picker for Orbital. */
+  /** Orbital: this session's credential card. Absent = no picker for Orbital. */
   manager?: {
     cards: Array<{ id: string; name: string; provider?: string }>;
-    /** The project's `card_id`; null follows the global default card. */
+    /** The session's card; null follows the global default card. */
     cardId: string | null;
     /** The global default card's name, for "Default (…)". */
     defaultName: string | null;
@@ -506,7 +506,6 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
   const summary = composerModelSummary(target, targetName, models, t);
   if (!summary) return null;
   const { text, provider, providerName, agentName } = summary;
-  const isManager = target === null;
 
   const toggle = () => {
     if (!open) models.onMenuOpen?.();
@@ -540,7 +539,7 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
           aria-label={t('pinAgent.model.aria', { agent: agentName })}
           data-testid="composer-model-menu"
           data-model-card
-          title={t(isManager ? 'pinAgent.model.scope.manager' : 'pinAgent.model.scope.worker')}
+          title={t('pinAgent.model.scope')}
           className="surface-float-pop absolute bottom-full right-0 z-50 mb-2 flex w-[280px] max-w-[calc(100vw-2rem)]
                      max-h-[calc(100dvh-7rem)] flex-col overflow-y-auto p-1 text-left"
         >

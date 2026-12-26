@@ -8,7 +8,7 @@
  * row said `mcp__orbital__list_sessions · Used tool`; this one says what
  * happened in the app's words.
  *
- *   list   ⌕ Searched conversations  "gift wrapping"  3    (opens to the matches)
+ *   list   ⌕ Searched conversations  gift wrapping  [logos] 3 found   (opens to the matches)
  *   read   ▭ Read  [logo] Title  Project                   (the title opens it)
  *
  * The search covers every project, so a match names its project. One of this
@@ -64,6 +64,16 @@ function dateText(iso: string | null, locale: string): string {
 const LINE = 'flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-caption text-secondary';
 const LINK = 'cursor-pointer hover:text-primary focus-visible:outline-none focus-visible:text-primary';
 
+/** An agent's logo in the lines' 13px mark column, centred on it, so every
+ *  text after a mark starts at the same place. */
+function MarkGlyph({ slug }: { slug: string | null }) {
+  return (
+    <span className="flex w-[13px] shrink-0 justify-center" aria-hidden="true">
+      {slug && <AgentGlyph slug={slug} size={16} />}
+    </span>
+  );
+}
+
 export default function SessionToolLine({ row, live }: {
   row: ToolRow;
   /** The turn is still going: a call with no result yet is running. */
@@ -92,7 +102,8 @@ export default function SessionToolLine({ row, live }: {
       : project && openSession && (() => openSession(project.project_id, s.session_id));
     return {
       key: `${s.project_id ?? ''}/${s.session_id}`,
-      agent: agentOf(entry) ?? s.agent ?? null,
+      // The result says whose it was; older results do not.
+      agent: s.agent ?? agentOf(entry),
       title: titleOf(entry?.name || s.name),
       project: project ? projectDisplayName(project, t)
         : s.project === NO_PROJECT ? t('project.scratchName') : s.project ?? '',
@@ -132,7 +143,7 @@ export default function SessionToolLine({ row, live }: {
           onClick={it.go || undefined}
           className={`flex min-w-0 items-center gap-1.5 text-left text-primary ${it.go ? `${LINK} hover:underline underline-offset-2` : 'cursor-default'}`}
         >
-          <AgentGlyph slug={it.agent ?? MAIN_AGENT_HANDLE} size={16} />
+          {it.agent && <AgentGlyph slug={it.agent} size={16} />}
           <span className="min-w-0 truncate">{it.title}</span>
         </button>
         {it.project && (
@@ -142,7 +153,9 @@ export default function SessionToolLine({ row, live }: {
     );
   }
 
-  const rows = expanded ? (found?.sessions ?? []).map(resolve) : [];
+  const rows = (found?.sessions ?? []).map(resolve);
+  // Whose conversations came back, each agent once, in the matches' order.
+  const agents = [...new Set(rows.map((r) => r.agent).filter((a): a is string => !!a))];
   const expandable = !!found && found.sessions.length > 0;
   const Chevron = expanded ? ChevronDown : ChevronRight;
   const line = (
@@ -151,6 +164,11 @@ export default function SessionToolLine({ row, live }: {
       <span className="shrink-0">{t(running ? 'chat.sessionTool.searching' : 'chat.sessionTool.searched')}</span>
       {call.term && (
         <span data-testid="session-tool-term" title={call.term} className="min-w-0 truncate text-primary">{call.term}</span>
+      )}
+      {agents.length > 0 && (
+        <span data-testid="session-tool-agents" className="flex shrink-0 items-center gap-1">
+          {agents.map((a) => <AgentGlyph key={a} slug={a} size={16} />)}
+        </span>
       )}
       {found && (
         <span data-testid="session-tool-count" className="shrink-0 whitespace-nowrap tabular-nums">
@@ -168,7 +186,7 @@ export default function SessionToolLine({ row, live }: {
         </button>
       ) : <div className={LINE}>{line}</div>}
       {expandable && expanded && (
-        <ul data-testid="session-tool-matches" className="m-0 mb-1 grid list-none grid-cols-[16px_minmax(0,1fr)_fit-content(30%)_auto] gap-x-2.5 p-0">
+        <ul data-testid="session-tool-matches" className="m-0 grid list-none grid-cols-[13px_fit-content(60%)_fit-content(30%)_auto] justify-start gap-x-2 p-0">
           {rows.map((r) => {
             const title = r.title || t('workbench.card.untitled');
             return (
@@ -178,13 +196,13 @@ export default function SessionToolLine({ row, live }: {
                   disabled={!r.go}
                   onClick={r.go || undefined}
                   title={title}
-                  className={`col-span-full -mx-1.5 grid min-h-8 grid-cols-subgrid items-center rounded-md px-1.5 text-left text-body text-primary max-md:min-h-11 ${
+                  className={`col-span-full -mx-1.5 grid min-h-6 grid-cols-subgrid items-center rounded-md px-1.5 text-left text-caption text-primary max-md:min-h-11 ${
                     r.go ? 'cursor-pointer hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50' : 'cursor-default'}`}
                 >
-                  {r.agent ? <AgentGlyph slug={r.agent} size={16} /> : <span aria-hidden="true" />}
+                  <MarkGlyph slug={r.agent} />
                   <span className="min-w-0 truncate">{title}</span>
-                  <span data-testid="session-tool-project" title={r.project || undefined} className="min-w-0 truncate text-caption text-secondary">{r.project}</span>
-                  <span className="whitespace-nowrap text-right text-caption tabular-nums text-secondary">{r.date}</span>
+                  <span data-testid="session-tool-project" title={r.project || undefined} className="min-w-0 truncate text-secondary">{r.project}</span>
+                  <span className="whitespace-nowrap tabular-nums text-secondary">{r.date}</span>
                 </button>
               </li>
             );

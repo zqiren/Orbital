@@ -29,18 +29,87 @@ export function cachedSessions(projectId: string): SessionListEntry[] | undefine
   return sessionsCache.get(projectId);
 }
 
-/** Read a project's session list (and keep it for the next mount). */
-export async function fetchSessions(projectId: string): Promise<SessionListEntry[]> {
+/** `signal`: aborted once nobody waits for this answer any more. */
+async function loadSessions(projectId: string, signal: AbortSignal): Promise<SessionListEntry[]> {
   const resp = await api<{ sessions?: SessionListEntry[] } | SessionListEntry[]>(
     `/api/v2/projects/${encodeURIComponent(projectId)}/sessions`,
+    { signal },
   );
   // The endpoint returns { project_id, sessions: [...] }. Unwrap it; also
   // tolerate a bare array defensively so a shape change can't crash a list
   // (sessions.filter) and blank the whole view.
   const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
+  // Too late: a newer request may already have published.
+  if (signal.aborted) return data;
   publish(projectId, data);
   noteSessionList(data);
   return data;
+}
+
+// One list request at a time per project, shared by every caller. Three hook
+// instances are mounted for the viewed project and a worker turn yields up to
+// three events; a large project's list is hundreds of KB, so each of them
+// asking on its own meant several full downloads per turn.
+interface ListRequest {
+  rows: Promise<SessionListEntry[]>;
+  /** The WS event it was started for, if one was. */
+  event?: WebSocketEvent;
+  /** The single request that follows it, once someone asked for one. */
+  trailing?: { rows: Promise<SessionListEntry[]>; start: () => void };
+}
+const listRequests = new Map<string, ListRequest>();
+/** How long a request may run before it is given up. `api()` has no timeout,
+ *  and one lost with its connection would hold the project's place forever.
+ *  Well past a slow answer: under 1 s on a loaded machine, plus the relay. */
+export const SESSION_LIST_TIMEOUT_MS = 30_000;
+
+function startRequest(projectId: string, event?: WebSocketEvent): Promise<SessionListEntry[]> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const rows = new Promise<SessionListEntry[]>((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Listing sessions timed out'));
+      abort.abort(); // frees its connection
+    }, SESSION_LIST_TIMEOUT_MS);
+    loadSessions(projectId, abort.signal).then(resolve, reject);
+  });
+  const req: ListRequest = { rows, event };
+  listRequests.set(projectId, req);
+  // Attached before any caller's own `then`, so whoever acts on the answer
+  // already finds the trailing request in place of this one.
+  const done = () => {
+    clearTimeout(timer);
+    listRequests.delete(projectId);
+    req.trailing?.start();
+  };
+  req.rows.then(done, done);
+  return req.rows;
+}
+
+/** Read a project's session list (and keep it for the next mount). Joins a
+ *  request already under way: the trailing one if the list is known to have
+ *  changed since the running one started, else the running one. */
+export function fetchSessions(projectId: string): Promise<SessionListEntry[]> {
+  const req = listRequests.get(projectId);
+  return req ? (req.trailing ?? req).rows : startRequest(projectId);
+}
+
+/** The list as it is after a change: never answered by a request that was
+ *  already running, whose response can predate the change. `event`: the WS
+ *  event that told of it; every hook instance hears the same one, and they
+ *  share the request the first of them started for it. */
+function fetchSessionsAfterChange(projectId: string, event?: WebSocketEvent): Promise<SessionListEntry[]> {
+  const req = listRequests.get(projectId);
+  if (!req) return startRequest(projectId, event);
+  if (event && req.event === event) return req.rows;
+  if (!req.trailing) {
+    let start!: () => void;
+    const rows = new Promise<SessionListEntry[]>((resolve) => {
+      start = () => resolve(startRequest(projectId));
+    });
+    req.trailing = { rows, start };
+  }
+  return req.trailing.rows;
 }
 
 // Optimistic rows (2026-12-02). A session the user just started from the
@@ -106,7 +175,7 @@ async function patchSession(
   try {
     await api(sessionPath(projectId, sessionId), { method: 'PATCH', body: JSON.stringify(body) });
   } catch (e) {
-    fetchSessions(projectId).catch(() => { /* the next listing decides */ });
+    fetchSessionsAfterChange(projectId).catch(() => { /* the next listing decides */ });
     throw e;
   }
 }
@@ -187,8 +256,10 @@ export function useListedSessions(
       readRef.current.add(row);
     }
     for (const id of ask) {
+      // Read before and still without the session: it is newer than that list.
+      const read = readRef.current.has(id) ? fetchSessionsAfterChange : fetchSessions;
       readRef.current.add(id);
-      fetchSessions(id).catch(() => { /* the row keeps no menu */ });
+      read(id).catch(() => { /* the row keeps no menu */ });
     }
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
   return find;
@@ -263,66 +334,39 @@ export function useSessions(projectId: string | null) {
     return () => { listListeners.delete(onChange); };
   }, [projectId]);
 
-  // Keep a stable ref to the latest projectId for use in WS handler.
+  // The project selected now, for an answer that lands after a switch.
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
-  // Coalescing state for WS-triggered refreshes (spec 106 Q1 / 102 step 8):
-  // one list request in flight per hook instance; a burst of events while it
-  // runs collapses into exactly one trailing refetch. A pinned turn yields up
-  // to three events (dispatched, started, completed) and three hook
-  // instances are mounted per project — without this a large project would
-  // issue nine full list scans per worker turn.
-  const wsInFlightRef = useRef(false);
-  const wsQueuedRef = useRef(false);
+  // The hook's newest ask: `loading` and `error` are about that one.
+  const askRef = useRef(0);
 
+  // Wait for a list request and keep this instance's state about it. The rows
+  // themselves arrive through `publish`, for the project selected by then.
+  const track = useCallback(async (id: string, request: Promise<SessionListEntry[]>) => {
+    const ask = ++askRef.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await request;
+      settleOptimisticSessions(id, data);
+      return data;
+    } catch (e) {
+      if (askRef.current === ask) setError(e instanceof Error ? e.message : 'Failed to list sessions');
+      return [];
+    } finally {
+      if (askRef.current === ask) setLoading(false);
+      if (projectIdRef.current === id) setSettledFor(id);
+    }
+  }, []);
+
+  // The explicit refresh: always answered by a request started after the call.
   const refresh = useCallback(async () => {
     if (!projectId) {
       setSessions([]);
       return [];
     }
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchSessions(projectId);
-      setSessions(data);
-      settleOptimisticSessions(projectId, data);
-      return data;
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Failed to list sessions';
-      setError(msg);
-      return [];
-    } finally {
-      setLoading(false);
-      setSettledFor(projectId);
-    }
-  }, [projectId]);
-
-  // Always the latest `refresh` (it is rebound per projectId) so a trailing
-  // coalesced refetch that fires after a project switch fetches the project
-  // now selected, never the one the burst started under.
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
-
-  // The WS-triggered refresh. The explicit `refresh()` returned to callers is
-  // NOT routed through this: the rename/pin/delete revert paths rely on an
-  // immediate authoritative fetch.
-  const coalescedRefresh = useCallback(() => {
-    const run = () => {
-      wsInFlightRef.current = true;
-      void refreshRef.current().finally(() => {
-        wsInFlightRef.current = false;
-        if (wsQueuedRef.current) {
-          wsQueuedRef.current = false;
-          if (projectIdRef.current) run();
-        }
-      });
-    };
-    if (wsInFlightRef.current) {
-      wsQueuedRef.current = true;
-      return;
-    }
-    run();
-  }, []);
+    return track(projectId, fetchSessionsAfterChange(projectId));
+  }, [projectId, track]);
 
   // On projectId change: load from cache immediately (no blank flash), then
   // kick off a background refresh.
@@ -335,8 +379,8 @@ export function useSessions(projectId: string | null) {
     if (cached) {
       setSessions(cached);
     }
-    void refresh();
-  }, [projectId, refresh]);
+    void track(projectId, fetchSessions(projectId));
+  }, [projectId, track]);
 
   // WS subscription: refresh session list when agent status transitions for
   // this project. agent.status covers: new_session, idle, running, waiting,
@@ -354,19 +398,23 @@ export function useSessions(projectId: string | null) {
   // worker's own. A session whose FIRST message is a pinned send would
   // otherwise never be listed until some unrelated agent.status refetched —
   // and a running worker's row glyph (`worker_running`) would never flip.
+  //
+  // Events are coalesced per project (spec 106 Q1 / 102 step 8), across every
+  // mounted instance: one arriving while a request runs brings exactly one
+  // trailing request.
   useEffect(() => {
     if (!projectId) return;
     const handler = (event: WebSocketEvent) => {
       if (!SESSION_LIST_EVENTS.includes(event.type)) return;
       // Every one of these events carries project_id; ignore other projects'.
-      if ((event as { project_id?: string }).project_id !== projectIdRef.current) return;
-      coalescedRefresh();
+      if ((event as { project_id?: string }).project_id !== projectId) return;
+      void track(projectId, fetchSessionsAfterChange(projectId, event));
     };
     for (const type of SESSION_LIST_EVENTS) ws.on(type, handler);
     return () => {
       for (const type of SESSION_LIST_EVENTS) ws.off(type, handler);
     };
-  }, [projectId, coalescedRefresh, ws]);
+  }, [projectId, track, ws]);
 
   // The row's actions (sessionOps), bound to this project.
   const mustHave = useCallback((): string => {

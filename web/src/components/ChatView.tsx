@@ -14,6 +14,7 @@ import type { ProjectStart } from './context/ProjectContextPage';
 import { starterText, startersFor } from '../utils/starters';
 import { useBeforeFirstSend } from '../hooks/useFirstSend';
 import LeftOffCards from './LeftOffCards';
+import AgentNotesCard from './AgentNotesCard';
 import PrivateNotesCard from './PrivateNotesCard';
 import { sendTelemetry } from '../utils/telemetry';
 import OrbitalMark from './OrbitalMark';
@@ -51,7 +52,7 @@ import {
   type DispatchCardItem,
   type WorkerEventRoute,
 } from '../utils/dispatchCards';
-import { publishDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
+import { publishDispatchCards, retainDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import DispatchCard from './DispatchCard';
 import SessionToolLine, { SessionLookupContext, type SessionLookup } from './SessionToolLine';
 import { sessionToolCall } from '../utils/sessionTools';
@@ -115,7 +116,8 @@ import { liveEnd, useHeldEnd, useLiveNow } from '../hooks/useLiveNow';
 import { useLocale } from '../i18n/LocaleContext';
 import type { StringKey } from '../i18n/strings';
 import type { BuiltinSkillKey } from '../route';
-import { publishSessionMessages, sessionMessagesKey } from '../utils/sessionMessagesStore';
+import { LruCache, RECENT_SESSIONS } from '../utils/lruCache';
+import { publishSessionMessages, retainSessionMessages, sessionMessagesKey } from '../utils/sessionMessagesStore';
 import { budgetTimelineText } from '../budget/timelineText';
 import TurnChangedLine from './history/TurnChangedLine';
 import { isMemoryFile, lastCapsuleOfTurns, stripFileEditCounts } from './history/historyModel';
@@ -176,6 +178,7 @@ export function capsuleSummaryText(
   // the row is a one-line report, not a timed step.
   if (capsule.memory_tidy) {
     const t = capsule.memory_tidy;
+    if (t.outcome === 'topics_started') return tr('chat.capsule.memoryTopics', { folder: t.backup ?? 'orbital/' });
     if (t.outcome === 'failed') return tr('chat.capsule.memoryTidyFailed', { error: t.error ?? t.outcome });
     if (t.archived === 0 && t.restored === 0 && capsule.items.length === 0) {
       return tr('chat.capsule.memoryTidyNothing');
@@ -907,7 +910,9 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
         )}
         <span className="truncate text-primary font-medium">{summary}</span>
       </button>}
-      <SessionLines item={item} live={isLocked} />
+      {plain !== item && (
+        <div className={onlySearches ? '' : 'mt-1'}><SessionLines item={item} live={isLocked} /></div>
+      )}
       {changed}
       {isExpanded && !onlySearches && plain.items.length > 0 && (
         <div className="mt-2 pt-2 border-t border-border/30">
@@ -1114,7 +1119,9 @@ interface ChatHistoryCacheEntry {
   total: number;
   loadedOffset: number;
 }
-const chatHistoryCache = new Map<string, ChatHistoryCacheEntry>();
+// Only the recent sessions, and always the one on screen: an entry holds every
+// loaded page with its tool results. An evicted session loads as a first visit.
+const chatHistoryCache = new LruCache<ChatHistoryCacheEntry>({ maxEntries: RECENT_SESSIONS });
 
 /** Test-only: the module-level cache would otherwise leak between mounts. */
 export function __clearChatHistoryCacheForTests() {
@@ -1549,6 +1556,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 078 §11.5: the workspace panel derives touched files and the
   // fallback screenshot from this same transcript instead of fetching it
   // again. Published by reference; ChatTab subscribes via useSessionMessages.
+  // The session on screen keeps its place in the per-session caches (declared
+  // before the publishes below, so they never land unretained).
+  useEffect(() => {
+    if (sessionId === undefined) return;
+    const key = sessionMessagesKey(projectId, sessionId);
+    const releases = [chatHistoryCache.retain(key), retainSessionMessages(key), retainDispatchCards(key)];
+    return () => releases.forEach((release) => release());
+  }, [projectId, sessionId]);
   useEffect(() => {
     publishSessionMessages(sessionMessagesKey(projectId, sessionId), rawMessages);
   }, [projectId, sessionId, rawMessages]);
@@ -1694,8 +1709,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // control is always live — a new project's first message can go to a
   // worker without 新建会话 first.
   // Spec 149 → layout 2b: the composer's model picker — the target worker's
-  // model + thinking (this conversation), or Orbital's credential card (this
-  // project — the same PUT Project Settings makes). Read once on mount (the
+  // model + thinking, or Orbital's credential card, both this session's
+  // (2026-12-26); before the first session the project's pick, which that
+  // session starts on. Read once on mount (the
   // label is always on screen) and again whenever the picker opens. Spec 212:
   // the same read says which account each agent is on in this conversation.
   const convModels = useConversationModels(projectId, sessionId);
@@ -1738,6 +1754,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const [cardPick, setCardPick] = useState<{ projectId: string; cardId: string | null } | null>(null);
   const projectCardId = cardPick && cardPick.projectId === projectId
     ? cardPick.cardId : (project.card_id ?? null);
+  const { sessionCardId, setSessionCard } = convModels;
+  const shownCardId = sessionCardId !== undefined ? sessionCardId : projectCardId;
   const defaultCard = resolveCard(convModels.cards, null, convModels.defaultCardId);
   const composerModels = useMemo(() => ({
     workers: convModels.workers,
@@ -1745,10 +1763,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     onMenuOpen: convModels.refresh,
     manager: convModels.cards.length > 0 ? {
       cards: convModels.cards.map((c) => ({ id: c.id, name: c.name, provider: c.provider })),
-      cardId: projectCardId,
+      cardId: shownCardId,
       defaultName: defaultCard?.name ?? null,
       defaultProvider: defaultCard?.provider ?? null,
       onChange: async (cardId: string | null) => {
+        if (sessionId !== undefined) {
+          const ok = await setSessionCard(cardId);
+          // The project remembers the pick for the next new session.
+          if (ok) {
+            setCardPick({ projectId, cardId });
+            onRefreshProject?.(projectId);
+          }
+          return ok;
+        }
         const before = projectCardId;
         setCardPick({ projectId, cardId });
         try {
@@ -1765,7 +1792,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       },
     } : undefined,
   }), [convModels.workers, convModels.setWorkerParams, convModels.refresh, convModels.cards,
-    defaultCard, projectCardId, projectId, onRefreshProject]);
+    defaultCard, projectCardId, shownCardId, sessionId, setSessionCard, projectId, onRefreshProject]);
   // 2026-12-09: the pinned worker's own permission mode, in the slot the
   // Access pill holds for Orbital's agent. Shown: what the running worker
   // reports, else this conversation's pick, else where a new worker starts.
@@ -5836,13 +5863,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   composer and never sends. Not in Quick Tasks, where "here"
                   means nothing. The project page shows the same ones above
                   its composer instead. */}
-              {/* Spec 153: what Claude Code knew about this project, now in it
-                  for every agent (imported projects only; hides itself). */}
-              <PrivateNotesCard
+              {/* What other agents noted down about this project, with the
+                  button that merges it; or, for an imported project, spec
+                  153's fact. Hides itself. */}
+              <AgentNotesCard
                 projectId={projectId}
-                project={project}
                 agents={agents}
-                onOpenPath={onOpenPath}
+                pinned={pinnedTarget}
+                className="mt-6 -mb-2"
+                fallback={
+                  <PrivateNotesCard projectId={projectId} project={project} agents={agents} onOpenPath={onOpenPath} />
+                }
               />
               {/* Spec 138: with sessions to pick up (its own or imported), the
                   left-off cards take the examples' place. */}
@@ -6556,6 +6587,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
+      {showLanding && !centred && landingStart !== 'unknown' && (
+        <div className={`shrink-0 ${composerPad} pt-2 empty:hidden`}>
+          <AgentNotesCard projectId={projectId} agents={agents} pinned={pinnedTarget} />
+        </div>
+      )}
+
       {showLanding && !centred && landingStart !== 'unknown' && !queueActive && starters.length > 0 && (
         <div className={`shrink-0 ${composerPad} pt-2`}>
           <Starters starters={starters} onPick={pickStarter} hidden={starterBlocked} />
@@ -6711,6 +6748,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               managerReady={managerReady}
               onChange={handlePinChange}
               sessionAccounts={sessionAccounts}
+              showOthers={!sessionStarted}
             />}
             {/* The pinned worker's week (2026-11-30): renders nothing for
                 Orbital or without a current weekly reading. */}
@@ -6729,6 +6767,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               <WorkerModeSelect
                 modes={pinnedModes.info.modes}
                 value={shownMode}
+                initial={pinnedModes.info.initial}
                 onChange={handleWorkerModeChange}
               />
             )}

@@ -28,6 +28,7 @@ import { api, apiBytes } from '../../config';
 import { fileContentPath } from '../../hooks/useFiles';
 import type { FileContent } from '../../types';
 import MarkdownContent from '../MarkdownContent';
+import { LruCache } from '../../utils/lruCache';
 import type { ArtifactItem, ArtifactKind } from './artifactsModel';
 
 const IMAGE_MAX = 5 * 1024 * 1024;
@@ -63,7 +64,27 @@ export function TypeIcon({ kind, size = 13 }: { kind: ArtifactKind; size?: numbe
 
 // -- the cache and the queue ---------------------------------------------------
 
-const cache = new Map<string, ThumbData>();
+// The cap: a card near the screen redraws from here, so it must hold a full
+// Artifacts grid and a long scroll back (a few dozen cards a screen). Most
+// thumbnails are small and meet the count; the bytes are for large images
+// (5 MB is ~7 MB as base64), which would otherwise add up to gigabytes. A
+// mounted card holds its own data, so eviction never blanks one.
+const CACHE_ENTRIES = 400;
+const CACHE_BYTES = 128 * 1024 * 1024;
+
+/** About what the entry holds in memory: text can take two bytes a character,
+ *  a base64 image takes one. */
+function thumbBytes(d: ThumbData): number {
+  switch (d.k) {
+    case 'img': case 'page': return d.src.length;
+    case 'md': return d.text.length * 2;
+    case 'html': return d.html.length * 2;
+    case 'sheet': return d.rows.reduce((n, r) => n + r.reduce((m, c) => m + c.length * 2, 0), 0);
+    default: return 0;
+  }
+}
+
+const cache = new LruCache<ThumbData>({ maxEntries: CACHE_ENTRIES, maxBytes: CACHE_BYTES, sizeOf: thumbBytes });
 const inflight = new Map<string, Promise<ThumbData>>();
 let running = 0;
 const waiting: Array<() => void> = [];

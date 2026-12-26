@@ -56,7 +56,7 @@ def _manager(workspace: str) -> AgentManager:
         "project_id": PID, "name": "proj", "workspace": workspace,
     }
     mgr._platform_provider = None
-    mgr._build_agent_config_from_project = lambda pid: _config(workspace)
+    mgr._build_agent_config_from_project = lambda pid, sid=None: _config(workspace)
     return mgr
 
 

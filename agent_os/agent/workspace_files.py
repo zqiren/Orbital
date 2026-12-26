@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 
 from agent_os.agent import memory_entries as _mem
+from agent_os.agent import topics
 from agent_os.utils.text_io import read_text_lenient, read_text_lenient_detail
 
 logger = logging.getLogger(__name__)
@@ -634,6 +635,11 @@ async def run_session_end_routine(
         logger.info("session_end skipped: already completed for %s", session_uuid)
         return "skipped_idempotent"
 
+    if topics.active(workspace_files.workspace):
+        # Notes live on topic pages, which have their own upkeep (topic_tidy).
+        # What is left here is the rule that ages PROJECT_STATE.
+        return _run_rules_only(workspace_files, [], project_id=project_id) or "not_needed"
+
     # No-delta gate: skip entirely (no LLM) when nothing changed since the last
     # successful pass. Persisted, so it survives daemon restarts.
     if not _has_cleanup_delta(workspace_files):
@@ -821,6 +827,13 @@ def _append_archive_section(
     workspace_files.write(archive_key, new_archive)
 
 
+def _tended(workspace_files: "WorkspaceFileManager", keys) -> list[str]:
+    """In a project with topic pages only the status files are kept by these
+    rules; the decision and lesson files are being emptied (``topic_move``)."""
+    status = ("state", _mem.ARCHIVE_OF["state"])
+    return [k for k in keys if k in status or not topics.active(workspace_files.workspace)]
+
+
 def refresh_index_archive_lines(workspace_files: "WorkspaceFileManager") -> bool:
     """INDEX gets one daemon-maintained line per existing archive (spec 124
     §3.6): count + date range recomputed, the subject kept (or the
@@ -828,7 +841,7 @@ def refresh_index_archive_lines(workspace_files: "WorkspaceFileManager") -> bool
     INDEX changed."""
     archives = {
         FILE_NAMES[k]: workspace_files.read(k) or ""
-        for k in _mem.ARCHIVE_KEYS if workspace_files.exists(k)
+        for k in _tended(workspace_files, _mem.ARCHIVE_KEYS) if workspace_files.exists(k)
     }
     if not archives:
         return False
@@ -864,7 +877,7 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
     """
     today = today or date.today().isoformat()
     result = PrepassResult()
-    for key in _mem.ENTRY_KEYS:
+    for key in _tended(workspace_files, _mem.ENTRY_KEYS):
         content = workspace_files.read(key)
         if content is None:
             continue
@@ -885,7 +898,7 @@ def prepass(workspace_files: "WorkspaceFileManager", *, today: str | None = None
             result.touched.append(key)
             if warnings:
                 result.warnings[key] = warnings
-    for archive_key in _mem.ARCHIVE_KEYS:
+    for archive_key in _tended(workspace_files, _mem.ARCHIVE_KEYS):
         archive = workspace_files.read(archive_key)
         if archive is None:
             continue
@@ -971,7 +984,7 @@ def _apply_hard_caps(workspace_files: "WorkspaceFileManager") -> list[str]:
     Returns the file keys still past their hard cap.
     """
     over: list[str] = []
-    for key in _mem.ENTRY_KEYS:
+    for key in _tended(workspace_files, _mem.ENTRY_KEYS):
         content = workspace_files.read(key)
         if not content or not _mem.over_hard_budget(content, key):
             continue
@@ -984,7 +997,7 @@ def _apply_hard_caps(workspace_files: "WorkspaceFileManager") -> list[str]:
             _mem.FILE_BUDGETS[key]["hard"],
         )
 
-    index = workspace_files.read("index")
+    index = None if topics.active(workspace_files.workspace) else workspace_files.read("index")
     if index and _mem.over_soft_budget(index, "index"):
         target = _mem.consolidation_target("index")
         trimmed = _mem.trim_volatile(index, target)

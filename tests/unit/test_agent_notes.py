@@ -26,7 +26,7 @@ from agent_os.daemon_v2.record_fork import ForkOutcome
 from tests.unit.test_record_fork_224 import HANDLE, _rig
 from tests.unit.test_record_reply_1224 import _form, _turn
 from tests.unit.test_worker_start_memory_dispatch import (  # noqa: F401 — env is a fixture
-    _adapter, _manager, _send, env,
+    _adapter, _manager, _send, env, old_files,
 )
 
 WB = ".workbuddy/memory"
@@ -355,7 +355,7 @@ def test_the_start_block_puts_what_changes_least_first(ws, monkeypatch):
     assert start_memory_block(ws, "claude-code") == before
 
 
-async def test_a_pinned_worker_gets_the_lines_once_and_a_dispatched_one_never(env):
+async def test_a_pinned_worker_gets_the_lines_once_and_a_dispatched_one_never(env, old_files):
     _put(env.ws, f"{WB}/a.md")
     mgr, adapter = _manager(env), _adapter()
     assert await _send(mgr, adapter, "brief", initiator="management_agent") == "brief"

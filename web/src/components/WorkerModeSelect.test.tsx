@@ -30,13 +30,31 @@ const MODES = [
 const trigger = () => screen.getByTestId('composer-worker-mode');
 
 describe('WorkerModeSelect', () => {
-  it('names the mode in the agent’s words; risky uses the warning tone', () => {
-    const { unmount } = render(<WorkerModeSelect modes={MODES} value={MODES[2]} onChange={vi.fn()} />);
-    expect(trigger().textContent).toContain('Approve for me');
-    expect(trigger().className).not.toContain('text-error-text');
-    unmount();
-    render(<WorkerModeSelect modes={MODES} value={MODES[3]} onChange={vi.fn()} />);
-    expect(trigger().className).toContain('text-error-text');
+  it('is one shield, whatever the mode; the name and the agent’s hint are on hover', () => {
+    const { rerender } = render(<WorkerModeSelect modes={MODES} value={MODES[0]} onChange={vi.fn()} />);
+    const icon = trigger().innerHTML;
+    expect(trigger().textContent).toBe('');
+    expect(trigger().getAttribute('data-tip')).toBe('Permission mode: Read Only');
+    expect(trigger().getAttribute('data-tip-note')).toContain('Codex can read');
+    rerender(<WorkerModeSelect modes={MODES} value={MODES[2]} onChange={vi.fn()} />);
+    expect(trigger().innerHTML).toBe(icon);
+    fireEvent.click(trigger());
+    expect(trigger().getAttribute('data-tip')).toBeNull();
+    // No icon beside a row but the tick of the checked one.
+    expect(screen.getAllByRole('menuitemradio').map((r) => r.querySelectorAll('svg').length)).toEqual([0, 0, 1, 0]);
+  });
+
+  it('is highlighted only away from the mode the agent starts in, never in the warning tone', () => {
+    const { rerender } = render(<WorkerModeSelect modes={MODES} value={MODES[2]} initial="auto-review" onChange={vi.fn()} />);
+    expect(trigger().className).not.toContain('text-accent-text');
+    for (const mode of [MODES[0], MODES[3]]) {
+      rerender(<WorkerModeSelect modes={MODES} value={mode} initial="auto-review" onChange={vi.fn()} />);
+      expect(trigger().className).toContain('text-accent-text');
+      expect(trigger().className).not.toContain('text-error-text');
+    }
+    // An older daemon does not say where the agent starts: nothing is claimed.
+    rerender(<WorkerModeSelect modes={MODES} value={MODES[3]} initial={null} onChange={vi.fn()} />);
+    expect(trigger().className).not.toContain('text-accent-text');
   });
 
   it('lists every mode; the hint is a title, not text; a pick calls back', () => {
@@ -86,8 +104,7 @@ describe('WorkerModeSelect', () => {
 
   it('Allow all is the last row, in Orbital’s words and the warning tone', () => {
     render(<WorkerModeSelect modes={AGY} value={AGY[3]} onChange={vi.fn()} />);
-    expect(trigger().textContent).toContain('Allow all');
-    expect(trigger().className).toContain('text-error-text');
+    expect(trigger().getAttribute('data-tip')).toBe('Permission mode: Allow all');
     fireEvent.click(trigger());
     const rows = screen.getAllByRole('menuitemradio');
     expect(rows.map((r) => r.textContent)).toEqual(['Default', 'Accept edits', 'Plan', 'Allow all']);
@@ -106,13 +123,8 @@ describe('WorkerModeSelect', () => {
       .toEqual(['Default', 'Accept edits', 'Plan', '全部允许']);
     unmount();
     render(<LocaleProvider><WorkerModeSelect modes={NO_LIST} value={NO_LIST[0]} onChange={vi.fn()} /></LocaleProvider>);
-    expect(screen.getByTestId('composer-worker-mode-label').textContent).toBe('询问');
+    expect(trigger().getAttribute('data-tip')).toBe('权限模式: 询问');
     fireEvent.click(trigger());
     expect(screen.getAllByRole('menuitemradio').map((r) => r.textContent)).toEqual(['询问', '全部允许']);
-  });
-
-  it('the label collapses to the shield on a narrow composer', () => {
-    render(<WorkerModeSelect modes={MODES} value={MODES[0]} onChange={vi.fn()} />);
-    expect(screen.getByTestId('composer-worker-mode-label').className).toContain('@max-[600px]/composer:hidden');
   });
 });

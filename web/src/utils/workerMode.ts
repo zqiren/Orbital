@@ -44,18 +44,21 @@ export function workerModeLabel(mode: WorkerMode, t: (key: StringKey) => string)
 export interface WorkerModeInfo {
   modes: WorkerMode[];
   default: string | null;
+  /** `default` had the user never picked a mode (an older daemon: null). */
+  initial: string | null;
 }
 
 /** The settings entry's `permission_modes`, or null (no pill: Pi, or an ACP
  *  agent whose list Orbital has not seen yet; an older daemon sends none). */
 export function workerModeInfo(entry: { permission_modes?: unknown }): WorkerModeInfo | null {
-  const raw = entry.permission_modes as { modes?: unknown; default?: unknown } | null | undefined;
+  const raw = entry.permission_modes as { modes?: unknown; default?: unknown; initial?: unknown } | null | undefined;
   if (!raw || !Array.isArray(raw.modes)) return null;
   const modes = raw.modes.filter(
     (m): m is WorkerMode => !!m && typeof m.id === 'string' && typeof m.name === 'string',
   );
   if (modes.length === 0) return null;
-  return { modes, default: typeof raw.default === 'string' ? raw.default : null };
+  return { modes, default: typeof raw.default === 'string' ? raw.default : null,
+    initial: typeof raw.initial === 'string' ? raw.initial : null };
 }
 
 /** A pick made here, and what the worker reported when it was made: until

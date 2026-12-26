@@ -43,6 +43,14 @@ def ws(tmp_path):
     return str(path)
 
 
+@pytest.fixture
+def old_files(monkeypatch):
+    """A project that still keeps DECISIONS.md and LESSONS.md: one Orbital
+    could not change to topic files. The rest is in test_topics_views.py."""
+    from agent_os.agent import topics
+    monkeypatch.setattr(topics, "ENABLED", False)
+
+
 @pytest.fixture(autouse=True)
 def multiline(monkeypatch):
     monkeypatch.setattr(sub_agent_prompt, "_single_line_prompt", lambda: False)
@@ -175,7 +183,7 @@ async def _start_pi(ws, pinned, user_files_resolver):
 
 
 @pytest.mark.parametrize("pinned", [False, True])
-async def test_start_puts_the_resolved_paths_in_the_worker_prompt(ws, files, pinned):
+async def test_start_puts_the_resolved_paths_in_the_worker_prompt(ws, files, pinned, old_files):
     prefs, memory = files
     mgr = _agent_manager(GlobalSettings(user_preferences_path=prefs,
                                         user_memory_path=memory))

@@ -11,6 +11,7 @@ import type {
 } from '../types';
 import LLMProviderSettings from './LLMProviderSettings';
 import FolderBrowserPanel from './FolderBrowserPanel';
+import { canPickFolder, pickFolder } from '../lib/pickFolder';
 import SafeModeSwitch from './SafeModeSwitch';
 import { ApiError } from '../config';
 import { useT } from '../i18n/useT';
@@ -166,8 +167,8 @@ export default function CreateProject({
     }
   }
 
-  /** The folder is only ever set from the embedded browser (pick an existing
-   * folder, or create one under the browsed path) — there is no free-text
+  /** The folder is only ever set from the system's folder window (desktop
+   * app) or the embedded browser (pick an existing folder, or create one) — there is no free-text
    * path field here, so it is always a real directory the daemon listed or
    * just made. Picking a folder fills the name with the folder's own name
    * when the name is still empty or still the name a previous pick filled
@@ -183,6 +184,13 @@ export default function CreateProject({
       setName(derived);
       setErrors((prev) => ({ ...prev, name: undefined }));
     }
+  }
+
+  async function openPicker() {
+    if (pickerExpanded || !canPickFolder()) { setPickerExpanded((v) => !v); return; }
+    const pick = await pickFolder(workspace);
+    if (pick.kind === 'picked') handleWorkspaceSelect(pick.path);
+    else if (pick.kind === 'unavailable') setPickerExpanded(true);
   }
 
   function handleNameChange(value: string) {
@@ -312,7 +320,7 @@ export default function CreateProject({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setPickerExpanded((v) => !v)}
+                  onClick={() => { void openPicker(); }}
                   className="shrink-0 text-body font-medium text-accent hover:text-accent/80 transition-all duration-150 max-md:min-h-[44px]"
                 >
                   {t('createProject.folder.change')}
@@ -321,7 +329,7 @@ export default function CreateProject({
             ) : !pickerExpanded && (
               <button
                 type="button"
-                onClick={() => setPickerExpanded(true)}
+                onClick={() => { void openPicker(); }}
                 className="w-full flex flex-col items-center justify-center gap-1.5 border border-dashed border-secondary/35 rounded-lg px-4 py-7 text-center hover:border-accent/50 hover:bg-accent/5 transition-all duration-150"
               >
                 <FolderPlus size={20} aria-hidden="true" className="text-secondary" />

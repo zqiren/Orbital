@@ -60,6 +60,11 @@ logger = logging.getLogger(__name__)
 
 SUPPORTED_CODEX_VERSION = "0.162.1"
 
+# A one-off question gives up when Codex says it will try again and nothing
+# has arrived for this long. After a refusal (HTTP 429) Codex can wait for
+# minutes, and would then ask next to the user's own message.
+ONE_OFF_RETRY_WAIT_S = 20.0
+
 # The app-server's refusal when another app-server (the Codex desktop app
 # with the thread loaded, typically) holds the thread's writer lock. Spec 126:
 # only this exact refusal is answered with a thread/fork.
@@ -317,6 +322,10 @@ class CodexTransport(AgentTransport):
         # completed item does not repeat it whole.
         self._reasoning_streamed: set[str] = set()
         self._turn_done: asyncio.Event | None = None
+        # Codex's words while it waits to try a request again; None once
+        # anything of the answer arrives.
+        self._retrying: str | None = None
+        self._retry_noted = asyncio.Event()
         # Display-only usage capture (P3-B). thread/tokenUsage/updated fires
         # once per model request carrying the thread's cumulative `total` and
         # that REQUEST's `last` (a turn with tool calls makes many requests);
@@ -577,6 +586,8 @@ class CodexTransport(AgentTransport):
     async def _on_notification(self, msg: dict) -> None:
         method = msg.get("method", "")
         params = msg.get("params") or {}
+        if method.startswith("item/"):
+            self._retrying = None
         if method == "turn/plan/updated":
             # The worker's plan: one Plan row per turn, rewritten each update.
             from agent_os.agent.transports.plan_row import plan_row_event
@@ -626,6 +637,9 @@ class CodexTransport(AgentTransport):
             text = ((params.get("error") or {}).get("message")
                     or params.get("message") or json.dumps(params)[:500])
             self._observe_environment_failure(str(text))
+            if self._ephemeral and params.get("willRetry"):
+                self._retrying = str(text)
+                self._retry_noted.set()
             if (self._model_auto and not self._model_repicked and self._turn_open
                     and "model_not_found" in json.dumps(params)):
                 self._rejected = params  # held for the re-pick in _on_turn_completed
@@ -1862,17 +1876,34 @@ class CodexTransport(AgentTransport):
             params["effort"] = effort
         return params
 
+    async def _retry_ran_out(self) -> str:
+        """Returns Codex's words once a retry brought nothing in time. Only a
+        one-off question ever notes a retry."""
+        while True:
+            await self._retry_noted.wait()
+            self._retry_noted.clear()
+            await asyncio.sleep(ONE_OFF_RETRY_WAIT_S)
+            if self._retrying is not None:
+                return self._retrying
+
     async def send(self, message: str) -> str | None:
         """Blocking ABC variant: dispatch + wait for the turn boundary."""
         try:
             await self.dispatch(message)
         except Exception as e:
             return f"Error: codex dispatch failed: {e}"
-        done = self._turn_done
+        waiting = asyncio.ensure_future(self._turn_done.wait())
+        gave_up = asyncio.ensure_future(self._retry_ran_out())
         try:
-            await asyncio.wait_for(done.wait(), timeout=600.0)
-        except asyncio.TimeoutError:
-            return "Error: codex turn did not complete within 600s"
+            await asyncio.wait({waiting, gave_up}, timeout=600.0,
+                               return_when=asyncio.FIRST_COMPLETED)
+            if not waiting.done():
+                if gave_up.done():
+                    return f"Error: codex is waiting to try again: {gave_up.result()}"
+                return "Error: codex turn did not complete within 600s"
+        finally:
+            waiting.cancel()
+            gave_up.cancel()
         return "\n".join(self._final_texts) or "(no response)"
 
     # ------------------------------------------------------------------
