@@ -596,7 +596,7 @@ export default function SettingsView({
           <SettingsSection
             id="sub-agents"
             title={t('settings.subAgents.label')}
-            description={t('settings.subAgents.hint')}
+            description={t(memoryEntries.some((e) => e.shared) ? 'settings.subAgents.hint.shared' : 'settings.subAgents.hint')}
           >
             <div className="mt-4">
               <LabelWithHint

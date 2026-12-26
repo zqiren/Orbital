@@ -106,6 +106,8 @@ _AGENT_NAMES = {
     "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
     "workbuddy": "WorkBuddy", "codebuddy": "CodeBuddy", "gemini": "Gemini",
     "windsurf": "Windsurf", "opencode": "OpenCode", "copilot": "GitHub Copilot",
+    "claude-code": "Claude Code", "copilot-cli": "GitHub Copilot", "pi": "Pi",
+    "kimi-code": "Kimi Code", "minimax-code": "MiniMax Code",
 }
 
 

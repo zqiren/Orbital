@@ -25,7 +25,7 @@ from agent_os.telemetry.diagnostics import (
     error_class_of,
     install_kind_of,
 )
-from agent_os.agent import topic_move
+from agent_os.agent import topic_move, topics
 from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
@@ -2284,6 +2284,9 @@ class SubAgentManager:
         # workspace launcher; the env attributes them to this session.
         jobs_enabled = self._prepare_worker_jobs(
             manifest, project_id, session_id, handle, workspace, env)
+        # Before the switch below: a new project's first chat counts too.
+        if workspace and not (project or {}).get("is_scratch"):
+            await asyncio.to_thread(topic_move.first_use, workspace)
         await self._own_memory_off(manifest, workspace, env)
         transport_kind = getattr(manifest.runtime, "transport", None)
         jobs_hint = (worker_instructions(detect_os(), codex=transport_kind == "codex-appserver")
@@ -2322,8 +2325,6 @@ class SubAgentManager:
         system_prompt: str | None = None
         peer_slugs: tuple[str, ...] = ()
         prompt_route = self._system_prompt_route(manifest)
-        if workspace and not (project or {}).get("is_scratch"):
-            await asyncio.to_thread(topic_move.first_use, workspace)
         if workspace:
             try:
                 from agent_os.agent.sub_agent_prompt import (
@@ -2370,7 +2371,9 @@ class SubAgentManager:
                         "(transport=%s mode=%s does not forward system_prompt).",
                         project_id, handle, transport_hint, runtime_mode,
                     )
-                else:
+                elif not await asyncio.to_thread(topics.active, workspace):
+                    # A project with topic pages has one memory for every
+                    # agent and none of an agent's own.
                     # F4 / dispatch 2026-05-20 §5: lock-guarded variant. Two
                     # concurrent dispatches of the same sub-agent within one
                     # project will serialize through ``_memory_write_locks``.
@@ -2729,10 +2732,11 @@ class SubAgentManager:
     _JOB_LAUNCHER_TRANSPORTS = ("codex-appserver", "pi-rpc")
 
     async def _own_memory_off(self, manifest, workspace: str, env: dict) -> None:
-        """Claude Code goes without its own notes about this project once all
-        of them are in the project's memory (``topic_import``), so one fact is
-        not kept in two places. Its variable turns off reading and writing;
-        its files stay as they are. No other agent's switch is known to work."""
+        """Claude Code goes without its own notes about this project when none
+        of them is missing from the project's memory (``topic_import``): from
+        the start in a new project, after the merge in one where it kept some.
+        Its variable turns off reading and writing; its files stay as they
+        are. No other agent's switch is known to work."""
         if getattr(manifest, "slug", None) != "claude-code" or not workspace:
             return
         from agent_os.agent import topic_import

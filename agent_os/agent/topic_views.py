@@ -40,6 +40,8 @@ RESEND_AFTER_TOKENS = 100_000
 KEEP_VIEWS_DAYS = 60
 
 HEADER = "Project memory (from Orbital), as of now. The files on disk are the current version."
+ONE_MEMORY = ("It is the one memory of this project, shared by every agent that works in it. Do not keep "
+              "notes about the project anywhere else: no other agent would see them.")
 HOW = ("Open a topic file before you act when its line matches what you are about to do. Check "
        "the lines again whenever the work changes direction, not only now. Rules the user set for "
        "one kind of work stand at the top of its file (kind:rule).")
@@ -91,16 +93,18 @@ def unsorted_files(workspace: str) -> list[str]:
 def _other_agents(workspace: str, handle: str) -> list[str]:
     """One line per agent that keeps notes of its own here, until they are
     merged, and one for the project's instruction files."""
-    from agent_os.agent import agent_notes
+    from agent_os.agent import agent_notes, topic_import
     out: list[str] = []
     try:
         found = agent_notes.find(workspace)
+        kept = topic_import.sources(workspace)
     except Exception:  # noqa: BLE001 — the rest of the view still goes out
         logger.warning("other agents' notes not listed for %s", workspace, exc_info=True)
         return out
     merged = topics.read_state(workspace).get("merged") or {}
-    for f in found.folders:
-        if agent_notes._is_own(f.owner, handle):
+    for f in kept:
+        # Its notebook is not named to an agent anywhere else.
+        if agent_notes._is_own(f.owner, handle) and not topic_import._is_notebook(f.path):
             continue
         if (merged.get(f.path) or {}).get("done"):
             continue
@@ -159,7 +163,7 @@ def collect(workspace: str, handle: str = "", *, preferences_path: str = "",
 
 
 def start_text(workspace: str, parts: dict, header: str = HEADER) -> str:
-    out = [header]
+    out = [f"{header} {ONE_MEMORY}"]
     for label, text in parts["rules"].items():
         out.append(f"[{label}]\n{text}")
     if parts["index"]:

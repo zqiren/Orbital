@@ -262,18 +262,34 @@ def render_sub_agent_prompt(
     if user_files:
         lines.extend(user_files)
         lines.append("")
-    lines.append("You have your own long-term memory at:")
-    lines.append(f"  {own_memory}")
-    lines.append("")
-    lines.append(
-        "Append to this file when you discover something worth remembering across "
-        "dispatches — working approaches, things to avoid, recurring patterns."
-    )
-    lines.append(
-        "This is your CLAUDE.md-equivalent for this project. Keep entries concise "
-        "(target: under 2KB total). It is NOT for storing work artifacts; it is for "
-        "your own curated memory."
-    )
+    if topic_pages:
+        # One memory for every agent. What its own notebook still holds is
+        # named in the index until it is merged (topic_import).
+        peers_with_memory = []
+        if pinned and background_record:
+            how = "Orbital saves what you learn there after each turn."
+        elif pinned:
+            how = "save what you learn there when your turn ends and Orbital asks what to record."
+        else:
+            how = "say in your final reply what a later agent needs to know, so it gets saved there."
+        lines.append(
+            "The project state, the index and the topic files are the one memory of this project, "
+            "shared by every agent that works in it. Keep no notes about the project in a memory "
+            f"of your own, where no other agent would see them: {how}"
+        )
+    else:
+        lines.append("You have your own long-term memory at:")
+        lines.append(f"  {own_memory}")
+        lines.append("")
+        lines.append(
+            "Append to this file when you discover something worth remembering across "
+            "dispatches — working approaches, things to avoid, recurring patterns."
+        )
+        lines.append(
+            "This is your CLAUDE.md-equivalent for this project. Keep entries concise "
+            "(target: under 2KB total). It is NOT for storing work artifacts; it is for "
+            "your own curated memory."
+        )
 
     # "Other sub-agents" section is rendered ONLY when at least one peer
     # has an existing MEMORY.md. Per dispatcher disambiguation #1:
@@ -370,7 +386,8 @@ def render_sub_agent_prompt(
         lines.append(
             "Do not modify the other orbital-managed files (instructions/, except "
             "instructions/project_goals.md when an \"[Orbital memory]\" message asks "
-            "you to draft or revise it; sub_agents/ other than your own MEMORY.md)."
+            "you to draft or revise it; sub_agents/"
+            + (")." if topic_pages else " other than your own MEMORY.md).")
         )
         lines.append("")
     else:
@@ -379,7 +396,8 @@ def render_sub_agent_prompt(
             "Do NOT modify these orbital-managed files: PROJECT_STATE.md, "
             + ("topics/, " if topic_pages else "")
             + "DECISIONS.md, LESSONS.md, INDEX.md, ASKS.md, instructions/, "
-            "sub_agents/ (other than your own MEMORY.md). You can read them; "
+            "sub_agents/" + ("" if topic_pages else " (other than your own MEMORY.md)")
+            + ". You can read them; "
             "do not write to them."
         )
         lines.append("")

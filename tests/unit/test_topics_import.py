@@ -162,8 +162,8 @@ def test_a_note_nobody_files_goes_to_the_tray(ws):
     assert every(ws)["A lonely fact"][0] == topics.TRAY
 
 
-def test_an_agent_goes_without_its_own_memory_only_after_the_merge(ws):
-    assert not topic_import.own_memory_replaced(ws, "claude")       # nothing kept, nothing merged
+def test_an_agent_goes_without_its_own_memory_unless_some_of_it_is_not_merged(ws):
+    assert topic_import.own_memory_replaced(ws, "claude")           # a new project: it kept nothing
     some_notes(ws, 3)
     assert not topic_import.own_memory_replaced(ws, "claude")
     topic_import.start(ws)
@@ -175,6 +175,47 @@ def test_an_agent_goes_without_its_own_memory_only_after_the_merge(ws):
     assert any(w.startswith("Fact number 7 ") for w in every(ws))
     write(claude(ws), "2026-12-01.md", "A diary that a model has to read first\n")
     assert not topic_import.own_memory_replaced(ws, "claude")
+
+
+def test_text_only_in_the_index_file_counts_as_kept(ws):
+    write(claude(ws), "MEMORY.md", "# Memory\n- Everything stands in this one file\n")
+    assert not topic_import.own_memory_replaced(ws, "claude")
+    assert [f["agent"] for f in topic_import.folders(ws)] == ["Claude Code"]
+    topic_import.start(ws)
+    drain(ws, StandIn(1))
+    assert any("Everything stands in this" in w for w in every(ws))
+    assert topic_import.own_memory_replaced(ws, "claude")
+
+
+def notebook(ws, slug, body):
+    from agent_os.agent.sub_agent_prompt import MEMORY_MD_HEADER
+    write(os.path.join(ws, "orbital", "sub_agents", slug), "MEMORY.md", MEMORY_MD_HEADER.format(agent_slug=slug) + body)
+
+
+def test_the_notebooks_orbital_gave_out_are_merged_and_an_empty_one_is_none(ws):
+    notebook(ws, "codex", "")
+    notebook(ws, "pi", "- The kite shop closes at 16:00 on Friday\n- api_key: abc123def456ghi789\n")
+    path = os.path.join(ws, "orbital", "sub_agents", "pi", "MEMORY.md")
+    before = open(path, "rb").read()
+    assert [(f["agent"], f["state"]) for f in topic_import.folders(ws)] == [("Pi", "found")]
+    # every agent is told where it is until then, the one that wrote it too
+    for handle in ("codex", "pi"):
+        assert any("Pi's own notes" in ln for ln in topic_views.index_lines(ws, handle))
+    topic_import.start(ws)
+    model = StandIn(1)
+    drain(ws, model)
+    here = every(ws)
+    assert any("closes at 16:00" in w for w in here)
+    assert not any("abc123def456" in x for x in (*here, *model.asked))
+    assert not any("long-term memory" in x for x in model.asked)
+    assert topic_import.left_out(ws) == []
+    assert not any("own notes" in ln for ln in topic_views.index_lines(ws, "pi"))
+    assert open(path, "rb").read() == before
+    # an agent whose chat is older than the change still wrote one
+    write(os.path.dirname(path), "MEMORY.md", before.decode() + "- Flags are sold out until May\n")
+    drain(ws, model)
+    assert any("Flags are sold out" in w for w in every(ws))
+    assert "closes at 16:00" not in model.asked[-1]
 
 
 # --- the click, the ticks and Claude Code's own memory, as the app does them ----
@@ -304,7 +345,7 @@ def test_the_files_left_out_are_named_until_the_user_has_seen_them(ws, monkeypat
     assert topic_import.left_out(ws) == ["keys.md"]
 
 
-def test_claude_goes_without_its_own_notes_only_when_all_are_merged(ws):
+def test_claude_goes_without_its_own_notes_unless_one_is_not_merged(ws):
     from types import SimpleNamespace
 
     from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
@@ -315,7 +356,7 @@ def test_claude_goes_without_its_own_notes_only_when_all_are_merged(ws):
         asyncio.run(subs._own_memory_off(SimpleNamespace(slug=slug), ws, out))
         return out
     off = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
-    assert env() == {}                                     # nothing to merge is not merged
+    assert env() == off                                    # a new project
     some_notes(ws, 3)
     assert env() == {}
     topic_import.start(ws)

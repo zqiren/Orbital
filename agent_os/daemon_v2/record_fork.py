@@ -321,7 +321,8 @@ def _real(path: str) -> str:
 def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
                        ) -> Callable[[str], bool]:
     """``allow(path) -> bool`` for a fork's writes: the project's memory
-    files and the agent's own MEMORY.md, nothing else. A relative path is
+    files, and in a project without topic pages the agent's own MEMORY.md,
+    nothing else. A relative path is
     resolved against the fork's cwd (the session's worktree when it works in
     one, where a relative ``orbital/`` is the worktree's copy, not memory).
     Both sides go through realpath."""
@@ -331,11 +332,12 @@ def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
     allowed = {_real(p) for p in (
         paths.project_state, paths.decisions, paths.lessons, paths.index,
         os.path.join(paths.orbital_dir, "ASKS.md"), paths.project_goals,
-        os.path.join(paths.sub_agent_dir(handle), "MEMORY.md"),
     )}
     topic_pages = topics.active(workspace)
     if topic_pages:
         allowed.add(_real(paths.user_directives))
+    else:
+        allowed.add(_real(os.path.join(paths.sub_agent_dir(handle), "MEMORY.md")))
     base = cwd or workspace
 
     def allow(path) -> bool:

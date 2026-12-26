@@ -431,7 +431,7 @@ class TestManagerWiring:
         assert mgr._determine_resume(str(tmp_path), "p1", "pi", "sess") == (
             record, "resumed", None)
 
-    async def test_dispatch_forwards_the_briefing_and_creates_memory(self, tmp_path):
+    async def test_dispatch_forwards_the_briefing_of_one_shared_memory(self, tmp_path):
         from unittest.mock import AsyncMock, patch
 
         from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport
@@ -454,16 +454,23 @@ class TestManagerWiring:
         process_manager.start = AsyncMock()
         mgr = SubAgentManager(process_manager=process_manager, registry=registry,
                               setup_engine=setup_engine, project_store=project_store)
+        from agent_os.agent import topics
+        ready = []
+
+        async def own_memory_off(_manifest, workspace, _env):
+            ready.append(topics.active(workspace))
+        mgr._own_memory_off = own_memory_off
 
         with patch("agent_os.daemon_v2.sub_agent_manager.CLIAdapter") as adapter_cls:
             adapter_cls.return_value = AsyncMock()
             result = await mgr.start("p1", "pi", session_id="s1")
 
         assert result.startswith("Started Pi")
+        assert ready == [True]      # decided once the new project has its shared memory
         transport = adapter_cls.call_args.kwargs["transport"]
         assert isinstance(transport, PiRPCTransport)
-        assert transport._system_prompt
-        assert os.path.isfile(os.path.join(str(ws), "orbital", "sub_agents", "pi", "MEMORY.md"))
+        assert "one memory of this project" in transport._system_prompt
+        assert not os.path.exists(os.path.join(str(ws), "orbital", "sub_agents", "pi", "MEMORY.md"))
 
     def test_a_failed_resume_is_reported_fresh_after_start(self):
         from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport

@@ -96,9 +96,13 @@ brand-new project this file may be the only one present.
   *why* the conventions here exist.
 - **`orbital/skills/`** — reusable multi-step procedures, captured once a
   workflow has repeated. Check here before inventing an approach from scratch.
-- **`orbital/sub_agents/<slug>/MEMORY.md`** — private memory for one
-  sub-agent. If you are that agent, this file is yours to read and append to
-  across dispatches.
+
+This is the one memory of the project, shared by every agent that works in it.
+Do not keep notes about the project in a memory of your own: no other agent
+would see them. Orbital saves what you learn when it runs you. If you were
+started without Orbital, add what a later agent needs to
+`orbital/topics/_tray.md`, one `- ` line per fact with its reason; Orbital
+sorts it into a topic later.
 
 `orbital/INDEX.md` describes the layout as it actually is today. Where this
 file's map has drifted from it, believe INDEX.md.
@@ -108,7 +112,8 @@ file's map has drifted from it, believe INDEX.md.
 Read everything above freely. `PROJECT_STATE.md`, `INDEX.md`,
 `orbital/topics/` and `orbital/instructions/` are kept by Orbital:
 change them only when Orbital asks you to record (a message that starts with
-`[Orbital memory]`) or the user asks you to. Put the work itself in the
+`[Orbital memory]`) or the user asks you to. The one exception is the
+tray line above. Put the work itself in the
 workspace, where it fits. `orbital/ASKS.md` follows its own append-only rule
 above.
 

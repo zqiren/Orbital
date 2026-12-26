@@ -180,4 +180,15 @@ describe('SubAgentCard — merged toggle + memory', () => {
     });
     await waitFor(() => expect(onMemorySaved).toHaveBeenCalled());
   });
+
+  it('shows no memory of its own where all agents share the project memory', () => {
+    render(
+      <SubAgentCard projectId="p1" agentName="Claude Code" slug="claude-code" enabled ready
+        memory={memEntry({ shared: true })} onToggle={() => {}} onMemorySaved={() => {}} />,
+    );
+    expect(screen.queryByText(/never/i)).toBeNull();
+    fireEvent.click(screen.getByText('Claude Code'));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.getByRole('checkbox')).toBeEnabled();
+  });
 });

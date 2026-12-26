@@ -248,3 +248,14 @@ def test_an_index_that_is_not_utf8_hides_no_topic_and_is_left_alone(topic_ws, ra
     assert topic_tidy._key_lines(topic_ws) == []
     if raw[:2] not in (b"\xff\xfe", b"\xfe\xff"):
         assert "- `web/` - plain" in lines
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_an_agent_is_told_of_one_shared_memory_and_none_of_its_own(topic_ws, pinned):
+    from agent_os.agent.sub_agent_prompt import render_sub_agent_prompt
+    put(topic_ws, "sub_agents/pi/MEMORY.md", "- mine\n")
+    text = render_sub_agent_prompt(workspace=topic_ws, agent_slug="claude-code", namespace="p",
+                                   enabled_sub_agents=["claude-code", "pi"], pinned=pinned)
+    assert "one memory of this project" in text
+    assert "MEMORY.md" not in text and "your own long-term memory" not in text
+    assert topic_views.ONE_MEMORY in topic_views.start_text(topic_ws, topic_views.collect(topic_ws, "codex"))

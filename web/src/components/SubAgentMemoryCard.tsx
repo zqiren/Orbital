@@ -21,6 +21,8 @@ export interface SubAgentMemoryEntry {
   /** Spec 136 C.3: dispatchable right now (installed, signed in, …), so
    *  Project Settings needs no second request. Absent from older daemons. */
   ready?: boolean;
+  /** Every agent of the project shares its memory; this one has none of its own. */
+  shared?: boolean;
 }
 
 interface Props {

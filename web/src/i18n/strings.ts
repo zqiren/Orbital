@@ -1427,6 +1427,7 @@ export const STRINGS = {
   "settings.subAgents.deploymentInstructions.label": { en: "Sub-agent deployment instructions", zh: "子Agent派发指示" },
   "settings.subAgents.deploymentInstructions.placeholder": { en: "Example: Use Gemini for research, Claude Code for planning and review, and Codex for implementation. Continue existing sessions unless the task is unrelated.", zh: "示例：使用 Gemini 进行调研，Claude Code 负责规划和审查，Codex 负责实现。除非任务无关，否则继续使用现有会话。" },
   "settings.subAgents.hint": { en: "Enable or disable sub-agents for this project, and edit the long-term memory they read on every dispatch. Disabled agents stay listed (dimmed) so you can still curate their memory.", zh: "为本项目启用或停用子Agent，并编辑它们在每次派发时都会读取的长期记忆。停用的子Agent仍会显示（呈灰色），以便你继续管理其记忆。" },
+  "settings.subAgents.hint.shared": { en: "Turn sub-agents on or off for this project. All agents share one project memory.", zh: "为本项目启用或停用子Agent。所有Agent共用同一份项目记忆。" },
   "settings.subAgents.installHint": { en: "Install an agent's CLI on your machine to use it here.", zh: "在本机安装Agent的 CLI 后即可在此使用。" },
   "settings.subAgents.label": { en: "Sub-Agents", zh: "子Agent" },
   "settings.subAgents.labelSuffix": { en: "— delegation targets and their memory for this project", zh: "— 本项目的派发对象及其记忆" },

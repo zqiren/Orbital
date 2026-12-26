@@ -6365,6 +6365,13 @@ async def list_sub_agent_memory(project_id: str):
         return []
     available = await asyncio.to_thread(_installed_sub_agents)
     out: list[dict] = []
+    # In a project with topic pages every agent shares the project's memory;
+    # there is no memory of its own to show or edit.
+    from agent_os.agent import topics
+    if not project.get("is_scratch") and await asyncio.to_thread(topics.active, workspace):
+        return [{"agent_slug": e["slug"], "agent_name": e["name"], "ready": e.get("ready", True),
+                 "shared": True, "exists": False, "content": "", "last_modified": None,
+                 "size_bytes": 0} for e in available]
     for entry in available:
         slug = entry["slug"]
         name = entry["name"]

@@ -17,6 +17,10 @@ file looked like then. After the first merge a new or changed file that is
 short is copied to the tray by code; a changed one replaces its earlier copy.
 What looks like a rule the user stated is filed like any note and also offered
 to the user once, to tick.
+
+``sources`` also holds the notebooks: ``orbital/sub_agents/<agent>/MEMORY.md``,
+one per agent, which Orbital gave out before all agents shared one memory. They
+are merged like the rest and never written again.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 COPY_TOKENS = 1200        # a longer file is read for its facts, not copied
 CHUNK_TOKENS = 6000       # of one long file in one question
+NOTEBOOK = "MEMORY.md"
 MAX_ASKS = 2              # then a short file goes to the tray, a long one is left
 
 _LINK_LINE_RE = re.compile(r"\]\(([^)\s]+\.md)\)")
@@ -40,6 +45,20 @@ _SECRET_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-[A-Za-z0-9_-]{16,}|\bAKIA[0-9A-Z]{16}\b"
     r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{30,}"
     r"|(?i:\b(?:password|passwd|api[_ -]?key|secret|token)\b\s*[:=]\s*[\"'`]?(?=\S*\d)[^\s\"'`]{12,})")
+
+
+def _is_notebook(folder: str) -> bool:
+    parts = folder.replace("\\", "/").rstrip("/").split("/")
+    return parts[-3:-1] == ["orbital", "sub_agents"]
+
+
+def _notebook_text(text: str) -> str:
+    """What the agent wrote: without the lines Orbital put on top, and without
+    a line that looks like it holds a password or key."""
+    if text.startswith("# MEMORY for "):
+        _top, line, rest = text.partition("\n---\n")
+        text = rest if line else text
+    return "\n".join(ln for ln in text.split("\n") if not _SECRET_RE.search(ln)).strip("\n")
 
 
 class File:
@@ -54,6 +73,8 @@ class File:
         index file is only what it says beyond links to the other files."""
         text = (read_text_lenient(self.path) or "").replace("\r\n", "\n").replace("\r", "\n")
         about = ""
+        if _is_notebook(os.path.dirname(self.path)):
+            return about, _notebook_text(text)
         lines = text.split("\n")
         if lines and lines[0].strip() == "---":
             end = next((i for i, ln in enumerate(lines[1:], 1) if ln.strip() == "---"), None)
@@ -72,6 +93,7 @@ class File:
 
 def _files(folder: str, owner: str) -> list[File]:
     out = []
+    notebook = _is_notebook(folder)
     try:
         entries = sorted(os.scandir(folder), key=lambda e: e.name)
     except OSError:
@@ -79,6 +101,9 @@ def _files(folder: str, owner: str) -> list[File]:
     for e in entries:
         try:
             if not e.name.lower().endswith(".md") or not e.is_file():
+                continue
+            if notebook and (e.name != NOTEBOOK or not _notebook_text(
+                    (read_text_lenient(e.path) or "").replace("\r\n", "\n"))):
                 continue
             st = e.stat()
         except OSError:
@@ -98,6 +123,29 @@ def _todo(files: list[File], known: dict) -> list[File]:
     return [f for f in files if (known.get(f.name) or {}).get("stamp") != f.stamp]
 
 
+def sources(workspace: str) -> list[agent_notes.Folder]:
+    """Every folder with notes an agent keeps for this project: its own, and
+    the notebook Orbital gave it. Also a folder of Claude Code that holds
+    nothing but text written straight into its index file."""
+    out = list(agent_notes.find(workspace).folders)
+    if not workspace:
+        return out
+    from agent_os.onboarding.workspace_pointers import claude_memory_dirs
+    seen = {os.path.realpath(_full(workspace, f.path)) for f in out}
+    for full in claude_memory_dirs(workspace):
+        if os.path.realpath(full) not in seen and any(f.read()[1] for f in _files(full, "claude")):
+            out.append(agent_notes.Folder(full.replace("\\", "/").rstrip("/"), "claude"))
+    base = os.path.join(topics.orbital_dir(workspace), "sub_agents")
+    try:
+        slugs = sorted(e.name for e in os.scandir(base) if e.is_dir(follow_symlinks=False))
+    except OSError:
+        slugs = []
+    for slug in slugs:
+        if _files(os.path.join(base, slug), slug):
+            out.append(agent_notes.Folder(f"orbital/sub_agents/{slug}", slug))
+    return out
+
+
 def folders(workspace: str) -> list[dict]:
     """Every folder of notes another agent keeps for this project: whose, how
     many notes and how many of them are not merged, how large, and how far its
@@ -105,7 +153,7 @@ def folders(workspace: str) -> list[dict]:
     is read too (``unread``: files not read yet, that one included)."""
     merged = topics.read_state(workspace).get("merged") or {}
     out = []
-    for f in agent_notes.find(workspace).folders:
+    for f in sources(workspace):
         files = _files(_full(workspace, f.path), f.owner)
         state = merged.get(f.path)
         unread = _todo(files, (state or {}).get("files") or {})
@@ -157,14 +205,15 @@ def merging(workspace: str) -> bool:
 
 
 def own_memory_replaced(workspace: str, owner: str) -> bool:
-    """Every note agent ``owner`` keeps for this project is in the project's
-    memory now, so the agent can go without its own."""
+    """No note agent ``owner`` keeps for this project is missing from the
+    project's memory, so the agent can go without its own: all are merged, or
+    it never kept any."""
     if not topics.active(workspace):
         return False
     try:
         pick_up(workspace)
         mine = [f for f in folders(workspace) if f["owner"] == owner]
-        return bool(mine) and all(f["state"] == "merged" and not f["unread"] for f in mine)
+        return all(f["state"] == "merged" and not f["unread"] for f in mine)
     except OSError:
         return False
 
@@ -204,13 +253,17 @@ def _earlier(workspace: str, f: File) -> list[str]:
 
 
 def _short(f: File) -> bool:
-    """Copied whole: not an index, not a diary (a day in its name), not long."""
-    return not f.index and not agent_notes._NAME_DAY_RE.search(f.name) \
+    """Copied whole: not an index or a notebook, not a diary (a day in its
+    name), not long."""
+    return not f.index and not _is_notebook(os.path.dirname(f.path)) and not agent_notes._NAME_DAY_RE.search(f.name) \
         and os.path.getsize(f.path) / 4 <= COPY_TOKENS
 
 
 def _secret(f: File) -> bool:
-    return bool(_SECRET_RE.search(read_text_lenient(f.path) or ""))
+    text = read_text_lenient(f.path) or ""
+    if _is_notebook(os.path.dirname(f.path)):       # one line is no reason to lose the rest
+        return "PRIVATE KEY-----" in text
+    return bool(_SECRET_RE.search(text))
 
 
 def _line_keys(text: str) -> list[str]:
