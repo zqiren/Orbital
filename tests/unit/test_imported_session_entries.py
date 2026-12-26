@@ -241,6 +241,35 @@ def test_chat_get_on_a_virtual_id_materializes_and_returns_rows(env):
                                        f"{CLAUDE_SID}.jsonl"))
 
 
+@pytest.mark.parametrize("written", [True, False])
+def test_the_chat_route_answers_an_import_without_the_session_list(env, monkeypatch, written):
+    """Opened, its id is its file stem, as the list says. When it could not be
+    written the list named the same, missing, file: an empty chat either way."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from agent_os.api.routes import agents_v2
+
+    mgr, pid = env["mgr"], env["pid"]
+    sessions_dir = os.path.join(env["ws"], "orbital", "sessions")
+    if written:
+        mgr.materialize_imported_session(pid, CLAUDE_SID)
+        assert agents_v2._find_session_uuid_on_disk(sessions_dir, CLAUDE_SID) == CLAUDE_SID
+    else:
+        monkeypatch.setattr(mgr, "materialize_imported_session",
+                            MagicMock(side_effect=OSError("disk full")))
+    assert _by_id(mgr.list_sessions(pid))[CLAUDE_SID]["session_uuid"] == CLAUDE_SID
+    monkeypatch.setattr(mgr, "list_sessions", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(agents_v2, "_project_store", env["store"])
+    monkeypatch.setattr(agents_v2, "_agent_manager", mgr)
+    app = FastAPI()
+    app.include_router(agents_v2.router)
+    r = TestClient(app).get(f"/api/v2/agents/{pid}/chat", params={"session_id": CLAUDE_SID})
+    assert r.status_code == 200
+    assert bool(r.json()) is written
+    assert (r.headers["X-Total-Count"] != "0") is written
+
+
 def test_opening_an_import_for_the_first_time_leaves_nothing_unread(env, tmp_path, monkeypatch):
     """Spec 228: opening a session no longer clears its mark, and an import's
     replies get their first row by being opened. They are history."""

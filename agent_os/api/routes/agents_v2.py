@@ -4571,9 +4571,9 @@ async def chat_history(
     - limit=0 (default) → all messages (backward-compatible)
 
     When ``session_id`` is provided (F1 user-facing id), only messages from
-    that session are returned.  The F1→F2 mapping is resolved via
-    ``list_sessions()`` which already carries both ids.  Sub-agent transcript
-    entries are included only in the unfiltered (no ``session_id``) path.
+    that session are returned.  The F1→F2 mapping comes from the live handle,
+    else from the session files.  Sub-agent transcript entries are included
+    only in the unfiltered (no ``session_id``) path.
 
     Response includes X-Total-Count header for pagination UI.
     """
@@ -4588,18 +4588,13 @@ async def chat_history(
     # ── session_id filter path ────────────────────────────────────────────
     if session_id is not None:
         await _materialize_if_imported(project_id, session_id)
-        # Map F1 session_id → F2 session_uuid so we know which JSONL to read.
-        # list_sessions returns both fields for active/idle sessions; for
-        # stopped/popped sessions the handle is gone but the JSONL still
-        # exists on disk — fall back to scanning the JSONL content for a
-        # matching session_id field (offloaded to a thread; it does blocking
-        # disk I/O and must not run on the event loop).  list_sessions itself
-        # scans + parses the session directory, so it is offloaded too.
-        session_uuid: str | None = None
-        for entry in await asyncio.to_thread(_agent_manager.list_sessions, project_id):
-            if entry["session_id"] == session_id:
-                session_uuid = entry["session_uuid"]
-                break
+        # Map F1 session_id → F2 session_uuid so we know which JSONL to read,
+        # for this one session only: never through list_sessions, which costs
+        # the whole project on every page. A live session answers from its
+        # handle (a dict lookup). Any other one is named by its file stem, or,
+        # for a legacy F1 id, found by a scan of the logs' heads (offloaded to
+        # a thread: blocking disk I/O).
+        session_uuid = _agent_manager.live_session_uuid(project_id, session_id)
 
         if session_uuid is None:
             session_uuid = await asyncio.to_thread(

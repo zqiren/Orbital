@@ -47,7 +47,7 @@ def project(tmp_path, monkeypatch):
     store = MagicMock()
     store.get_project.return_value = {"workspace": str(tmp_path)}
     mgr = MagicMock()
-    mgr.list_sessions.return_value = [{"session_id": "sess-1", "session_uuid": UUID}]
+    mgr.live_session_uuid.return_value = UUID
     monkeypatch.setattr(agents_v2, "_project_store", store)
     monkeypatch.setattr(agents_v2, "_agent_manager", mgr)
     monkeypatch.setattr(agents_v2, "_sub_agent_manager", None)

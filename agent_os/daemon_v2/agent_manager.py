@@ -7188,6 +7188,27 @@ class AgentManager:
             rollout_path=rollout_path,
         )
 
+    @staticmethod
+    def _live_identity(session) -> tuple[str | None, str]:
+        """``(session_uuid, origin)`` of a live session, as the list shows it."""
+        return (getattr(session, "session_uuid", None),
+                getattr(session, "origin", "chat"))
+
+    def live_session_uuid(self, project_id: str, session_id: str) -> str | None:
+        """The ``session_uuid`` ``list_sessions`` gives this live session, read
+        off its handle alone. None when it is not live, or is the Memory
+        session (which the list leaves out).
+
+        A session that is not live needs no list either: a disk entry's
+        ``session_id`` IS its file stem (an imported one's too, once opened),
+        which ``session_index.resolve_session_uuid`` answers with one stat.
+        """
+        handle = self._handles.get(make_session_key(project_id, session_id))
+        if handle is None:
+            return None
+        session_uuid, origin = self._live_identity(handle.session)
+        return None if origin == "memory" else session_uuid
+
     def list_sessions(self, project_id: str, *, include_memory: bool = False) -> list[dict]:
         """Return a list of active/idle sessions for a project.
 
@@ -7268,16 +7289,17 @@ class AgentManager:
                     if ask_id is not None and ask_id not in ask_ids:
                         ask_ids.append(ask_id)
 
+            session_uuid, origin = self._live_identity(handle.session)
             sessions.append({
                 "session_id": sid,
                 "status": status,
                 # F2 JSONL filename stem (session_uuid), NOT the F1 user-facing
                 # session_id. Consumers (e.g. the /chat session_id filter) build
                 # ``{session_uuid}.jsonl`` from this value, so it MUST be F2.
-                "session_uuid": getattr(handle.session, "session_uuid", None),
+                "session_uuid": session_uuid,
                 # Seam 3 / Phase 4: chat | queue (session switcher visual
                 # distinction; D1's persistent-chat resolver).
-                "origin": getattr(handle.session, "origin", "chat"),
+                "origin": origin,
                 # Automation kind (spec 066 4b): "schedule" / "file_watch"
                 # for trigger-fired sessions, else None.
                 "trigger_type": getattr(handle.session, "trigger_type", None),
