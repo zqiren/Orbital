@@ -575,7 +575,7 @@ class TestKeylessPreflight:
         mgr._project_store.get_project.return_value = {
             "name": "proj", "workspace": str(tmp_path), "disabled_sub_agents": []}
         mgr._platform_provider = None
-        mgr._build_agent_config_from_project = lambda pid: AgentConfig(
+        mgr._build_agent_config_from_project = lambda pid, sid=None: AgentConfig(
             workspace=str(tmp_path), model="m", api_key="", provider="stub-provider",
             sdk="openai", project_name="proj")
         mgr.start_agent = MagicMock(side_effect=AssertionError("must not start"))

@@ -72,7 +72,7 @@ def _manager(workspace: str) -> AgentManager:
         "name": "proj", "workspace": workspace,
     }
     mgr._platform_provider = None
-    mgr._build_agent_config_from_project = lambda pid: _config(workspace)
+    mgr._build_agent_config_from_project = lambda pid, sid=None: _config(workspace)
     return mgr
 
 
@@ -284,7 +284,7 @@ async def test_a_start_the_provider_would_refuse_writes_no_row(tmp_path):
     mgr = _manager(ws)
     keyless = _config(ws)
     keyless.api_key = ""
-    mgr._build_agent_config_from_project = lambda pid: keyless
+    mgr._build_agent_config_from_project = lambda pid, sid=None: keyless
     mgr.start_agent = _CapturingStart(ws)
 
     # A worker could still take it: the plain missing_api_key, no row.

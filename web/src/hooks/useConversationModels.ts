@@ -129,6 +129,12 @@ export interface ConversationModels {
   modes: Record<string, WorkerModes>;
   cards: CredentialCard[];
   defaultCardId: string | null;
+  /** The card Orbital's own agent runs on in this session (null = the global
+   *  default). Undefined with no session, before the first answer, or from an
+   *  older daemon: the project's card then. */
+  sessionCardId: string | null | undefined;
+  /** Pick Orbital's card for this session; resolves false on failure. */
+  setSessionCard: (cardId: string | null) => Promise<boolean>;
   /** Re-read all three sources (call when the menu opens). */
   refresh: () => void;
   /** Set / clear (null) a worker's model or thinking for this conversation. */
@@ -153,6 +159,11 @@ export function useConversationModels(
   const [accounts, setAccounts] = useState<{ sid: string | undefined; map: SessionAccounts }>(
     { sid: sessionId, map: NO_ACCOUNTS },
   );
+  // Every session's answer is kept, so going back to one shows its model at
+  // once instead of the project's for a moment.
+  const [sessionCards, setSessionCards] = useState<Record<string, string | null>>({});
+  // A read that began before a pick must not put the old card back.
+  const cardPickSeq = useRef(0);
   const accountsGeneration = useAccountsGeneration();
   // The conversation on screen now: an answer for another one is dropped.
   const currentSid = useRef(sessionId);
@@ -168,9 +179,14 @@ export function useConversationModels(
     : `/api/v2/agents/${encodeURIComponent(projectId)}/sub-agent-params`;
 
   const loadOverrides = useCallback(() => {
-    api<{ params?: Overrides; accounts?: SessionAccounts }>(paramsPath)
+    const seq = cardPickSeq.current;
+    api<{ params?: Overrides; accounts?: SessionAccounts; card_id?: string | null }>(paramsPath)
       .then((r) => {
         if (alive.current) {
+          const card = r.card_id;
+          if (sessionId && card !== undefined && seq === cardPickSeq.current) {
+            setSessionCards((cur) => ({ ...cur, [sessionId]: card }));
+          }
           setOverrides((cur) => (cur.sid === sessionId
             ? { sid: sessionId, params: r.params ?? {} } : cur));
           const map = r.accounts && typeof r.accounts === 'object' ? r.accounts : NO_ACCOUNTS;
@@ -233,6 +249,29 @@ export function useConversationModels(
     }));
   }, [sessionId]);
 
+  const setSessionCard = useCallback(async (cardId: string | null) => {
+    if (!sessionId) return false;
+    const before = sessionCards[sessionId];
+    const seq = ++cardPickSeq.current;
+    setSessionCards((cur) => ({ ...cur, [sessionId]: cardId }));
+    try {
+      await api(
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/card`,
+        { method: 'PATCH', body: JSON.stringify({ card_id: cardId }) },
+      );
+      return true;
+    } catch {
+      if (alive.current && seq === cardPickSeq.current) {
+        setSessionCards((cur) => {
+          const next = { ...cur };
+          if (before === undefined) delete next[sessionId]; else next[sessionId] = before;
+          return next;
+        });
+      }
+      return false;
+    }
+  }, [projectId, sessionId, sessionCards]);
+
   // The label is always on screen: read once when nothing is cached yet.
   useEffect(() => {
     if (entriesCache === null || cardsCache === null) refresh();
@@ -290,6 +329,8 @@ export function useConversationModels(
     modes,
     cards: cards?.cards ?? NO_CARDS,
     defaultCardId: cards?.defaultCardId ?? null,
+    sessionCardId: sessionId ? sessionCards[sessionId] : undefined,
+    setSessionCard,
     refresh,
     setWorkerParams,
     accounts: accounts.sid === sessionId ? accounts.map : NO_ACCOUNTS,

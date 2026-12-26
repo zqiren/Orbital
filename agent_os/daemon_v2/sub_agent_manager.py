@@ -239,6 +239,10 @@ class SubAgentManager:
         # from the session meta once per (project, session) and kept here so
         # a minted-but-unwritten session can hold a pick until its first send.
         self._session_params: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
+        # Keys of ``_session_params`` that are the session's whole answer
+        # (``Session.sub_agent_params_own``); any other cached key is a
+        # session from before models were per session (2026-12-26).
+        self._session_params_own: set[tuple[str, str]] = set()
         self._session_params_unsaved: set[tuple[str, str]] = set()
         # ``_adapters`` is keyed by ``SessionKey == (project_id, session_id)``
         # so each chat session within a project owns an independent slate of
@@ -621,32 +625,41 @@ class SubAgentManager:
             # Only cache what a real session said: a session not written yet
             # is read again once its first send creates it.
             self._session_params[key] = loaded
+            if getattr(session, "sub_agent_params_own", False) is True:
+                self._session_params_own.add(key)
         return loaded
 
-    def _project_params(self, project_id: str) -> dict[str, dict[str, str]]:
+    def _project_params(self, project_id: str, *,
+                        old_session: bool = False) -> dict[str, dict[str, str]]:
         """Item 158: the project's last pin-menu pick per worker
-        (``project["sub_agent_params"]``, additive; absent = none)."""
+        (``project["sub_agent_params"]``, additive; absent = none): what a new
+        session starts on. ``old_session``: for a session from before models
+        were per session, the picks the project had then."""
+        from agent_os.daemon_v2.sub_agent_config_store import clean_worker_params
         store = self._project_store
         try:
             project = store.get_project(project_id) if store is not None else None
         except Exception:
             project = None
-        raw = project.get("sub_agent_params") if isinstance(project, dict) else None
-        if not isinstance(raw, dict):
+        if not isinstance(project, dict):
             return {}
-        return {s: {k: v for k, v in p.items() if isinstance(v, str) and v}
-                for s, p in raw.items() if isinstance(s, str) and isinstance(p, dict) and p}
+        base = project.get("session_model_base")
+        if old_session and isinstance(base, dict):
+            return clean_worker_params(base.get("sub_agent_params"))
+        return clean_worker_params(project.get("sub_agent_params"))
 
     def session_params(self, project_id: str, session_id: str,
                        slug: str | None = None):
         """``slug``'s effective overrides for the conversation (``{}`` =
         follow Settings), or every slug's when ``slug`` is None.
 
-        Item 158: a slug the conversation never picked follows the project's
-        pick (the last one made in any of its sessions); a pick made in the
-        conversation wins there."""
+        A session has its own models from its creation (2026-12-26), so a pick
+        made in another session never reaches it. One with no file yet shows
+        what it will start on, the project's latest pick (item 158)."""
         every = self._load_session_params(project_id, session_id)
-        project = self._project_params(project_id)
+        key = (project_id, session_id)
+        project = {} if key in self._session_params_own else self._project_params(
+            project_id, old_session=key in self._session_params)
         if slug is None:
             merged = {s: dict(p) for s, p in project.items()}
             merged.update({s: dict(p) for s, p in every.items()})
@@ -664,14 +677,18 @@ class SubAgentManager:
         worker picks the change up on its next message (``send`` sees the
         spawn as stale and rebuilds it with resume)."""
         key = (project_id, session_id)
-        current = {s: dict(p) for s, p in
-                   self._load_session_params(project_id, session_id).items()}
+        # Everything the session runs on now becomes its own with the pick,
+        # so clearing one later means Settings, not the project.
+        current = self.session_params(project_id, session_id)
         if params:
             current[slug] = dict(params)
         else:
             current.pop(slug, None)
+        first = key not in self._session_params_own
         self._session_params[key] = current
-        persisted = self._persist_session_params(project_id, session_id, slug)
+        self._session_params_own.add(key)
+        persisted = self._persist_session_params(
+            project_id, session_id, None if first else slug)
         if persisted:
             self._session_params_unsaved.discard(key)
         else:
@@ -699,6 +716,9 @@ class SubAgentManager:
             setter(s, params)
             if callable(set_mode):
                 set_mode(s, mode)
+        own = getattr(session, "own_sub_agent_params", None)
+        if callable(own) and getattr(session, "sub_agent_params_own", False) is not True:
+            own(session.sub_agent_params)
         return True
 
     def _flush_unsaved_session_params(self, project_id: str, session_id: str) -> None:

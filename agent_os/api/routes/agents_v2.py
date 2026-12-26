@@ -3027,6 +3027,11 @@ async def get_session_sub_agent_params(project_id: str, session_id: str):
     # no agent has a second account.
     accounts = await asyncio.to_thread(_session_accounts_map, project_id, session_id)
     out = {"session_id": session_id, "params": params}
+    # 2026-12-26: the card Orbital's own agent runs on in this session (null
+    # = the global default card).
+    if _project_store is not None and _agent_manager is not None:
+        out["card_id"] = await asyncio.to_thread(
+            _agent_manager.session_card_id, project_id, session_id)
     if accounts:
         out["accounts"] = accounts
     return out
@@ -3058,9 +3063,9 @@ async def patch_session_sub_agent_params(project_id: str, session_id: str,
     except FileLockError:
         raise HTTPException(
             status_code=503, detail="Chat session is busy — please retry")
-    # Item 158: the pick is also the project's, so every session there that
-    # has no pick of its own (a new one included) starts on it; "Default"
-    # clears it back to Settings. Additive project field.
+    # Item 158: the pick is also the project's, which the next new session
+    # starts on; "Default" clears it back to Settings. Existing sessions keep
+    # their own (2026-12-26).
     if req.model_fields_set & {"model", "effort"}:
         _store_project_worker_params(project_id, req.slug, cleaned)
     _store_agent_mode_default(req.slug, req, cleaned)
@@ -3073,6 +3078,32 @@ async def patch_session_sub_agent_params(project_id: str, session_id: str,
                 project_id, session_id, req.slug, cleaned, persisted, live)
     return {"session_id": session_id, "slug": req.slug, "params": cleaned,
             "persisted": bool(persisted)}
+
+
+class SessionCardRequest(BaseModel):
+    """``card_id``: a saved card, or null for the global default card."""
+    card_id: str | None
+
+
+@router.patch("/agents/{project_id}/sessions/{session_id}/card")
+async def patch_session_card(project_id: str, session_id: str, req: SessionCardRequest):
+    """2026-12-26: choose the model (credential card) Orbital's own agent runs
+    on in ONE session, from its next turn. The pick is also remembered on the
+    project, where the next new session starts on it; other existing sessions
+    keep theirs. ``persisted: false``: the session has no message yet, and its
+    first one writes the pick."""
+    if _project_store.get_project(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _require_known_card(req.card_id)
+    try:
+        persisted = await _retry_session_lock(lambda: asyncio.to_thread(
+            _agent_manager.set_session_card, project_id, session_id, req.card_id))
+    except FileLockError:
+        raise HTTPException(
+            status_code=503, detail="Chat session is busy — please retry")
+    _project_store.update_project(
+        project_id, {"card_id": req.card_id, "migration_note": None})
+    return {"session_id": session_id, "card_id": req.card_id, "persisted": persisted}
 
 
 async def _session_account_env(project_id: str, session_id: str,
@@ -3158,11 +3189,8 @@ def _store_agent_mode_default(slug: str, req: SubAgentParamsRequest,
 
 def _project_worker_params(project_id: str) -> dict[str, dict[str, str]]:
     project = (_project_store.get_project(project_id) if _project_store else None) or {}
-    raw = project.get("sub_agent_params")
-    if not isinstance(raw, dict):
-        return {}
-    return {s: {k: v for k, v in p.items() if isinstance(v, str) and v}
-            for s, p in raw.items() if isinstance(s, str) and isinstance(p, dict) and p}
+    from agent_os.daemon_v2.sub_agent_config_store import clean_worker_params
+    return clean_worker_params(project.get("sub_agent_params"))
 
 
 def _store_project_worker_params(project_id: str, slug: str,

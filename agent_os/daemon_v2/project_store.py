@@ -16,6 +16,7 @@ Only the disk-write cadence changes.
 """
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -328,6 +329,16 @@ class ProjectStore:
         if "notification_prefs" in updates and isinstance(updates["notification_prefs"], dict):
             existing = project.get("notification_prefs", {})
             updates["notification_prefs"] = {**DEFAULT_NOTIFICATION_PREFS, **existing, **updates["notification_prefs"]}
+        # 2026-12-26: ``card_id`` and ``sub_agent_params`` are what a NEW
+        # session starts on. Sessions from before that keep running on what
+        # the project had: remembered once, just before its first change.
+        if "session_model_base" not in project and any(
+                k in updates and (updates[k] or None) != (project.get(k) or None)
+                for k in ("card_id", "sub_agent_params")):
+            project["session_model_base"] = {
+                "card_id": project.get("card_id"),
+                "sub_agent_params": copy.deepcopy(project.get("sub_agent_params") or {}),
+            }
         project.update(updates)
         # Drop the legacy dead config on save (TASK-network-config-cleanup):
         # old records load fine, but the key does not survive a save round-trip.

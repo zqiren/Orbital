@@ -323,6 +323,14 @@ def resolve_params(slug: str, store: "SubAgentConfigStore | None" = None,
     return params
 
 
+def clean_worker_params(raw) -> dict[str, dict[str, str]]:
+    """A stored ``{slug: {param: value}}`` map with anything malformed dropped."""
+    if not isinstance(raw, dict):
+        return {}
+    return {s: {k: v for k, v in p.items() if isinstance(v, str) and v}
+            for s, p in raw.items() if isinstance(s, str) and isinstance(p, dict) and p}
+
+
 def validate_session_params(slug: str, params: dict, *,
                             extra_allowed: dict[str, list[str]] | None = None
                             ) -> dict[str, str]:

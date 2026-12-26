@@ -8290,6 +8290,20 @@ describe('Layout 2b composer', () => {
     expect(apiCalls).toContain('/api/v2/settings');
   });
 
+  it('picking Orbital\'s model is for this session, not a project save', async () => {
+    seedModels();
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    const model = () => container.querySelector('[data-testid="composer-model"]') as HTMLButtonElement;
+    await act(async () => { model().click(); });
+    const kimi = Array.from(container.querySelectorAll('[role="radio"]')).find((el) => el.textContent?.includes('Kimi K2.5')) as HTMLButtonElement;
+    await act(async () => { kimi.click(); });
+    await flushEffects();
+    expect(apiCalls).toContain('/api/v2/agents/p1/sessions/s1/card');
+    expect(projectPutCalls).toEqual([]);
+    expect(model().textContent).toContain('Kimi K2.5');
+  });
+
   it('a pinned worker: no access level, no ring; the model is the worker\'s', async () => {
     seedModels();
     contextResponse = { used: 150_000, window: 200_000, threshold: 160_000, provider: null, model: null };

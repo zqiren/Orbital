@@ -1662,8 +1662,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // control is always live — a new project's first message can go to a
   // worker without 新建会话 first.
   // Spec 149 → layout 2b: the composer's model picker — the target worker's
-  // model + thinking (this conversation), or Orbital's credential card (this
-  // project — the same PUT Project Settings makes). Read once on mount (the
+  // model + thinking, or Orbital's credential card, both this session's
+  // (2026-12-26); before the first session the project's pick, which that
+  // session starts on. Read once on mount (the
   // label is always on screen) and again whenever the picker opens. Spec 212:
   // the same read says which account each agent is on in this conversation.
   const convModels = useConversationModels(projectId, sessionId);
@@ -1706,6 +1707,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const [cardPick, setCardPick] = useState<{ projectId: string; cardId: string | null } | null>(null);
   const projectCardId = cardPick && cardPick.projectId === projectId
     ? cardPick.cardId : (project.card_id ?? null);
+  const { sessionCardId, setSessionCard } = convModels;
+  const shownCardId = sessionCardId !== undefined ? sessionCardId : projectCardId;
   const defaultCard = resolveCard(convModels.cards, null, convModels.defaultCardId);
   const composerModels = useMemo(() => ({
     workers: convModels.workers,
@@ -1713,10 +1716,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     onMenuOpen: convModels.refresh,
     manager: convModels.cards.length > 0 ? {
       cards: convModels.cards.map((c) => ({ id: c.id, name: c.name, provider: c.provider })),
-      cardId: projectCardId,
+      cardId: shownCardId,
       defaultName: defaultCard?.name ?? null,
       defaultProvider: defaultCard?.provider ?? null,
       onChange: async (cardId: string | null) => {
+        if (sessionId !== undefined) {
+          const ok = await setSessionCard(cardId);
+          // The project remembers the pick for the next new session.
+          if (ok) {
+            setCardPick({ projectId, cardId });
+            onRefreshProject?.(projectId);
+          }
+          return ok;
+        }
         const before = projectCardId;
         setCardPick({ projectId, cardId });
         try {
@@ -1733,7 +1745,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       },
     } : undefined,
   }), [convModels.workers, convModels.setWorkerParams, convModels.refresh, convModels.cards,
-    defaultCard, projectCardId, projectId, onRefreshProject]);
+    defaultCard, projectCardId, shownCardId, sessionId, setSessionCard, projectId, onRefreshProject]);
   // 2026-12-09: the pinned worker's own permission mode, in the slot the
   // Access pill holds for Orbital's agent. Shown: what the running worker
   // reports, else this conversation's pick, else where a new worker starts.

@@ -250,3 +250,46 @@ describe('useConversationModels — accounts (spec 212)', () => {
     expect(result.current.accounts).toEqual({ 'claude-code': 'b' });
   });
 });
+
+describe('useConversationModels — Orbital\'s card is the session\'s (2026-12-26)', () => {
+  let cards: Record<string, string | null>;
+  let fail = false;
+  beforeEach(() => {
+    cards = { s1: 'c1', s2: null };
+    fail = false;
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      const m = /\/sessions\/([^/]+)\/(card|sub-agent-params)$/.exec(path);
+      if (m?.[2] === 'card') {
+        if (fail) throw new Error('503');
+        cards[m[1]] = JSON.parse(init?.body ?? '{}').card_id;
+        return {};
+      }
+      if (m) return { params: {}, card_id: cards[m[1]] };
+      return base(path, init);
+    });
+  });
+
+  it('a pick is this session\'s; another session keeps its own', async () => {
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string }) => useConversationModels('p1', sid), { initialProps: { sid: 's1' } });
+    await waitFor(() => expect(result.current.sessionCardId).toBe('c1'));
+    await act(async () => { expect(await result.current.setSessionCard('c2')).toBe(true); });
+    expect(apiMock).toHaveBeenCalledWith('/api/v2/agents/p1/sessions/s1/card', {
+      method: 'PATCH', body: JSON.stringify({ card_id: 'c2' }),
+    });
+    expect(result.current.sessionCardId).toBe('c2');
+    rerender({ sid: 's2' });
+    await waitFor(() => expect(result.current.sessionCardId).toBeNull());
+    rerender({ sid: 's1' });
+    expect(result.current.sessionCardId).toBe('c2');
+  });
+
+  it('a failed pick goes back', async () => {
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    await waitFor(() => expect(result.current.sessionCardId).toBe('c1'));
+    fail = true;
+    await act(async () => { expect(await result.current.setSessionCard('c2')).toBe(false); });
+    expect(result.current.sessionCardId).toBe('c1');
+  });
+});
