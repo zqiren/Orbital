@@ -29,14 +29,18 @@ export function cachedSessions(projectId: string): SessionListEntry[] | undefine
   return sessionsCache.get(projectId);
 }
 
-async function loadSessions(projectId: string): Promise<SessionListEntry[]> {
+/** `signal`: aborted once nobody waits for this answer any more. */
+async function loadSessions(projectId: string, signal: AbortSignal): Promise<SessionListEntry[]> {
   const resp = await api<{ sessions?: SessionListEntry[] } | SessionListEntry[]>(
     `/api/v2/projects/${encodeURIComponent(projectId)}/sessions`,
+    { signal },
   );
   // The endpoint returns { project_id, sessions: [...] }. Unwrap it; also
   // tolerate a bare array defensively so a shape change can't crash a list
   // (sessions.filter) and blank the whole view.
   const data = Array.isArray(resp) ? resp : (resp?.sessions ?? []);
+  // Too late: a newer request may already have published.
+  if (signal.aborted) return data;
   publish(projectId, data);
   noteSessionList(data);
   return data;
@@ -54,13 +58,27 @@ interface ListRequest {
   trailing?: { rows: Promise<SessionListEntry[]>; start: () => void };
 }
 const listRequests = new Map<string, ListRequest>();
+/** How long a request may run before it is given up. `api()` has no timeout,
+ *  and one lost with its connection would hold the project's place forever.
+ *  Well past a slow answer: under 1 s on a loaded machine, plus the relay. */
+export const SESSION_LIST_TIMEOUT_MS = 30_000;
 
 function startRequest(projectId: string, event?: WebSocketEvent): Promise<SessionListEntry[]> {
-  const req: ListRequest = { rows: loadSessions(projectId), event };
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const rows = new Promise<SessionListEntry[]>((resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Listing sessions timed out'));
+      abort.abort(); // frees its connection
+    }, SESSION_LIST_TIMEOUT_MS);
+    loadSessions(projectId, abort.signal).then(resolve, reject);
+  });
+  const req: ListRequest = { rows, event };
   listRequests.set(projectId, req);
   // Attached before any caller's own `then`, so whoever acts on the answer
   // already finds the trailing request in place of this one.
   const done = () => {
+    clearTimeout(timer);
     listRequests.delete(projectId);
     req.trailing?.start();
   };

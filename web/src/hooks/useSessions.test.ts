@@ -34,7 +34,7 @@ vi.mock('../config', () => ({
 }));
 
 import {
-  OPTIMISTIC_SESSION_TTL_MS, __resetOptimisticSessions, addOptimisticSession, fetchSessions, useListedSessions,
+  OPTIMISTIC_SESSION_TTL_MS, SESSION_LIST_TIMEOUT_MS, __resetOptimisticSessions, addOptimisticSession, fetchSessions, useListedSessions,
   useSessions,
 } from './useSessions';
 import type { SessionListEntry } from '../types';
@@ -84,7 +84,7 @@ describe('useSessions', () => {
 
     expect(result.current.sessions).toEqual(sessions);
     expect(result.current.error).toBeNull();
-    expect(apiFn).toHaveBeenCalledWith('/api/v2/projects/proj-1/sessions');
+    expect(apiFn).toHaveBeenCalledWith('/api/v2/projects/proj-1/sessions', expect.anything());
   });
 
   it('unwraps the REAL wrapped response shape { project_id, sessions: [...] } (regression for c89a6bc)', async () => {
@@ -593,6 +593,81 @@ describe('useSessions — one request per project, shared by every caller', () =
     await answer(1, row('a'));
     expect(h.result.current.error).toBeNull();
     expect(h.result.current.sessions).toEqual(row('a'));
+  });
+
+  describe('a request that never finishes', () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    it('is given up after the timeout: every waiter sees an error, and the next ask sends a new one', async () => {
+      const hooks = mount3('proj-hung');
+      const { signal } = apiFn.mock.calls[0][1] as { signal: AbortSignal };
+      await pass(SESSION_LIST_TIMEOUT_MS - 1);
+      hooks.forEach((h) => expect(h.result.current.loading).toBe(true));
+      expect(signal.aborted).toBe(false);
+      await pass(1);
+      expect(signal.aborted).toBe(true);
+      hooks.forEach((h) => {
+        expect(h.result.current.loading).toBe(false);
+        expect(h.result.current.error).toMatch(/timed out/);
+        expect(h.result.current.settled).toBe(true);
+      });
+      expect(pending).toHaveLength(1);
+
+      const next = fetchSessions('proj-hung');
+      expect(pending).toHaveLength(2);
+      await answer(1, row('a'));
+      await expect(next).resolves.toEqual(row('a'));
+      hooks.forEach((h) => expect(h.result.current.sessions).toEqual(row('a')));
+    });
+
+    it('lets its trailing request start, which has the full timeout of its own', async () => {
+      const [h] = mount3('proj-hung-trailing');
+      await fire('proj-hung-trailing');
+      expect(pending).toHaveLength(1);
+      await pass(SESSION_LIST_TIMEOUT_MS);
+      expect(pending).toHaveLength(2);
+      await pass(SESSION_LIST_TIMEOUT_MS - 1);
+      expect(h.result.current.loading).toBe(true);
+      await answer(1, row('a'));
+      expect(h.result.current.sessions).toEqual(row('a'));
+      expect(h.result.current.error).toBeNull();
+      expect(h.result.current.loading).toBe(false);
+    });
+
+    it('its late answer replaces no newer rows and frees no newer request\'s place', async () => {
+      const [h] = mount3('proj-hung-late');
+      await fire('proj-hung-late');
+      await pass(SESSION_LIST_TIMEOUT_MS);
+      expect(pending).toHaveLength(2);
+      // Late while the newer request runs: nothing shows, and that one is still joined.
+      await answer(0, row('late'));
+      expect(h.result.current.sessions).toEqual([]);
+      void fetchSessions('proj-hung-late');
+      expect(pending).toHaveLength(2);
+      await answer(1, row('new'));
+      expect(h.result.current.sessions).toEqual(row('new'));
+    });
+
+    it('its late answer after newer rows landed changes nothing', async () => {
+      const [h] = mount3('proj-hung-later');
+      await fire('proj-hung-later');
+      await pass(SESSION_LIST_TIMEOUT_MS);
+      await answer(1, row('new'));
+      await answer(0, row('late'));
+      expect(h.result.current.sessions).toEqual(row('new'));
+    });
+
+    it('an answered request leaves no timer behind', async () => {
+      const [h] = mount3('proj-hung-not');
+      await answer(0, row('a'));
+      expect(vi.getTimerCount()).toBe(0);
+      await pass(SESSION_LIST_TIMEOUT_MS);
+      expect((apiFn.mock.calls[0][1] as { signal: AbortSignal }).signal.aborted).toBe(false);
+      expect(h.result.current.error).toBeNull();
+      expect(h.result.current.sessions).toEqual(row('a'));
+    });
   });
 
   it('a switch during a burst loads the project now selected; the old one\'s late answers never show in it', async () => {
