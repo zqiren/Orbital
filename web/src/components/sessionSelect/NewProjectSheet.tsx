@@ -19,6 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProp
 import { createPortal } from 'react-dom';
 import { Check, ICON_STROKE_STRONG } from '../icons';
 import FolderBrowserPanel from '../FolderBrowserPanel';
+import { canPickFolder, pickFolder } from '../../lib/pickFolder';
 import { placePopover, type Placement } from '../workbench/ProjectPicker';
 import { ApiError } from '../../config';
 import { useT } from '../../i18n/useT';
@@ -138,6 +139,13 @@ export default function NewProjectSheet({ anchor, placement = 'side', fileCount,
     });
   }
 
+  async function openPicker() {
+    if (browsing || !canPickFolder()) { setBrowsing((v) => !v); return; }
+    const pick = await pickFolder(folder);
+    if (pick.kind === 'picked') chooseFolder(pick.path);
+    else if (pick.kind === 'unavailable') setBrowsing(true);
+  }
+
   const canCreate = folder !== '' && name.trim() !== '' && !busy;
 
   async function submit(e: React.FormEvent) {
@@ -189,7 +197,7 @@ export default function NewProjectSheet({ anchor, placement = 'side', fileCount,
               type="button"
               data-testid="new-project-choose"
               aria-expanded={browsing}
-              onClick={() => setBrowsing((v) => !v)}
+              onClick={() => { void openPicker(); }}
             >
               {t('sessionSelect.folderChoose')}
             </button>
