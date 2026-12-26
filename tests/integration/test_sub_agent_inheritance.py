@@ -45,7 +45,11 @@ from agent_os.agent.sub_agent_prompt import (
 
 
 @pytest.fixture
-def workspace(tmp_path):
+def workspace(tmp_path, monkeypatch):
+    # A project without topic pages. With them no agent has a MEMORY.md of its
+    # own: tests/unit/test_topics_views.py, test_pi_agent_support.py.
+    from agent_os.agent import topics
+    monkeypatch.setattr(topics, "ENABLED", False)
     ws = tmp_path / "ws"
     ws.mkdir()
     paths = ProjectPaths(str(ws))
