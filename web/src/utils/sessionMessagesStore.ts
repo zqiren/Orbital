@@ -9,10 +9,12 @@
  * fallback screenshot from the same array instead of fetching the history a
  * second time. Module-level so the two siblings need no prop plumbing.
  */
-import { useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { ChatMessage } from '../types';
+import { LruCache, RECENT_SESSIONS } from './lruCache';
 
-const store = new Map<string, ChatMessage[]>();
+// The recent sessions only; one on screen (its ChatView, or a reader) stays.
+const store = new LruCache<ChatMessage[]>({ maxEntries: RECENT_SESSIONS });
 const listeners = new Set<() => void>();
 
 export function sessionMessagesKey(projectId: string, sessionId: string | null | undefined): string {
@@ -25,14 +27,22 @@ export function publishSessionMessages(key: string, messages: ChatMessage[]): vo
   listeners.forEach((l) => l());
 }
 
-function subscribe(l: () => void) {
-  listeners.add(l);
-  return () => { listeners.delete(l); };
+/** Keep this session's transcript while it is on screen; returns the release. */
+export function retainSessionMessages(key: string): () => void {
+  return store.retain(key);
 }
 
 /** The published transcript for the key, or null when nothing has been published yet. */
 export function useSessionMessages(key: string): ChatMessage[] | null {
-  return useSyncExternalStore(subscribe, () => store.get(key) ?? null, () => null);
+  const subscribe = useCallback((l: () => void) => {
+    listeners.add(l);
+    const release = store.retain(key);
+    return () => {
+      listeners.delete(l);
+      release();
+    };
+  }, [key]);
+  return useSyncExternalStore(subscribe, () => store.peek(key) ?? null, () => null);
 }
 
 /** Test helper. */

@@ -50,7 +50,7 @@ import {
   type DispatchCardItem,
   type WorkerEventRoute,
 } from '../utils/dispatchCards';
-import { publishDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
+import { publishDispatchCards, retainDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import DispatchCard from './DispatchCard';
 import SessionToolLine, { SessionLookupContext, type SessionLookup } from './SessionToolLine';
 import { sessionToolCall } from '../utils/sessionTools';
@@ -114,7 +114,8 @@ import { liveEnd, useHeldEnd, useLiveNow } from '../hooks/useLiveNow';
 import { useLocale } from '../i18n/LocaleContext';
 import type { StringKey } from '../i18n/strings';
 import type { BuiltinSkillKey } from '../route';
-import { publishSessionMessages, sessionMessagesKey } from '../utils/sessionMessagesStore';
+import { LruCache, RECENT_SESSIONS } from '../utils/lruCache';
+import { publishSessionMessages, retainSessionMessages, sessionMessagesKey } from '../utils/sessionMessagesStore';
 import { budgetTimelineText } from '../budget/timelineText';
 import TurnChangedLine from './history/TurnChangedLine';
 import { isMemoryFile, lastCapsuleOfTurns, stripFileEditCounts } from './history/historyModel';
@@ -1084,7 +1085,9 @@ interface ChatHistoryCacheEntry {
   total: number;
   loadedOffset: number;
 }
-const chatHistoryCache = new Map<string, ChatHistoryCacheEntry>();
+// Only the recent sessions, and always the one on screen: an entry holds every
+// loaded page with its tool results. An evicted session loads as a first visit.
+const chatHistoryCache = new LruCache<ChatHistoryCacheEntry>({ maxEntries: RECENT_SESSIONS });
 
 /** Test-only: the module-level cache would otherwise leak between mounts. */
 export function __clearChatHistoryCacheForTests() {
@@ -1517,6 +1520,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 078 §11.5: the workspace panel derives touched files and the
   // fallback screenshot from this same transcript instead of fetching it
   // again. Published by reference; ChatTab subscribes via useSessionMessages.
+  // The session on screen keeps its place in the per-session caches (declared
+  // before the publishes below, so they never land unretained).
+  useEffect(() => {
+    if (sessionId === undefined) return;
+    const key = sessionMessagesKey(projectId, sessionId);
+    const releases = [chatHistoryCache.retain(key), retainSessionMessages(key), retainDispatchCards(key)];
+    return () => releases.forEach((release) => release());
+  }, [projectId, sessionId]);
   useEffect(() => {
     publishSessionMessages(sessionMessagesKey(projectId, sessionId), rawMessages);
   }, [projectId, sessionId, rawMessages]);
