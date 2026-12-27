@@ -236,7 +236,8 @@ type WsListen = (type: WebSocketEvent['type'], fn: (event: WebSocketEvent) => vo
 /**
  * Drop a project's `none` answers on the events the Files panel refreshes on
  * (FilesView): a tool result, a sub-agent's output, or a run status change
- * (a turn ending). Returns the unsubscribe. Mounted once, in App.
+ * (a turn ending); and when a turn a worker started by itself ends. Returns
+ * the unsubscribe. Mounted once, in App.
  */
 export function listenForPathCheckInvalidation(
   on: WsListen,
@@ -257,6 +258,9 @@ export function listenForPathCheckInvalidation(
   const subscriptions: Array<[WebSocketEvent['type'], (event: WebSocketEvent) => void]> = [
     ['agent.activity', onActivity],
     ['chat.sub_agent_message', onProjectEvent],
+    // A worker's own turn ended: its reply is in the session only now, after
+    // the bubble was drawn and its outside paths were answered `none`.
+    ['sub_agent.continued', onProjectEvent],
     ['agent.status', onProjectEvent],
   ];
   for (const [type, fn] of subscriptions) on(type, fn);

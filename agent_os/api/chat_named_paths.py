@@ -8,10 +8,11 @@ A path in an agent's reply that points outside the project folder
 (``~/orbital-wt/run/x.html``, ``/tmp/suite.log``) opens read-only in the
 preview panel. The files API is also reachable from a paired phone, so the
 daemon serves such a path ONLY when the chat session itself named it: the
-agent's own rows in the session JSONL, and the rows its dispatched workers
+agent's own rows in the session JSONL, the rows its dispatched workers
 wrote for that session (stamped with the session's dispatch ids) in their
-transcripts. The client sends the session id; this module reads the
-transcript, never the client's word.
+transcripts, and the reply of a turn a worker started by itself, which has no
+dispatch and reaches the session as a daemon row. The client sends the
+session id; this module reads the transcript, never the client's word.
 
 What counts as named:
 
@@ -24,8 +25,8 @@ What counts as named:
   ``~/run/1209-nav/``): an exact join, never anything else under the folder,
   and its real path must stay inside the folder's real path.
 
-User rows, tool results and system rows never name anything: links are only
-drawn in agent replies.
+User rows, tool results and every other system row never name anything: links
+are only drawn in agent replies.
 
 Reading is incremental: each file is parsed once and then only its appended
 bytes, so a batch check during a streaming reply costs a few ``stat`` calls.
@@ -303,6 +304,23 @@ def _dispatch_refs(meta) -> list[tuple[str, str]]:
     return out
 
 
+def _continued_reply(row: dict) -> str | None:
+    """The worker's reply in the row the daemon writes when a turn the worker
+    started by itself ends (``LifecycleObserver.on_continued``), else None.
+
+    Only ``_meta.reply``: ``content`` wraps it in the daemon's own words. Only
+    ``cause: success``: after an error it may be the transport's error text.
+    A dispatched turn's row (``completed``) is not read here: its transcript
+    rows are stamped."""
+    meta = row.get("_meta")
+    if (row.get("role") != "system" or row.get("source") != "daemon"
+            or not isinstance(meta, dict)
+            or meta.get("event") != "sub_agent_terminal"
+            or meta.get("kind") != "continued" or meta.get("cause") != "success"):
+        return None
+    return meta.get("reply")
+
+
 def _new_lines(path: str, state: _FileState) -> list[dict] | None:
     """Rows appended to ``path`` since ``state`` last read it (all of them on
     a first read, a shrink or a replaced file). ``None`` when unreadable."""
@@ -376,9 +394,11 @@ class NamedPathCache:
                 continue
             for ref in _dispatch_refs(row.get("_meta")):
                 state.dispatches.add(ref)
-            if row.get("role") != "assistant":
-                continue
-            for text in _strings({k: v for k, v in row.items() if k != "_meta"}):
+            if row.get("role") == "assistant":
+                said = {k: v for k, v in row.items() if k != "_meta"}
+            else:
+                said = _continued_reply(row)
+            for text in _strings(said):
                 a, r = extract(text)
                 state.absolute |= a
                 state.relative |= r

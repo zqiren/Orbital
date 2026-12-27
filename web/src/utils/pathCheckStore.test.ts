@@ -258,6 +258,8 @@ describe('pathCheckStore — invalidation', () => {
     expect(store.invalidateProject).toHaveBeenLastCalledWith('p2');
     emit('chat.sub_agent_message', { project_id: 'p3' });
     expect(store.invalidateProject).toHaveBeenLastCalledWith('p3');
+    emit('sub_agent.continued', { project_id: 'p4' });
+    expect(store.invalidateProject).toHaveBeenLastCalledWith('p4');
     stop();
     expect(handlers.size).toBe(0);
   });
