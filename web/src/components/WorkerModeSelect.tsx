@@ -12,14 +12,14 @@
  * of a mode is the row's hover title, never on-screen text.
  *
  * The trigger is a shield alone (2026-12-25), the same for every mode but the
- * riskiest; its hover label names the mode. It is highlighted while the mode
- * is not the one the agent starts in without a pick (`initial`).
+ * riskiest; its hover label names the mode. It is never highlighted: the row's
+ * highlight means "on", and a mode is one choice among several.
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Check, ShieldAlert, ShieldCheck } from './icons';
 import { useT } from '../i18n/useT';
-import { COMPOSER_ICON, COMPOSER_ICON_ON } from './composerControls';
+import { COMPOSER_ICON } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
 import { workerModeLabel, type WorkerMode } from '../utils/workerMode';
 
@@ -27,13 +27,11 @@ interface WorkerModeSelectProps {
   modes: WorkerMode[];
   /** The mode shown (see shownWorkerMode). */
   value: WorkerMode;
-  /** The mode a new worker would start in had the user never picked one. */
-  initial?: string | null;
   onChange: (modeId: string) => Promise<boolean> | void;
   disabled?: boolean;
 }
 
-export default function WorkerModeSelect({ modes, value, initial, onChange, disabled = false }: WorkerModeSelectProps) {
+export default function WorkerModeSelect({ modes, value, onChange, disabled = false }: WorkerModeSelectProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -96,7 +94,6 @@ export default function WorkerModeSelect({ modes, value, initial, onChange, disa
 
   const Icon = value.risky ? ShieldAlert : ShieldCheck;
   const label = workerModeLabel(value, t);
-  const changed = !!initial && value.id !== initial;
   const row = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
 
   return (
@@ -115,8 +112,7 @@ export default function WorkerModeSelect({ modes, value, initial, onChange, disa
         data-tip={open ? undefined : `${t('composer.mode.aria')}: ${label}`}
         data-tip-note={value.hint}
         data-tip-side="top"
-        data-changed={changed ? 'true' : 'false'}
-        className={`${changed ? COMPOSER_ICON_ON : COMPOSER_ICON} ${open ? 'is-open' : ''}`}
+        className={`${COMPOSER_ICON} ${open ? 'is-open' : ''}`}
       >
         <Icon size={15} aria-hidden="true" />
       </button>
