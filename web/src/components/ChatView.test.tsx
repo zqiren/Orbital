@@ -391,6 +391,7 @@ import { __resetFileHistoryStores } from '../hooks/useFileHistory';
 import { __resetConversationModels } from '../hooks/useConversationModels';
 import { setAgentAvailability } from '../hooks/useAgentAvailability';
 import { __setFirstSend, noteSent } from '../hooks/useFirstSend';
+import { canSupervise } from './SupervisorToggle';
 import ChatView, {
   appendLiveReasoning,
   appendLiveStatus,
@@ -9490,5 +9491,94 @@ describe('Session worktree toggle (2026-12-16)', () => {
     await viewProject('wt-g');
     await flushEffects();
     expect(toggle()).toBeNull();
+  });
+});
+
+describe('Supervisor mode toggle', () => {
+  const AGENTS = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+  const ready = (slug: string, ok = true) => ({ slug, name: slug, installed: true, ready: ok });
+  const row = (over: object = {}) => ({
+    session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null, pinned_target: null, ...over,
+  });
+  const toggle = () => container.querySelector('[data-testid="composer-supervisor"]') as HTMLButtonElement | null;
+  const pressed = () => toggle()!.getAttribute('aria-pressed');
+  async function show(agents = AGENTS, list = [ready('claude-code'), ready('codex')], over: object = {}) {
+    setAgentAvailability(list);
+    sessionsListResponse = [row(over)];
+    await renderChat({ sessionId: 's1', agents });
+    await flushEffects();
+  }
+  async function send(text: string) {
+    await act(async () => { typeInComposer(text); });
+    await act(async () => { (container.querySelector('button[aria-label="Send"]') as HTMLButtonElement).click(); });
+    await flushEffects();
+  }
+  // injectMessage(..., routedBy, worktree, todoId, supervisor)
+  const sent = (i: number) => injectCalls[i][12];
+
+  it('is there in a started session (where the worktree toggle is gone), off, with the same look', async () => {
+    worktreesResponder = () => ({ available: true, can_create: true });
+    await show();
+    expect(container.querySelector('[data-testid="composer-folder"]')).toBeNull();
+    expect(pressed()).toBe('false');
+    await send('hello');
+    expect(sent(0)).toBeUndefined();
+    expect(toggle()).not.toBeNull();
+  });
+
+  it('a move goes out with the next send, and stays on', async () => {
+    await show();
+    await act(async () => { toggle()!.click(); });
+    expect(pressed()).toBe('true');
+    await send('one');
+    expect(sent(0)).toBe(true);
+    expect(pressed()).toBe('true');
+  });
+
+  it('shows what the session has stored, and turning it off is sent', async () => {
+    await show(AGENTS, undefined, { supervisor: true });
+    expect(pressed()).toBe('true');
+    await send('one');
+    expect(sent(0)).toBeUndefined();
+    await act(async () => { toggle()!.click(); });
+    expect(pressed()).toBe('false');
+    await send('two');
+    expect(sent(1)).toBe(false);
+  });
+
+  it('a move made while the list still lags the last send is kept', async () => {
+    await show();
+    await act(async () => { toggle()!.click(); });
+    await send('one');
+    await act(async () => { toggle()!.click(); });
+    await flushEffects();
+    expect(pressed()).toBe('false');
+    sessionsListResponse = [row({ supervisor: true })];
+    await act(async () => { emitWs('agent.status', { type: 'agent.status', project_id: 'p1', session_id: 's1', status: 'idle' }); });
+    await flushEffects();
+    expect(pressed()).toBe('false');
+    await send('two');
+    expect(sent(1)).toBe(false);
+  });
+
+  it('is hidden with nobody to hand work to', async () => {
+    await show([], []);
+    expect(toggle()).toBeNull();
+  });
+
+  it('is hidden while the other agents are signed out', async () => {
+    await show(AGENTS, [ready('claude-code', false), ready('codex', false)]);
+    expect(toggle()).toBeNull();
+  });
+});
+
+describe('canSupervise', () => {
+  const up = (slug: string) => ({ [slug]: { slug, name: slug, ready: true } });
+  it('a pinned agent never counts itself, and may count Orbital with a key', () => {
+    const only = [{ slug: 'claude-code' }];
+    expect(canSupervise(only, null, up('claude-code'), true)).toBe(true);
+    expect(canSupervise(only, 'claude-code', up('claude-code'), false)).toBe(false);
+    expect(canSupervise(only, 'claude-code', up('claude-code'), true)).toBe(true);
+    expect(canSupervise([], null, {}, true)).toBe(false);
   });
 });

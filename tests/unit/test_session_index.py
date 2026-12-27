@@ -471,7 +471,8 @@ def test_index_version_is_bumped_for_the_reply_fields():
     # "7" (2026-12-03): worktree on a session that works in a git worktree.
     # "8" (spec 222 §5.4): _turn_end, how the last ended turn ended.
     # "9" (spec 228): first_reply_at.
-    assert si.INDEX_VERSION == "9"
+    # "10": supervisor (the composer toggle), names without its line.
+    assert si.INDEX_VERSION == "10"
 
 
 _FIXTURES = os.path.join(os.path.dirname(__file__), "..", "..", "web", "src", "utils",

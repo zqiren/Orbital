@@ -686,6 +686,9 @@ export interface SessionListEntry {
    * `branch` is null for a detached checkout.
    */
   worktree?: SessionWorktree;
+  /** Supervisor mode is on: the session's agent hands the work to workers.
+   *  Absent = off. */
+  supervisor?: boolean;
   /**
    * The `last_reply_at` the user has checked in this session, from the
    * daemon's checked store (spec 154 §5.1: shared by every device). null =

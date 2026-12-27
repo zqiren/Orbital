@@ -27,6 +27,7 @@ import time
 from typing import Any
 
 from agent_os.agent.project_paths import SESSION_STEM_RE, ProjectPaths
+from agent_os.agent.supervisor import strip_supervisor
 
 from .base import Tool, ToolResult
 
@@ -554,7 +555,7 @@ def conversation_text(record: dict) -> tuple[str, str] | None:
     if role == "user":
         if record.get("source") == "daemon":
             return None
-        text = _plain_text(record.get("content"))
+        text = strip_supervisor(_plain_text(record.get("content")))
         return ("user", text) if text.strip() else None
     if role == "assistant":
         text = _plain_text(record.get("content"))

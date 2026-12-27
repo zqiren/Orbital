@@ -29,6 +29,7 @@ from agent_os.agent import topic_move, topics
 from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.agent.supervisor import strip_supervisor
 from agent_os.agents.setup_engine import StaleOkView
 from agent_os.agents.setup_types import AgentSetupStatus, handshake_failed
 from agent_os.daemon_v2.job_launcher import ensure_launcher, worker_instructions
@@ -3747,7 +3748,13 @@ class SubAgentManager:
             if isinstance(first_turn, str) and first_turn:
                 preamble = f"{first_turn}\n\n{preamble}"
                 adapter._orbital_first_turn_note = None
-            payload = preamble + prompt.message
+            message = prompt.message
+            if not self._can_dispatch(adapter):
+                # Supervisor mode's line names the dispatch tool; a seat that
+                # could not mount it (told so by ``no_dispatch_note``) must
+                # do the work itself.
+                message = strip_supervisor(message)
+            payload = preamble + message
         await self._offer_thread_name(adapter, project_id, session_id, prompt.message)
         try:
             await self._dispatch_async(
@@ -3766,7 +3773,7 @@ class SubAgentManager:
             await self._lifecycle_observer.on_message_routed(
                 project_id, handle,
                 initiator=prompt.initiator,
-                message_preview=prompt.message[:100],
+                message_preview=strip_supervisor(prompt.message)[:100],
                 transcript_path=prompt.transcript_path,
                 session_id=session_id,
                 dispatch_id=prompt.dispatch_id,
@@ -4006,6 +4013,10 @@ class SubAgentManager:
         if (not getattr(self, "_serves_session_tools", False)
                 or initiator not in TOP_INITIATORS):
             return False
+        return self._can_dispatch(adapter)
+
+    def _can_dispatch(self, adapter) -> bool:
+        """Does this worker's process hold the live ``dispatch`` tool?"""
         token = getattr(adapter, "_dispatch_token", None)
         tokens = getattr(self, "_dispatch_tokens", None) or {}
         dctx = tokens.get(token) if isinstance(token, str) else None

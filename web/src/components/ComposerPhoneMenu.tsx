@@ -13,6 +13,7 @@
  *   Model      <current model>   ›
  *   Access     <current level>   ›
  *   Worktree                     ✓  (an on/off row, like the desktop toggle)
+ *   Supervisor                   ✓  (the same, for the whole session)
  *
  * Model and Access open their choices in place (a back row on top). The
  * choices are the desktop pills' own (ComposerModelChoices,
@@ -25,7 +26,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles } from './icons';
+import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles, Users } from './icons';
 import { useT } from '../i18n/useT';
 import type { SessionWorktree, WorktreeOptions } from '../types';
 import { COMPOSER_ICON_BTN } from './composerControls';
@@ -46,6 +47,8 @@ export interface ComposerPhoneMenuProps {
   access: { safeMode: boolean; onChange: (safeMode: boolean) => Promise<boolean> | void } | null;
   /** The new-worktree toggle's inputs before the first message; null = none. */
   folder: { options: WorktreeOptions | null; on: boolean; onChange: (on: boolean) => void } | null;
+  /** Supervisor mode's toggle; null = nobody to hand work to. */
+  supervisor?: { on: boolean; onChange: (on: boolean) => void } | null;
   /** A started session's worktree: shown, not chosen. */
   branch?: SessionWorktree | null;
   className?: string;
@@ -84,7 +87,31 @@ function SettingRow({ testId, icon, label, value, tone, onClick }: {
   );
 }
 
-export default function ComposerPhoneMenu({ onAttach, model, access, folder, branch, className = '' }: ComposerPhoneMenuProps) {
+/** An on/off row: it flips in place and the menu stays open, so the tick
+ *  shows the new position. */
+function ToggleRow({ testId, icon, label, on, onChange }: {
+  testId: string; icon: ReactNode; label: string; on: boolean; onChange: (on: boolean) => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={on}
+      data-testid={testId}
+      data-on={on ? 'true' : 'false'}
+      onClick={() => onChange(!on)}
+      className={ROW}
+    >
+      <span aria-hidden className={`grid w-4 shrink-0 place-items-center ${on ? 'text-accent' : 'text-secondary'}`}>
+        {icon}
+      </span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {on && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
+    </button>
+  );
+}
+
+export default function ComposerPhoneMenu({ onAttach, model, access, folder, supervisor, branch, className = '' }: ComposerPhoneMenuProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>('root');
@@ -210,23 +237,13 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
                 />
               )}
               {worktreeRow && folder && (
-                // An on/off row: it flips in place and the menu stays open,
-                // so the tick shows the new position.
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={folder.on}
-                  data-testid="composer-phone-folder"
-                  data-on={folder.on ? 'true' : 'false'}
-                  onClick={() => folder.onChange(!folder.on)}
-                  className={ROW}
-                >
-                  <span aria-hidden className={`grid w-4 shrink-0 place-items-center ${folder.on ? 'text-accent' : 'text-secondary'}`}>
-                    <GitBranchPlus size={16} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{t('composer.folder.new')}</span>
-                  {folder.on && <Check size={14} aria-hidden="true" className="shrink-0 text-accent" />}
-                </button>
+                <ToggleRow
+                  testId="composer-phone-folder"
+                  icon={<GitBranchPlus size={16} />}
+                  label={t('composer.folder.new')}
+                  on={folder.on}
+                  onChange={folder.onChange}
+                />
               )}
               {!worktreeRow && branch && (
                 <div
@@ -242,6 +259,15 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, bra
                     {checkoutName(branch.path, branch.branch)}
                   </span>
                 </div>
+              )}
+              {supervisor && (
+                <ToggleRow
+                  testId="composer-phone-supervisor"
+                  icon={<Users size={16} />}
+                  label={t('composer.supervisor')}
+                  on={supervisor.on}
+                  onChange={supervisor.onChange}
+                />
               )}
             </>
           ) : (
