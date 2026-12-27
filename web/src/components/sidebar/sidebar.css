@@ -6,7 +6,8 @@
  * One grid for every row: a 16px mark slot 16px in, the text 10px after it.
  * A project's name is always the heavier weight, so it never reads as a
  * conversation. An open project is told apart by its folder, 8px of space and
- * one thin guide line: no panel, tint or shadow. */
+ * one thin guide line: no panel, tint or shadow. Its conversations sit one
+ * step in: their mark slot starts where the project's name does. */
 
 .side-col {
   width: var(--sidebar-w); flex: none; height: 100%; min-width: 0;
@@ -70,11 +71,11 @@
 .side-open { margin: 8px 0; }
 
 /* A conversation: one 28px line, a step quieter than the names. */
-.side-conv { height: 28px; color: var(--color-secondary); }
+.side-conv { height: 28px; padding-left: 42px; color: var(--color-secondary); }
 .side-conv.is-sel { color: var(--color-primary); }
 .side-conv.is-quiet { color: var(--color-muted); }
 .side-conv.is-quiet:hover { color: var(--color-primary); }
-.side-conv.is-nested { padding-left: 30px; }
+.side-conv.is-nested { padding-left: 56px; }
 .side-conv .session-mark { display: grid; flex: none; width: 16px; height: 16px; place-items: center; }
 .side-conv .session-spin { width: 12px; height: 12px; }
 .side-conv :is(.session-unread-dot, .session-half-mark) { width: 7px; height: 7px; }
@@ -88,7 +89,7 @@
 @media (hover: none) { .side-conv .session-line1 { padding-right: 24px; } .side-conv.has-dots [data-testid="session-time"] { visibility: visible; } }
 
 /* The guide: down the left of an open project's conversations, centred under
- * its folder, broken around a mark. */
+ * its folder. The marks sit right of it, so it runs unbroken. */
 .side-kids { --guide-c: rgb(14 17 22 / .11); }
 :root[data-theme="dark"] .side-kids { --guide-c: rgb(238 240 243 / .11); }
 .has-guide > .side-conv::before {
@@ -97,10 +98,6 @@
 }
 .has-guide > .side-conv:first-child::before { top: -5px; }
 .has-guide > .side-conv:last-child::before { bottom: 5px; }
-.has-guide > .side-conv[data-mark]:not(.is-nested)::before {
-  background: linear-gradient(var(--guide-c) 0 0) top / 100% 5px no-repeat, linear-gradient(var(--guide-c) 0 0) bottom / 100% 5px no-repeat;
-}
-.has-guide > .side-conv[data-mark]:not(.is-nested):last-child::before { background: linear-gradient(var(--guide-c) 0 0) top / 100% 5px no-repeat; }
 
 .side-menu { position: fixed; z-index: 130; min-width: 180px; max-width: 260px; padding: 5px; }
 .side-menu button {

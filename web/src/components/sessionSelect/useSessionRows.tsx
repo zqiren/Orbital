@@ -470,7 +470,6 @@ export function useSessionRows({
           <button
             type="button"
             data-testid="session-automation-group-toggle"
-            data-mark="true"
             aria-expanded={open}
             aria-label={[kindLabel, name, runs, waitingRuns > 0 ? waitingLabel : null, time].filter(Boolean).join(' · ')}
             title={`${name}\n${runs}`}
