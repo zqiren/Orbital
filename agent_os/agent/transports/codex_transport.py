@@ -586,6 +586,21 @@ class CodexTransport(AgentTransport):
     async def _on_notification(self, msg: dict) -> None:
         method = msg.get("method", "")
         params = msg.get("params") or {}
+        thread_id = params.get("threadId")
+        if thread_id and self._thread_id and thread_id != self._thread_id:
+            # One of Codex's own sub-agents (``spawn_agent``): its thread's
+            # notifications arrive on this connection too. Its turn, messages
+            # and steps are not the worker's (as in SDKTransport); only its
+            # tokens count. What it asks the user is a server request, not a
+            # notification, and still reaches the card.
+            if method == "thread/tokenUsage/updated":
+                self._track_token_usage(params)
+            elif method == "turn/completed":
+                self._emit_token_usage((params.get("turn") or {}).get("id"), thread_id)
+            elif method == "error":
+                logger.info("CodexTransport: error in Codex's sub-agent %s: %s",
+                            thread_id, json.dumps(params.get("error"))[:500])
+            return
         if method.startswith("item/"):
             self._retrying = None
         if method == "turn/plan/updated":
@@ -697,7 +712,8 @@ class CodexTransport(AgentTransport):
             # as Codex reported them (sizes the next hand-off, never grows it).
             window = token_usage.get("modelContextWindow")
             used = last.get("totalTokens")
-            if (isinstance(window, int) and window > 0
+            if (self._thread_id in (None, thread_id)
+                    and isinstance(window, int) and window > 0
                     and isinstance(used, int) and used >= 0):
                 self.reported_context = (window, used)
             total = token_usage.get("total")
@@ -727,8 +743,12 @@ class CodexTransport(AgentTransport):
             logger.warning("CodexTransport: token-usage tracking failed; "
                            "continuing without it.", exc_info=True)
 
-    def _emit_token_usage(self, turn_id: str | None) -> None:
+    def _emit_token_usage(self, turn_id: str | None, thread_id: str | None = None) -> None:
         """Append one ``subagent:codex`` ledger event for a completed turn.
+
+        ``thread_id``: the sub-agent thread the turn ran on (default: the
+        worker's). Its tokens are the worker's cost: same session id, and the
+        worker's model name even if the sub-agent ran on another.
 
         Display-only (Budget Piece 3 Part B): captured tokens are shown in the
         cost view but NEVER counted toward enforcement (the guard passes
@@ -758,7 +778,7 @@ class CodexTransport(AgentTransport):
         try:
             if self._thread_id is None or turn_id is None:
                 return
-            last = self._codex_last_usage.pop((self._thread_id, turn_id), None)
+            last = self._codex_last_usage.pop((thread_id or self._thread_id, turn_id), None)
             if not isinstance(last, dict):
                 return  # no usage observed for this turn
             from agent_os.agent.providers.types import TokenUsage
@@ -797,7 +817,7 @@ class CodexTransport(AgentTransport):
             logger.warning(
                 "CodexTransport: sub-agent usage capture failed (thread=%s "
                 "turn=%s); continuing without it.",
-                self._thread_id, turn_id, exc_info=True)
+                thread_id or self._thread_id, turn_id, exc_info=True)
 
     async def _put_error(self, params: dict, text: str, error_info) -> None:
         """One worker error event. Spec 197: a usage-limit code marks the
@@ -2107,7 +2127,18 @@ def _codex_tool_item(itype, item: dict, *, completed: bool) -> "TransportEvent |
     try:
         result = None
         is_error = False
-        if itype == "mcpToolCall":
+        item_id = item.get("id")
+        if itype == "subAgentActivity":
+            # One row per sub-agent, named like Claude Code's. Its start and
+            # its end are separate items, so the row is keyed by its thread.
+            kind = item.get("kind")
+            if kind not in ("started", "completed", "interrupted"):
+                return None
+            name = "Agent"
+            args = {"description": (item.get("agentPath") or "").rsplit("/", 1)[-1]}
+            item_id = item.get("agentThreadId")
+            completed = kind != "started"
+        elif itype == "mcpToolCall":
             server, tool = item.get("server") or "", item.get("tool") or "tool"
             name = f"{server}.{tool}" if server else str(tool)
             args = item.get("arguments")
@@ -2158,7 +2189,7 @@ def _codex_tool_item(itype, item: dict, *, completed: bool) -> "TransportEvent |
             args = {} if args is None else {"arguments": args}
         data: dict = {
             "tool_name": name,
-            "tool_id": item.get("id"),
+            "tool_id": item_id,
             "tool_input": args,
             "status": status,
         }
