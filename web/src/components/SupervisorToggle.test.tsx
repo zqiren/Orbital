@@ -42,13 +42,13 @@ describe('SupervisorToggle (Delegate only)', () => {
     expect(onChange).toHaveBeenLastCalledWith(false);
   });
 
-  it('says on hover, in both languages, whose sub-agents do the work', () => {
+  it('says on hover, in both languages, who does the work', () => {
     const { unmount } = render(<SupervisorToggle on={false} onChange={vi.fn()} />);
-    expect(toggle().getAttribute('data-tip-note')).toContain('its own sub-agents');
+    expect(toggle().getAttribute('data-tip-note')).toContain('sub-agents do the work');
     unmount();
     localStorage.setItem('orbital.locale', 'zh');
     render(<LocaleProvider><SupervisorToggle on={false} onChange={vi.fn()} /></LocaleProvider>);
     expect(toggle().textContent).toBe('仅派发');
-    expect(toggle().getAttribute('data-tip-note')).toContain('它自己的子 Agent');
+    expect(toggle().getAttribute('data-tip-note')).toContain('交给子 Agent 完成');
   });
 });

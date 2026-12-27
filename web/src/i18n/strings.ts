@@ -115,7 +115,7 @@ export const STRINGS = {
   "composer.mode.aria": { en: "Permission mode", zh: "权限模式" },
   "composer.mode.ask": { en: "Ask", zh: "询问" },
   "composer.supervisor": { en: "Delegate only", zh: "仅派发" },
-  "composer.supervisor.hint": { en: "The agent only splits the task and checks the results; its own sub-agents do the work", zh: "当前 Agent 只负责拆分任务和检查结果，具体工作交给它自己的子 Agent 完成" },
+  "composer.supervisor.hint": { en: "The agent only splits the task and checks the results; sub-agents do the work", zh: "当前 Agent 只负责拆分任务和检查结果，具体工作交给子 Agent 完成" },
   "composer.thinking.high": { en: "high", zh: "高" },
   "composer.thinking.low": { en: "low", zh: "低" },
   "composer.thinking.max": { en: "max", zh: "最高" },

@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Supervisor mode (the composer's "Delegate only"): a session whose agent
-hands the work to its own native sub-agents.
+hands the work to its own native sub-agents, or to Orbital's workers when it
+has none.
 
 Prompt only. While the session's toggle is on, the inject route adds one
 block to the end of the user's message as the model receives it; the tools
@@ -27,20 +28,33 @@ CLOSE = "</orbital_supervisor>"
 
 #: The management agent's name in ``told`` (reserved: no worker has it).
 MANAGER_SEAT = "orbital"
-#: One text for every seat. An agent's own sub-agents come first (2026-12-27);
-#: Orbital's tools are named only as the fallback, because a text that names
-#: them as the way makes Claude Code use them instead of its own sub-agents.
-#: `dispatch` is a pinned worker's tool, the other two Orbital's own agent's.
+_RULES = (
+    "Then check what comes back and report. Read only what you need to split and "
+    "check. Each brief must stand on its own: the goal, the files to read, and what "
+    "done means. No two parts may change the same file. "
+)
+#: One text for every CLI agent. Its own sub-agents come first, and `dispatch` is
+#: named only after "if you have no such tool": a text that names it as the way
+#: makes Claude Code use it instead of its own sub-agents. Without any, the parts
+#: go to Orbital's workers (`orbital` on the `dispatch` list, 2026-12-27). "A
+#: sub-agent you start with your own built-in tool", because Pi, which has none,
+#: read "your own sub-agents" as the other agents on that list (live 2026-12-27).
 ON_TEXT = (
     "Delegate only is on for this session. Do not do the work yourself and do not "
-    "edit files yourself. Split the task and give each part to one of your own "
-    "built-in sub-agents, running independent parts in parallel. Then check what "
-    "comes back and report. Read only what you need to split and check. Each brief "
-    "must stand on its own: the goal, the files to read, and what done means. Your "
-    "sub-agents share this folder, so no two may change the same file. Use Orbital's "
-    "tools (`dispatch`, `fanout` or `agent_message`) only if you have no sub-agents "
-    "of your own, or the user asks for another agent. If you have neither, say so "
-    "and do the work yourself."
+    "edit files yourself. Split the task and give each part to a sub-agent you start "
+    "with your own built-in tool, independent parts in parallel. " + _RULES +
+    "Only if you have no such tool, make one `dispatch` call per part with agent "
+    "`orbital`, all in one turn. Use another agent on that list only if `orbital` is "
+    "not on it; if there is none, say so and do the work yourself."
+)
+#: Orbital's own agent: its system prompt calls the CLI agents its sub-agents, so
+#: with the text above it sends every part to one of them (live 2026-12-27).
+MANAGER_ON_TEXT = (
+    "Delegate only is on for this session. Do not do the work yourself and do not "
+    "edit files yourself. Split the task and give all the parts to Orbital's workers "
+    "in one `fanout` call, not to other agents with `agent_message`. " + _RULES +
+    "Only if there is a single part, or `fanout` fails, use another agent; if there "
+    "is none, say so and do the work yourself."
 )
 OFF_TEXT = "Delegate only is off for this session. You may do the work yourself again."
 
@@ -51,8 +65,9 @@ def seat_of(target: str | None) -> str:
     return target or MANAGER_SEAT
 
 
-def on_block() -> str:
-    return f"\n\n{OPEN}{ON_TEXT}{CLOSE}"
+def on_block(seat: str) -> str:
+    text = MANAGER_ON_TEXT if seat == MANAGER_SEAT else ON_TEXT
+    return f"\n\n{OPEN}{text}{CLOSE}"
 
 
 def off_block() -> str:
@@ -82,7 +97,7 @@ def step(state: dict, *, on: bool, seat: str) -> tuple[str, list[str]]:
     on, the off line once after it, else nothing."""
     told = list(state["told"])
     if on:
-        return on_block(), told if seat in told else [*told, seat]
+        return on_block(seat), told if seat in told else [*told, seat]
     if seat in told:
         return off_block(), [s for s in told if s != seat]
     return "", told

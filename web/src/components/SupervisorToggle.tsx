@@ -4,11 +4,11 @@
 
 /**
  * Supervisor mode, "Delegate only" to the user: the session's agent splits the
- * work among its own sub-agents instead of doing it. Looks and behaves like
- * the worktree toggle beside it (`WorktreeToggle`: its name while off, the
- * highlighted icon alone while on), but holds for the whole session: it stays
- * after the first message, and the session remembers it
- * (`SessionListEntry.supervisor`).
+ * work among sub-agents (its own, or Orbital's workers when it has none)
+ * instead of doing it. Looks and behaves like the worktree toggle beside it
+ * (`WorktreeToggle`: its name while off, the highlighted icon alone while on),
+ * but holds for the whole session: it stays after the first message, and the
+ * session remembers it (`SessionListEntry.supervisor`).
  */
 
 import DelegateIcon from './DelegateIcon';
