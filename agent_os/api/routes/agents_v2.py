@@ -6265,11 +6265,11 @@ async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
     from agent_os.agent import topic_import, topic_rules, topic_tidy
     if not workspace:
         return {"active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0,
-                "sorting": False, "own_rules": None}
-    folders, rules, left_out, unsorted, sorting, own_rules = await asyncio.to_thread(
+                "sorting": False, "sort_left": 0, "own_rules": None}
+    folders, rules, left_out, unsorted, sorting, sort_left, own_rules = await asyncio.to_thread(
         lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace),
                  topic_import.left_out(workspace), topic_tidy.waiting_to_sort(workspace),
-                 topic_tidy.sorting(workspace),
+                 topic_tidy.sorting(workspace), topic_tidy.sort_left(workspace),
                  topic_rules.card(workspace, _agent_manager.user_file_paths())))
     keeper = _agent_manager.topic_keeper
     if not keeper.running(project_id):         # nobody is at it: it stopped before the end
@@ -6280,13 +6280,16 @@ async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
             "runs_on": await keeper.merge_runs_on(project_id, agent),
             "folders": [{k: v for k, v in f.items() if k not in ("path", "unread")} for f in folders],
             "rules": rules, "left_out": left_out, "unsorted": unsorted,
-            "sorting": sorting and keeper.running(project_id), "own_rules": own_rules}
+            "sorting": sorting and keeper.running(project_id),
+            "sort_left": sort_left if keeper.sorting_old(project_id) else 0, "own_rules": own_rules}
 
 
 @router.get("/projects/{project_id}/agent-notes")
 async def list_agent_notes(project_id: str, agent: str = ""):
     """The notes other agents keep about this project on this computer, and
     how far merging them is. Looks at files only: no agent and no model.
+    ``sort_left``: the project's own old notes still to sort, while that is
+    what is being done; a merge goes on after them.
     ``runs_on``: who would merge, "" for Orbital's key, the pinned agent, or
     null when neither can."""
     return await _agent_notes(project_id, _topic_workspace(project_id), agent)

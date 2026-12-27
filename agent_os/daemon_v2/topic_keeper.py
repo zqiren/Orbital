@@ -62,7 +62,7 @@ def _neutral_folder() -> str:
 class TopicKeeper:
     def __init__(self, manager):
         self._am = manager
-        self._running: set[str] = set()
+        self._running: dict[str, str] = {}     # project -> the job it is at, "" before the first
 
     # -- called by the manager ------------------------------------------------
 
@@ -73,12 +73,12 @@ class TopicKeeper:
             workspace = self._workspace(project_id)
             if not topics.active(workspace) or project_id in self._running:
                 return
-            self._running.add(project_id)
+            self._running[project_id] = ""
             task = asyncio.ensure_future(self._run(project_id, session_id, workspace, handle))
             self._am._background_tasks.add(task)
             task.add_done_callback(self._am._background_tasks.discard)
         except Exception:  # noqa: BLE001 — upkeep never breaks a round
-            self._running.discard(project_id)
+            self._running.pop(project_id, None)
             logger.warning("memory upkeep of %s not started", project_id, exc_info=True)
 
     def _workspace(self, project_id: str) -> str:
@@ -98,6 +98,11 @@ class TopicKeeper:
 
     def running(self, project_id: str) -> bool:
         return project_id in self._running
+
+    def sorting_old(self, project_id: str) -> bool:
+        """Is the run at the project's own old notes, or about to begin?"""
+        job = self._running.get(project_id)
+        return job is not None and (job == "" or job.startswith(topic_tidy.OLD_NOTES_JOBS))
 
     # -- one run --------------------------------------------------------------
 
@@ -125,7 +130,8 @@ class TopicKeeper:
                 while job is not None and ask is not None:
                     if keyed and self._over_budget(project_id, workspace):
                         break
-                    if job.key.startswith(("plan", "old:")):
+                    self._running[project_id] = job.key
+                    if job.key.startswith(topic_tidy.OLD_NOTES_JOBS):
                         await self._say_started(project_id, session_id, workspace)
                     done = await topic_tidy.run_job(workspace, job, ask)
                     logger.info("memory upkeep of %s: %s %s (%s)", project_id, job.key,
@@ -151,7 +157,7 @@ class TopicKeeper:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(topic_rules.ended, workspace)
             finally:
-                self._running.discard(project_id)
+                self._running.pop(project_id, None)
 
     # -- who answers -----------------------------------------------------------
 

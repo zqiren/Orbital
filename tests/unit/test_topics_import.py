@@ -269,7 +269,7 @@ def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
     monkeypatch.setattr(topics, "ENABLED", False)
     assert asyncio.run(api.list_agent_notes("p", "")) == {
         "active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0, "sorting": False,
-        "own_rules": None}
+        "sort_left": 0, "own_rules": None}
     with pytest.raises(HTTPException):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest()))
     with pytest.raises(HTTPException):
@@ -321,6 +321,46 @@ def test_a_file_no_model_can_read_stops_only_itself_and_the_card_says_so(ws, mon
     broken[0] = False
     done, = merge_with(ws, monkeypatch, model)
     assert {f["state"] for f in done["folders"]} == {"merged"}
+
+
+@pytest.mark.parametrize("gives_up", [False, True])
+def test_while_the_old_notes_are_sorted_first_the_card_counts_them(tmp_path, monkeypatch, ws, gives_up):
+    """The merge cannot move before that sorting ends, so ``sort_left`` says
+    what is being done; it is 0 as soon as the merge itself runs, also when
+    some old notes could not be sorted and stay behind."""
+    from agent_os.agent import topic_move
+    from tests.unit.test_topics_tidy import old_project
+    old = str(tmp_path / "project2")
+    os.makedirs(old)
+    old_project(old)
+    topic_move.adopt(old)
+    some_notes(ws, 20)                                     # the agent's folder is the same for both
+    api, am = routes(old, monkeypatch, keyed=True)
+    good, seen = StandIn(1), []
+
+    async def model(prompt):
+        now = await api.list_agent_notes("p", "")
+        left = sum(f["left"] for f in now["folders"])
+        seen.append((now["sort_left"], left, am.topic_keeper._running["p"]))
+        if gives_up and seen[-1][2].startswith("old:"):
+            return "I cannot."
+        return await good(prompt)
+    am.model = model
+    todo = sum(map(len, topic_move.pending(old).values()))
+    assert todo and asyncio.run(api.list_agent_notes("p", ""))["sort_left"] == 0      # nobody is at it
+
+    async def go():
+        await api.merge_agent_notes("p", api.MergeAgentNotesRequest())
+        while am._background_tasks:
+            await asyncio.gather(*am._background_tasks)
+        return await api.list_agent_notes("p", "")
+    done = asyncio.run(go())
+    first = [s for s in seen if s[2].startswith(("plan", "old:"))]
+    rest = seen[len(first):]
+    assert seen[0][0] == todo and first == seen[:len(first)]
+    assert all(left > 0 for left, _notes, _job in first) and len({notes for _left, notes, _job in first}) == 1
+    assert rest and all(left == 0 for left, _notes, _job in rest)
+    assert bool(topic_move.pending(old)) is gives_up and done["sort_left"] == 0
 
 
 def test_a_merge_stops_at_once_when_nobody_answers(ws, monkeypatch):
