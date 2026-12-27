@@ -3748,13 +3748,7 @@ class SubAgentManager:
             if isinstance(first_turn, str) and first_turn:
                 preamble = f"{first_turn}\n\n{preamble}"
                 adapter._orbital_first_turn_note = None
-            message = prompt.message
-            if not self._can_dispatch(adapter):
-                # Supervisor mode's line names the dispatch tool; a seat that
-                # could not mount it (told so by ``no_dispatch_note``) must
-                # do the work itself.
-                message = strip_supervisor(message)
-            payload = preamble + message
+            payload = preamble + prompt.message
         await self._offer_thread_name(adapter, project_id, session_id, prompt.message)
         try:
             await self._dispatch_async(
@@ -4013,10 +4007,6 @@ class SubAgentManager:
         if (not getattr(self, "_serves_session_tools", False)
                 or initiator not in TOP_INITIATORS):
             return False
-        return self._can_dispatch(adapter)
-
-    def _can_dispatch(self, adapter) -> bool:
-        """Does this worker's process hold the live ``dispatch`` tool?"""
         token = getattr(adapter, "_dispatch_token", None)
         tokens = getattr(self, "_dispatch_tokens", None) or {}
         dctx = tokens.get(token) if isinstance(token, str) else None

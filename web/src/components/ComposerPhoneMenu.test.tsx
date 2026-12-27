@@ -95,7 +95,7 @@ describe('ComposerPhoneMenu', () => {
     expect(row('folder')!.getAttribute('aria-checked')).toBe('false');
   });
 
-  it('Supervisor is an on/off row like Worktree, last, and absent with nobody to hand work to', () => {
+  it('Delegate only is an on/off row like Worktree, last', () => {
     const onChange = vi.fn();
     const { rerender } = renderMenu(props({ supervisor: { on: false, onChange } }));
     fireEvent.click(plus());

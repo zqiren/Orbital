@@ -105,7 +105,7 @@ import { useVoice } from '../voice/voiceStore';
 import { canRecord } from '../voice/capability';
 import ComposerPhoneMenu from './ComposerPhoneMenu';
 import WorktreeToggle, { BranchMark, canCreateWorktree, readNewWorktree, writeNewWorktree } from './WorktreeToggle';
-import SupervisorToggle, { canSupervise } from './SupervisorToggle';
+import SupervisorToggle from './SupervisorToggle';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import { chatReadingWidth } from '../utils/readingWidth';
@@ -1838,7 +1838,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 197: who the usage-limit row's one button switches to — only while
   // this conversation still talks to the limited agent and it is limited now.
   const agentAvailability = useAgentAvailability();
-  // Supervisor mode: the session's own stored toggle. A move here shows at
+  // Supervisor mode ("Delegate only"): the session's own stored toggle. A move here shows at
   // once, goes out with the next send, and gives way to the session's record
   // once that carries it. Only a sent pick gives way: the list lags the send,
   // so a move made meanwhile would otherwise look already stored.
@@ -1852,7 +1852,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [supervisorPick, pickedSupervisor, storedSupervisor]);
   const handleSupervisorChange = useCallback(
     (on: boolean) => setSupervisorPick({ sessionId, on, sent: false }), [sessionId]);
-  const supervisorShown = canSupervise(pinAgents, pinnedTarget, agentAvailability, managerReady);
   // Spec 212: first the same agent's next free account; when every account
   // is limited, the next agent, each judged by its account in this session.
   const sessionAccounts = convModels.accounts;
@@ -5300,7 +5299,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const { sessionId: sid, content, wireContent, target } = send;
     // Every send (typed, edited, retried) carries a toggle the user moved.
     // `sid` differs from the view's id on the context page's first send.
-    const supervisor = supervisorShown ? pickedSupervisor : undefined;
+    const supervisor = pickedSupervisor;
     if (supervisor !== undefined) setSupervisorPick({ sessionId: sid, on: supervisor, sent: true });
     // Generate nonce so we can deduplicate the WS echo of our own message
     // crypto.randomUUID() requires secure context (HTTPS/localhost) — use fallback for LAN HTTP
@@ -6644,7 +6643,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 folder={sessionWorktree || sessionStarted
                   ? null
                   : { options: worktreeOptions, on: newWorktree, onChange: handleNewWorktreeChange }}
-                supervisor={supervisorShown ? { on: supervisorOn, onChange: handleSupervisorChange } : null}
+                supervisor={{ on: supervisorOn, onChange: handleSupervisorChange }}
                 branch={sessionWorktree}
               />
             )}
@@ -6696,7 +6695,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                       onChange={handleNewWorktreeChange}
                     />
                   )}
-                {supervisorShown && <SupervisorToggle on={supervisorOn} onChange={handleSupervisorChange} />}
+                <SupervisorToggle on={supervisorOn} onChange={handleSupervisorChange} />
               </span>
             )}
             <span className="min-w-1 flex-1" aria-hidden />

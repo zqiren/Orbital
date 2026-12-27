@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Supervisor mode: a session whose agent hands the work to workers.
+"""Supervisor mode (the composer's "Delegate only"): a session whose agent
+hands the work to its own native sub-agents.
 
 Prompt only. While the session's toggle is on, the inject route adds one
 block to the end of the user's message as the model receives it; the tools
@@ -26,20 +27,22 @@ CLOSE = "</orbital_supervisor>"
 
 #: The management agent's name in ``told`` (reserved: no worker has it).
 MANAGER_SEAT = "orbital"
-_MANAGER_TOOLS = "`agent_message` or `fanout`"
-_WORKER_TOOLS = "the `dispatch` tool of the `orbital` MCP server"
-
+#: One text for every seat. An agent's own sub-agents come first (2026-12-27);
+#: Orbital's tools are named only as the fallback, because a text that names
+#: them as the way makes Claude Code use them instead of its own sub-agents.
+#: `dispatch` is a pinned worker's tool, the other two Orbital's own agent's.
 ON_TEXT = (
-    "Supervisor mode is on for this session. Do not do the work yourself and do "
-    "not edit files yourself. Read only what you need to split the task, hand each "
-    "piece to a worker with {tools}, check what comes back, and report. Each brief "
-    "must stand on its own: the goal, the files to read, what is already ruled out, "
-    "and what done means. Workers share this folder, so give each one a file scope "
-    "that does not overlap another's. Choose the worker and model that fit each "
-    "piece's difficulty. A follow-up goes to a new worker with a full brief, not "
-    "another round with the same one."
+    "Delegate only is on for this session. Do not do the work yourself and do not "
+    "edit files yourself. Split the task and give each part to one of your own "
+    "built-in sub-agents, running independent parts in parallel. Then check what "
+    "comes back and report. Read only what you need to split and check. Each brief "
+    "must stand on its own: the goal, the files to read, and what done means. Your "
+    "sub-agents share this folder, so no two may change the same file. Use Orbital's "
+    "tools (`dispatch`, `fanout` or `agent_message`) only if you have no sub-agents "
+    "of your own, or the user asks for another agent. If you have neither, say so "
+    "and do the work yourself."
 )
-OFF_TEXT = "Supervisor mode is off for this session. You may do the work yourself again."
+OFF_TEXT = "Delegate only is off for this session. You may do the work yourself again."
 
 _BLOCK_RE = re.compile(r"\s*<orbital_supervisor>.*?</orbital_supervisor>", re.DOTALL)
 
@@ -48,9 +51,8 @@ def seat_of(target: str | None) -> str:
     return target or MANAGER_SEAT
 
 
-def on_block(seat: str) -> str:
-    tools = _MANAGER_TOOLS if seat == MANAGER_SEAT else _WORKER_TOOLS
-    return f"\n\n{OPEN}{ON_TEXT.format(tools=tools)}{CLOSE}"
+def on_block() -> str:
+    return f"\n\n{OPEN}{ON_TEXT}{CLOSE}"
 
 
 def off_block() -> str:
@@ -75,12 +77,12 @@ def read_state(value) -> dict:
             "told": [s for s in told if isinstance(s, str)] if isinstance(told, list) else []}
 
 
-def step(state: dict, *, active: bool, seat: str) -> tuple[str, list[str]]:
+def step(state: dict, *, on: bool, seat: str) -> tuple[str, list[str]]:
     """``(block, told)`` for one message to ``seat``: the on line while
-    active, the off line once after it, else nothing."""
+    on, the off line once after it, else nothing."""
     told = list(state["told"])
-    if active:
-        return on_block(seat), told if seat in told else [*told, seat]
+    if on:
+        return on_block(), told if seat in told else [*told, seat]
     if seat in told:
         return off_block(), [s for s in told if s != seat]
     return "", told

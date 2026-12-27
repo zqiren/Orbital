@@ -2,8 +2,8 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Supervisor mode: the composer toggle that makes a session's agent hand the
-work to workers. The inject route adds one line to the end of the message as
+"""Supervisor mode ("Delegate only"): the composer toggle that makes a session's
+agent hand the work to its own sub-agents. The inject route adds one line to the end of the message as
 the model receives it; the state lives on the session_start meta."""
 
 from __future__ import annotations
@@ -41,14 +41,13 @@ class _Sub:
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     """Real app and agent manager; the loop start and the worker send are
-    captured, and the ready agents are a plain list."""
+    captured."""
     home = tmp_path / "home"
     home.mkdir()
     for var in ("HOME", "USERPROFILE", "ORBITAL_SKILLS_HOME"):
         monkeypatch.setenv(var, str(home))
     from agent_os.api.app import create_app
     from agent_os.api.routes import agents_v2 as routes
-    from agent_os.daemon_v2 import agent_manager as am_mod
 
     client = TestClient(create_app(data_dir=str(tmp_path / "data")))
     sub = _Sub()
@@ -62,9 +61,6 @@ def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(mgr, "start_agent", _start)
     monkeypatch.setattr(mgr, "_preflight_provider", lambda *a: None)
-    ready = [SEAT, OTHER]
-    monkeypatch.setattr(am_mod, "resolve_visible_sub_agent_slugs", lambda **k: list(ready))
-    monkeypatch.setattr(mgr, "manager_ready", lambda pid: False)
     ws = str(tmp_path / "ws")
     os.makedirs(ws)
     pid = client.post("/api/v2/projects", json={
@@ -74,7 +70,7 @@ def env(tmp_path, monkeypatch):
         pass
 
     e = Env()
-    e.client, e.pid, e.ws, e.sub, e.mgr, e.ready = client, pid, ws, sub, mgr, ready
+    e.client, e.pid, e.ws, e.sub, e.mgr = client, pid, ws, sub, mgr
     e.path = os.path.join(ws, "orbital", "sessions", f"{SID}.jsonl")
 
     def send(content, **body):
@@ -101,8 +97,7 @@ def env(tmp_path, monkeypatch):
 def test_the_manager_reads_the_line_at_the_tail_and_the_chat_does_not(env):
     env.send("split this", supervisor=True)
     (row,) = env.users()
-    assert row == "split this" + sup.on_block("orbital")
-    assert "`agent_message`" in row and "`dispatch`" not in row
+    assert row == "split this" + sup.on_block()
     assert sup.strip_supervisor(row) == "split this"
     assert env.state() == {"on": True, "told": ["orbital"]}
     assert env.listed()["supervisor"] is True
@@ -120,7 +115,7 @@ def test_off_by_default_nothing_is_added_or_stored(env):
 def test_a_send_without_the_field_keeps_the_stored_state(env):
     env.send("one", supervisor=True)
     env.send("two")
-    assert env.users()[1] == "two" + sup.on_block("orbital")
+    assert env.users()[1] == "two" + sup.on_block()
     assert env.state()["on"] is True
 
 
@@ -142,7 +137,7 @@ def test_flipping_off_leaves_sent_messages_byte_identical(env):
 def test_the_window_the_model_gets_keeps_old_lines(env):
     """Unlike the one-turn note, no later turn removes the block."""
     from agent_os.agent.context import strip_turn_notes
-    msgs = [{"role": "user", "content": "one" + sup.on_block("orbital")},
+    msgs = [{"role": "user", "content": "one" + sup.on_block()},
             {"role": "assistant", "content": "ok"},
             {"role": "user", "content": "two"}]
     assert strip_turn_notes(msgs) == msgs
@@ -175,7 +170,7 @@ def test_a_live_session_is_stamped_in_memory_and_on_disk(env):
         asyncio.run(env.mgr.store_supervisor(env.pid, SID, new))
     finally:
         env.mgr._handles.pop((env.pid, SID))
-    assert block == sup.on_block("orbital")
+    assert block == sup.on_block()
     assert live.supervisor["on"] is True and env.state()["on"] is True
 
 
@@ -205,11 +200,9 @@ def test_a_retried_message_does_not_carry_two_lines(env):
 # ── the pinned seat ─────────────────────────────────────────────────────
 
 
-def test_a_pinned_worker_gets_its_own_tool_and_its_row_stays_clean(env):
+def test_a_pinned_worker_gets_the_same_line_and_its_row_stays_clean(env):
     env.send("split this", target=SEAT, supervisor=True)
-    assert env.sub.sent == ["split this" + sup.on_block(SEAT)]
-    assert "`dispatch` tool of the `orbital` MCP server" in env.sub.sent[0]
-    assert "agent_message" not in env.sub.sent[0]
+    assert env.sub.sent == ["split this" + sup.on_block()]
     assert env.users() == ["split this"]
     assert env.state() == {"on": True, "told": [SEAT]}
     env.send("next", target=SEAT, supervisor=False)
@@ -234,27 +227,30 @@ def test_a_workers_own_command_goes_out_alone(env):
     assert env.sub.sent[-1] == "next" + sup.off_block()
 
 
-# ── nobody to dispatch to ───────────────────────────────────────────────
+# ── who does the work ───────────────────────────────────────────────────
 
 
-def test_with_no_worker_the_mode_is_inactive_but_remembered(env):
-    env.send("one", supervisor=True)
-    env.ready.clear()
-    env.send("two")
-    assert env.users()[1] == "two" + sup.off_block()
-    assert env.state() == {"on": True, "told": []}
-    env.ready.append(OTHER)
-    env.send("three")
-    assert env.users()[2] == "three" + sup.on_block("orbital")
+def test_the_agents_own_sub_agents_come_first_and_orbitals_tools_only_after():
+    """2026-12-27: naming `dispatch` as the way makes Claude Code use it
+    instead of its own sub-agents, so it is named once, as the fallback."""
+    text = sup.ON_TEXT
+    assert "do not edit files yourself" in text
+    assert "in parallel" in text
+    assert text.count("`dispatch`") == 1
+    assert text.index("your own built-in sub-agents") < text.index("`dispatch`")
+    fallback = text[text.index("Use Orbital's tools"):]
+    assert "only if you have no sub-agents of your own" in fallback
+    # Orbital's own agent holds these two, not `dispatch`.
+    assert "`fanout`" in fallback and "`agent_message`" in fallback
 
 
-def test_a_lone_pinned_worker_can_dispatch_to_orbital_when_it_has_a_key(env, monkeypatch):
-    env.ready[:] = [SEAT]
+def test_it_needs_no_other_agent(env, monkeypatch):
+    """A lone Claude Code has its own sub-agents to hand work to."""
+    from agent_os.daemon_v2 import agent_manager as am_mod
+    monkeypatch.setattr(am_mod, "resolve_visible_sub_agent_slugs", lambda **k: [SEAT])
+    monkeypatch.setattr(env.mgr, "manager_ready", lambda pid: False)
     env.send("one", target=SEAT, supervisor=True)
-    assert env.sub.sent == ["one"]
-    monkeypatch.setattr(env.mgr, "manager_ready", lambda pid: True)
-    env.send("two", target=SEAT)
-    assert env.sub.sent[1] == "two" + sup.on_block(SEAT)
+    assert env.sub.sent == ["one" + sup.on_block()]
 
 
 # ── where a message is shown or handed on ───────────────────────────────
@@ -262,14 +258,14 @@ def test_a_lone_pinned_worker_can_dispatch_to_orbital_when_it_has_a_key(env, mon
 
 def test_a_worker_is_never_handed_the_seats_line():
     from agent_os.daemon_v2.recap import build_recap
-    msgs = [{"role": "user", "content": "split this" + sup.on_block("orbital")}]
+    msgs = [{"role": "user", "content": "split this" + sup.on_block()}]
     block = build_recap(msgs, SEAT, fresh=True)
-    assert "user: split this" in block and "Supervisor" not in block
+    assert "user: split this" in block and "Delegate only" not in block
 
 
 def test_names_and_search_read_the_users_words():
     from agent_os.agent.tools.sessions_tool import conversation_text
-    text = "fix it" + sup.on_block("orbital")
+    text = "fix it" + sup.on_block()
     assert _derive_name(text) == "fix it"
     assert conversation_text({"role": "user", "content": text}) == ("user", "fix it")
 
@@ -283,24 +279,19 @@ def test_the_system_prompt_and_tools_do_not_know_the_mode():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("holds", [True, False])
-async def test_a_seat_without_the_dispatch_tool_is_not_told_to_use_it(holds):
-    """Known only once the worker is up (Antigravity takes no HTTP MCP)."""
+async def test_the_seat_gets_the_line_without_the_dispatch_tool_too():
+    """Its own sub-agents need no Orbital tool (Antigravity takes no HTTP MCP)."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
-    from agent_os.daemon_v2.dispatch_tools import DispatchContext
     from agent_os.daemon_v2.sub_agent_manager import SubAgentManager, _QueuedPrompt
     observer = MagicMock(on_message_routed=AsyncMock())
     mgr = SubAgentManager(process_manager=MagicMock(), lifecycle_observer=observer)
     mgr._dispatch_async = AsyncMock()
     mgr._session_resolver = lambda pid, sid: None
-    if holds:
-        mgr._dispatch_tokens["tok"] = DispatchContext("p", SID, SEAT)
-    line = sup.on_block(SEAT)
     await mgr._dispatch_prompt_locked(
-        SimpleNamespace(_resume_status=("resumed", None), _dispatch_token="tok"),
-        _QueuedPrompt(message="go" + line, dispatch_id="d1", transcript_path="/t",
+        SimpleNamespace(_resume_status=("resumed", None), _dispatch_token=None),
+        _QueuedPrompt(message="go" + sup.on_block(), dispatch_id="d1", transcript_path="/t",
                       initiator="user_pinned"), "p", SID, SEAT)
-    assert mgr._dispatch_async.await_args.args[3].endswith("go" + line if holds else "go")
+    assert mgr._dispatch_async.await_args.args[3].endswith("go" + sup.on_block())
     # The chat's dispatch marker quotes the user's words only.
     assert observer.on_message_routed.await_args.kwargs["message_preview"] == "go"

@@ -13,7 +13,7 @@
  *   Model      <current model>   ›
  *   Access     <current level>   ›
  *   Worktree                     ✓  (an on/off row, like the desktop toggle)
- *   Supervisor                   ✓  (the same, for the whole session)
+ *   Delegate only                ✓  (the same, for the whole session)
  *
  * Model and Access open their choices in place (a back row on top). The
  * choices are the desktop pills' own (ComposerModelChoices,
@@ -26,7 +26,7 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles, Users } from './icons';
+import { Check, ChevronLeft, ChevronRight, GitBranch, GitBranchPlus, Paperclip, Plus, ShieldAlert, ShieldCheck, Sparkles } from './icons';
 import { useT } from '../i18n/useT';
 import type { SessionWorktree, WorktreeOptions } from '../types';
 import { COMPOSER_ICON_BTN } from './composerControls';
@@ -34,6 +34,7 @@ import { menuRows, nextMenuRow } from './PinTargetSelect';
 import ProviderLogo from './connect/ProviderLogo';
 import { ComposerModelChoices, composerModelSummary, type ComposerModels } from './ComposerModelPicker';
 import { AccessLevelChoices } from './AccessLevelSelect';
+import DelegateIcon from './DelegateIcon';
 import { canCreateWorktree, checkoutName } from './WorktreeToggle';
 
 type Panel = 'root' | 'model' | 'access';
@@ -47,7 +48,7 @@ export interface ComposerPhoneMenuProps {
   access: { safeMode: boolean; onChange: (safeMode: boolean) => Promise<boolean> | void } | null;
   /** The new-worktree toggle's inputs before the first message; null = none. */
   folder: { options: WorktreeOptions | null; on: boolean; onChange: (on: boolean) => void } | null;
-  /** Supervisor mode's toggle; null = nobody to hand work to. */
+  /** Delegate only's toggle. */
   supervisor?: { on: boolean; onChange: (on: boolean) => void } | null;
   /** A started session's worktree: shown, not chosen. */
   branch?: SessionWorktree | null;
@@ -263,7 +264,7 @@ export default function ComposerPhoneMenu({ onAttach, model, access, folder, sup
               {supervisor && (
                 <ToggleRow
                   testId="composer-phone-supervisor"
-                  icon={<Users size={16} />}
+                  icon={<DelegateIcon size={16} />}
                   label={t('composer.supervisor')}
                   on={supervisor.on}
                   onChange={supervisor.onChange}

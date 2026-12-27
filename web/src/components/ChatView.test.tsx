@@ -391,7 +391,6 @@ import { __resetFileHistoryStores } from '../hooks/useFileHistory';
 import { __resetConversationModels } from '../hooks/useConversationModels';
 import { setAgentAvailability } from '../hooks/useAgentAvailability';
 import { __setFirstSend, noteSent } from '../hooks/useFirstSend';
-import { canSupervise } from './SupervisorToggle';
 import ChatView, {
   appendLiveReasoning,
   appendLiveStatus,
@@ -9561,24 +9560,20 @@ describe('Supervisor mode toggle', () => {
     expect(sent(1)).toBe(false);
   });
 
-  it('is hidden with nobody to hand work to', async () => {
+  it('is there with no other agent: the agent has its own sub-agents', async () => {
     await show([], []);
-    expect(toggle()).toBeNull();
+    expect(toggle()).not.toBeNull();
   });
 
-  it('is hidden while the other agents are signed out', async () => {
-    await show(AGENTS, [ready('claude-code', false), ready('codex', false)]);
-    expect(toggle()).toBeNull();
-  });
-});
-
-describe('canSupervise', () => {
-  const up = (slug: string) => ({ [slug]: { slug, name: slug, ready: true } });
-  it('a pinned agent never counts itself, and may count Orbital with a key', () => {
-    const only = [{ slug: 'claude-code' }];
-    expect(canSupervise(only, null, up('claude-code'), true)).toBe(true);
-    expect(canSupervise(only, 'claude-code', up('claude-code'), false)).toBe(false);
-    expect(canSupervise(only, 'claude-code', up('claude-code'), true)).toBe(true);
-    expect(canSupervise([], null, {}, true)).toBe(false);
+  it('sits right after the worktree toggle, with its look and a sentence on hover', async () => {
+    worktreesResponder = () => ({ available: true, can_create: true });
+    setAgentAvailability([ready('claude-code')]);
+    sessionsListResponse = [];
+    await renderChat({ agents: AGENTS });
+    await flushEffects();
+    const worktree = container.querySelector('[data-testid="composer-folder"]') as HTMLElement;
+    expect(worktree).not.toBeNull();
+    expect(worktree.nextElementSibling).toBe(toggle());
+    expect(toggle()!.className).toBe(worktree.className);
   });
 });

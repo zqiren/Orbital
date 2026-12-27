@@ -40,7 +40,7 @@ from agent_os.agent.prompt_builder import PromptBuilder, PromptContext
 from agent_os.agent.providers.openai_compat import LLMProvider
 from agent_os.agent.session import Session, persist_user_row
 from agent_os.agent.supervisor import (
-    MANAGER_SEAT, read_state as read_supervisor_state, seat_of, step as supervisor_step,
+    read_state as read_supervisor_state, seat_of, step as supervisor_step,
 )
 from agent_os.agent.tools.registry import ToolRegistry
 from agent_os.agent.project_paths import ProjectPaths
@@ -720,24 +720,6 @@ class AgentManager:
     # Supervisor mode (agent/supervisor.py)
     # ------------------------------------------------------------------
 
-    def _seat_has_worker(self, project_id: str, seat: str) -> bool:
-        """Is there anyone ``seat`` can hand work to? The dispatch tool's own
-        answer: the project's ready agents other than the seat, and for a
-        pinned worker also Orbital's workers when a model resolves."""
-        project = (self._project_store.get_project(project_id)
-                   if self._project_store else None) or {}
-        slugs = resolve_visible_sub_agent_slugs(
-            enabled_sub_agents=project.get("enabled_sub_agents"),
-            disabled_sub_agents=project.get("disabled_sub_agents"),
-            setup_engine=(StaleOkView(self._setup_engine)
-                          if self._setup_engine is not None else None),
-            enabled_agents_legacy=project.get("enabled_agents"),
-            ready_only=True,
-        )
-        if any(s != seat for s in slugs):
-            return True
-        return seat != MANAGER_SEAT and self.manager_ready(project_id)
-
     async def supervise_message(self, project_id: str, session_id: str | None,
                                 target: str | None, requested: bool | None,
                                 *, alone: bool = False) -> tuple[str, dict | None]:
@@ -746,9 +728,7 @@ class AgentManager:
         ``state`` is what to store once the message went out
         (``store_supervisor``; None: unchanged), so a refused send leaves
         the next one its line. ``requested`` is the toggle as the send
-        carried it; None keeps the session's stored state. With nobody to
-        dispatch to the mode is inactive for this message, and the toggle
-        keeps its position. ``alone``: a message that takes no line; only
+        carried it; None keeps the session's stored state. ``alone``: a message that takes no line; only
         the toggle is read."""
         if not session_id:
             return "", None
@@ -766,8 +746,7 @@ class AgentManager:
         seat = seat_of(target)
         if alone:
             return "", (None if on == state["on"] else {**state, "on": on})
-        active = on and await asyncio.to_thread(self._seat_has_worker, project_id, seat)
-        block, told = supervisor_step(state, active=active, seat=seat)
+        block, told = supervisor_step(state, on=on, seat=seat)
         new = {"on": on, "told": told}
         return block, (None if new == state else new)
 
