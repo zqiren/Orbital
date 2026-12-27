@@ -86,6 +86,8 @@
 /* The ⋯ takes the time's place, so nothing moves when it shows. */
 .side-conv .session-dots { position: absolute; right: 6px; top: 4px; }
 .side-conv.has-dots [data-testid="session-time"] { visibility: hidden; }
+/* A row that needs you has no time: its title ends before the ⋯ instead. */
+.side-conv.has-dots .session-line1:not(:has([data-testid="session-time"], input)) { padding-right: 24px; }
 @media (hover: none) { .side-conv .session-line1 { padding-right: 24px; } .side-conv.has-dots [data-testid="session-time"] { visibility: visible; } }
 
 /* The guide: down the left of an open project's conversations, centred under
