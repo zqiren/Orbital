@@ -152,6 +152,7 @@ export const STRINGS = {
   "approval.question.answered": { en: "✓ Answered", zh: "✓ 已回答" },
   "approval.question.done": { en: "Done", zh: "完成" },
   "approval.question.header": { en: "Question", zh: "提问" },
+  "approval.question.next": { en: "Next", zh: "下一个" },
   "approval.question.no": { en: "No", zh: "否" },
   "approval.question.other": { en: "Other", zh: "其他" },
   "approval.question.placeholder": { en: "Your answer", zh: "你的回答" },

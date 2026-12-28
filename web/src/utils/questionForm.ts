@@ -114,9 +114,14 @@ export function answersFrom(form: QuestionForm, draft: FormDraft): Record<string
   return out;
 }
 
+/** The field holds an answer the form can send (the mark on its page tab). */
+export function isAnswered(field: FormField, draft: FormDraft): boolean {
+  return answerOf(field, draft[field.id]) !== undefined;
+}
+
 export function isComplete(form: QuestionForm, draft: FormDraft): boolean {
   return form.fields.every((f) => {
     if (f.type === 'number' && numberOf(f, draft[f.id]?.value ?? '') === null) return false;
-    return !f.required || answerOf(f, draft[f.id]) !== undefined;
+    return !f.required || isAnswered(f, draft);
   });
 }

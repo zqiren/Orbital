@@ -12,6 +12,7 @@ import {
   answersFrom,
   formOf,
   initialDraft,
+  isAnswered,
   isComplete,
   type FieldDraft,
   type FormDraft,
@@ -41,6 +42,8 @@ const chip =
   'border rounded-lg text-body px-3 py-1 transition-colors duration-150 disabled:opacity-50 cursor-pointer max-md:min-h-[44px]';
 const chipOff = 'border-border text-primary hover:bg-card-hover';
 const chipOn = 'border-accent bg-sheet-selected text-primary';
+const primaryCls =
+  'bg-primary text-card rounded-lg text-body font-medium px-3.5 py-1 hover:opacity-90 transition-opacity duration-150 disabled:opacity-40 cursor-pointer max-md:min-h-[44px] max-md:px-5';
 const inputCls =
   'w-full text-body px-3 py-1.5 rounded-lg border border-border bg-background focus:outline-none focus:border-accent max-md:min-h-[44px]';
 
@@ -99,6 +102,7 @@ export default function QuestionFormCard({
   const planEntries = planEntriesOf(args.plan);
   const plan = args.plan && typeof args.plan === 'object' ? (args.plan as Record<string, unknown>) : null;
   const [draft, setDraft] = useState<FormDraft>(() => (form ? initialDraft(form) : {}));
+  const [page, setPage] = useState(0);
   const [legacyAnswer, setLegacyAnswer] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -159,15 +163,24 @@ export default function QuestionFormCard({
     }
     if (complete && !submitting) void submit(answersFrom(form, draft));
   };
+  // Several questions: one at a time, as the agents' own terminals show
+  // them, with a tab per question to move between them.
+  const fields = form?.fields ?? [];
+  const paged = fields.length > 1;
+  const last = fields.length - 1;
+  const current = Math.min(page, Math.max(last, 0));
+  const onLast = !paged || current === last;
   const onEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
     // IME guard: Enter that commits a composition is not a send.
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      sendForm();
+      if (onLast) sendForm();
+      else setPage(current + 1);
     }
   };
-  // One question that a single tap answers: the tap is the answer.
-  const oneTap = !!form && form.fields.length === 1 && form.fields[0].type === 'choice' && !form.fields[0].other;
+  // One question with one answer: a tap on an option is the answer. Its
+  // free text, where allowed, still goes with Send.
+  const oneTap = fields.length === 1 && fields[0].type === 'choice';
 
   function renderField(field: FormField) {
     const d = draft[field.id] ?? { picked: [], other: '', value: '' };
@@ -183,7 +196,10 @@ export default function QuestionFormCard({
         if (field.type === 'multi') {
           update(field.id, { picked: d.picked.includes(id) ? d.picked.filter((x) => x !== id) : [...d.picked, id] });
         } else {
-          update(field.id, { picked: d.picked[0] === id ? [] : [id], other: '' });
+          const picking = d.picked[0] !== id;
+          update(field.id, { picked: picking ? [id] : [], other: '' });
+          // A picked answer moves on to the next question.
+          if (picking && !onLast) setPage(current + 1);
         }
       };
       const multi = field.type === 'multi';
@@ -293,7 +309,7 @@ export default function QuestionFormCard({
     : form && form.fields.length === 0 && plan
       ? t('approval.approve')
       : t('chat.send');
-  const showPrimary = !oneTap;
+  const showPrimary = !oneTap || !!fields[0].other;
 
   return (
     <div
@@ -324,6 +340,33 @@ export default function QuestionFormCard({
             )}
           </div>
         )}
+        {paged && (
+          <div role="tablist" className="flex flex-wrap gap-1 -mx-1.5" data-testid="question-tabs">
+            {fields.map((f, i) => {
+              const done = isAnswered(f, draft);
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={i === current}
+                  data-answered={done}
+                  onClick={() => setPage(i)}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 max-md:py-1.5 rounded-md text-caption cursor-pointer transition-colors duration-150 ${
+                    i === current ? 'bg-card-hover text-primary font-medium' : 'text-secondary hover:text-primary'
+                  }`}
+                >
+                  {done && (
+                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="text-accent" aria-hidden="true">
+                      <path d="M2 5.2 4.2 7.4 8 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                  {f.header || i + 1}
+                </button>
+              );
+            })}
+          </div>
+        )}
         {form?.url && (
           <a
             href={form.url}
@@ -335,7 +378,7 @@ export default function QuestionFormCard({
           </a>
         )}
         {form ? (
-          form.fields.map(renderField)
+          paged ? renderField(fields[current]) : fields.map(renderField)
         ) : (
           <input
             type="text"
@@ -355,16 +398,15 @@ export default function QuestionFormCard({
           >
             {t('approval.question.skip')}
           </button>
-          {showPrimary && (
-            <button
-              type="button"
-              onClick={sendForm}
-              disabled={submitting || !complete}
-              className="bg-primary text-card rounded-lg text-body font-medium px-3.5 py-1 hover:opacity-90 transition-opacity duration-150 disabled:opacity-40 cursor-pointer max-md:min-h-[44px] max-md:px-5"
-            >
+          {showPrimary && (onLast ? (
+            <button type="button" onClick={sendForm} disabled={submitting || !complete} className={primaryCls}>
               {primaryLabel}
             </button>
-          )}
+          ) : (
+            <button type="button" onClick={() => setPage(current + 1)} disabled={submitting} className={primaryCls}>
+              {t('approval.question.next')}
+            </button>
+          ))}
         </div>
         {error && <p className="text-caption text-error mt-1">{error}</p>}
       </div>

@@ -277,26 +277,39 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q-1', 'approved'));
   });
 
-  it('lists every question of a form and sends every answer once the required ones are in', async () => {
+  it('shows several questions one at a time and sends every answer once the required ones are in', async () => {
     approveMock.mockClear();
     approveMock.mockResolvedValue({});
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
-    for (const label of ['The agent has 3 questions.', 'Which database?', 'Which platforms?', 'API token?', 'Anything else?']) {
-      expect(screen.getByText(label)).toBeTruthy();
-    }
-    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
-    expect(send.disabled).toBe(true);
+    const tabs = () => screen.getAllByRole('tab');
+    // One tab per question: the agent's short tag, or the question's number.
+    expect(tabs().map((t) => t.textContent)).toEqual(['DB', '2', '3', '4']);
+    expect(screen.getByText('The agent has 3 questions.')).toBeTruthy();
+    expect(screen.getByText('Which database?')).toBeTruthy();
+    expect(screen.queryByText('Which platforms?')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send' })).toBeNull();
+    // A picked single answer moves on to the next question.
     fireEvent.click(screen.getByRole('button', { name: /SQLite/ }));
+    expect(screen.getByText('Which platforms?')).toBeTruthy();
+    expect(tabs()[0].getAttribute('data-answered')).toBe('true');
+    expect(tabs()[1].getAttribute('aria-selected')).toBe('true');
+    // Several answers stay on the page until Next.
     fireEvent.click(screen.getByRole('button', { name: 'iOS' }));
     fireEvent.click(screen.getByRole('button', { name: 'Web' }));
     expect(screen.getByRole('button', { name: 'Web' }).getAttribute('aria-pressed')).toBe('true');
-    expect(send.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
     const token = screen.getByLabelText('API token?') as HTMLInputElement;
     expect(token.type).toBe('password');
-    fireEvent.change(token, { target: { value: 's3cret' } });
-    expect(send.disabled).toBe(false);
+    // Any question is one tap away: the last page holds Send, off until the
+    // required answers are in.
+    fireEvent.click(tabs()[3]);
+    const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    fireEvent.click(tabs()[2]);
+    fireEvent.change(screen.getByLabelText('API token?'), { target: { value: 's3cret' } });
+    fireEvent.keyDown(screen.getByLabelText('API token?'), { key: 'Enter' });
     fireEvent.change(screen.getByLabelText('Anything else?'), { target: { value: '离线优先' } });
-    fireEvent.click(send);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() =>
       expect(approveMock).toHaveBeenCalledWith('p1', 'q-3', undefined, undefined, 's1', undefined, {
         db: 'sqlite', targets: ['ios', 'web'], token: 's3cret', notes: '离线优先',
@@ -308,15 +321,16 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     // 2026-12-09: a review shot showed picked multi chips grey; it was the
     // 150 ms colour transition caught mid-way (settled, they are identical).
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
-    const sqlite = screen.getByRole('button', { name: /SQLite/ });
+    const style = (el: HTMLElement) => new Set(el.className.split(/\s+/).filter(Boolean));
+    fireEvent.click(screen.getByRole('button', { name: /SQLite/ }));
+    fireEvent.click(screen.getAllByRole('tab')[0]);
+    const sqlite = style(screen.getByRole('button', { name: /SQLite/ }));
+    fireEvent.click(screen.getAllByRole('tab')[1]);
     const ios = screen.getByRole('button', { name: 'iOS' });
     const android = screen.getByRole('button', { name: 'Android' });
-    fireEvent.click(sqlite);
     fireEvent.click(ios);
-    const style = (el: HTMLElement) =>
-      new Set(el.className.split(/\s+/).filter((c) => c && !c.includes('max-w')));
     expect(ios.getAttribute('aria-pressed')).toBe('true');
-    expect(style(ios)).toEqual(style(sqlite));
+    expect(style(ios)).toEqual(sqlite);
     expect(style(ios).has('bg-sheet-selected')).toBe(true);
     expect([...style(ios)].some((c) => /^(opacity-|text-secondary|text-muted)/.test(c))).toBe(false);
     expect(style(android)).not.toEqual(style(ios));
@@ -324,10 +338,25 @@ describe('ApprovalCard — question kind (spec 195)', () => {
 
   it('a multi choice toggles off again', () => {
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
+    fireEvent.click(screen.getAllByRole('tab')[1]);
     const ios = screen.getByRole('button', { name: 'iOS' });
     fireEvent.click(ios);
     fireEvent.click(ios);
     expect(ios.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('a one-question choice with free text still answers in one tap', async () => {
+    // Claude Code offers free text beside every question.
+    approveMock.mockClear();
+    approveMock.mockResolvedValue({});
+    const approval = { ...oneChoice, tool_args: { form: { title: '', fields: [
+      { ...oneChoice.tool_args.form.fields[0], other: true }] } } };
+    render(<ApprovalCard approval={approval} projectId="p1" sessionId="s1" />);
+    expect(screen.queryByRole('tab')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '红' }));
+    await waitFor(() =>
+      expect(approveMock).toHaveBeenCalledWith('p1', 'q-1', undefined, undefined, 's1', undefined, { q1: 'red' }),
+    );
   });
 
   it('free text beside options is offered where the agent allows it, and Enter sends', async () => {
