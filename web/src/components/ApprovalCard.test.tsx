@@ -416,6 +416,15 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     expect(screen.queryByRole('textbox')).toBeNull();
   });
 
+  it('a dismissed question collapses to a grey Not answered line, not the red Denied of a permission', () => {
+    render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" resolved="denied" />);
+    const line = screen.getByText(/Not answered/);
+    expect(line.className).toContain('text-secondary');
+    expect(line.className).not.toContain('text-error');
+    expect(screen.queryByText(/Denied/)).toBeNull();
+    expect(screen.queryByRole('tab')).toBeNull();
+  });
+
   it('a question with no form (an older daemon) keeps one answer box sent as the reply text', async () => {
     approveMock.mockClear();
     approveMock.mockResolvedValue({});

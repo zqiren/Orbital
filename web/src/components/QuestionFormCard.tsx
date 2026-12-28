@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useId, useState } from 'react';
-import { X } from 'lucide-react';
+import { Check, ICON_STROKE_STRONG, X } from './icons';
 import { useAgent } from '../hooks/useAgent';
 import { useT } from '../i18n/useT';
 import AgentGlyph from './welcome/AgentGlyph';
@@ -58,9 +58,7 @@ function Mark({ multi, on }: { multi: boolean; on: boolean }) {
       } ${on ? 'border-accent bg-accent' : 'border-muted'}`}
     >
       {on && (multi ? (
-        <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
-          <path d="M2 5.2 4.2 7.4 8 3" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <Check size={10} strokeWidth={ICON_STROKE_STRONG} className="text-white" />
       ) : (
         <span className="w-1.5 h-1.5 rounded-full bg-white" />
       ))}
@@ -117,8 +115,8 @@ export default function QuestionFormCard({
     const answered = resolution === 'approved';
     return (
       <div className="mb-3 shrink-0 px-4 py-2 rounded-lg bg-sidebar text-body">
-        <span className={answered ? 'text-success' : 'text-error'}>
-          {answered ? t('approval.question.answered') : t('approval.denied')}:
+        <span className={answered ? 'text-success' : 'text-secondary'}>
+          {answered ? t('approval.question.answered') : t('approval.question.unanswered')}:
         </span>{' '}
         <span className="text-secondary">{summary}</span>
       </div>
@@ -369,9 +367,7 @@ export default function QuestionFormCard({
                   }`}
                 >
                   {done && (
-                    <svg width="10" height="10" viewBox="0 0 10 10" fill="none" className="text-accent" aria-hidden="true">
-                      <path d="M2 5.2 4.2 7.4 8 3" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    <Check size={10} className="text-accent" aria-hidden="true" />
                   )}
                   {f.header || i + 1}
                 </button>
