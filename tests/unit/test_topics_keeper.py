@@ -151,17 +151,49 @@ def test_the_question_for_a_very_large_project_is_asked_once(tmp_path, monkeypat
     monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 100)
     am = Manager(ws, keyed=False, model=StandIn(1))
     rounds(am, 3, "claude-code")
-    assert am.asked == [] and len(am.rows) == 1
+    # An ask of the project (the To-do page), written into no conversation.
+    assert am.asked == [] and am.rows == []
     ask = [a for a in asks.read_asks(os.path.join(ws, "orbital")) if a.is_open][0]
+    assert len([a for a in asks.read_asks(os.path.join(ws, "orbital"))]) == 1
     assert "your Claude Code plan" in ask.text and ask.options == ("Sort them", "Leave them")
     assert not topic_keeper.answered(ws, "other", "Sort them")
     assert not topic_keeper.answered(ws, ask.id, "What does that mean?")
     assert topic_keeper.answered(ws, ask.id, "Leave them")
     rounds(am, 2, "claude-code")
-    assert am.asked == [] and len(am.rows) == 1
+    assert am.asked == [] and am.rows == []
     assert topic_keeper.answered(ws, ask.id.upper(), "sort them")
     rounds(am, 1, "claude-code")
     assert len(am.asked) == 1
+
+
+def test_a_yes_on_the_to_do_page_starts_the_sorting_with_no_conversation(tmp_path, monkeypatch):
+    from agent_os.api.routes import workbench
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 100)
+    am = Manager(ws, keyed=True, model=StandIn(1))
+    am.topic_keeper = TopicKeeper(am)
+    am.topic_upkeep = am.topic_keeper.after_round
+    monkeypatch.setattr(workbench, "_project_store", am._project_store)
+    monkeypatch.setattr(workbench, "_agent_manager", am)
+    rounds(am)
+    orbital = os.path.join(ws, "orbital")
+    ask = [a for a in asks.read_asks(orbital) if a.is_open][0]
+    was = all_words(ws)
+
+    async def answer():
+        out = await workbench.answer_ask("p", ask.id, workbench.AnswerRequest(answer="Sort them"))
+        while am._background_tasks:
+            await asyncio.gather(*am._background_tasks)
+        return out
+    assert asyncio.run(answer()) == {"status": "ok", "closed": True}
+    closed = {a.id: a for a in asks.read_asks(orbital)}[ask.id]
+    assert not closed.is_open and closed.closed_by == "answer"
+    assert topic_move.pending(ws) == {} and am.model.asked
+    # Started with no conversation: nothing is written into one.
+    assert am.rows == []
+    assert_nothing_lost(ws, was)
 
 
 @pytest.mark.parametrize("close", [
@@ -193,7 +225,7 @@ def test_every_way_to_close_the_question_means_not_now(tmp_path, monkeypatch, cl
         assert not topic_keeper.answered(ws, ask.id, "maybe next week")
     monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 10**9)      # not even when it is small by now
     rounds(am, 2)
-    assert am.model.asked == [] and len(am.rows) == 1
+    assert am.model.asked == [] and am.rows == []
     was = all_words(ws)
 
     async def later():

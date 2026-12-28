@@ -19,6 +19,9 @@
  * listed to-do is drawn once, as the to-do, with the session's state mark.
  * To-dos ticked in this client are hidden until the feed agrees.
  *
+ * `answerable`: an ask an agent is waiting on (it has a session) or one that
+ * offers choices can be answered on the page; a plain to-do has no field.
+ *
  * Pure: the store and the project list in, the page's groups out, so the
  * docked list's count and the strip's dot agree with the page.
  */
@@ -42,6 +45,8 @@ export interface TodoItem {
   /** The ask's id (a recorded to-do); null for a session item. */
   askId: string | null;
   text: string;
+  /** The choices the agent offered with an ask; [] when none. */
+  options: string[];
   sessionId: string | null;
   sessionName: string | null;
   /** The session's worker; null = Orbital. */
@@ -98,6 +103,7 @@ function askItem(t: TodoEntry, rows: Map<string, WorkbenchFeedRow>, done: boolea
     projectId: t.project_id,
     askId: t.id,
     text: t.text,
+    options: t.options ?? [],
     sessionId: t.session_id,
     sessionName: t.session_name ?? row?.name ?? null,
     agent: t.agent ?? row?.agent ?? null,
@@ -105,6 +111,11 @@ function askItem(t: TodoEntry, rows: Map<string, WorkbenchFeedRow>, done: boolea
     time: (done ? t.closed_at : t.opened) ?? t.opened ?? t.closed_at,
     dateOnly: true,
   };
+}
+
+/** Can this to-do be answered on the page? */
+export function answerable(item: Pick<TodoItem, 'kind' | 'sessionId' | 'options'>): boolean {
+  return item.kind === 'ask' && (!!item.sessionId || item.options.length > 0);
 }
 
 /** A session waits on the user for a permission or a question. */
@@ -144,6 +155,7 @@ export function buildTodo(feed: FeedState, projects: readonly TodoProject[]): To
         projectId: row.project_id,
         askId: null,
         text: need.text || row.name || '',
+        options: [],
         sessionId: row.session_id,
         sessionName: row.name,
         agent: row.agent,

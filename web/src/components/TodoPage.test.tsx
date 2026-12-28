@@ -200,6 +200,95 @@ describe('To-do page', () => {
     expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'scratch', sessionId: 'NEW1' });
   });
 
+  describe('answering on the page', () => {
+    const ASKS = [
+      todo({ project_id: 'proj-a', id: 'c00001', text: 'Buy the slot?', options: ['buy', 'skip'], session_id: 'S1', session_name: 'Outreach', agent: 'codex' }),
+      todo({ project_id: 'proj-a', id: 'c00002', text: 'Which cover?', session_id: 'S1', session_name: 'Outreach', agent: 'codex' }),
+      todo({ project_id: 'proj-a', id: 'c00003', text: 'Resume the pause?', session_id: 'S9', session_name: 'Daily run' }),
+      todo({ project_id: 'proj-a', id: 'c00004', text: 'Sort the old notes?', options: ['Sort them', 'Leave them'] }),
+      todo({ project_id: 'scratch', id: 'aaaaa1', text: 'Renew the domain' }),
+    ];
+    const BODY = { rows: [] as WorkbenchFeedRow[], todos: ASKS, ticked: [] as TodoEntry[] };
+    const field = (text: string) => within(cardWith(text)).getByTestId('todo-field');
+
+    it('an ask an agent waits on or one with choices has a field; a plain to-do has none; nothing shows Send yet', async () => {
+      await renderPage({}, BODY);
+      expect(within(cardWith('Buy the slot?')).getAllByTestId('todo-option').map((o) => o.textContent)).toEqual(['buy', 'skip']);
+      expect(field('Which cover?')).toBeInTheDocument();
+      expect(within(cardWith('Sort the old notes?')).getByTestId('todo-field')).toBeInTheDocument();
+      expect(within(cardWith('Renew the domain')).queryByTestId('todo-answer')).toBeNull();
+      expect(screen.queryByTestId('todo-send')).toBeNull();
+    });
+
+    it('filling does not open the session and sends nothing; a second tap clears the choice', async () => {
+      const { setRoute } = await renderPage({}, BODY);
+      const buy = within(cardWith('Buy the slot?')).getAllByTestId('todo-option')[0];
+      fireEvent.click(buy);
+      fireEvent.click(field('Which cover?'));
+      expect(setRoute).not.toHaveBeenCalled();
+      expect(buy).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('todo-send')).toHaveTextContent('Send answer');
+      expect(apiMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+      fireEvent.click(buy);
+      expect(screen.queryByTestId('todo-send')).toBeNull();
+    });
+
+    it('one Send delivers every filled answer: one message per conversation, the session-less ask to its own route; blanks stay', async () => {
+      const injects: Record<string, unknown>[] = [];
+      let answered: unknown = null;
+      await renderPage({
+        'POST /api/v2/agents/proj-a/inject': (init) => { injects.push(JSON.parse(init!.body!)); return { status: 'started' }; },
+        'POST /api/v2/workbench/proj-a/asks/c00004/answer': (init) => { answered = JSON.parse(init!.body!); return { status: 'ok', closed: true }; },
+      }, BODY);
+      fireEvent.click(within(cardWith('Buy the slot?')).getAllByTestId('todo-option')[1]);
+      fireEvent.change(field('Which cover?'), { target: { value: 'the blue one' } });
+      fireEvent.click(within(cardWith('Sort the old notes?')).getAllByTestId('todo-option')[0]);
+      expect(screen.getByTestId('todo-send')).toHaveTextContent('Send 3 answers');
+      fireEvent.click(screen.getByTestId('todo-send'));
+      await screen.findByText('Sent');
+      expect(injects).toHaveLength(1);
+      expect(injects[0]).toMatchObject({
+        session_id: 'S1', target: 'codex', pinned: true,
+        content: '[Answer to ask c00001, already closed: "Buy the slot?"]\nskip\n\n'
+          + '[Answer to ask c00002, already closed: "Which cover?"]\nthe blue one',
+        ask_answers: [{ id: 'c00001', answer: 'skip' }, { id: 'c00002', answer: 'the blue one' }],
+      });
+      expect(answered).toEqual({ answer: 'Sort them' });
+      // The answered ones are off the list; the one left blank stays.
+      await waitFor(() => expect(cards().map((c) => c.getAttribute('data-key'))).toEqual(['scratch/aaaaa1', 'proj-a/c00003']));
+      expect(screen.queryByTestId('todo-send')).toBeNull();
+    });
+
+    it("Enter in a field sends; to Orbital's own conversation it carries no target; an IME commit does not send", async () => {
+      const injects: Record<string, unknown>[] = [];
+      await renderPage({
+        'POST /api/v2/agents/proj-a/inject': (init) => { injects.push(JSON.parse(init!.body!)); return { status: 'started' }; },
+      }, BODY);
+      const input = field('Resume the pause?');
+      fireEvent.change(input, { target: { value: 'okay' } });
+      fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+      fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+      expect(injects).toHaveLength(0);
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await screen.findByText('Sent');
+      expect(injects).toHaveLength(1);
+      expect(injects[0]).toMatchObject({ session_id: 'S9', ask_id: 'c00003', ask_answer: 'okay' });
+      expect(injects[0]).not.toHaveProperty('target');
+      expect(injects[0]).not.toHaveProperty('ask_answers');
+    });
+
+    it('an answer that could not be sent stays on its card', async () => {
+      await renderPage({
+        'POST /api/v2/agents/proj-a/inject': () => { throw new Error('offline'); },
+      }, BODY);
+      fireEvent.change(field('Which cover?'), { target: { value: 'the blue one' } });
+      fireEvent.click(screen.getByTestId('todo-send'));
+      await screen.findByText('Failed to send message. Please try again.');
+      expect(field('Which cover?')).toHaveValue('the blue one');
+      expect(screen.getByTestId('todo-send')).toBeEnabled();
+    });
+  });
+
   it('an empty page is the add line alone', async () => {
     await renderPage({}, { rows: [], todos: [], ticked: [] });
     expect(screen.getByTestId('todo-add')).toBeInTheDocument();

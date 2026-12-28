@@ -7,10 +7,14 @@
  * Float card's anatomy (TaskCard / `.wb-card`), not the component — a ring in
  * the dot column, the text (up to two lines), a meta line only when the to-do
  * has a session (13px logo · session name · its state mark), the age on the
- * right. No reply field, no drop button.
+ * right. No drop button.
  *
- *  - Click anywhere but the ring and the arrow: open the session. A to-do
- *    with no session does nothing on click.
+ *  - Click anywhere but the ring, the arrow and the answer: open the session.
+ *    A to-do with no session does nothing on click.
+ *  - An ask an agent waits on, or one with choices, is answered here: its
+ *    choices (a tap selects, a second tap clears) and one line for words.
+ *    Nothing goes out from the card: the page's one Send delivers every
+ *    filled answer together, and Enter in a field presses it.
  *  - The ring ticks it (the page writes `done by:user`). In the Done fold the
  *    ring is filled and a click unticks it.
  *  - A to-do with no session shows, on hover, an arrow in place of the age:
@@ -26,7 +30,8 @@ import { useT } from '../../i18n/useT';
 import { formatRelativeTime } from '../../utils/relativeTime';
 import { getAgentIcon, MAIN_AGENT_HANDLE } from '../../utils/agentIcons';
 import { NeedMark } from '../SessionStatusGlyph';
-import type { TodoItem } from './todoModel';
+import { EMPTY_DRAFT, type AskDraft } from '../../hooks/useAskDrafts';
+import { answerable, type TodoItem } from './todoModel';
 
 export interface TodoCardProps {
   item: TodoItem;
@@ -43,6 +48,11 @@ export interface TodoCardProps {
   onTick: (item: TodoItem) => void;
   onUntick: (item: TodoItem) => void;
   onHandOff: (item: TodoItem) => void;
+  /** The answer being filled here; with `onDraft`, the card shows its field. */
+  draft?: AskDraft;
+  onDraft?: (item: TodoItem, draft: AskDraft) => void;
+  /** Enter in the field: send every filled answer. */
+  onSend?: () => void;
 }
 
 /** `code` spans in the text (asks are written in markdown). */
@@ -69,7 +79,7 @@ export function todoAge(item: Pick<TodoItem, 'time' | 'dateOnly'>, t: ReturnType
 
 export default function TodoCard({
   item, done = false, fresh = false, leaving = false, starting = false,
-  agentName, onOpen, onTick, onUntick, onHandOff,
+  agentName, onOpen, onTick, onUntick, onHandOff, draft = EMPTY_DRAFT, onDraft, onSend,
 }: TodoCardProps) {
   const t = useT();
   const hasSession = !!item.sessionId;
@@ -77,10 +87,12 @@ export default function TodoCard({
   const icon = getAgentIcon(slug);
   const agentLabel = slug === MAIN_AGENT_HANDLE ? 'Orbital' : agentName(slug);
   const ringless = item.kind === 'session';
+  const answering = !done && !leaving && !!onDraft && answerable(item);
   const cls = [
     'td-card',
     hasSession ? 'has-session' : '',
     done ? 'is-done' : '',
+    answering ? 'has-answer' : '',
     fresh ? 'is-fresh' : '',
     leaving ? 'is-leaving is-ticked' : '',
   ].filter(Boolean).join(' ');
@@ -149,6 +161,50 @@ export default function TodoCard({
               {item.sessionName || t('workbench.card.untitled')}
             </span>
             {stateMark}
+          </div>
+        )}
+        {answering && (
+          // Nothing in here opens the session.
+          <div className="td-answer" data-testid="todo-answer" onClick={(e) => e.stopPropagation()}>
+            {item.options.length > 0 && (
+              <div className="td-opts" role="group" aria-label={item.text}>
+                {item.options.map((option) => {
+                  const on = draft.picked === option;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      className={`td-opt${on ? ' is-on' : ''}`}
+                      aria-pressed={on}
+                      data-testid="todo-option"
+                      onClick={() => onDraft?.(item, { ...draft, picked: on ? null : option })}
+                    >
+                      {option}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {/* The field grows with its words: the hidden copy sets the height. */}
+            <div className="td-field">
+              <div aria-hidden="true" className="td-fieldin is-copy">{`${draft.text}\u200b`}</div>
+              <textarea
+                rows={1}
+                className="td-fieldin"
+                value={draft.text}
+                aria-label={item.text}
+                placeholder={t(item.options.length > 0 ? 'chat.ask.placeholderOptions' : 'chat.ask.placeholder')}
+                data-testid="todo-field"
+                onChange={(e) => onDraft?.(item, { ...draft, text: e.target.value })}
+                onKeyDown={(e) => {
+                  // Enter that commits an IME candidate is not a send.
+                  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (e.key !== 'Enter' || e.shiftKey) return;
+                  e.preventDefault();
+                  onSend?.();
+                }}
+              />
+            </div>
           </div>
         )}
       </div>

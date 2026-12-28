@@ -1938,12 +1938,27 @@ async def inject_message(project_id: str, req: InjectRequest):
     the session read up to what was there before it (spec 228), whichever
     client sent it. A script's send carries none and clears nothing."""
     if not req.nonce:
-        return await _inject_message(project_id, req)
+        return await _send_or_reopen(project_id, req)
     from agent_os.api.routes import workbench as workbench_routes
     seen = await workbench_routes.latest_reply(project_id, req.session_id)
-    body = await _inject_message(project_id, req)
+    body = await _send_or_reopen(project_id, req)
     await workbench_routes.mark_read(project_id, seen)
     return body
+
+
+async def _send_or_reopen(project_id: str, req: InjectRequest):
+    """A refused send delivered nothing: the asks it answered are open again
+    (each only while this answer is still what closed it), so the words can
+    be sent again from the card or the To-do page they were typed on."""
+    try:
+        return await _inject_message(project_id, req)
+    except HTTPException:
+        answers = _answers_of(req)
+        if answers:
+            from agent_os.api.routes.workbench import reopen_answers
+            await asyncio.to_thread(reopen_answers, project_id, [
+                {"id": ask_id, "answer": words, "closed": True} for ask_id, words in answers])
+        raise
 
 
 def _answers_of(req: InjectRequest) -> list[tuple[str, str]]:

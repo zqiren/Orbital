@@ -27,7 +27,7 @@ import tempfile
 from datetime import datetime, timezone
 
 from agent_os.agent import topic_import, topic_move, topic_rules, topic_tidy, topics
-from agent_os.agent.context import MEMORY_TIDY_KIND, ask_card_row
+from agent_os.agent.context import MEMORY_TIDY_KIND
 
 logger = logging.getLogger(__name__)
 
@@ -115,8 +115,8 @@ class TopicKeeper:
             worker = "" if keyed else await self._pinned_worker(handle)
             if not keyed and not worker:
                 return
-            if asking and session_id:
-                await self._ask_user(project_id, session_id, workspace, worker)
+            if asking:
+                await self._ask_user(project_id, workspace, worker)
             if job is None or not memory_editor.claim(workspace):
                 return
             try:
@@ -225,9 +225,10 @@ class TopicKeeper:
             "_meta": {"event": "memory_tidy", "outcome": "topics_started", "backup": folder}})
         topics.update_state(workspace, told=True)
 
-    async def _ask_user(self, project_id: str, session_id: str | None, workspace: str,
-                        worker: str) -> None:
-        """The one question, as an ordinary ask card."""
+    async def _ask_user(self, project_id: str, workspace: str, worker: str) -> None:
+        """The one question, as an ask of the project: on the To-do page, in
+        no conversation. No conversation asked it, and the round that happened
+        to end first may be a scheduled run nobody is reading."""
         from agent_os.agent import asks
         from agent_os.api.routes.agents_v2 import _card_lang
         state = topics.read_state(workspace)
@@ -245,8 +246,6 @@ class TopicKeeper:
         if opened is None:
             return
         topics.update_state(workspace, ask={"id": opened.id, "yes": yes, "no": no})
-        folded = {a.id: a for a in await asyncio.to_thread(asks.read_asks, topics.orbital_dir(workspace))}
-        await self._row(project_id, session_id, ask_card_row(folded.get(opened.id, opened)))
         ws = getattr(self._am, "_ws", None)
         if ws is not None:
             ws.broadcast(project_id, {"type": "workbench.changed", "project_id": project_id})

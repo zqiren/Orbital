@@ -111,6 +111,44 @@
 .td-state { flex: none; display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: 6px; }
 .td-state.need { color: var(--color-accent); }
 
+/* The answer, on an ask an agent waits on or one with choices: the choices
+   as pills, one quiet line for words. The page's Send delivers it. */
+.td-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; cursor: default; }
+.td-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.td-opt {
+  max-width: 100%; padding: 3px 12px; border-radius: 16px; border: 1px solid var(--color-border); text-align: left;
+  font-size: var(--text-body); line-height: var(--td-lh); color: var(--color-primary); overflow-wrap: anywhere;
+  transition: background-color .15s, border-color .15s, color .15s;
+}
+.td-opt:hover { background: var(--color-card-hover); border-color: color-mix(in srgb, var(--color-secondary) 40%, transparent); }
+.td-opt.is-on { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-card); }
+.td-field { display: grid; min-width: 0; }
+.td-fieldin {
+  grid-area: 1 / 1; min-width: 0; width: 100%; box-sizing: border-box; padding: 5px 10px; border-radius: 8px;
+  border: 1px solid transparent; font-size: var(--text-body); line-height: var(--td-lh);
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.td-fieldin.is-copy { visibility: hidden; }
+textarea.td-fieldin {
+  resize: none; overflow: hidden; outline: none; color: var(--color-primary);
+  background: color-mix(in srgb, var(--wb-tint) 60%, transparent); transition: border-color .15s, background-color .15s;
+}
+textarea.td-fieldin::placeholder { color: var(--color-muted); }
+textarea.td-fieldin:focus { border-color: var(--color-accent); background: transparent; }
+.wb-phone .td-opt { min-height: 44px; }
+.wb-phone .td-fieldin { padding: 10px; font-size: 16px; }
+
+/* The one Send for every filled answer, above where the toast shows. */
+.td-sendbar { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 61; max-width: 90%; }
+.td-send {
+  display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: 18px; white-space: nowrap;
+  background: var(--color-accent); color: #fff; font-size: var(--text-body); font-weight: 500;
+  box-shadow: 0 8px 24px rgb(0 0 0 / .18); animation: td-toast-in .2s ease-out;
+}
+.td-send:disabled { opacity: .6; cursor: default; }
+.td-page.has-send .td-toast { bottom: 64px; }
+.td-page.has-send .td-col { padding-bottom: 72px; }
+
 /* Age on the right; on a to-do with no session the hover arrow takes its place. */
 .td-side { position: relative; flex: none; min-width: 52px; display: flex; align-items: center; justify-content: flex-end; height: var(--td-lh); }
 .td-time {
