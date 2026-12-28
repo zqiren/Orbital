@@ -12,17 +12,19 @@
  * user's rules. It also names the files a merge left out for holding a
  * password or key, and keeps the way to sort a large project's old notes after
  * the user said "not now" to that question. When the user's own rules have
- * grown long it offers to clean them up, on a click, and says what moved.
+ * grown long it offers to clean them up, on a click, and says what moved. Each
+ * of the three offers says at its button what is kept (spec 231).
  *
  * A project whose memory is not in topic files yet, or with no such notes,
  * shows `fallback`. Nothing renders while the first answer loads.
  */
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import { mergeProgress, parseAgentNotes, type AgentNotes } from '../utils/agentNotes';
+import HintBubble from './HintBubble';
 import HintSign from './HintSign';
 import { X } from './icons';
 
@@ -40,6 +42,40 @@ interface AgentNotesCardProps {
 const CARD = 'w-full rounded-[var(--r-card)] border border-border bg-card px-3.5 py-3 text-left text-body text-primary shadow-[0_1px_2px_rgb(0_0_0/0.04)]';
 const LINE = 'flex items-center gap-3 max-md:flex-col max-md:items-start';
 const BUTTON = 'shrink-0 px-3 py-1 max-md:py-1.5 rounded-full border border-border text-body text-primary hover:bg-card-hover hover:border-secondary/40 transition-colors duration-150 disabled:opacity-50';
+
+/** The button of an offer, with what is kept: a bubble above it on hover and
+ *  keyboard focus, and on a phone, which has no hover, a caption under it. The
+ *  caption is in the page at every width so that the button is always described
+ *  by it. */
+function OfferButton({ label, keep, disabled, onClick }: { label: string; keep: string; disabled: boolean; onClick: () => void }) {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  const keepId = useId();
+  const closeTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(closeTimer.current), []);
+  const show = () => { window.clearTimeout(closeTimer.current); setOpen(true); };
+  const closeSoon = () => { closeTimer.current = window.setTimeout(close, 200); };  // time to reach the bubble
+  return (
+    <span className="relative inline-flex shrink-0 max-md:flex-col max-md:items-start max-md:gap-1.5">
+      <button type="button" className={BUTTON} disabled={disabled} aria-describedby={keepId}
+        onPointerEnter={(e) => { if (e.pointerType !== 'touch') show(); }}
+        onPointerLeave={(e) => { if (e.pointerType !== 'touch') closeSoon(); }}
+        onFocus={(e) => { if (e.currentTarget.matches(':focus-visible')) show(); }}
+        onBlur={close}
+        // The click disables the button, and a disabled button reports no leave.
+        onClick={() => { close(); onClick(); }}>
+        {label}
+      </button>
+      {open && (
+        <HintBubble onClose={close} className="bottom-full right-0 mb-1.5 max-md:hidden"
+          onPointerEnter={show} onPointerLeave={closeSoon}>
+          {keep}
+        </HintBubble>
+      )}
+      <span id={keepId} data-testid="keep-caption" className="text-caption text-secondary md:hidden">{keep}</span>
+    </span>
+  );
+}
 
 export default function AgentNotesCard({ projectId, agents, pinned, className = '', fallback = null }: AgentNotesCardProps) {
   const t = useT();
@@ -126,10 +162,8 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
             {t('agentNotes.sort.waiting', { tokens: notes.unsorted.toLocaleString('en-US') })}{' '}
             <HintSign label={t('agentNotes.sort.hintAria')} keepInside>{t('agentNotes.sort.hint', { payer })}</HintSign>
           </span>
-          <button type="button" className={BUTTON} disabled={busy}
-            onClick={() => void send('sort', { agent: pinned ?? '' }, refresh)}>
-            {t('agentNotes.sort')}
-          </button>
+          <OfferButton label={t('agentNotes.sort')} keep={t('agentNotes.sort.keep')} disabled={busy}
+            onClick={() => void send('sort', { agent: pinned ?? '' }, refresh)} />
         </div>
       )}
       {own}
@@ -167,9 +201,11 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
               : t('agentNotes.clean.waiting', { tokens: own.tokens.toLocaleString('en-US') })}{' '}
             <HintSign label={t('agentNotes.clean.hintAria')} keepInside>{t('agentNotes.clean.hint', { payer })}</HintSign>
           </span>
-          <button type="button" className={BUTTON} disabled={busy} onClick={post('clean-rules')}>
-            {t(own.state === 'failed' ? 'agentNotes.retry' : 'agentNotes.clean')}
-          </button>
+          {own.state === 'failed' ? (
+            <button type="button" className={BUTTON} disabled={busy} onClick={post('clean-rules')}>{t('agentNotes.retry')}</button>
+          ) : (
+            <OfferButton label={t('agentNotes.clean')} keep={t('agentNotes.clean.keep')} disabled={busy} onClick={post('clean-rules')} />
+          )}
         </div>
         <button type="button" disabled={busy} aria-label={t('agentNotes.clean.dismiss')} onClick={post('clean-rules-seen')}
           className="-mr-1.5 inline-flex shrink-0 items-center justify-center rounded-lg p-1.5 max-md:-mt-1 max-md:p-2 text-muted transition-colors duration-150 hover:text-primary disabled:opacity-50">
@@ -245,10 +281,8 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
           {t(`agentNotes.found.${n === 1 ? 'one' : 'other'}`, { agents: agentNames, n })}{' '}
           <HintSign label={t('agentNotes.hintAria')} keepInside>{t('agentNotes.hint', { tokens, payer })}</HintSign>
         </span>
-        <button type="button" className={BUTTON} disabled={busy}
-          onClick={() => void send('merge', { agent: pinned ?? '' }, refresh)}>
-          {t('agentNotes.merge')}
-        </button>
+        <OfferButton label={t('agentNotes.merge')} keep={t('agentNotes.keep')} disabled={busy}
+          onClick={() => void send('merge', { agent: pinned ?? '' }, refresh)} />
       </div>
     );
   }

@@ -75,7 +75,7 @@ describe('AgentNotesCard', () => {
     show('claude-code', true);
     expect((await screen.findByTestId('agent-notes-card')).textContent).toContain('Claude Code 对这个项目有 30 条笔记。');
     fireEvent.click(screen.getByLabelText('关于合并这些笔记'));
-    expect(screen.getByText('约 12,345 token，用量计入你的 Claude Code 套餐。原文件不会改动。')).toBeTruthy();
+    expect(screen.getByText('约 12,345 token，用量计入你的 Claude Code 套餐。')).toBeTruthy();
   });
 
   it('shows nothing when no agent here can merge, or when all is merged', async () => {
@@ -216,6 +216,80 @@ describe('AgentNotesCard', () => {
       get = own({ state: 'done' });
       await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
       expect(screen.getByTestId('agent-notes-cleaned')).toBeTruthy();
+    });
+  });
+
+  describe('what is kept, said at the button', () => {
+    const rules = (more: object = {}) => ({ state: 'hint', tokens: 5230, moved: [], repeats: 0, ...more });
+    const offers = [
+      ['Merge into project memory', 'The original files stay unchanged.'],
+      ['Sort them', 'All note text is kept.'],
+      ['Clean up', 'Rules are kept, word for word.'],
+    ] as const;
+    /** The Tab key first: the DOM tells keyboard focus from the rest by it. */
+    const tabTo = (button: HTMLElement) => act(() => { fireEvent.keyDown(document.body, { key: 'Tab' }); button.focus(); });
+    const tip = () => screen.queryByRole('tooltip')?.textContent;
+
+    it.each(offers)('%s: opens on hover and keyboard focus, closes on leave, blur and Escape', async (label, words) => {
+      get = answerWith({ unsorted: 120000, own_rules: rules() });
+      show();
+      const button = await screen.findByText(label);
+      vi.useFakeTimers();
+      expect(document.getElementById(button.getAttribute('aria-describedby')!)?.textContent).toBe(words);
+      expect(tip()).toBeUndefined();
+
+      fireEvent.pointerEnter(button, { pointerType: 'mouse' });
+      expect(tip()).toBe(words);
+      fireEvent.pointerLeave(button, { pointerType: 'mouse' });
+      act(() => { vi.advanceTimersByTime(250); });
+      expect(tip()).toBeUndefined();
+
+      fireEvent.pointerEnter(button, { pointerType: 'mouse' });
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(tip()).toBeUndefined();
+
+      tabTo(button);
+      expect(tip()).toBe(words);
+      fireEvent.keyDown(button, { key: 'Escape' });
+      expect(tip()).toBeUndefined();
+      act(() => button.blur());
+      tabTo(button);
+      expect(tip()).toBe(words);
+      act(() => button.blur());
+      expect(tip()).toBeUndefined();
+
+      fireEvent.pointerEnter(button, { pointerType: 'touch' });
+      expect(tip()).toBeUndefined();
+    });
+
+    it('goes away on the click, which acts at once, and does not come back when it failed', async () => {
+      get = answerWith();
+      post = new Error('offline');
+      show();
+      const button = await screen.findByText('Merge into project memory') as HTMLButtonElement;
+      fireEvent.pointerEnter(button, { pointerType: 'mouse' });
+      fireEvent.click(button);
+      expect(posts.length).toBe(1);
+      expect(tip()).toBeUndefined();
+      await waitFor(() => expect(button.disabled).toBe(false));
+      expect(tip()).toBeUndefined();
+    });
+
+    it('is not on Try again, Got it or the X', async () => {
+      const silent = (button: HTMLElement) => {
+        fireEvent.pointerEnter(button, { pointerType: 'mouse' });
+        tabTo(button);
+        expect(tip()).toBeUndefined();
+        expect(button.hasAttribute('aria-describedby')).toBe(false);
+      };
+      get = answerWith({
+        folders: [folder({ state: 'stopped', left: 12 })], left_out: ['keys.md'], own_rules: rules({ state: 'failed' }),
+      });
+      show();
+      const retries = await screen.findAllByText('Try again');
+      expect(retries.length).toBe(2);
+      [...retries, screen.getByText('Got it'), screen.getByLabelText('Dismiss')].forEach(silent);
+      expect(screen.queryByTestId('keep-caption')).toBeNull();
     });
   });
 
