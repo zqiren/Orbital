@@ -495,17 +495,13 @@ def test_credentials_line_names_the_tool_only_when_it_exists():
     assert "Settings → Browser Sign-In" in without
 
 
-def _worker_prompt(tmp_path, *, pinned, single_line=False, monkeypatch=None):
+def _worker_prompt(tmp_path, *, pinned):
     from agent_os.agent import sub_agent_prompt as sap
-    if monkeypatch is not None:
-        monkeypatch.setattr(sap, "_single_line_prompt", lambda: single_line)
     return sap.render_sub_agent_prompt(str(tmp_path), None, "codex", ["codex"], pinned=pinned)
 
 
 def test_pinned_worker_may_draft_the_goals_file(tmp_path):
     text = _worker_prompt(tmp_path, pinned=True)
-    # One sentence, found in the text itself: on Windows the prompt is a
-    # single line, so there is no line that starts with it.
     assert ('instructions/project_goals.md when an "[Orbital memory]" message asks '
             'you to draft or revise it') in " ".join(text.split())
 
@@ -515,15 +511,10 @@ def test_pinned_worker_may_draft_the_goals_file(tmp_path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("pinned", [False, True])
-@pytest.mark.parametrize("single_line", [False, True])
-def test_worker_prompt_lets_a_clear_request_change_the_files(tmp_path, monkeypatch,
-                                                             pinned, single_line):
-    text = _worker_prompt(tmp_path, pinned=pinned, single_line=single_line,
-                          monkeypatch=monkeypatch)
+def test_worker_prompt_lets_a_clear_request_change_the_files(tmp_path, pinned):
+    text = _worker_prompt(tmp_path, pinned=pinned)
     assert "authoritative" not in text
     assert "ask for clarification rather than proceeding" not in text
     assert "They guide your work" in text
     assert "clearly changes something they say, do what is asked" in text
     assert "consequential and unresolved" in text
-    if single_line:
-        assert "\n" not in text

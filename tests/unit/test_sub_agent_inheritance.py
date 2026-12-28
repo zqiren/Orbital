@@ -173,50 +173,10 @@ class TestRenderSubAgentPromptPaths:
             assert "beta/SKILL.md" not in prompt and "beta\\SKILL.md" not in prompt
             assert paths.skills_dir in prompt
 
-    def test_render_sub_agent_prompt_contains_no_newlines(self, workspace, monkeypatch):
-        """Regression guard against the Windows claude.exe argv-newline hang.
-
-        1109 W2: the flattening applies on Windows only (where the hang is);
-        see test_render_sub_agent_prompt_keeps_whole_sentences for POSIX.
-
-        Any `\\n` in the string passed via ClaudeAgentOptions.system_prompt
-        (preset/append dict) is forwarded to claude.exe's
-        ``--append-system-prompt`` argv value, which on Windows v2.1.138 under
-        streaming SDK mode causes a 60s+ silent stdout hang. The renderer must
-        emit a single-line prompt so no newline ever reaches argv.
-        See docs/investigations/TRIGGER-orbital-prompt-content.md.
-        """
-        # Realistic inputs: peer with existing MEMORY.md (so the
-        # "Other sub-agents" block renders), skills present.
-        paths = ProjectPaths(workspace)
-        os.makedirs(paths.skills_dir, exist_ok=True)
-        with open(os.path.join(paths.skills_dir, "alpha.md"), "w") as f:
-            f.write("# alpha")
-        ensure_memory_md(workspace, "codex")  # peer w/ MEMORY.md
-        import agent_os.agent.sub_agent_prompt as sap
-        monkeypatch.setattr(sap, "_single_line_prompt", lambda: True)
-
-        prompt = render_sub_agent_prompt(
-            workspace=workspace,
-            namespace=None,
-            agent_slug="claude-code",
-            enabled_sub_agents=["claude-code", "codex"],
-        )
-        # Whole sentences joined by a space, never "; " mid-sentence.
-        assert "concise (target: under 2KB total)" in prompt
-        assert "\n" not in prompt, (
-            f"render_sub_agent_prompt produced a newline-containing string "
-            f"(len={len(prompt)}, first newline at "
-            f"{prompt.find(chr(10))}); see "
-            f"docs/investigations/TRIGGER-orbital-prompt-content.md"
-        )
-
     @pytest.mark.parametrize("pinned", [False, True])
-    def test_render_sub_agent_prompt_keeps_whole_sentences(self, workspace, monkeypatch, pinned):
-        """1109 W2: off Windows the prompt keeps its line breaks, and no
+    def test_render_sub_agent_prompt_keeps_whole_sentences(self, workspace, pinned):
+        """1109 W2: the text keeps its line breaks, and no
         sentence is cut by the old "; " join ("concise; (target: …")."""
-        import agent_os.agent.sub_agent_prompt as sap
-        monkeypatch.setattr(sap, "_single_line_prompt", lambda: False)
         ensure_memory_md(workspace, "codex")
         prompt = render_sub_agent_prompt(
             workspace=workspace, namespace=None, agent_slug="claude-code",
@@ -270,26 +230,19 @@ class TestMemoryMdLifecycle:
 
 
 # ---------------------------------------------------------------------------
-# 6. SDKTransport.system_prompt forwarding
+# 6-7. No transport passes Orbital's text as a system prompt (spec 229)
 # ---------------------------------------------------------------------------
 
 
-class TestSDKTransportSystemPrompt:
+class TestNoOrbitalSystemPrompt:
     @pytest.mark.asyncio
-    async def test_sdk_transport_passes_system_prompt_as_preset_append_dict(self):
-        """system_prompt is forwarded as a preset/append dict, NOT a plain string.
-
-        Plain-string `system_prompt` maps to claude-agent-sdk's
-        ``--system-prompt <text>`` (REPLACE) which stalls claude.exe's
-        ``Query.initialize`` for the full 60s timeout on Windows
-        (Tier 3 trace W1 classification, ``TRACE-windows-dispatch-bug.md``).
-        The dict shape ``{type:preset, preset:claude_code, append:<text>}``
-        maps to ``--append-system-prompt <text>``, which preserves
-        claude-code's default system prompt and avoids the stall.
-        """
+    @pytest.mark.parametrize("ephemeral", [False, True])
+    async def test_sdk_worker_keeps_claude_codes_own_prompt_and_no_more(self, ephemeral):
+        """With no value at all the SDK passes ``--system-prompt ""``, which
+        would leave the worker without Claude Code's own prompt."""
         from agent_os.agent.transports.sdk_transport import SDKTransport
 
-        transport = SDKTransport(system_prompt="YOU ARE A SUB-AGENT")
+        transport = SDKTransport(ephemeral=ephemeral)
         with patch(
             "agent_os.agent.transports.sdk_transport.ClaudeSDKClient"
         ) as MockClient, patch(
@@ -297,86 +250,11 @@ class TestSDKTransportSystemPrompt:
         ) as MockOptions:
             MockClient.return_value.connect = AsyncMock()
             await transport.start("claude", [], "/workspace")
-
-            opts_kwargs = MockOptions.call_args[1]
-            sp = opts_kwargs.get("system_prompt")
-            assert isinstance(sp, dict), f"expected dict, got {type(sp).__name__}: {sp!r}"
-            assert sp.get("type") == "preset"
-            assert sp.get("preset") == "claude_code"
-            assert sp.get("append") == "YOU ARE A SUB-AGENT"
+        assert MockOptions.call_args[1].get("system_prompt") == (
+            None if ephemeral else {"type": "preset", "preset": "claude_code"})
 
     @pytest.mark.asyncio
-    async def test_sdk_transport_omits_system_prompt_when_none(self):
-        from agent_os.agent.transports.sdk_transport import SDKTransport
-
-        transport = SDKTransport()  # no system_prompt
-        with patch(
-            "agent_os.agent.transports.sdk_transport.ClaudeSDKClient"
-        ) as MockClient, patch(
-            "agent_os.agent.transports.sdk_transport.ClaudeAgentOptions"
-        ) as MockOptions:
-            MockClient.return_value.connect = AsyncMock()
-            await transport.start("claude", [], "/workspace")
-            opts_kwargs = MockOptions.call_args[1]
-            assert "system_prompt" not in opts_kwargs
-
-
-# ---------------------------------------------------------------------------
-# 7. PipeTransport writes system_prompt file + flag + cleans up
-# ---------------------------------------------------------------------------
-
-
-class TestPipeTransportSystemPrompt:
-    @pytest.mark.asyncio
-    async def test_pipe_transport_writes_system_prompt_file(self, workspace):
-        from agent_os.agent.transports.pipe_transport import (
-            PipeTransport,
-            PipeTransportConfig,
-        )
-
-        transport = PipeTransport(
-            config=PipeTransportConfig(prompt_flag="-p"),
-            system_prompt="HELLO SYSTEM",
-            agent_slug="claude-code",
-        )
-        await transport.start("claude", ["--verbose"], workspace)
-
-        captured_path: list[str] = []
-
-        def fake_run(cmd, **kwargs):
-            # Capture --append-system-prompt-file <path> from argv
-            for i, a in enumerate(cmd):
-                if a == "--append-system-prompt-file":
-                    captured_path.append(cmd[i + 1])
-            # Verify the file actually exists at this point
-            for p in captured_path:
-                assert os.path.isfile(p), f"temp file missing during dispatch: {p}"
-                with open(p, "r", encoding="utf-8") as f:
-                    assert f.read() == "HELLO SYSTEM"
-            mock = MagicMock()
-            mock.returncode = 0
-            mock.stdout = (
-                b'{"type":"assistant","message":{"content":[{"type":"text","text":"ok"}]}}\n'
-            )
-            mock.stderr = b""
-            return mock
-
-        with patch(
-            "agent_os.agent.transports.pipe_transport.subprocess.run",
-            side_effect=fake_run,
-        ):
-            response = await transport.send("hi")
-
-        assert response == "ok"
-        assert captured_path, "expected --append-system-prompt-file in argv"
-
-        # After dispatch, the temp file MUST be removed
-        for p in captured_path:
-            assert not os.path.isfile(p), f"temp file leaked after dispatch: {p}"
-
-    @pytest.mark.asyncio
-    async def test_pipe_transport_no_system_prompt_no_flag(self, workspace):
-        """If system_prompt is None, no -file flag must be added."""
+    async def test_pipe_argv_holds_no_system_prompt(self, workspace):
         from agent_os.agent.transports.pipe_transport import (
             PipeTransport,
             PipeTransportConfig,
@@ -384,58 +262,22 @@ class TestPipeTransportSystemPrompt:
 
         transport = PipeTransport(config=PipeTransportConfig(prompt_flag="-p"))
         await transport.start("claude", [], workspace)
-
-        captured_cmd = {}
-
-        def fake_run(cmd, **kwargs):
-            captured_cmd["cmd"] = list(cmd)
-            mock = MagicMock()
-            mock.returncode = 0
-            mock.stdout = b""
-            mock.stderr = b""
-            return mock
-
         with patch(
             "agent_os.agent.transports.pipe_transport.subprocess.run",
-            side_effect=fake_run,
-        ):
+            return_value=MagicMock(returncode=0, stdout=b"", stderr=b""),
+        ) as run:
             await transport.send("hi")
+        assert run.call_args.args[0] == ["claude", "-p", "hi"]
 
-        assert "--append-system-prompt-file" not in captured_cmd["cmd"]
-
-    @pytest.mark.asyncio
-    async def test_pipe_transport_cleans_up_on_timeout(self, workspace):
-        """Temp file is removed even when subprocess.run raises TimeoutExpired."""
-        from agent_os.agent.transports.pipe_transport import (
-            PipeTransport,
-            PipeTransportConfig,
-        )
-
-        transport = PipeTransport(
-            config=PipeTransportConfig(prompt_flag="-p"),
-            system_prompt="will time out",
-            agent_slug="claude-code",
-        )
-        await transport.start("claude", [], workspace)
-
-        captured_paths: list[str] = []
-
-        def fake_run(cmd, **kwargs):
-            for i, a in enumerate(cmd):
-                if a == "--append-system-prompt-file":
-                    captured_paths.append(cmd[i + 1])
-            raise subprocess.TimeoutExpired(cmd, 300)
-
-        with patch(
-            "agent_os.agent.transports.pipe_transport.subprocess.run",
-            side_effect=fake_run,
-        ):
-            response = await transport.send("slow")
-
-        assert "timed out" in response.lower()
-        assert captured_paths
-        for p in captured_paths:
-            assert not os.path.isfile(p), f"leaked tmp file: {p}"
+    @pytest.mark.parametrize("module, cls", [
+        ("sdk_transport", "SDKTransport"), ("pipe_transport", "PipeTransport"),
+        ("pi_rpc_transport", "PiRPCTransport"), ("codex_transport", "CodexTransport"),
+        ("acp_sdk_transport", "ACPSDKTransport"), ("pty_transport", "PTYTransport")])
+    def test_no_transport_takes_one(self, module, cls):
+        import importlib
+        import inspect
+        transport = getattr(importlib.import_module(f"agent_os.agent.transports.{module}"), cls)
+        assert "system_prompt" not in inspect.signature(transport.__init__).parameters
 
 
 # ---------------------------------------------------------------------------

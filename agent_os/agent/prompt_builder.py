@@ -12,8 +12,8 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 
+from agent_os.agent import topic_views
 from agent_os.agent.skills import SkillLoader, render_skill_list
-from agent_os.utils.text_io import read_text_lenient
 
 
 # ---------------------------------------------------------------------------
@@ -154,9 +154,6 @@ _NETWORK_ROUTING_GUIDANCE = (
     "hands-off mode the request may auto-deny after a few minutes; if so, "
     "complete what you can and note the gap."
 )
-
-# Maximum chars for bootstrap files
-_BOOTSTRAP_TRUNCATE = 20_000
 
 # Section separator
 _SEP = "\n\n---\n\n"
@@ -531,8 +528,8 @@ class PromptBuilder:
         if context.is_scratch:
             # A session with no project has no project directive (2026-11-29).
             return None
-        content = self._read_truncated(ProjectPaths(context.workspace).project_goals)
-        if content is None:
+        content = topic_views.rule_text(ProjectPaths(context.workspace).project_goals)
+        if not content:
             return None
         return (
             "## PROJECT DIRECTIVE\n\n"
@@ -556,8 +553,8 @@ class PromptBuilder:
     def _global_preferences(self, context: PromptContext) -> str | None:
         if not context.global_preferences_path:
             return None
-        content = self._read_truncated(context.global_preferences_path)
-        if content is None:
+        content = topic_views.rule_text(context.global_preferences_path)
+        if not content:
             return None
         return f"## Global User Preferences\n\n{content}"
 
@@ -569,8 +566,8 @@ class PromptBuilder:
         row there kills the conversation cache, backlog #38)."""
         if not context.user_memory_path:
             return None
-        content = self._read_truncated(context.user_memory_path)
-        if content is None:
+        content = topic_views.rule_text(context.user_memory_path)
+        if not content:
             return None
         return (
             "## About the User\n\n"
@@ -624,8 +621,8 @@ class PromptBuilder:
         if context.is_scratch:
             return None   # no project, no project instructions (2026-11-29)
         path = ProjectPaths(context.workspace).user_directives
-        content = self._read_truncated(path)
-        if content is None:
+        content = topic_views.rule_text(path)
+        if not content:
             return None
         return f"## Project Instructions\n\nProject instructions (user-defined, persistent across sessions):\n\n{content}"
 
@@ -940,9 +937,9 @@ class PromptBuilder:
                 "tool(s) you will use and why. Prefer the simplest approach: use the write tool\n"
                 "directly for file creation rather than shell scripts or Python programs."
             )
-        # 1109 R14: workspace-relative paths (the read tool takes them), and
-        # "read it when it matches" rather than a MUST that made every
-        # multi-step task pay for skills that only looked general.
+        # 1109 R14: "read it when it matches" rather than a MUST that made
+        # every multi-step task pay for skills that only looked general. The
+        # list is the one a worker is sent, full paths included (spec 229).
         lines = [
             "## Skills",
             "",
@@ -950,10 +947,7 @@ class PromptBuilder:
             "validated steps and known pitfalls from earlier runs.",
             "",
             "Skills available:",
-            render_skill_list([
-                *({**s, "path": f"orbital/skills/{s['dir_name']}/SKILL.md"} for s in skills),
-                *shared,
-            ]),
+            render_skill_list([*skills, *shared]),
         ]
         return "\n".join(lines)
 
@@ -1028,15 +1022,3 @@ class PromptBuilder:
         if context.os_type == "windows":
             return "Shell commands use PowerShell. Use: powershell syntax. Path separator: \\"
         return "Shell commands use bash. Path separator: /"
-
-    # -- Helpers --
-
-    @staticmethod
-    def _read_truncated(filepath: str) -> str | None:
-        """Read a file, truncating at _BOOTSTRAP_TRUNCATE chars. Returns None if missing."""
-        content = read_text_lenient(filepath, limit=_BOOTSTRAP_TRUNCATE + 1)
-        if content is None:
-            return None
-        if len(content) > _BOOTSTRAP_TRUNCATE:
-            content = content[:_BOOTSTRAP_TRUNCATE] + "\n... [truncated]"
-        return content if content.strip() else None

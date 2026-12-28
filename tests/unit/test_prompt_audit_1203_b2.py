@@ -147,7 +147,8 @@ def test_long_skill_description_is_capped_and_ends_on_a_word(tmp_path, no_shared
     body = desc[:-1]
     assert body == body.rstrip() and long.startswith(body)
     assert long[len(body)] == " "
-    assert "Skills in orbital/skills/<name>/SKILL.md:\n- short: Deploy the site." in text
+    pattern = ws / "orbital" / "skills" / "<name>" / "SKILL.md"
+    assert f"Skills in {pattern}:\n- short: Deploy the site." in text
 
 
 def test_cap_without_spaces_still_ends_cleanly():
@@ -186,12 +187,9 @@ def test_budget_tail_never_asks_for_a_skill_reflection(pct):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("pinned", [False, True])
-@pytest.mark.parametrize("single_line", [False, True])
-def test_worker_system_prompt_has_no_names_only_skills_line(tmp_path, monkeypatch,
-                                                            pinned, single_line):
+def test_worker_rules_have_no_names_only_skills_line(tmp_path, pinned):
     from agent_os.agent import sub_agent_prompt as sap
     from agent_os.agent.project_paths import ProjectPaths
-    monkeypatch.setattr(sap, "_single_line_prompt", lambda: single_line)
     paths = ProjectPaths(str(tmp_path))
     _skill(paths.skills_dir, "beta", "beta", "Does beta.")
     text = sap.render_sub_agent_prompt(str(tmp_path), None, "codex", ["codex"], pinned=pinned)

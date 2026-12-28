@@ -120,17 +120,15 @@ async def test_a_chat_open_before_the_change_gets_the_new_instructions(topic_ws,
 
 
 @pytest.mark.asyncio
-async def test_sent_again_after_a_long_talk(topic_ws, env, tmp_path):  # noqa: F811
+async def test_never_sent_again_however_long_the_talk(topic_ws, env, tmp_path):  # noqa: F811
     mgr, adapter = _manager(env), _adapter()
     log = tmp_path / "t.jsonl"
     log.write_text("")
     mgr._transcripts[("p1", "s1", "codex")] = SimpleNamespace(filepath=str(log))
     await _send(mgr, adapter, "one")
-    log.write_text("x" * (4 * topic_views.RESEND_AFTER_TOKENS - 8))
-    assert await _send(mgr, adapter, "two") == "two"
-    log.write_text("x" * (4 * topic_views.RESEND_AFTER_TOKENS))
-    assert topic_views.AGAIN_HEADER in await _send(mgr, adapter, "three")
-    assert await _send(mgr, adapter, "four") == "four"
+    for size in (500_000, 5_000_000):
+        log.write_text("x" * size)
+        assert await _send(mgr, adapter, "two") == "two"
 
 
 @pytest.mark.asyncio
@@ -162,7 +160,7 @@ async def test_dispatched_workers_get_it_and_daemon_turns_do_not(topic_ws, env):
     assert topic_views.HEADER in await _send(mgr, adapter, "do", initiator="management_agent")
 
 
-def test_worker_system_prompt_names_topics_not_the_old_files(topic_ws):
+def test_working_rules_name_topics_not_the_old_files(topic_ws):
     for kw in ({}, {"pinned": True}, {"pinned": True, "background_record": True}):
         text = sub_agent_prompt.render_sub_agent_prompt(topic_ws, None, "codex", ["codex"], **kw)
         assert os.path.join("orbital", "topics") in text

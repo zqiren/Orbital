@@ -132,14 +132,15 @@ def test_project_skill_of_same_name_shadows_global(env):
 # ---- manager prompt -----------------------------------------------------------
 
 
-_PROJECT_ONLY_SKILLS = (
-    "## Skills\n\n"
-    "If a skill below matches your task, read its SKILL.md before you start: it holds\n"
-    "validated steps and known pitfalls from earlier runs.\n\n"
-    "Skills available:\n"
-    "Skills in orbital/skills/<name>/SKILL.md:\n"
-    "- invoices: File invoices."
-)
+def _project_only_skills(ws):
+    return (
+        "## Skills\n\n"
+        "If a skill below matches your task, read its SKILL.md before you start: it holds\n"
+        "validated steps and known pitfalls from earlier runs.\n\n"
+        "Skills available:\n"
+        f"Skills in {os.path.join(str(ws), 'orbital', 'skills', '<name>', 'SKILL.md')}:\n"
+        "- invoices: File invoices."
+    )
 
 
 def _heading(path):
@@ -151,7 +152,7 @@ def test_prompt_without_global_skills_is_byte_identical(env):
     ws, _home, gdir = env
     _skill(ws / "orbital" / "skills", "invoices", FM.format(name="Invoices", desc="File invoices."))
     baseline = PromptBuilder(workspace=str(ws)).build(_ctx(ws))
-    assert _PROJECT_ONLY_SKILLS in baseline[1]
+    assert _project_only_skills(ws) in baseline[1]
     # Configured, folder missing.
     skills_mod.configure_global_skills_dir(str(gdir))
     assert PromptBuilder(workspace=str(ws)).build(_ctx(ws)) == baseline
@@ -189,7 +190,7 @@ def test_global_skill_changes_only_the_skills_section(env):
         if label != "skills":
             assert text_a == text_b, label
     skills_text = dict(parts_after)["skills"]
-    assert skills_text == _PROJECT_ONLY_SKILLS + f"\n{_heading(gpath)}\n- pdf-tidy: Tidy PDFs."
+    assert skills_text == _project_only_skills(ws) + f"\n{_heading(gpath)}\n- pdf-tidy: Tidy PDFs."
 
 
 def test_global_skill_alone_replaces_planning_discipline_with_listing(env):
@@ -207,7 +208,7 @@ def test_prompt_hides_global_skill_shadowed_by_project(env):
     _skill(gdir, "invoices", FM.format(name="invoices", desc="Global copy."))
     skills_mod.configure_global_skills_dir(str(gdir))
     text = dict(PromptBuilder(workspace=str(ws)).semi_stable_parts(_ctx(ws)))["skills"]
-    assert text == _PROJECT_ONLY_SKILLS
+    assert text == _project_only_skills(ws)
 
 
 # ---- `/` catalog --------------------------------------------------------------
@@ -275,7 +276,7 @@ def test_prompt_lists_home_skills_after_global_sorted_with_paths(env):
     mpath = _skill(home / ".agents" / "skills", "mid", FM.format(name="mid", desc="M."))
     skills_mod.configure_global_skills_dir(str(gdir))
     text = dict(PromptBuilder(workspace=str(ws)).semi_stable_parts(_ctx(ws)))["skills"]
-    assert text == _PROJECT_ONLY_SKILLS + "".join([
+    assert text == _project_only_skills(ws) + "".join([
         f"\n{_heading(gpath)}\n- pdf-tidy: Tidy PDFs.",
         f"\n{_heading(apath)}\n- alpha: A.",
         f"\n{_heading(mpath)}\n- mid: M.",

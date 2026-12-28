@@ -153,8 +153,8 @@ def test_a_skill_is_listed_by_directory_name_and_its_path_can_be_rebuilt(env):
     _skill(ws / "orbital" / "skills", "weekly", "Weekly Report", "Report.")
     path = _skill(home / ".agents" / "skills", "pdf_tools", "PDF Tidy", "Tidy PDFs.")
     own, worker = _own(ws), _worker(ws)
-    assert _entries(own) == [("orbital/skills/weekly/SKILL.md", "Report."), (path, "Tidy PDFs.")]
-    assert _entries(worker) == [
+    assert own == worker
+    assert _entries(own) == [
         (os.path.join(str(ws), "orbital", "skills", "weekly", "SKILL.md"), "Report."),
         (path, "Tidy PDFs.")]
     for text in (own, worker):

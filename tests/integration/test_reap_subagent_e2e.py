@@ -89,8 +89,7 @@ async def _dispatch_and_complete(mgr, sk, workspace: str) -> int:
     connect() runs in task A (like the management-loop task at dispatch); the
     caller reaps from a different task. Returns the claude subprocess PID.
     """
-    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF,
-                             system_prompt="disposable e2e sub-agent")
+    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF)
     adapter = CLIAdapter(handle="claude-code", display_name="claude-code",
                          transport=transport)
     cfg = AdapterConfig(command=CLAUDE, workspace=workspace,

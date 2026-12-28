@@ -8,6 +8,7 @@ Owns all sub-agent adapters. Provides interface for AgentMessageTool.
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -963,16 +964,15 @@ class SubAgentManager:
         logger.info("spawn %s with conversation overrides %s", handle, params)
         return layered
 
-    def _render_spawn_composition(self, manifest, handle: str, workspace: str,
-                                  persona: str | None) -> str:
+    def _render_spawn_composition(self, manifest, handle: str, workspace: str) -> str:
         """Render this spawn's composition file and return its absolute path.
 
         One file per spawn, uniquely named, under the workspace's sub-agent
         dir. Same-slug dispatch is unrestricted across projects and sessions,
         so a shared config file would be a race by construction.
 
-        ``persona=None`` (the prompt render failed upstream) leaves the
-        template's own persona in place rather than blanking it.
+        It carries the model and the session store; the template's own
+        persona stays (what Orbital tells a worker is in its message).
         """
         from agent_os.agents.composition import gc_stale, render_spawn_file
 
@@ -995,7 +995,7 @@ class SubAgentManager:
             manifest,
             data_dir=data_dir,
             config_store=getattr(self._setup_engine, "sub_agent_config_store", None),
-            persona=persona,
+            persona=None,
             out_dir=out_dir,
             persistence_root=os.path.join(out_dir, f"{manifest.slug}-sessions"),
         )
@@ -1247,7 +1247,6 @@ class SubAgentManager:
         return False
 
     def _resolve_transport(self, manifest, config_dict, permission_mode: str | None = None,
-                           system_prompt: str | None = None,
                            resume_record: dict | None = None,
                            dispatch_mcp: dict | None = None,
                            project_workspace: str | None = None):
@@ -1257,11 +1256,6 @@ class SubAgentManager:
         in a session worktree (``config_dict["workspace"]`` is then the
         worktree): Orbital's own files stay in the project folder. None: the
         two are the same folder.
-
-        system_prompt, when provided, is forwarded to transports that
-        support it (SDK, Pipe, Pi RPC). PTYTransport does not currently support
-        --append-system-prompt-file injection; the caller is responsible
-        for the degraded first-turn injection path.
 
         ``dispatch_mcp`` (spec 161, ``{"url", "token"}``) reaches the
         transports that can mount the daemon's HTTP MCP server: the SDK (as
@@ -1304,7 +1298,6 @@ class SubAgentManager:
                     return SDKTransport(
                         permission_mode=permission_mode, mode_spec=mode_spec,
                         orbital_dir=orbital_dir,
-                        system_prompt=system_prompt,
                         resume_session_id=(resume_record or {}).get("session_id"),
                         # Spec 156 §5.4: a fork record resumes the parent's
                         # native session as a native fork cut at fork_at.
@@ -1325,18 +1318,10 @@ class SubAgentManager:
                 pass
             # Fallback to pipe if SDK not available
             from agent_os.agent.transports.pipe_transport import PipeTransport
-            return PipeTransport(
-                config=self._get_pipe_config(manifest.slug),
-                system_prompt=system_prompt,
-                agent_slug=manifest.slug,
-            )
+            return PipeTransport(config=self._get_pipe_config(manifest.slug))
         elif transport_type == "pipe":
             from agent_os.agent.transports.pipe_transport import PipeTransport
-            return PipeTransport(
-                config=self._get_pipe_config(manifest.slug),
-                system_prompt=system_prompt,
-                agent_slug=manifest.slug,
-            )
+            return PipeTransport(config=self._get_pipe_config(manifest.slug))
         elif transport_type == "pty":
             from agent_os.agent.transports.pty_transport import PTYTransport
             approval_patterns = config_dict.get("approval_patterns", [])
@@ -1369,8 +1354,7 @@ class SubAgentManager:
             # record's model is display metadata only — the transport
             # resolves the model from current config argv at start()
             # (model-is-config, AMENDS piece 2). Rollout pre-check happened
-            # in _determine_resume. system_prompt is NOT forwarded — the
-            # protocol's developerInstructions param is live-untested.
+            # in _determine_resume.
             extra = {}
             if project_workspace:
                 extra["extra_writable_roots"] = [ProjectPaths(project_workspace).orbital_dir]
@@ -1384,9 +1368,7 @@ class SubAgentManager:
             )
         elif transport_type == "pi-rpc":
             from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport
-            # Pi takes the rendered prompt as a real system-prompt append, so
-            # pi-rpc forwards system_prompt (and MEMORY.md is created). The
-            # provider session store sits beside the sub-agent's other
+            # The provider session store sits beside the sub-agent's other
             # per-project files, the dsh layout; resume identity is confirmed
             # by pi's get_state after start (transport.resume_outcome).
             workspace = project_workspace or (config_dict or {}).get("workspace") or ""
@@ -1394,7 +1376,6 @@ class SubAgentManager:
                 ProjectPaths(workspace).sub_agent_dir(manifest.slug),
                 f"{manifest.slug}-sessions") if workspace else None
             return PiRPCTransport(
-                system_prompt=system_prompt,
                 resume_record=resume_record,
                 session_dir=session_dir,
                 dispatch_mcp=dispatch_mcp,
@@ -1431,25 +1412,8 @@ class SubAgentManager:
         base = meta.get("base_branch") if isinstance(meta, dict) else None
         return base if isinstance(base, str) and base else None
 
-    @staticmethod
-    def _system_prompt_route(manifest) -> str | None:
-        """How the rendered worker prompt reaches this agent: "transport"
-        (SDK / pipe, Pi), "persona" (its composition file carries it: dsh),
-        or None (Codex, other ACP agents, PTY: it never arrives)."""
-        runtime = manifest.runtime
-        hint = getattr(runtime, "transport", "auto")
-        mode = getattr(runtime, "mode", None)
-        # Mirrors _resolve_transport: `auto` + non-pipe mode → pty.
-        if not (hint in ("pty", "acp-sdk", "codex-appserver")
-                or (hint == "auto" and mode != "pipe")):
-            return "transport"
-        template = getattr(runtime, "config_template", "")
-        if isinstance(template, str) and template:
-            return "persona"
-        return None
-
     def _user_file_paths(self) -> tuple[str, str]:
-        """The user's own files for the worker brief, ("", "") when unknown.
+        """The user's own files for the worker's block, ("", "") when unknown.
         Blocking (reads the settings file); a failure names neither file."""
         resolver = getattr(self, "_user_files_resolver", None)
         if resolver is None:
@@ -2211,9 +2175,8 @@ class SubAgentManager:
         ``fresh=True`` (BACKLOG 005 §4d) forces a reset: skip resume and mint a
         new transcript (bypass §4b reuse). See ``start``.
 
-        ``pinned=True`` (spec 074): render the pinned-mode prompt enrichment
-        (see ``start``). One flag covers SDK, pipe AND acp-sdk — the acp
-        composition persona consumes the same rendered prompt.
+        ``pinned=True`` (spec 074): the worker's working rules are the
+        pinned-mode ones (see ``start``).
         """
         session_id = self._resolve_session_id(session_id)
         sk = make_session_key(project_id, session_id)
@@ -2339,18 +2302,14 @@ class SubAgentManager:
         permission_mode = (session_params.get("mode")
                            or self._agent_mode_default(handle))
 
-        # --- Sub-agent inheritance: render prompt + lazily create MEMORY.md ---
-        # Re-render fresh per dispatch (per spec: "Do NOT cache the rendered string").
-        # MEMORY.md is created LAZILY just before injection, never at project init.
-        system_prompt: str | None = None
+        # --- Sub-agent inheritance: working rules + lazily create MEMORY.md ---
+        # Rendered at each dispatch and sent in the message (``_worker_memory``).
+        # MEMORY.md is created LAZILY at a spawn, never at project init.
+        working_rules = None
         peer_slugs: tuple[str, ...] = ()
-        prompt_route = self._system_prompt_route(manifest)
         if workspace:
             try:
-                from agent_os.agent.sub_agent_prompt import (
-                    ensure_memory_md,
-                    render_sub_agent_prompt,
-                )
+                from agent_os.agent.sub_agent_prompt import render_sub_agent_prompt
 
                 # Determine peer slugs (other enabled sub-agents in the project),
                 # honouring the project's disabled_sub_agents denylist so a
@@ -2375,23 +2334,7 @@ class SubAgentManager:
                 # Lazily create THIS sub-agent's MEMORY.md (not peers — see
                 # regression test 5: peer memory files are not created at
                 # dispatch of another sub-agent).
-                #
-                # Skip the create unless the transport itself forwards
-                # system_prompt (see Track D investigation 2026-05-20 at
-                # TASK/INVESTIGATION-sub-agent-memory-write-path.md): a worker
-                # that never learns about the file leaves a permanent orphan.
-                # dsh (prompt via its persona file) keeps the skip it always
-                # had, though it does hear about the file.
-                transport_hint = getattr(manifest.runtime, "transport", "auto")
-                runtime_mode = getattr(manifest.runtime, "mode", None)
-                skips_system_prompt = prompt_route != "transport"
-                if skips_system_prompt:
-                    logger.info(
-                        "Skipping ensure_memory_md for project=%s handle=%s "
-                        "(transport=%s mode=%s does not forward system_prompt).",
-                        project_id, handle, transport_hint, runtime_mode,
-                    )
-                elif not await asyncio.to_thread(topics.active, workspace):
+                if not await asyncio.to_thread(topics.active, workspace):
                     # A project with topic pages has one memory for every
                     # agent and none of an agent's own.
                     # F4 / dispatch 2026-05-20 §5: lock-guarded variant. Two
@@ -2402,9 +2345,8 @@ class SubAgentManager:
                         workspace, project_id, handle,
                     )
 
-                prefs_path, user_memory_path = await asyncio.to_thread(
-                    self._user_file_paths)
-                system_prompt = render_sub_agent_prompt(
+                working_rules = functools.partial(
+                    render_sub_agent_prompt,
                     workspace=workspace,
                     namespace=None,
                     agent_slug=handle,
@@ -2414,16 +2356,13 @@ class SubAgentManager:
                     working_dir=launch_dir if launch_dir != workspace else None,
                     base_branch=launch_base_branch,
                     background_record=self._records_on_fork(manifest),
-                    global_preferences_path=prefs_path,
-                    user_memory_path=user_memory_path,
                 )
             except Exception:
                 logger.exception(
-                    "Failed to render sub-agent inheritance prompt for "
+                    "Failed to prepare sub-agent working rules for "
                     "project=%s handle=%s",
                     project_id, handle,
                 )
-                system_prompt = None
 
             # Detect workspace CLAUDE.md interference (passive surface only).
             # This is a separate side-channel concern from prompt rendering.
@@ -2498,7 +2437,6 @@ class SubAgentManager:
         try:
             transport = self._resolve_transport(
                 manifest, config_dict, permission_mode=permission_mode,
-                system_prompt=system_prompt,
                 resume_record=resume_record,
                 dispatch_mcp=dispatch_mcp,
                 **({"project_workspace": workspace}
@@ -2554,16 +2492,13 @@ class SubAgentManager:
             )
 
         # Composition rendering: a manifest declaring runtime.config_template
-        # configures itself through a file, not argv. The persona it carries is
-        # the sub-agent prompt rendered above — for an acp-sdk agent, which
-        # never receives ``system_prompt``, this file is that prompt's ONLY
-        # route. Rendered last so no earlier bail-out leaks a file.
+        # configures itself through a file, not argv. Rendered last so no
+        # earlier bail-out leaks a file.
         rendered_config: str | None = None
         if manifest.runtime.config_template:
             try:
                 rendered_config = self._render_spawn_composition(
-                    manifest, handle, workspace, system_prompt,
-                )
+                    manifest, handle, workspace)
             except Exception as e:
                 logger.exception(
                     "composition rendering failed for project=%s handle=%s",
@@ -2602,14 +2537,12 @@ class SubAgentManager:
         adapter._quota_key = _quota_key(handle, account)
         if transport is not None and hasattr(transport, "quota_key"):
             transport.quota_key = adapter._quota_key
-        # Codex takes no Orbital system prompt: its launcher paragraph (spec
-        # 134 Part B) rides on the first dispatch of this process, and so
-        # does every seat-holder's dispatch line (spec 161/168, below).
+        # Codex's launcher paragraph (spec 134 Part B) rides on the first
+        # dispatch of this process (Pi's is in its working rules), and so does
+        # every seat-holder's dispatch line (spec 161/168, below).
         adapter._orbital_first_turn_note = (
             jobs_hint if transport_kind == "codex-appserver" else None)
-        # What the rendered prompt carries that the message must carry
-        # instead (the user's own files, _worker_user_files_note).
-        adapter._drops_system_prompt = prompt_route is None
+        adapter._orbital_working_rules = working_rules
         adapter._dispatch_token = dispatch_token
         # Spec 184 §5.1: how this process was started, whatever the mount
         # did. A worker Orbital started is rebuilt once when the user takes
@@ -3693,18 +3626,16 @@ class SubAgentManager:
                           if getattr(prompt, "hidden", False) else {}))
         self._note_turn_owner(prompt)
         self._note_hidden_turn(prompt, project_id, session_id, handle)
-        carries_start_memory = False
-        topic_memory_sent = None
+        block_sent = None
         self._process_manager.set_active_dispatch(
             project_id, handle, prompt.dispatch_id, session_id=session_id)
         if self._sends_alone(prompt):
             # Batch 1118: the user's own worker command (`/compact`, `/review
             # x`) runs only at the very start of the prompt, so it goes out
             # alone. Nothing held is spent: the first-turn note stays, the
-            # skills and user-files notes are not marked sent, and the
-            # recap's watermark does not move (recap.py reads this marker as
-            # "context held"), so the
-            # next ordinary message carries all of it. A fresh process
+            # block and the skills note are not marked sent, and the recap's
+            # watermark does not move (recap.py reads this marker as "context
+            # held"), so the next ordinary message carries all of it. A fresh process
             # remembers the command, so that message's block leaves out what
             # its thread now holds natively.
             payload = prompt.message
@@ -3727,26 +3658,17 @@ class SubAgentManager:
                 session_search=self._offers_session_search(adapter, prompt.initiator))
             skills_note = await self._worker_skills_note(
                 adapter, project_id, session_id, handle)
-            topic_memory = await self._worker_topic_memory(
+            block, block_sent = await self._worker_memory(
                 adapter, prompt, project_id, session_id, handle)
-            if topic_memory is None:
-                user_files = await self._worker_user_files_note(
-                    adapter, project_id, session_id, handle)
-                carries_start_memory, start_memory = await self._worker_start_memory(
-                    adapter, prompt, project_id, session_id, handle)
-            else:                              # the user's rules are in it as text
-                user_files = ""
-                start_memory, topic_memory_sent = topic_memory
-            if start_memory:
-                preamble = f"{start_memory}\n\n{preamble}"
-            if user_files:
-                preamble = f"{user_files}\n\n{preamble}"
-            if skills_note:
-                preamble = f"{skills_note}\n\n{preamble}"
             first_turn = getattr(adapter, "_orbital_first_turn_note", None)
             if isinstance(first_turn, str) and first_turn:
-                preamble = f"{first_turn}\n\n{preamble}"
                 adapter._orbital_first_turn_note = None
+            else:
+                first_turn = ""
+            from agent_os.agent.topic_views import with_notes
+            block = with_notes(block, [skills_note, first_turn])
+            if block:
+                preamble = f"{block}\n\n{preamble}"
             payload = preamble + prompt.message
         await self._offer_thread_name(adapter, project_id, session_id, prompt.message)
         try:
@@ -3757,10 +3679,8 @@ class SubAgentManager:
             self._process_manager.clear_dispatch(
                 project_id, handle, prompt.dispatch_id, session_id=session_id)
             raise
-        if carries_start_memory:
-            self._mark_start_memory_sent(adapter, (project_id, session_id, handle))
-        if topic_memory_sent is not None:
-            await asyncio.to_thread(topic_memory_sent)
+        if block_sent is not None:
+            await asyncio.to_thread(block_sent)
 
         if self._lifecycle_observer:
             await self._lifecycle_observer.on_message_routed(
@@ -3835,127 +3755,66 @@ class SubAgentManager:
             return ""
         return self._note_due(adapter, "skills", (project_id, session_id, handle), note)
 
-    async def _worker_user_files_note(self, adapter, project_id: str, session_id: str,
-                                      handle: str) -> str:
-        """The block naming the user's own files, or "", for a worker whose
-        transport drops the system prompt that names them
-        (``adapter._drops_system_prompt``, set at spawn). The skills note's
-        rule (``_note_due``): the block holds only paths, so new contents
-        alone never re-send it. Never raises: a failure dispatches without."""
-        if getattr(adapter, "_drops_system_prompt", None) is not True:
-            return ""
-        from agent_os.agent import sub_agent_prompt as _sap
+    async def _worker_memory(self, adapter, prompt: _QueuedPrompt, project_id: str,
+                             session_id: str, handle: str):
+        """Orbital's block for this dispatch: ``(text or "", what to call once
+        the message went out, or None)``. Every worker gets it, the pinned one
+        and the dispatched ones, because a warning is only useful to the agent
+        about to act. A turn the daemon sends carries none.
 
-        def build() -> str:
-            return "\n".join(_sap.user_files_lines(*self._user_file_paths()))
+        A project with topic files: ``topic_views.for_worker``. Any other one:
+        the working rules, by the same rule (all of them to a thread not known
+        to hold them, then only when their text changed), and the start memory
+        when it is due (``_start_memory_due``); a session with no project
+        never carries that memory.
 
-        try:
-            note = await asyncio.to_thread(build)
-        except Exception:
-            logger.warning("user files block failed for %s/%s — dispatching without",
-                           project_id, handle, exc_info=True)
-            return ""
-        return self._note_due(adapter, "user_files", (project_id, session_id, handle), note)
-
-    async def _worker_start_memory(self, adapter, prompt: _QueuedPrompt,
-                                   project_id: str, session_id: str,
-                                   handle: str) -> tuple[bool, str]:
-        """The project's memory for a pinned worker's first message:
-        ``(this is that message, the block or "")``.
-
-        That message is the user's first ordinary one to this worker's thread
-        in a session pinned to it. Never Orbital's own dispatches (its brief
-        covers them), a queue item or automation, or a turn the daemon sent.
-        Unlike the skills note it is never sent again when the files change:
-        it is part of the thread's cached prefix. A project with nothing
-        recorded has its first message too, so files written later are not
-        sent mid-thread.
-
-        A resumed thread already had that message when this process sent it,
-        or when the chat log holds an earlier direct message to this worker
-        (its dispatch marker), so a daemon restart never sends it twice.
-        Never raises: a failure dispatches without it."""
-        if (prompt.initiator != "user_pinned" or prompt.daemon_turn
-                or getattr(prompt, "hidden", False)
-                or getattr(adapter, "_start_memory_primed", None) is True):
-            return False, ""
-        resolver = getattr(self, "_session_resolver", None)
-        store = self._project_store
-        if resolver is None or store is None:
-            return False, ""
-        status = getattr(adapter, "_resume_status", None)
-        fresh = isinstance(status, tuple) and bool(status) and status[0] == "fresh"
-        key = (project_id, session_id, handle)
-        sent = key in self.__dict__.get("_start_memory_sent", ())
-
-        def build() -> tuple[bool, str]:
-            from agent_os.agent import sub_agent_prompt as _sap
-            from agent_os.daemon_v2.recap import had_direct_message
-            session = resolver(project_id, session_id)
-            if session is None or getattr(session, "pinned_target", None) != handle:
-                return False, ""
-            if not fresh and (sent or had_direct_message(session.get_messages(), handle)):
-                return True, ""
-            project = store.get_project(project_id) or {}
-            if project.get("is_scratch"):
-                return True, ""
-            return True, _sap.start_memory_block(
-                project.get("workspace") or "", handle)
-
-        try:
-            return await asyncio.to_thread(build)
-        except Exception:
-            logger.warning("project memory block failed for %s/%s — dispatching without",
-                           project_id, handle, exc_info=True)
-            return False, ""
-
-    async def _worker_topic_memory(self, adapter, prompt: _QueuedPrompt, project_id: str,
-                                   session_id: str, handle: str):
-        """For a project with topic pages: ``(block or "", what to call once
-        the message went out)``; None for every other project.
-
-        Everything on a thread's first message, then only what changed in the
-        rules and the index, and everything again after a set amount of
-        conversation (``topic_views.for_worker``). Every worker gets it, the
-        pinned one and the dispatched ones, because a warning is only useful
-        to the agent about to act. A turn the daemon sends carries none.
         Never raises: a failure dispatches without it."""
         store = self._project_store
         if store is None:
-            return None
+            return "", None
 
         def build():
-            from agent_os.agent import topic_views, topics
+            from agent_os.agent import sub_agent_prompt, topic_views, topics
             project = store.get_project(project_id) or {}
             workspace = project.get("workspace") or ""
-            if project.get("is_scratch"):
-                return None
-            topic_move.first_use(workspace)      # a chat open since before the update
-            if not topics.active(workspace):
-                return None
+            scratch = bool(project.get("is_scratch"))
+            if not scratch:
+                topic_move.first_use(workspace)  # a chat open since before the update
             if prompt.daemon_turn or getattr(prompt, "hidden", False):
                 return "", None
-            views = self.__dict__.get("_topic_views_sent")
+            views = self.__dict__.get("_views_sent")
             if views is None:
                 folder = getattr(store, "_data_dir", None)
-                views = self._topic_views_sent = topic_views.SentViews(
+                views = self._views_sent = topic_views.SentViews(
                     folder if isinstance(folder, str) else None)
             key = (project_id, session_id, handle)
             status = getattr(adapter, "_resume_status", None)
             fresh = (isinstance(status, tuple) and bool(status) and status[0] == "fresh"
-                     and getattr(adapter, "_topic_memory_primed", None) is not True)
-            path = str(getattr(self._transcripts.get(key), "filepath", "") or "")
-            size = os.path.getsize(path) if path and os.path.isfile(path) else 0
-            prefs, user_memory = self._user_file_paths()
+                     and getattr(adapter, "_memory_primed", None) is not True)
             sent = views.get(key)
-            text, parts, whole = topic_views.for_worker(
-                workspace, handle, sent, new_thread=fresh, size=size, transcript=path,
-                preferences_path=prefs, user_memory_path=user_memory)
+            prefs, user_memory = self._user_file_paths()
+            render = getattr(adapter, "_orbital_working_rules", None)
+            working = render(global_preferences_path=prefs,
+                             user_memory_path=user_memory) if render else ""
+            start_due = False
+            if not scratch and topics.active(workspace):
+                text, parts = topic_views.for_worker(
+                    workspace, handle, sent, new_thread=fresh, working=working,
+                    preferences_path=prefs, user_memory_path=user_memory)
+            else:
+                known = "" if fresh or not sent else sent["parts"].get("working", "")
+                start_due, with_memory = self._start_memory_due(
+                    adapter, prompt, project_id, session_id, handle, scratch)
+                text = sub_agent_prompt.start_memory_block(
+                    workspace, handle, lead=topic_views.working_lead(working, known),
+                    memory=with_memory)
+                parts = {"working": working}
 
             def went_out():
-                adapter._topic_memory_primed = True
-                views.put(key, parts, size if whole else sent["size"],
-                          path if whole else sent["transcript"])
+                adapter._memory_primed = True
+                views.put(key, parts)
+                if start_due:
+                    self._mark_start_memory_sent(adapter, key)
             return text, went_out
 
         try:
@@ -3964,6 +3823,37 @@ class SubAgentManager:
             logger.warning("project memory failed for %s/%s — dispatching without",
                            project_id, handle, exc_info=True)
             return "", None
+
+    def _start_memory_due(self, adapter, prompt: _QueuedPrompt, project_id: str,
+                          session_id: str, handle: str, scratch: bool) -> tuple[bool, bool]:
+        """Whether a project without topic files sends its memory now:
+        ``(this is a pinned worker's first message, the memory goes with it)``.
+
+        That message is the user's first ordinary one to this worker's thread
+        in a session pinned to it. Never Orbital's own dispatches (its brief
+        covers them), a queue item or automation. It is never sent again when
+        the files change: it is part of the thread's cached prefix. A project
+        with nothing recorded has its first message too, so files written
+        later are not sent mid-thread.
+
+        A resumed thread already had that message when this process sent it,
+        or when the chat log holds an earlier direct message to this worker
+        (its dispatch marker), so a daemon restart never sends it twice.
+        Blocking (reads the chat log)."""
+        resolver = getattr(self, "_session_resolver", None)
+        if (prompt.initiator != "user_pinned" or resolver is None
+                or getattr(adapter, "_start_memory_primed", None) is True):
+            return False, False
+        from agent_os.daemon_v2.recap import had_direct_message
+        session = resolver(project_id, session_id)
+        if session is None or getattr(session, "pinned_target", None) != handle:
+            return False, False
+        status = getattr(adapter, "_resume_status", None)
+        fresh = isinstance(status, tuple) and bool(status) and status[0] == "fresh"
+        sent = (project_id, session_id, handle) in self.__dict__.get("_start_memory_sent", ())
+        if not fresh and (sent or had_direct_message(session.get_messages(), handle)):
+            return True, False
+        return True, not scratch
 
     def _mark_start_memory_sent(self, adapter, key: tuple) -> None:
         """The worker's first pinned message went out (called only after the

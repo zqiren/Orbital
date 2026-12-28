@@ -55,8 +55,7 @@ def _alive(pid: int) -> bool:
 @pytest.mark.skipif(not HAS_SDK or CLAUDE is None,
                     reason="claude SDK/binary not available")
 async def test_sdk_transport_stop_terminates_subprocess_cross_task(tmp_path):
-    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF,
-                             system_prompt="disposable regression sub-agent")
+    transport = SDKTransport(autonomy=Autonomy.HANDS_OFF)
 
     async def task_a_connect_and_run():
         # connect() ENTERS the SDK anyio task group in THIS task — exactly as

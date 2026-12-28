@@ -35,7 +35,7 @@ def test_render_falls_back_to_the_bundled_template(tmp_path):
     manifest = NS(slug="dsh", runtime=NS(config_template="acp.patch.yml"))
 
     rendered = SubAgentManager._render_spawn_composition(
-        fake_self, manifest, "dsh", str(workspace), None)
+        fake_self, manifest, "dsh", str(workspace))
 
     assert os.path.isfile(rendered)
     assert rendered.startswith(str(workspace))
@@ -58,6 +58,6 @@ def test_render_prefers_the_installed_template_when_present(tmp_path):
     manifest = NS(slug="dsh", runtime=NS(config_template="acp.patch.yml"))
 
     rendered = SubAgentManager._render_spawn_composition(
-        fake_self, manifest, "dsh", str(workspace), None)
+        fake_self, manifest, "dsh", str(workspace))
     with open(rendered, encoding="utf-8") as f:
         assert "staged-marker-provider" in f.read()

@@ -10,6 +10,7 @@ byte-identical to before.
 """
 
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -20,7 +21,7 @@ from agent_os.agents.manifest import ManifestLoader
 from agent_os.agents.registry import AgentRegistry
 from agent_os.daemon_v2.agent_manager import AgentManager
 from agent_os.daemon_v2.settings_store import GlobalSettings
-from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
+from agent_os.daemon_v2.sub_agent_manager import SubAgentManager, _QueuedPrompt
 
 HEADER = ("The user's own preferences, the same in every project. "
           "Read them; they apply to you:")
@@ -49,11 +50,6 @@ def old_files(monkeypatch):
     could not change to topic files. The rest is in test_topics_views.py."""
     from agent_os.agent import topics
     monkeypatch.setattr(topics, "ENABLED", False)
-
-
-@pytest.fixture(autouse=True)
-def multiline(monkeypatch):
-    monkeypatch.setattr(sub_agent_prompt, "_single_line_prompt", lambda: False)
 
 
 def _render(ws, *, pinned=False, **kw):
@@ -109,14 +105,6 @@ def test_user_memory_toggle_off_leaves_it_out(ws, files):
     text = _render(ws, global_preferences_path=prefs, user_memory_path="")
     assert prefs in text
     assert memory not in text and "about themselves" not in text
-
-
-def test_single_line_prompt_carries_the_block(ws, files, monkeypatch):
-    monkeypatch.setattr(sub_agent_prompt, "_single_line_prompt", lambda: True)
-    prefs, memory = files
-    text = _render(ws, global_preferences_path=prefs, user_memory_path=memory)
-    assert "\n" not in text
-    assert f"{HEADER} - {prefs}   — global preferences - {memory}" in text
 
 
 # ---------------------------------------------------------------------------
@@ -175,15 +163,22 @@ async def _start_pi(ws, pinned, user_files_resolver):
     mgr = SubAgentManager(process_manager=process_manager, registry=registry,
                           setup_engine=setup_engine, project_store=project_store)
     mgr._user_files_resolver = user_files_resolver
+    mgr._dispatch_async = AsyncMock()
     with patch("agent_os.daemon_v2.sub_agent_manager.CLIAdapter") as adapter_cls:
-        adapter_cls.return_value = AsyncMock()
+        adapter_cls.return_value = SimpleNamespace(
+            start=AsyncMock(), set_status_callback=MagicMock())
         result = await mgr.start("p1", "pi", session_id="s1", pinned=pinned)
     assert result.startswith("Started Pi"), result
-    return adapter_cls.call_args.kwargs["transport"]._system_prompt
+    await mgr._dispatch_prompt_locked(
+        adapter_cls.return_value,
+        _QueuedPrompt(message="go", dispatch_id="d1", transcript_path="/t",
+                      initiator="user_pinned" if pinned else "management_agent"),
+        "p1", "s1", "pi")
+    return mgr._dispatch_async.await_args.args[3]
 
 
 @pytest.mark.parametrize("pinned", [False, True])
-async def test_start_puts_the_resolved_paths_in_the_worker_prompt(ws, files, pinned, old_files):
+async def test_the_resolved_paths_are_in_the_first_message(ws, files, pinned, old_files):
     prefs, memory = files
     mgr = _agent_manager(GlobalSettings(user_preferences_path=prefs,
                                         user_memory_path=memory))
@@ -198,4 +193,4 @@ async def test_start_without_a_resolver_or_with_a_failing_one_still_renders(ws):
         raise RuntimeError("settings unreadable")
     for resolver in (None, boom):
         prompt = await _start_pi(ws, False, resolver)
-        assert prompt and HEADER not in prompt
+        assert "[Working rules]" in prompt and HEADER not in prompt

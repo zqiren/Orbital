@@ -152,6 +152,12 @@ def _make_manager(workspace: str, ws_manager=None):
     )
 
 
+def _rules(mgr) -> str:
+    """The working rules the running worker is sent in its message."""
+    [adapter] = mgr._adapters[("proj_1", SID)].values()
+    return adapter._orbital_working_rules()
+
+
 # ---------------------------------------------------------------------------
 # 1. Full inheritance dispatch flow
 # ---------------------------------------------------------------------------
@@ -160,18 +166,16 @@ def _make_manager(workspace: str, ws_manager=None):
 @pytest.mark.asyncio
 async def test_full_inheritance_dispatch_flow(seeded_workspace):
     """Boot SubAgentManager with seeded project; dispatch claude-code; verify
-    prompt rendering, MEMORY.md creation, and transport receives the prompt."""
+    the working rules, MEMORY.md creation, and that no system prompt is passed."""
     workspace = seeded_workspace
     paths = ProjectPaths(workspace)
 
     captured: dict = {}
 
-    # Patch SDKTransport so we capture the system_prompt without spawning claude.
+    # Patch SDKTransport so no claude is spawned.
     class FakeTransport:
-        def __init__(self, autonomy=None, system_prompt=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
-            captured["system_prompt"] = system_prompt
-            captured["autonomy"] = autonomy
-            self._system_prompt = system_prompt
+        def __init__(self, autonomy=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
+            assert "system_prompt" not in kwargs
 
         async def start(self, command, args, workspace, env=None):
             captured["start_workspace"] = workspace
@@ -206,8 +210,8 @@ async def test_full_inheritance_dispatch_flow(seeded_workspace):
     with open(memory_path, "r", encoding="utf-8") as f:
         assert f.read() == MEMORY_MD_HEADER.format(agent_slug="claude-code")
 
-    # Transport received the rendered system prompt
-    sp = captured.get("system_prompt")
+    # The working rules are ready for the worker's message
+    sp = _rules(mgr)
     assert sp is not None and isinstance(sp, str)
     assert paths.project_state in sp
     assert paths.decisions in sp
@@ -232,12 +236,9 @@ async def test_memory_md_persistence_across_dispatches(seeded_workspace):
     with open(memory_path, "a", encoding="utf-8") as f:
         f.write("\n## 2026-05-09\n- Always read PROJECT_STATE first.\n")
 
-    captured_prompts: list[str] = []
-
     class FakeTransport:
-        def __init__(self, autonomy=None, system_prompt=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
-            captured_prompts.append(system_prompt)
-            self._system_prompt = system_prompt
+        def __init__(self, autonomy=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
+            pass
 
         async def start(self, command, args, workspace, env=None):
             pass
@@ -287,11 +288,9 @@ async def test_other_sub_agents_memory_visible(seeded_workspace):
     with open(codex_path, "a", encoding="utf-8") as f:
         f.write("- codex finds Python imports tricky\n")
 
-    captured: dict = {}
-
     class FakeTransport:
-        def __init__(self, autonomy=None, system_prompt=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
-            captured["system_prompt"] = system_prompt
+        def __init__(self, autonomy=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
+            assert "system_prompt" not in kwargs
 
         async def start(self, command, args, workspace, env=None):
             pass
@@ -315,7 +314,7 @@ async def test_other_sub_agents_memory_visible(seeded_workspace):
     ):
         await mgr._start_from_registry("proj_1", "claude-code", session_id=SID)
 
-    sp = captured["system_prompt"]
+    sp = _rules(mgr)
     assert sp is not None
     # codex MEMORY.md path appears in the "Other sub-agents" section
     assert codex_path in sp
@@ -332,11 +331,10 @@ async def test_prompt_is_freshly_rendered_per_dispatch(seeded_workspace):
     """Adding a peer's MEMORY.md between dispatches must surface it in the
     second dispatch's prompt — proving the renderer is not cached."""
     workspace = seeded_workspace
-    captured_prompts: list[str] = []
 
     class FakeTransport:
-        def __init__(self, autonomy=None, system_prompt=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
-            captured_prompts.append(system_prompt)
+        def __init__(self, autonomy=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
+            pass
 
         async def start(self, command, args, workspace, env=None):
             pass
@@ -359,26 +357,16 @@ async def test_prompt_is_freshly_rendered_per_dispatch(seeded_workspace):
         True,
     ):
         await mgr._start_from_registry("proj_1", "claude-code", session_id=SID)
-        await mgr.stop("proj_1", "claude-code", session_id=SID)
-
-        # Now create codex MEMORY.md
-        codex_path = ensure_memory_md(workspace, "codex")
-        await mgr._start_from_registry("proj_1", "claude-code", session_id=SID)
-
-    assert len(captured_prompts) == 2
-    # First dispatch must NOT mention codex memory (didn't exist yet)
-    assert codex_path not in captured_prompts[0]
-    # Second dispatch MUST mention it
-    assert codex_path in captured_prompts[1]
+    first = _rules(mgr)
+    codex_path = ensure_memory_md(workspace, "codex")
+    assert codex_path not in first
+    # The same process: rendered at each message, not at the spawn.
+    assert codex_path in _rules(mgr)
 
 
 # ---------------------------------------------------------------------------
-# 4. Transport-aware MEMORY.md creation (Track F3 / dispatch 2026-05-20 §4)
-#
-# PTY and ACP transports drop system_prompt entirely (Track D investigation
-# 2026-05-20). Creating MEMORY.md for those sub-agents produces orphan stub
-# files the sub-agent never learns about. The dispatch decision: skip the
-# create when the manifest's transport doesn't forward system_prompt.
+# 4. MEMORY.md is created for every transport (spec 229): the working rules
+# that name it are in every worker's message.
 # ---------------------------------------------------------------------------
 
 
@@ -442,10 +430,7 @@ def _make_manager_with_transport(workspace: str, transport: str, mode: str = "in
 
 
 @pytest.mark.asyncio
-async def test_pty_transport_does_not_create_memory_md(seeded_workspace):
-    """PTY-transport sub-agents do NOT receive system_prompt (Track D), so
-    Orbital should NOT lazily create their MEMORY.md stub at dispatch time.
-    Regression target: orphan stub files left in the workspace."""
+async def test_pty_transport_creates_memory_md(seeded_workspace):
     workspace = seeded_workspace
     paths = ProjectPaths(workspace)
     memory_path = os.path.join(paths.sub_agent_dir("claude-code"), "MEMORY.md")
@@ -476,17 +461,11 @@ async def test_pty_transport_does_not_create_memory_md(seeded_workspace):
         result = await mgr._start_from_registry("proj_1", "claude-code", session_id=SID)
 
     assert "Started" in result, result
-    # Critical assertion: no orphan MEMORY.md stub was created.
-    assert not os.path.exists(memory_path), (
-        f"PTY transport should NOT create MEMORY.md stub; "
-        f"file unexpectedly exists at {memory_path}"
-    )
+    assert os.path.isfile(memory_path)
 
 
 @pytest.mark.asyncio
-async def test_acp_sdk_transport_does_not_create_memory_md(seeded_workspace):
-    """ACP-SDK sub-agents also drop system_prompt today. Same rule as PTY:
-    skip the orphan stub creation."""
+async def test_acp_sdk_transport_creates_memory_md(seeded_workspace):
     from agent_os.agents.manifest import AgentManifest, ManifestRuntime, ManifestSetup, ManifestCapabilities, ManifestPermissions
     from agent_os.agents.registry import AgentRegistry
     from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
@@ -537,7 +516,7 @@ async def test_acp_sdk_transport_does_not_create_memory_md(seeded_workspace):
     )
 
     class FakeACPSDKTransport:
-        def __init__(self, *, resume_record=None):
+        def __init__(self, **kwargs):
             pass
 
         async def start(self, command, args, workspace, env=None):
@@ -559,25 +538,21 @@ async def test_acp_sdk_transport_does_not_create_memory_md(seeded_workspace):
         result = await mgr._start_from_registry("proj_1", "gemini-cli", session_id=SID)
 
     assert "Started" in result, result
-    assert not os.path.exists(memory_path), (
-        f"ACP transport should NOT create MEMORY.md stub; "
-        f"file unexpectedly exists at {memory_path}"
-    )
+    assert os.path.isfile(memory_path)
 
 
 @pytest.mark.asyncio
 async def test_sdk_transport_still_creates_memory_md(seeded_workspace):
     """Positive control: SDK-transport sub-agents (claude-code today) still
-    receive their MEMORY.md stub at dispatch. The F3 change must not
-    regress the existing behavior on the forwarding-transport path."""
+    receive their MEMORY.md stub at dispatch."""
     workspace = seeded_workspace
     paths = ProjectPaths(workspace)
     memory_path = os.path.join(paths.sub_agent_dir("claude-code"), "MEMORY.md")
     assert not os.path.exists(memory_path), "precondition: memory stub absent"
 
     class FakeSDKTransport:
-        def __init__(self, autonomy=None, system_prompt=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
-            self._system_prompt = system_prompt
+        def __init__(self, autonomy=None, **kwargs):  # kwargs: resume_session_id/model (006bcec, 7724315)
+            pass
 
         async def start(self, command, args, workspace, env=None):
             pass

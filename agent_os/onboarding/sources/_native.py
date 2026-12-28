@@ -28,7 +28,7 @@ from agent_os.onboarding.history_types import (
     CAUSE_INTERRUPTED, CAUSE_NO_REPLY, HistorySession, StopInfo, classify_error_text,
 )
 from agent_os.onboarding.text_clean import (
-    KIND_AUTOMATION, KIND_INJECTED, KIND_USER, clean_user_text,
+    KIND_AUTOMATION, KIND_INJECTED, KIND_USER, clean_user_text, opens_with_block,
 )
 
 # Tool names (lowercased) by what they do to the ``path`` argument.
@@ -194,7 +194,8 @@ def to_history(t: NativeTranscript, *, orbital_started: bool = False) -> History
         last_user_at=user_texts[-1][1] if user_texts else None,
         user_turns=len(user_texts),
         automation=all(kind == KIND_AUTOMATION for kind in said),
-        orbital_started=orbital_started,
+        orbital_started=orbital_started or opens_with_block(
+            next((turn.user for turn in t.turns if turn.user), None)),
         edits=dict(t.edits), creates=dict(t.creates), reads=dict(t.reads),
         mentions=mentions, skills=list(t.skills),
         stop=_last_stop(turns), resume_path=t.resume_path,

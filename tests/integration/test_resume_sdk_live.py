@@ -68,8 +68,7 @@ async def _run_turn(transport: SDKTransport, message: str,
 @requires_claude
 async def test_sdk_resume_round_trip_recalls_context(tmp_path):
     # --- Transport A: seed context, capture the resume identity ---
-    a = SDKTransport(autonomy=Autonomy.HANDS_OFF,
-                     system_prompt="disposable resume-persistence test agent")
+    a = SDKTransport(autonomy=Autonomy.HANDS_OFF)
     await a.start(command=CLAUDE, args=[], workspace=str(tmp_path), env={})
     try:
         _, data = await _run_turn(
@@ -90,7 +89,6 @@ async def test_sdk_resume_round_trip_recalls_context(tmp_path):
 
     # --- Transport B: resume by id in a fresh process ---
     b = SDKTransport(autonomy=Autonomy.HANDS_OFF,
-                     system_prompt="disposable resume-persistence test agent",
                      resume_session_id=sid)
     await b.start(command=CLAUDE, args=[], workspace=str(tmp_path), env={})
     try:

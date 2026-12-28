@@ -4,8 +4,8 @@
 
 """Workers learn the skills: the listing rides the dispatched message.
 
-It goes in front of the worker's message (after Orbital's first-turn note,
-before the recap), never into a system prompt, config or file. Once per
+It goes in front of the worker's message (before Orbital's first-turn note
+and the recap), never into a system prompt, config or file. Once per
 worker session; again only when the set changed since it was last sent to
 that session, or when the worker's thread started over. With nothing to
 tell, the dispatched text is byte-identical to before.
@@ -94,14 +94,14 @@ async def test_first_message_carries_the_listing_and_the_second_does_not(env):
     assert await _send(mgr, adapter, "again") == "again"
 
 
-async def test_the_listing_sits_after_the_first_turn_note(env):
+async def test_the_listing_sits_before_the_first_turn_note(env):
     _skill(env.glob, "pdf-tidy")
     mgr = _manager(env.ws)
     adapter = _adapter()
     adapter._orbital_first_turn_note = "SEAT NOTE"
     sent = await _send(mgr, adapter, "go")
-    assert sent.startswith("SEAT NOTE\n\nSkills you can use")
-    assert sent.endswith("\n\ngo")
+    assert sent.startswith("Skills you can use")
+    assert sent.endswith("\n\nSEAT NOTE\n\ngo")
 
 
 async def test_a_changed_set_is_sent_again(env):

@@ -73,7 +73,7 @@ class TestNoInterview:
         _write_goals(tmp_path)
         text = PromptBuilder(str(tmp_path))._onboarding_or_directive(_ctx(tmp_path))
         assert text == (
-            "## PROJECT DIRECTIVE\n\n# Mission\nShip it.\n\n\n"
+            "## PROJECT DIRECTIVE\n\n# Mission\nShip it.\n\n"
             "This is your core operating guide. Follow these objectives, rules, and preferences\n"
             "in all your work. If the user asks you to change your approach, update project_goals.md\n"
             "to reflect the change.")

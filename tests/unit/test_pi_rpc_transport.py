@@ -19,7 +19,6 @@ import psutil
 import pytest
 
 from agent_os.agent.transports.pi_rpc_transport import (
-    PROMPT_FILE_PREFIX,
     PiProtocolError,
     PiRPCTransport,
     iter_records,
@@ -309,13 +308,12 @@ def _scenario(tmp_path, records):
     return str(path)
 
 
-async def _started(tmp_path, *, env=None, resume=None,
-                   system_prompt="Orbital brief\nPeers: codex\n", **kwargs):
+async def _started(tmp_path, *, env=None, resume=None, **kwargs):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
     options = {"command_timeout": 10.0, "abort_timeout": 3.0, **kwargs}
     t = PiRPCTransport(
-        system_prompt=system_prompt, resume_record=resume,
+        resume_record=resume,
         session_dir=str(tmp_path / "pi-sessions"), **options)
     full_env = {"FAKE_PI_RECORD": str(tmp_path / "record.jsonl"),
                 "FAKE_PI_ENV_KEYS": "OPENCODE_API_KEY",
@@ -375,12 +373,8 @@ class TestSpawn:
             argv = spawn["argv"]
             assert argv[:len(MODEL_ARGS)] == MODEL_ARGS
             assert argv[argv.index("--session-dir") + 1] == str(tmp_path / "pi-sessions")
-            prompt_path = argv[argv.index("--append-system-prompt") + 1]
-            assert os.path.dirname(prompt_path) == str(tmp_path / "pi-sessions")
-            assert os.path.basename(prompt_path).startswith(PROMPT_FILE_PREFIX)
-            # Multi-line prompt text travels as a file (npm's Windows .cmd shim
-            # cannot carry newlines in argv); pi reads a path's contents.
-            assert spawn["append_prompt"] == "Orbital brief\nPeers: codex\n"
+            # What Orbital tells pi is in the message (spec 229).
+            assert not any("system-prompt" in arg for arg in argv)
             assert "--session" not in argv
             assert os.path.realpath(spawn["cwd"]) == os.path.realpath(str(tmp_path / "ws"))
             assert spawn["env"]["OPENCODE_API_KEY"] == SECRET
@@ -395,7 +389,6 @@ class TestSpawn:
             assert t._proc is not None and t._proc.pid == spawn["pid"]
         finally:
             await t.stop()
-        assert not os.path.exists(prompt_path)
         assert not t.is_alive()
         assert _dead(spawn["pid"])
 
@@ -449,9 +442,6 @@ class TestResume:
             await _started(tmp_path, resume={"session_id": "S-gone"},
                            env={"FAKE_PI_EXIT_WITHOUT_SESSION": "1"})
         assert len(_spawns(tmp_path)) == 2
-        leftovers = [f for f in os.listdir(tmp_path / "pi-sessions")
-                     if f.startswith(PROMPT_FILE_PREFIX)]
-        assert leftovers == []
 
     # ---- spec 138: a session imported from the user's own pi store ----------
 
