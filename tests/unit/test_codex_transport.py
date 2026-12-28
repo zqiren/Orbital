@@ -316,9 +316,9 @@ class TestErrors:
         await t._route_server_message({"jsonrpc": "2.0", "method": "error", "params": {
             "error": {"message": "You've hit your usage limit.",
                       "codexErrorInfo": "usageLimitExceeded"},
-            "willRetry": False, "threadId": "t", "turnId": "u"}})
+            "willRetry": False, "threadId": "T1", "turnId": "u"}})
         await t._route_server_message({"jsonrpc": "2.0", "method": "turn/completed", "params": {
-            "threadId": "t", "turn": {"id": "u", "status": "failed"}}})
+            "threadId": "T1", "turn": {"id": "u", "status": "failed"}}})
         error, done = _drain(t)
         assert error.event_type == "error"
         assert error.raw_text == "Error: You've hit your usage limit."
