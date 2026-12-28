@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { useId, useState } from 'react';
+import { X } from 'lucide-react';
 import { useAgent } from '../hooks/useAgent';
 import { useT } from '../i18n/useT';
 import AgentGlyph from './welcome/AgentGlyph';
@@ -322,6 +323,17 @@ export default function QuestionFormCard({
         </span>
         <span className="text-caption text-secondary">{t('approval.question.header')}</span>
         <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true" />
+        {/* Declines the whole ask: the agent goes on without an answer. */}
+        <button
+          type="button"
+          onClick={decline}
+          disabled={submitting}
+          aria-label={t('approval.question.dismiss')}
+          data-tip={t('approval.question.dismiss')}
+          className="ml-auto -mr-1.5 -my-1 w-7 h-7 max-md:w-11 max-md:h-11 max-md:-mr-3.5 max-md:-my-3 flex items-center justify-center rounded-md text-secondary hover:text-primary hover:bg-card-hover transition-colors duration-150 disabled:opacity-50 cursor-pointer"
+        >
+          <X aria-hidden="true" size={16} />
+        </button>
       </div>
       <div className="px-4 pt-2.5 pb-3 space-y-4">
         {title && (
@@ -389,16 +401,9 @@ export default function QuestionFormCard({
             className={inputCls}
           />
         )}
-        <div className="flex items-center justify-end gap-3">
-          <button
-            type="button"
-            onClick={decline}
-            disabled={submitting}
-            className="text-body text-secondary hover:text-primary px-1 transition-colors duration-150 disabled:opacity-50 cursor-pointer max-md:min-h-[44px]"
-          >
-            {t('approval.question.skip')}
-          </button>
-          {showPrimary && (onLast ? (
+        {showPrimary && (
+        <div className="flex items-center justify-end">
+          {(onLast ? (
             <button type="button" onClick={sendForm} disabled={submitting || !complete} className={primaryCls}>
               {primaryLabel}
             </button>
@@ -408,6 +413,7 @@ export default function QuestionFormCard({
             </button>
           ))}
         </div>
+        )}
         {error && <p className="text-caption text-error mt-1">{error}</p>}
       </div>
     </div>

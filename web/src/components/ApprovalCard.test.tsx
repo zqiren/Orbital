@@ -251,13 +251,13 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     },
   };
 
-  it('shows the question, its options, Skip, and nothing of an approval', () => {
+  it('shows the question, its options, the cross, and nothing of an approval', () => {
     render(<ApprovalCard approval={oneChoice} projectId="p1" sessionId="s1" asker="dsh" />);
     expect(screen.getByText('颜色')).toBeTruthy();
     expect(screen.getByText('用哪种颜色？')).toBeTruthy();
     expect(screen.getByRole('button', { name: '红' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '蓝' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
     expect(screen.getByText('Question')).toBeTruthy();
     expect(screen.getByTestId('approval-asker').getAttribute('data-agent')).toBe('dsh');
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
@@ -400,12 +400,12 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
 
-  it('Skip declines the question in one click', async () => {
+  it('the cross declines the question in one click', async () => {
     denyMock.mockClear();
     denyMock.mockResolvedValue({});
     const onResolve = vi.fn();
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" onResolve={onResolve} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
     await waitFor(() => expect(denyMock).toHaveBeenCalledWith('p1', 'q-3', 'Denied by user', 's1'));
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q-3', 'denied'));
   });
@@ -427,7 +427,7 @@ describe('ApprovalCard — question kind (spec 195)', () => {
       />,
     );
     expect(screen.getByText('你的名字？')).toBeTruthy();
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Skip', 'Send']);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['', 'Send']);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '小明' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() =>
