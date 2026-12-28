@@ -57,6 +57,8 @@ def home(tmp_path, monkeypatch):
     root = tmp_path.resolve() / "home"
     root.mkdir()
     monkeypatch.setenv("HOME", str(root))
+    # Windows takes "~" from USERPROFILE and ignores HOME.
+    monkeypatch.setenv("USERPROFILE", str(root))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     return root
 
