@@ -34,6 +34,20 @@ class TestDenyList:
     def test_tracked(self, rel):
         assert not rules.is_denied(rel)
 
+    def test_topic_notes_are_tracked_and_the_built_lists_are_not(self, tmp_path):
+        tracked = ["orbital/topics/_tray.md", "orbital/topics/history/x.md",
+                   "orbital/topics/x/_topic.md", "orbital/topics/x/a.md"]
+        other = ["orbital/topics/x/_list.md", "orbital/topics/x/deep/a.md", "orbital/topics/x/a.txt",
+                 "orbital/.topics.json"]
+        for rel in tracked + other:
+            p = tmp_path / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("- x\n")
+        assert rules.list_topic_pages(str(tmp_path)) == tracked
+        assert not any(rules.is_denied(rel) for rel in tracked)
+        assert all(rules.is_denied(rel) for rel in other)
+        assert rules.list_topic_pages(str(tmp_path / "none")) == []
+
     def test_nested_registered_workspace_denied(self):
         assert rules.is_denied("inner/notes.md", ("inner",))
         assert rules.is_denied("inner", ("inner",))

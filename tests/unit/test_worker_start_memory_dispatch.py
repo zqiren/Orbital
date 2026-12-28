@@ -388,20 +388,14 @@ async def test_quick_tasks_get_nothing(env):
 # --- around it ----------------------------------------------------------------
 
 
-async def test_it_sits_between_the_user_files_and_the_conversation(env, tmp_path):
-    prefs = tmp_path / "user_preferences.md"
-    prefs.write_text("Short answers.\n", encoding="utf-8")
+async def test_it_sits_before_the_conversation(env):
     mgr, adapter = _manager(env), _adapter()
-    mgr._user_files_resolver = lambda: (str(prefs), "")
-    adapter._drops_system_prompt = True
     mgr._build_recap = AsyncMock(return_value="RECAP\n\n")
-    sent = await _send(mgr, adapter, "go")
-    assert sent.startswith("The user's own preferences")
-    assert sent.endswith(f"\n\n{start_memory_block(env.ws)}\n\nRECAP\n\ngo")
+    assert await _send(mgr, adapter, "go") == f"{start_memory_block(env.ws)}\n\nRECAP\n\ngo"
 
 
 async def test_a_block_failure_still_dispatches(env, monkeypatch):
-    def boom(*a):
+    def boom(*a, **kw):
         raise RuntimeError("disk gone")
     monkeypatch.setattr(sub_agent_prompt, "start_memory_block", boom)
     assert await _send(_manager(env), _adapter(), "still goes") == "still goes"

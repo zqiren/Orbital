@@ -440,7 +440,8 @@ class TestSkillsDisciplineInjection:
         ctx = make_context(workspace=str(tmp_path))
         _, semi_stable, _ = builder.build(ctx)
         assert "If a skill below matches your task, read its SKILL.md before you start" in semi_stable
-        assert "(at orbital/skills/my-skill/SKILL.md)" in semi_stable
+        pattern = os.path.join(ProjectPaths(str(tmp_path)).skills_dir, "<name>", "SKILL.md")
+        assert f"Skills in {pattern}:\n- my-skill: A test skill." in semi_stable
 
     def test_no_skills_includes_planning_discipline(self, tmp_path):
         """When no skills exist, output contains 'Planning Discipline'."""

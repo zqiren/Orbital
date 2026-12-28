@@ -413,9 +413,8 @@ class TestManagerWiring:
         from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport
         transport = self._manager()._resolve_transport(
             _pi_manifest(), {"workspace": str(tmp_path), "args": []},
-            system_prompt="brief", resume_record={"session_id": "S1"})
+            resume_record={"session_id": "S1"})
         assert isinstance(transport, PiRPCTransport)
-        assert transport._system_prompt == "brief"
         assert transport._resume_session_id == "S1"
         assert transport._session_dir == os.path.join(
             str(tmp_path), "orbital", "sub_agents", "pi", "pi-sessions")
@@ -431,7 +430,7 @@ class TestManagerWiring:
         assert mgr._determine_resume(str(tmp_path), "p1", "pi", "sess") == (
             record, "resumed", None)
 
-    async def test_dispatch_forwards_the_briefing_of_one_shared_memory(self, tmp_path):
+    async def test_spawn_keeps_the_working_rules_of_one_shared_memory(self, tmp_path):
         from unittest.mock import AsyncMock, patch
 
         from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport
@@ -469,7 +468,8 @@ class TestManagerWiring:
         assert ready == [True]      # decided once the new project has its shared memory
         transport = adapter_cls.call_args.kwargs["transport"]
         assert isinstance(transport, PiRPCTransport)
-        assert "one memory of this project" in transport._system_prompt
+        rules = adapter_cls.return_value._orbital_working_rules()
+        assert "one memory of this project" in rules
         assert not os.path.exists(os.path.join(str(ws), "orbital", "sub_agents", "pi", "MEMORY.md"))
 
     def test_a_failed_resume_is_reported_fresh_after_start(self):

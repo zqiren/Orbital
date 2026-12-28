@@ -51,6 +51,9 @@ _MAX_MATCHES = 100
 _MAX_COLUMNS = 500
 _MAX_COUNT_PER_FILE = 50
 _TIMEOUT_SECONDS = 10
+# Windows allows 32,767 characters for one command. This is for the file names
+# alone; the rest is left for rg's own path, the flags and the pattern.
+_MAX_TARGET_CHARS = 16_000
 
 
 def _macos_arch_subdir() -> str:
@@ -343,7 +346,7 @@ class GrepTool(Tool):
 
         A secondary root is walked with ``orbital/`` and ``.git/`` pruned; an
         in-scope project's memory files (2026-11-07) are then searched by
-        name in a second run, so rg never walks the rest of ``orbital/``.
+        name in further runs, so rg never walks the rest of ``orbital/``.
         rg ignores ``-g`` for files named on the command line, so the glob
         filter is applied to those names here."""
         for search_dir in search_dirs:
@@ -363,8 +366,8 @@ class GrepTool(Tool):
                 and is_memory_file(os.path.realpath(path), owner)
                 and (glob_filter is None or _glob_allows(path, base, glob_filter))
             ]
-            if files:
-                yield search_dir, owner, is_secondary, memory_ok, (files, False, True)
+            for batch in _batches(files):
+                yield search_dir, owner, is_secondary, memory_ok, (batch, False, True)
 
     @staticmethod
     def _run_rg(rg: str, targets, pattern: str, *, fixed: bool,
@@ -411,6 +414,21 @@ class GrepTool(Tool):
         except Exception as e:
             return None, "", f"Error: failed to run grep: {str(e)}"
         return result.returncode, result.stdout or "", result.stderr or ""
+
+
+def _batches(paths: list[str]):
+    """``paths`` in order, cut so that each part fits on one command line."""
+    batch: list[str] = []
+    size = 0
+    for path in paths:
+        cost = len(path) + 3                   # two quotes and a space
+        if batch and size + cost > _MAX_TARGET_CHARS:
+            yield batch
+            batch, size = [], 0
+        batch.append(path)
+        size += cost
+    if batch:
+        yield batch
 
 
 def _glob_allows(path: str, base: str, glob: str) -> bool:

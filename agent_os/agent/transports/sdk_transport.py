@@ -250,8 +250,7 @@ class SDKTransport(AgentTransport):
     # tool_input (pipe_transport.py / acp_sdk_transport.py) and stay two-state.
     supports_background_status = True
 
-    def __init__(self, system_prompt: str | None = None,
-                 resume_session_id: str | None = None, model: str | None = None,
+    def __init__(self, resume_session_id: str | None = None, model: str | None = None,
                  effort: str | None = None, dispatch_mcp: dict | None = None,
                  fork_session: bool = False, resume_session_at: str | None = None,
                  ephemeral: bool = False, permission_mode: str | None = None,
@@ -413,9 +412,6 @@ class SDKTransport(AgentTransport):
         # SDK's anyio process handle, kept only for best-effort FD close.
         self._proc = None
         self._raw_proc = None
-        # Optional system prompt. Forwarded to ClaudeAgentOptions(system_prompt=...)
-        # at start() time. Used by sub-agent inheritance flow.
-        self._system_prompt: str | None = system_prompt
         # Spec 161: ``{"url", "token"}`` of the daemon's dispatch MCP endpoint
         # when this worker sits at the top of its session, else None. The
         # token travels only as the server's Authorization header.
@@ -503,6 +499,35 @@ class SDKTransport(AgentTransport):
             pass
         return False, None
 
+    @staticmethod
+    def prompts_around(native_path: str, at_uuid: str | None) -> tuple[list[str], list[str]]:
+        """The texts of the native log's user entries ``(up to and including
+        the entry at_uuid, after it)``: what a fork cut there keeps and what
+        it drops. Everything is kept when ``at_uuid`` is None. Read-only;
+        raises ``OSError`` when the log cannot be read."""
+        kept: list[str] = []
+        dropped: list[str] = []
+        into = kept
+        with open(native_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("type") == "user":
+                    content = (entry.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        content = "\n".join(
+                            b["text"] for b in content
+                            if isinstance(b, dict) and isinstance(b.get("text"), str))
+                    if isinstance(content, str):
+                        into.append(content)
+                if at_uuid and entry.get("uuid") == at_uuid:
+                    into = dropped
+        return kept, dropped
+
     # ── Spec 224: the end-of-turn record runs on a throwaway fork ─────────
 
     #: Claude Code's tools a record fork may run without restriction: they
@@ -542,7 +567,6 @@ class SDKTransport(AgentTransport):
         if not self._session_id or not cut:
             raise RuntimeError("no finished turn to fork from")
         fork = SDKTransport(
-            system_prompt=self._system_prompt,
             resume_session_id=self._session_id, fork_session=True,
             resume_session_at=cut,
             model=self._model, effort=self._effort,
@@ -657,15 +681,12 @@ class SDKTransport(AgentTransport):
             # downscales images, so 16 MiB is headroom, not a licence.
             max_buffer_size=16 * 1024 * 1024,
         )
-        if self._system_prompt is not None:
-            # Re-rendered per dispatch; idempotent on resume — the append is
-            # per-connection config, never persisted into the session
-            # transcript, so resuming with a fresh render does not duplicate.
+        if not self._ephemeral:
+            # Claude Code's own system prompt, nothing added (spec 229). It
+            # must be asked for: with no value the SDK passes
+            # ``--system-prompt ""`` and the worker would have none.
             options_kwargs["system_prompt"] = {
-                "type": "preset",
-                "preset": "claude_code",
-                "append": self._system_prompt,
-            }
+                "type": "preset", "preset": "claude_code"}
         if self._resume_session_id is not None:
             options_kwargs["resume"] = self._resume_session_id
         if self._fork_session:

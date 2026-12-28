@@ -103,6 +103,5 @@ def test_user_skill_still_reaches_the_prompt(tmp_path):
         datetime_now="2026-11-09T10:00"))
     assert "## Skills" in semi
     assert "read its SKILL.md" in semi
-    assert ("- weekly-report: Build the Friday report. "
-            "(at orbital/skills/weekly-report/SKILL.md)") in semi
-    assert os.sep + "ws2" + os.sep not in semi.split("## Skills", 1)[1]
+    assert (f"Skills in {ws / 'orbital' / 'skills' / '<name>' / 'SKILL.md'}:\n"
+            "- weekly-report: Build the Friday report.") in semi

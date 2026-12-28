@@ -1,6 +1,7 @@
-"""What agents are shown of a project with topic pages."""
+"""What agents are shown of a project with topics."""
 import json
 import os
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -20,8 +21,10 @@ def put(ws, rel, text):
 
 
 def page(ws, name, when, *notes):
-    put(ws, f"topics/{name}.md",
-        "\n".join(topics.header_lines(when, when)) + "\n\n" + "\n".join(notes) + "\n")
+    """A topic: its folder, with one file per note."""
+    put(ws, f"topics/{name}/_topic.md", "\n".join(topics.header_lines(when, when)) + "\n")
+    for i, note in enumerate(notes):
+        put(ws, f"topics/{name}/n{i}.md", note + "\n")
 
 
 @pytest.fixture
@@ -45,10 +48,10 @@ def test_start_holds_rules_index_with_full_paths_and_status(topic_ws, tmp_path):
     parts = topic_views.collect(topic_ws, "codex", preferences_path=str(prefs))
     text = topic_views.start_text(topic_ws, parts)
     assert "Always say please." in text and "x" * 30_000 in text       # whole, never cut
-    assert f"- Flying a kite. → `{topics.shown_path(topic_ws)}/orbital/topics/flying.md`" in text
+    assert f"- Flying a kite. → `{topics.shown_path(topic_ws)}/orbital/topics/flying/_list.md`" in text
     assert f"`{topics.shown_path(topic_ws)}/orbital/skills/x/SKILL.md`" in text and "`src/`" in text
     assert "Shipping the kite app." in text
-    assert "Never fly in a storm" not in text                          # that is on the page
+    assert "Never fly in a storm" not in text                          # that is in the note
     assert "<!--" not in text
 
 
@@ -60,7 +63,7 @@ def test_an_old_file_is_shown_as_today_until_it_is_sorted(topic_ws):
     os.remove(os.path.join(topic_ws, "orbital", "DECISIONS.md"))
     after = topic_views.collect(topic_ws)
     assert not after["old"]
-    assert "Now sorted into topic files" in topic_views.change_text(before, after)
+    assert "Now sorted into topics" in topic_views.change_text(before, after)
 
 
 def test_other_agents_notes_have_one_line_until_merged(topic_ws):
@@ -85,14 +88,54 @@ def test_change_text_names_only_what_changed(topic_ws):
     topics.reconcile(topic_ws)
     text = topic_views.change_text(before, topic_views.collect(topic_ws))
     assert "Never on Sunday." in text and "Always say please" not in text
-    assert "strings.md" in text and "flying.md" not in text
+    assert "topics/strings/_list.md" in text and "topics/flying/" not in text
     before = topic_views.collect(topic_ws)
     put(topic_ws, "instructions/user_directives.md", "- Never on Sunday.\n")
-    os.remove(topics.page_path(topic_ws, "strings"))
+    shutil.rmtree(topics.topic_dir(topic_ws, "strings"))
     topics.reconcile(topic_ws)
     text = topic_views.change_text(before, topic_views.collect(topic_ws))
     assert "now reads, in full:\n- Never on Sunday." in text
-    assert "No longer in the index" in text and "strings.md" in text
+    assert "No longer in the index" in text and "topics/strings/_list.md" in text
+
+
+def test_the_block_has_one_line_per_topic_and_says_how_to_open_a_note(topic_ws):
+    for i in range(14):
+        page(topic_ws, f"topic-{i}", f"Doing thing {i}", *(f"- Fact {i} {n}." for n in range(20)))
+    page(topic_ws, "flying", "Flying a kite", "- Never fly in a storm.", "- Say please.\n  <!--mem id:r kind:rule-->")
+    topics.reconcile(topic_ws)
+    lines = topic_views.index_lines(topic_ws)
+    at = [ln for ln in lines if "/orbital/topics/" in ln]
+    assert len(at) == 15 and all(ln.startswith("- ") and ln.endswith("/_list.md`") for ln in at)
+    assert not any("_group" in ln or "Fact" in ln for ln in lines)
+    text = topic_views.start_text(topic_ws, topic_views.collect(topic_ws))
+    assert topic_views.HOW in text and text.index(topic_views.HOW) < text.index(at[0])
+    assert "kind:rule" not in text and "topic file" not in text
+    # What the block promises of the list it points to.
+    with open(topics.page_path(topic_ws, "flying"), encoding="utf-8") as f:
+        assert f.read().splitlines()[0] == "- Say please. → `n1.md`"
+
+
+def test_change_text_when_a_topic_is_renamed_or_its_line_changes(topic_ws):
+    before = topic_views.collect(topic_ws)
+    root = topics.shown_path(topics.topics_dir(topic_ws))
+    page(topic_ws, "flying", "Flying any kite")
+    topics.reconcile(topic_ws)
+    after = topic_views.collect(topic_ws)
+    text = topic_views.change_text(before, after)
+    assert f"Index lines added or changed:\n- Flying any kite. → `{root}/flying/_list.md`" in text
+    assert "No longer in the index" not in text
+    os.rename(topics.topic_dir(topic_ws, "flying"), topics.topic_dir(topic_ws, "kites"))
+    topics.reconcile(topic_ws)
+    text = topic_views.change_text(after, topic_views.collect(topic_ws))
+    assert f"- Flying any kite. → `{root}/kites/_list.md`" in text
+    assert f"No longer in the index: {root}/flying/_list.md" in text
+
+
+def test_a_note_in_a_known_topic_changes_nothing_an_agent_was_sent(topic_ws):
+    before = topic_views.collect(topic_ws)
+    page(topic_ws, "flying", "Flying a kite", "- Never fly in a storm.", "- Look up.")
+    topics.reconcile(topic_ws)
+    assert topic_views.change_text(before, topic_views.collect(topic_ws)) == ""
 
 
 # --- command-line agents ----------------------------------------------------
@@ -107,7 +150,7 @@ async def test_worker_gets_all_once_then_only_changes_even_after_a_restart(topic
     page(topic_ws, "strings", "Buying string", "- Forty metres.")
     topics.reconcile(topic_ws)
     third = await _send(mgr, adapter, "third")
-    assert topic_views.CHANGED_HEADER in third and "strings.md" in third and "flying.md" not in third
+    assert topic_views.CHANGED_HEADER in third and "topics/strings/_list.md" in third and "topics/flying/" not in third
     mgr = _manager(env)                                      # Orbital restarted
     mgr._project_store._data_dir = str(tmp_path / "data")
     assert await _send(mgr, _adapter("resumed"), "fourth") == "fourth"
@@ -120,17 +163,15 @@ async def test_a_chat_open_before_the_change_gets_the_new_instructions(topic_ws,
 
 
 @pytest.mark.asyncio
-async def test_sent_again_after_a_long_talk(topic_ws, env, tmp_path):  # noqa: F811
+async def test_never_sent_again_however_long_the_talk(topic_ws, env, tmp_path):  # noqa: F811
     mgr, adapter = _manager(env), _adapter()
     log = tmp_path / "t.jsonl"
     log.write_text("")
     mgr._transcripts[("p1", "s1", "codex")] = SimpleNamespace(filepath=str(log))
     await _send(mgr, adapter, "one")
-    log.write_text("x" * (4 * topic_views.RESEND_AFTER_TOKENS - 8))
-    assert await _send(mgr, adapter, "two") == "two"
-    log.write_text("x" * (4 * topic_views.RESEND_AFTER_TOKENS))
-    assert topic_views.AGAIN_HEADER in await _send(mgr, adapter, "three")
-    assert await _send(mgr, adapter, "four") == "four"
+    for size in (500_000, 5_000_000):
+        log.write_text("x" * size)
+        assert await _send(mgr, adapter, "two") == "two"
 
 
 @pytest.mark.asyncio
@@ -162,13 +203,15 @@ async def test_dispatched_workers_get_it_and_daemon_turns_do_not(topic_ws, env):
     assert topic_views.HEADER in await _send(mgr, adapter, "do", initiator="management_agent")
 
 
-def test_worker_system_prompt_names_topics_not_the_old_files(topic_ws):
+def test_working_rules_name_topics_not_the_old_files(topic_ws):
     for kw in ({}, {"pinned": True}, {"pinned": True, "background_record": True}):
         text = sub_agent_prompt.render_sub_agent_prompt(topic_ws, None, "codex", ["codex"], **kw)
         assert os.path.join("orbital", "topics") in text
         assert "project decisions to respect" not in text
+        assert "topic file" not in text and "open a topic's list BEFORE" in text
         if kw:
             assert "DECISIONS.md" not in text and "LESSONS.md" not in text
+            assert "Make a new topic only when none fits" in text and "edit a _list.md" in text
 
 
 # --- Orbital's own agent ----------------------------------------------------
@@ -190,7 +233,7 @@ def test_own_agent_start_never_changes_and_changes_ride_the_next_message(topic_w
     session, cm = _context(topic_ws)
     one = _run(session, cm, "one")
     joined = json.dumps(one)
-    assert "flying.md" in joined and "Always say please" in joined
+    assert "topics/flying/" in joined and "Always say please" in joined
     session.append({"role": "assistant", "content": "ok"})
     put(topic_ws, "instructions/user_directives.md", "- Always say please.\n- Never on Sunday.\n")
     page(topic_ws, "strings", "Buying string", "- Forty metres.")
@@ -200,12 +243,12 @@ def test_own_agent_start_never_changes_and_changes_ride_the_next_message(topic_w
     lead = [m for m in one if m["role"] == "system"]
     assert two[:len(lead)] == lead
     tail = two[-1]["content"]
-    assert "strings.md" in tail and "Never on Sunday." in tail
+    assert "topics/strings/_list.md" in tail and "Never on Sunday." in tail
     session.append({"role": "assistant", "content": "ok"})
     three = _run(session, cm, "three")
-    assert "strings.md" not in three[-1]["content"]
+    assert "topics/strings/_list.md" not in three[-1]["content"]
     # The earlier note stays where it was sent, so the prefix is the same.
-    assert "strings.md" in json.dumps(three[len(lead):-1])
+    assert "topics/strings/_list.md" in json.dumps(three[len(lead):-1])
 
 
 def test_own_agent_starts_over_after_a_compaction(topic_ws):
@@ -217,8 +260,16 @@ def test_own_agent_starts_over_after_a_compaction(topic_ws):
     cm.note_compacted()
     three = _run(session, cm, "three")
     lead = "\n".join(m["content"] for m in three if m["role"] == "system")
-    assert "strings.md" in lead
+    assert "topics/strings/_list.md" in lead
     assert topic_views.CHANGED_HEADER not in json.dumps(three)
+
+
+def test_own_agents_rules_describe_topic_folders(topic_ws):
+    session, cm = _context(topic_ws)
+    text = "\n".join(m["content"] for m in _run(session, cm, "one") if m["role"] == "system")
+    assert "A topic is a folder" in text and "every _list.md; never edit those" in text
+    assert "write it as a new\n    file in that topic's folder" in text
+    assert "topic file" not in text and "one file per topic" not in text
 
 
 def test_a_project_not_changed_yet_keeps_todays_view(topic_ws):

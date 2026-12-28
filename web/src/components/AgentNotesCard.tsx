@@ -9,12 +9,12 @@
  * button is the only thing that merges them into the project's memory; finding
  * them starts no agent. While a merge runs, a quiet line in place of the card
  * counts what is being done: the project's own old notes, which are sorted
- * first, then the merge. A merge that stopped is a card again, and after a
- * merge it asks once which of the notes are the user's rules. It also names the files a merge left out for holding a
- * password or key, and keeps the way to sort a large project's old notes after
- * the user said "not now" to that question. When the user's own rules have
- * grown long it offers to clean them up, on a click, and says what moved. Each
- * of the three offers says at its button what is kept (spec 231).
+ * first, then the merge. A merge that stopped is a card again. It also names
+ * the files a merge left out, for holding a password or key or for their size,
+ * and keeps the way to sort a large project's old notes after the user said
+ * "not now" to that question. When the user's own rules have grown long it
+ * offers to clean them up, on a click, and says what moved. Each of the three
+ * offers says at its button what is kept (spec 231).
  *
  * A project whose memory is not in topic files yet, or with no such notes,
  * shows `fallback`. Nothing renders while the first answer loads.
@@ -84,7 +84,6 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   const at = `${projectId}|${pinned ?? ''}`;
   const base = `/api/v2/projects/${encodeURIComponent(projectId)}/agent-notes`;
   const [state, setState] = useState<{ at: string; notes: AgentNotes | null } | null>(null);
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const notes = state?.at === at ? state.notes : undefined;
 
@@ -126,8 +125,9 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   }
 
   if (notes === undefined) return null;
-  if (!notes?.active || (notes.folders.length === 0 && notes.rules.length === 0
-    && notes.leftOut.length === 0 && notes.unsorted === 0 && !notes.sorting && !notes.ownRules)) {
+  const anyLeftOut = !!notes && notes.leftOut.secret.length + notes.leftOut.tooLarge.length > 0;
+  if (!notes?.active || (notes.folders.length === 0
+    && !anyLeftOut && notes.unsorted === 0 && !notes.sorting && !notes.ownRules)) {
     return <>{fallback}</>;
   }
 
@@ -136,12 +136,17 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
     ? t('agentNotes.payer.key')
     : t('agentNotes.payer.plan', { agent: agents?.find((a) => a.slug === notes.runsOn)?.name ?? notes.runsOn });
   const main = mergeCard(notes);
-  const names = notes.leftOut.join(locale === 'zh' ? '、' : ', ');
+  const leftOutLine = (key: 'leftOut' | 'leftOutLarge', files: string[]) => files.length > 0 && (
+    <div>
+      {t(`agentNotes.${key}.${files.length === 1 ? 'one' : 'other'}`,
+        { n: files.length, names: files.join(locale === 'zh' ? '、' : ', ') })}
+    </div>
+  );
   const seen = () => void send('left-out-seen', { agent: pinned ?? '' }, refresh);
   const unsorted = notes.unsorted > 0 && notes.runsOn !== null;
   const own = ownRulesCard(notes);
   const working = progress !== null && !progress.stopped;
-  if (!main && !working && notes.leftOut.length === 0 && !notes.sorting && !unsorted && !own) return null;
+  if (!main && !working && !anyLeftOut && !notes.sorting && !unsorted && !own) return null;
   return (
     <div className={`flex w-full flex-col gap-2 ${className}`}>
       {working && (
@@ -154,14 +159,15 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
           </span>
         </div>
       )}
-      {(main || notes.leftOut.length > 0) && (
+      {(main || anyLeftOut) && (
         <div className={`${CARD} flex flex-col gap-2.5`} data-testid="agent-notes">
           {main}
-          {notes.leftOut.length > 0 && (
+          {anyLeftOut && (
             <div className={LINE} data-testid="agent-notes-left-out">
-              <span className="min-w-0 flex-1 break-words">
-                {t(`agentNotes.leftOut.${notes.leftOut.length === 1 ? 'one' : 'other'}`, { n: notes.leftOut.length, names })}
-              </span>
+              <div className="min-w-0 flex-1 break-words">
+                {leftOutLine('leftOut', notes.leftOut.secret)}
+                {leftOutLine('leftOutLarge', notes.leftOut.tooLarge)}
+              </div>
               <button type="button" className={BUTTON} disabled={busy} onClick={seen}>{t('agentNotes.leftOut.seen')}</button>
             </div>
           )}
@@ -239,44 +245,6 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
               {t('agentNotes.retry')}
             </button>
           )}
-        </div>
-      );
-    }
-
-    if (notes.rules.length > 0) {
-      const answer = (ids: string[]) =>
-        void send('rules', { ids }, () => setState({ at, notes: { ...notes, rules: [] } }));
-      return (
-        <div className="flex flex-col gap-2.5" data-testid="agent-notes-rules">
-          <p>{t('agentNotes.rules')}</p>
-          <ul className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto">
-            {notes.rules.map((rule) => (
-              <li key={rule.id}>
-                <label className="flex cursor-pointer items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    className="mt-1 shrink-0 accent-accent"
-                    checked={ticked.has(rule.id)}
-                    onChange={() => setTicked((was) => {
-                      const next = new Set(was);
-                      if (!next.delete(rule.id)) next.add(rule.id);
-                      return next;
-                    })}
-                  />
-                  <span className="min-w-0 break-words">{rule.text}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          <div className="flex flex-wrap gap-1.5">
-            <button type="button" className={BUTTON} disabled={busy || ticked.size === 0}
-              onClick={() => answer(notes.rules.filter((r) => ticked.has(r.id)).map((r) => r.id))}>
-              {t('agentNotes.rules.save')}
-            </button>
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => answer([])}>
-              {t('agentNotes.rules.none')}
-            </button>
-          </div>
         </div>
       );
     }

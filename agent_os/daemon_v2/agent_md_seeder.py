@@ -87,9 +87,10 @@ brand-new project this file may be the only one present.
 - **`orbital/INDEX.md`** — the project's key files, and one line per topic
   that says when to read it. Read it at the start, and again when the work
   changes direction.
-- **`orbital/topics/`** — what the project learned, one file per topic:
-  decisions with their reasons, lessons, facts. Open a topic file when its
-  line in INDEX.md matches what you are about to do. `history/` in it holds
+- **`orbital/topics/`** — what the project learned, one folder per topic:
+  decisions with their reasons, lessons, facts, one file per note. When a
+  topic's line in INDEX.md matches what you are about to do, open its
+  `_list.md`, then the notes in it that bear on the work. `history/` holds
   notes that were replaced.
 - **`orbital/instructions/`** — standing goals, scope, and the user's own
   directives for whoever operates this workspace. Read these to understand
@@ -132,7 +133,7 @@ depends on.
 
 1. `orbital/PROJECT_STATE.md` — where things stand.
 2. `orbital/ASKS.md` — what is waiting on the user.
-3. `orbital/INDEX.md` — where everything lives, and which topic files match
+3. `orbital/INDEX.md` — where everything lives, and which topics match
    what you are about to do.
 """
 
@@ -383,7 +384,7 @@ depends on.
 5. `orbital/INDEX.md` — where everything lives.
 """
 
-# Up to v0.29.0: before the topic files.
+# Up to v0.29.0: before the topics.
 _TEMPLATE_V0_29 = """# AGENTS.md — read this first
 
 Onboarding for any agentic tool landing in this project — Claude Code, Codex,

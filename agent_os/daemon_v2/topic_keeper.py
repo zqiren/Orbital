@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Runs the small jobs that keep topic pages in order (``agent/topic_tidy``).
+"""Runs the small jobs that keep topics in order (``agent/topic_tidy``).
 
 After a round, never on a clock, and one run per project at a time. With an
 Orbital key the jobs run on it, one after the other. Without one the agent
@@ -33,22 +33,23 @@ logger = logging.getLogger(__name__)
 
 JOBS_PER_ROUND = 40               # with a key; a guard, not a target
 JOBS_PER_MERGE = 400              # the user clicked: go on until it is done
-MERGE_FAILURES = 6                # useless answers in a row before a merge stops
+MAX_FAILURES = 6                  # useless answers in a row before a run stops
 ANSWER_TIMEOUT_S = 600.0
+NO_RESPONSE = "(no response)"     # what a transport returns for a turn without a reply, a used-up plan too
 
 ASK = {
     "en": ("This project has about {tokens} tokens of older memory notes. Orbital can sort them into "
-           "topic files; this uses {payer}. Sort them now?",
+           "topics; this uses {payer}. Sort them now?",
            "Sort them", "Leave them",
            "A full copy is already in `{backup}`. If you leave them, agents keep reading the older notes "
-           "in DECISIONS.md and LESSONS.md, and new notes go to topic files. You can start the sorting "
+           "in DECISIONS.md and LESSONS.md, and new notes go into topics. You can start the sorting "
            "later from the project page.",
            "your Orbital model key", "your {agent} plan"),
-    "zh": ("这个项目有约 {tokens} token 的旧记忆。Orbital 可以把它们按主题整理成文件，整理要读一遍这些记忆，"
+    "zh": ("这个项目有约 {tokens} token 的旧记忆。Orbital 可以把它们按主题整理，整理要读一遍这些记忆，"
            "用量计入{payer}。现在整理吗？",
            "整理", "先不整理",
            "完整备份已经在 `{backup}`。不整理的话，Agent 继续从 DECISIONS.md 和 LESSONS.md 读旧记忆，"
-           "新记忆写进主题文件。以后可以在项目页开始整理。",
+           "新记忆按主题存放。以后可以在项目页开始整理。",
            "你配置的模型 key", "你的 {agent} 套餐"),
 }
 
@@ -143,7 +144,7 @@ class TopicKeeper:
                     # Read each time: the click can come while a run is going.
                     merge = await asyncio.to_thread(topic_import.merging, workspace)
                     clicked = merge or await asyncio.to_thread(topic_rules.asked, workspace)
-                    if not done and (not clicked or job.unanswered or failures >= MERGE_FAILURES):
+                    if not done and (job.unanswered or failures >= MAX_FAILURES):
                         break
                     if n >= (JOBS_PER_MERGE if clicked else JOBS_PER_ROUND if keyed else 1):
                         break
@@ -170,9 +171,10 @@ class TopicKeeper:
 
     def _plan(self, slug: str):
         async def ask(prompt: str) -> str:
-            return await asyncio.wait_for(
+            reply = await asyncio.wait_for(
                 self._am._sub_agent_manager.ask_once(slug, prompt, cwd=_neutral_folder()),
                 ANSWER_TIMEOUT_S)
+            return "" if reply == NO_RESPONSE else reply
         return ask
 
     async def _key(self, project_id: str, workspace: str, session_id: str | None):

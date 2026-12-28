@@ -52,9 +52,6 @@ import json
 import logging
 import os
 import re
-import tempfile
-import time
-import uuid
 from collections import deque
 from typing import AsyncIterator
 
@@ -70,14 +67,6 @@ from agent_os.agent.transports.process_kill import kill_process_tree
 from agent_os.utils.subprocess_flags import win_no_window_flags
 
 logger = logging.getLogger(__name__)
-
-# Orbital's briefing reaches pi as ``--append-system-prompt <file>``: pi reads
-# the contents of a path it can stat, and a file survives npm's Windows
-# ``pi.cmd`` shim, which cannot carry a multi-line argument.
-PROMPT_FILE_PREFIX = ".orbital-system-prompt-"
-# pi re-reads the file on /reload, so a live spawn keeps it until stop(). Only
-# files abandoned by a daemon that died before stop() are swept.
-_STALE_PROMPT_FILE_SECONDS = 7 * 24 * 3600
 
 # Extension UI methods that block pi until the client answers.
 _DIALOG_METHODS = frozenset({"select", "confirm", "input", "editor"})
@@ -183,8 +172,7 @@ class PiRPCTransport(AgentTransport):
     # between-turn background work for a "Background" badge to describe.
     supports_background_status = False
 
-    def __init__(self, system_prompt: str | None = None,
-                 resume_record: dict | None = None,
+    def __init__(self, resume_record: dict | None = None,
                  session_dir: str | None = None, *,
                  dispatch_mcp: dict | None = None,
                  command_timeout: float = 30.0,
@@ -200,7 +188,6 @@ class PiRPCTransport(AgentTransport):
         # from pi's own store is reopened by its file, not its id).
         self._resume_file: str | None = record.get("session_file") or record.get("rollout_path")
         self._resume_outcome: tuple[str, str | None] = ("fresh", None)
-        self._system_prompt = system_prompt
         self._session_dir = session_dir
         self._command_timeout = command_timeout
         self._abort_timeout = abort_timeout
@@ -217,7 +204,6 @@ class PiRPCTransport(AgentTransport):
         self._next_id = 0
         self._secrets: list[str] = []
         self._stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
-        self._prompt_file: str | None = None
         self._alive = False
         self._stopping = False
         # Session identity, from get_state.
@@ -595,9 +581,6 @@ class PiRPCTransport(AgentTransport):
             argv += ["--session-dir", self._session_dir]
         argv += self._dispatch_args(merged_env)
         try:
-            self._prompt_file = self._write_prompt_file()
-            if self._prompt_file:
-                argv += ["--append-system-prompt", self._prompt_file]
             state = await self._open_session(argv, merged_env)
             self._session_id = state.get("sessionId")
             if not self._session_id:
@@ -758,24 +741,6 @@ class PiRPCTransport(AgentTransport):
         if not response.get("success") or not isinstance(data, dict):
             raise _StartupError(f"pi get_state failed: {response.get('error') or response}")
         return data
-
-    def _write_prompt_file(self) -> str | None:
-        if not self._system_prompt:
-            return None
-        directory = self._session_dir or tempfile.gettempdir()
-        os.makedirs(directory, exist_ok=True)
-        cutoff = time.time() - _STALE_PROMPT_FILE_SECONDS
-        with contextlib.suppress(OSError):
-            for name in os.listdir(directory):
-                if name.startswith(PROMPT_FILE_PREFIX):
-                    stale = os.path.join(directory, name)
-                    with contextlib.suppress(OSError):
-                        if os.path.getmtime(stale) < cutoff:
-                            os.unlink(stale)
-        path = os.path.join(directory, f"{PROMPT_FILE_PREFIX}{uuid.uuid4().hex}.md")
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(self._system_prompt)
-        return path
 
     # ------------------------------------------------------------------
     # dispatch / send
@@ -956,10 +921,6 @@ class PiRPCTransport(AgentTransport):
                 logger.warning("PiRPCTransport.stop: pi did not acknowledge abort "
                                "within %.1fs; killing it", self._abort_timeout)
         await self._teardown_process()
-        path, self._prompt_file = self._prompt_file, None
-        if path:
-            with contextlib.suppress(OSError):
-                os.unlink(path)
 
     def is_alive(self) -> bool:
         return bool(self._alive and self._popen is not None

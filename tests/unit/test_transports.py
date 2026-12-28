@@ -710,29 +710,29 @@ class TestConfigTemplateDispatchHook:
         assert os.path.dirname(self._config_arg(adapter)) == expected
 
     @pytest.mark.asyncio
-    async def test_persona_is_the_real_rendered_sub_agent_prompt(self, tmp_path):
+    async def test_the_templates_own_persona_stays(self, tmp_path):
+        """Spec 229: Orbital's text is in the message, not in the persona."""
         import yaml as _yaml
-        from agent_os.agent.sub_agent_prompt import render_sub_agent_prompt
         mgr, workspace = self._mgr(tmp_path)
         adapter = await self._spawn(mgr)
         with open(self._config_arg(adapter), encoding="utf-8") as f:
             blocks = {b["id"]: b for b in _yaml.safe_load(f)}
-        expected = render_sub_agent_prompt(
-            workspace=str(workspace), namespace=None, agent_slug="dsh",
-            enabled_sub_agents=["dsh"],
-        )
-        assert blocks["system-prompt"]["config"]["personaPrefix"] == expected
+        persona = blocks["system-prompt"]["config"]["personaPrefix"]
+        assert persona.startswith("You are a coding agent powered by the")
+        assert "Orbital" not in persona
+        assert "Orbital project" in adapter._orbital_working_rules()
 
     @pytest.mark.asyncio
-    async def test_no_memory_md_stub_is_created(self, tmp_path):
-        """acp-sdk stays in the skips_system_prompt set: the persona is the
-        prompt's route, and the MEMORY.md stub would still be an orphan."""
+    async def test_memory_md_is_created_as_for_every_worker(self, tmp_path, monkeypatch):
+        """In a project without topic files its working rules name the file."""
+        from agent_os.agent import topics
         from agent_os.agent.project_paths import ProjectPaths
+        monkeypatch.setattr(topics, "ENABLED", False)
         mgr, workspace = self._mgr(tmp_path)
         await self._spawn(mgr)
         memory = os.path.join(
             ProjectPaths(str(workspace)).sub_agent_dir("dsh"), "MEMORY.md")
-        assert not os.path.exists(memory)
+        assert os.path.exists(memory)
 
     @pytest.mark.asyncio
     async def test_model_comes_from_the_config_store(self, tmp_path):

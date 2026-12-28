@@ -2,11 +2,12 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""System prompt renderer for sub-agents.
+"""The working rules a sub-agent is sent, and its start memory.
 
 Builds the inheritance template that lets sub-agents read project state
 (PROJECT_STATE.md, DECISIONS.md, etc.) and their own MEMORY.md without
-relying on management-agent context.
+relying on management-agent context. It travels in the worker's message, as
+part of Orbital's block (spec 229), never in a system prompt.
 
 The renderer is path-aware (paths are substituted from the workspace) but
 does NOT inline the contents of those files. Sub-agents read on demand.
@@ -16,7 +17,7 @@ cache it across dispatches; freshness on layer-1 file paths matters.
 
 import os
 
-from agent_os.agent import agent_notes, memory_entries, topics
+from agent_os.agent import agent_notes, memory_entries, topic_views, topics
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
@@ -25,7 +26,7 @@ from agent_os.utils.text_io import read_text_lenient
 # agents keep (agent_notes.SECTION_TOKENS). Its own numbers and its own
 # selection, not the built-in agent's (memory_entries.newest_view: pinned
 # entries, then the newest, one line each); the rest is read on disk.
-# INDEX.md is not in it: it stays a path in the system prompt.
+# INDEX.md is not in it: it stays a path in the working rules.
 START_MEMORY_BUDGETS: dict[str, int] = {
     "state": 2000, "decisions": 2000, "lessons": 2000}
 
@@ -38,7 +39,9 @@ START_MEMORY_HEADER = (
     "Project memory (from Orbital): this project's recorded state, decisions "
     "and lessons as of the start of this session. The files on disk, named "
     "above each part, are the current version.")
-START_MEMORY_FOOTER = "--- end of project memory ---"
+START_MEMORY_FOOTER = topic_views.FOOTER
+#: The same wrapper when the working rules come without the memory files.
+WORKING_HEADER = "Project memory (from Orbital): how to work in this project."
 
 
 # MEMORY.md header for newly created sub-agent memory files. Used by the
@@ -52,11 +55,6 @@ MEMORY_MD_HEADER = (
     "---\n"
     "\n"
 )
-
-
-def _single_line_prompt() -> bool:
-    """True where the rendered prompt must not contain a newline (Windows)."""
-    return os.name == "nt"
 
 
 def _memory_md_path(workspace: str, agent_slug: str) -> str:
@@ -84,9 +82,7 @@ def _has_content(path: str) -> bool:
 
 def user_files_lines(global_preferences_path: str, user_memory_path: str) -> list[str]:
     """The block naming the user's own files, as lines; ``[]`` when neither
-    has content. One wording for both routes: the worker system prompt and,
-    for transports that drop it, the worker's message
-    (``SubAgentManager._worker_user_files_note``). Never raises."""
+    has content. Never raises."""
     # 2026-12-21: a rule the user sets in Global Settings reached only the
     # management agent. Workers get the paths, like the project files;
     # standing rules, so "read them", not "the ones the task needs".
@@ -101,16 +97,25 @@ def user_files_lines(global_preferences_path: str, user_memory_path: str) -> lis
         f"- {path}   — {label}" for path, label in user_files]
 
 
-def start_memory_block(workspace: str, handle: str = "") -> str:
-    """The project's memory for a pinned worker's first message, or "" when
-    there is none: the notes that agents other than ``handle`` keep, with
-    what each holds (``agent_notes.section``), then each memory file's newest
-    entries (``memory_entries.newest_view``). A pure function of the files
-    (no clock, no ids), because the text stays in the worker's prompt cache
-    for the life of its thread. Writes nothing but the notes' lines it had to
-    make."""
-    if not workspace:
+def start_memory_block(workspace: str, handle: str = "", *,
+                       lead: list[str] | tuple = (), memory: bool = True) -> str:
+    """The block of a project without topic files, or "" with nothing to say:
+    ``lead`` (``topic_views.working_lead``), then with ``memory`` the
+    project's memory for a pinned worker's first message: the notes that
+    agents other than ``handle`` keep, with what each holds
+    (``agent_notes.section``), then each memory file's newest entries
+    (``memory_entries.newest_view``). A pure function of its input and the
+    files (no clock, no ids), because the text stays in the worker's prompt
+    cache for the life of its thread. Writes nothing but the notes' lines it
+    had to make."""
+    parts = _start_memory_parts(workspace, handle) if memory and workspace else []
+    if not parts and not lead:
         return ""
+    return "\n\n".join([START_MEMORY_HEADER if parts else WORKING_HEADER,
+                        *lead, *parts, START_MEMORY_FOOTER])
+
+
+def _start_memory_parts(workspace: str, handle: str) -> list[str]:
     paths = ProjectPaths(workspace)
     files = {"state": paths.project_state, "decisions": paths.decisions,
              "lessons": paths.lessons}
@@ -123,9 +128,7 @@ def start_memory_block(workspace: str, handle: str = "") -> str:
         # nothing recorded yet.
         if view:
             parts.append(f"[{files[key]}]\n{view}")
-    if not parts:
-        return ""
-    return "\n\n".join([START_MEMORY_HEADER, *parts, START_MEMORY_FOOTER])
+    return parts
 
 
 def _pinned_dropped_asks(workspace: str) -> list[str]:
@@ -156,10 +159,11 @@ def render_sub_agent_prompt(
     working_dir: str | None = None,
     base_branch: str | None = None,
     background_record: bool = False,
+    record_request: bool = True,
     global_preferences_path: str = "",
     user_memory_path: str = "",
 ) -> str:
-    """Render the sub-agent inheritance system prompt.
+    """Render the working rules this sub-agent is sent.
 
     Args:
         workspace: Absolute path to the project workspace.
@@ -185,13 +189,18 @@ def render_sub_agent_prompt(
             says Orbital records in the background. Fixed per agent, never
             per session: a session that falls back to the in-session record
             keeps the same prompt (that message explains itself).
+        record_request: Whether Orbital records after this worker's turns at
+            all. False (no record turn for its transport, or a session with
+            no project): the pinned text promises none, and the memory files
+            are written only when the user asks. Wins over
+            ``background_record``.
         global_preferences_path / user_memory_path: The user's own files, the
             same ones the management agent inlines (AgentConfig carries both;
             ``user_memory_path`` is "" when the user-memory toggle is off).
             Each is named only when it has content at render time.
 
     Returns:
-        The full rendered system prompt string. Callers must not cache it.
+        The rendered text. Callers must not cache it.
     """
     paths = ProjectPaths(workspace)
     orbital = paths.orbital_dir
@@ -212,8 +221,7 @@ def render_sub_agent_prompt(
     # worker message (pinned, manager dispatch, queue, automation) goes out
     # through SubAgentManager._dispatch_prompt_locked, which prepends the
     # described catalog (skills.worker_skills_note) to the worker's first
-    # message and again when it changes; that reaches transports that drop
-    # this system prompt too. The skills folder stays named below.
+    # message and again when it changes. The skills folder stays named below.
     lines: list[str] = []
     lines.append(f"You are a sub-agent dispatched within an Orbital project at {workspace}.")
     if working_dir and os.path.normpath(working_dir) != os.path.normpath(workspace):
@@ -231,9 +239,10 @@ def render_sub_agent_prompt(
     if topic_pages:
         # The first message of the conversation brings the index and the
         # user's rules as text (topic_views), so this only names the places.
-        lines.append(f"- {paths.index}         — index: key files, then one line per topic file saying when to open it")
-        lines.append(f"- {topics.topics_dir(workspace)}{os.sep}       — topic files: decisions, lessons and facts; "
-                     "open one BEFORE you do what its index line describes")
+        lines.append(f"- {paths.index}         — index: key files, then one line per topic saying when to open its list")
+        lines.append(f"- {topics.topics_dir(workspace)}{os.sep}       — one folder per topic: _list.md has one line per note, "
+                     "each note (a decision, lesson or fact) is one file; open a topic's list BEFORE you do "
+                     "what its index line describes, then the notes that bear on it")
     else:
         lines.append(f"- {paths.decisions}       — project decisions to respect")
         lines.append(f"- {paths.lessons}       — past learnings")
@@ -245,7 +254,9 @@ def render_sub_agent_prompt(
     # request wins. A dispatched worker may not write the memory files, so it
     # reports the change for the manager's record turn; a pinned worker
     # records it itself when the "[Orbital memory]" message comes.
-    if pinned and background_record:
+    if pinned and not record_request:
+        record = "record the change only if the user asks you to"
+    elif pinned and background_record:
         record = "the change is recorded after your turn"
     elif pinned:
         record = "record the change when your turn ends"
@@ -266,14 +277,16 @@ def render_sub_agent_prompt(
         # One memory for every agent. What its own notebook still holds is
         # named in the index until it is merged (topic_import).
         peers_with_memory = []
-        if pinned and background_record:
+        if pinned and not record_request:
+            how = "save what you learn there only when the user asks you to record it."
+        elif pinned and background_record:
             how = "Orbital saves what you learn there after each turn."
         elif pinned:
             how = "save what you learn there when your turn ends and Orbital asks what to record."
         else:
             how = "say in your final reply what a later agent needs to know, so it gets saved there."
         lines.append(
-            "The project state, the index and the topic files are the one memory of this project, "
+            "The project state, the index and the topics are the one memory of this project, "
             "shared by every agent that works in it. Keep no notes about the project in a memory "
             f"of your own, where no other agent would see them: {how}"
         )
@@ -329,9 +342,16 @@ def render_sub_agent_prompt(
         # write paths for the same facts, and a mid-run write suppressed the
         # record turn.
         lines.append("Project memory (pinned mode):")
-        files = (f"{paths.project_state} and the topic files" if topic_pages else
+        files = (f"{paths.project_state} and the topics" if topic_pages else
                  f"{paths.project_state}, {paths.decisions} and {paths.lessons}")
-        if background_record:
+        if not record_request:
+            lines.append(
+                f"- {files} "
+                "are not kept current from this conversation: write them only "
+                "when the user asks you to record something; read them to "
+                "answer whether something was recorded."
+            )
+        elif background_record:
             # Spec 224: the record runs on a fork of this session; the
             # session itself never sees the "[Orbital memory]" message.
             lines.append(
@@ -352,16 +372,19 @@ def render_sub_agent_prompt(
             )
         # Spec 221: the record turn keeps INDEX for pinned workers too, so
         # they may add or fix a line when the message asks — nothing more.
+        asker = "an \"[Orbital memory]\" message" if record_request else "the user"
+        outside = f"outside {asker} " if record_request else ""
         if topic_pages:
             lines.append(
-                "- Never create a topic file, move notes between them, or edit the part of "
-                f"{paths.index} between its topics markers: Orbital does that. Edit one of "
-                "these files outside an \"[Orbital memory]\" message only when the user asks."
+                "- Never move notes between topics, or edit a _list.md or the part of "
+                f"{paths.index} between its topics markers: Orbital does that. Make a new topic "
+                "only when none fits: a folder with a _topic.md of one line saying when to look "
+                f"there. Edit one of these files {outside}only when the user asks."
             )
         else:
             lines.append(
                 "- NEVER reorganize, dedupe, trim, or rewrite these files or "
-                f"{paths.index} wholesale. When an \"[Orbital memory]\" message "
+                f"{paths.index} wholesale. When {asker} "
                 f"asks, you may add a line to {paths.index} or fix a line it "
                 "names. Cleanup and other project chores stay with the system."
             )
@@ -385,7 +408,7 @@ def render_sub_agent_prompt(
             )
         lines.append(
             "Do not modify the other orbital-managed files (instructions/, except "
-            "instructions/project_goals.md when an \"[Orbital memory]\" message asks "
+            f"instructions/project_goals.md when {asker} asks "
             "you to draft or revise it; sub_agents/"
             + (")." if topic_pages else " other than your own MEMORY.md).")
         )
@@ -414,16 +437,6 @@ def render_sub_agent_prompt(
     # `namespace` is reserved for future per-namespace overrides.
     _ = namespace
 
-    # Every line is a whole sentence or list item, so either join reads
-    # correctly. Windows workaround (b57bf839): claude.exe v2.1.138 hangs when
-    # --append-system-prompt (or --system-prompt) receives an argv value
-    # containing \n, so there the prompt is one line. The old code replaced
-    # every \n with "; " on EVERY OS, and the lines were hard-wrapped
-    # mid-sentence, so models read "Keep entries concise; (target: …" (1109
-    # W2). POSIX argv carries newlines fine; pipe and Pi read a file.
-    # Remove the Windows branch when claude-code fixes newline-in-argv.
-    if _single_line_prompt():
-        return " ".join(line for line in lines if line.strip())
     return "\n".join(lines)
 
 

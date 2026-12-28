@@ -93,7 +93,7 @@ def test_sole_launcher_worker_is_the_one_codex_or_pi_mid_turn(manager, tmp_path)
     assert manager.sole_launcher_worker("p") is None  # two candidates: no guess
 
 
-def test_pi_gets_the_paragraph_in_its_system_prompt(tmp_path):
+def test_pi_gets_the_paragraph_in_its_working_rules(tmp_path):
     hint = job_launcher.worker_instructions("macos")
     with_hint = render_sub_agent_prompt(str(tmp_path), None, "pi", ["pi"], background_jobs=hint)
     without = render_sub_agent_prompt(str(tmp_path), None, "pi", ["pi"])

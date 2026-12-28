@@ -105,6 +105,33 @@ def session_orbital_root(cwd: str, home: str | None, path) -> str | None:
     return None
 
 
+def topic_place(path: str, workspace: str) -> bool | None:
+    """May an agent write ``path`` in a project with topics? True for a note
+    file or ``_topic.md`` of a topic and for the tray; False for any other
+    path under ``orbital/topics/``, where no agent is shown it or Orbital
+    keeps it; None outside that folder."""
+    from agent_os.agent import topics
+    name = topics.page_name_for_path(path, workspace)
+    if name is None:
+        root = os.path.realpath(topics.topics_dir(workspace))
+        return False if os.path.realpath(path).startswith(root + os.sep) else None
+    file = name.partition("/")[2]              # of the names Orbital keeps, only the header
+    return name == topics.TRAY or file == "_topic" or file[:1] not in ("", "_", ".")
+
+
+def topic_refusal(path: str, workspace: str) -> str | None:
+    """Why Orbital's own tools do not write ``path`` (``topic_place``), or
+    None. A page of a project not converted to folders stays editable."""
+    from agent_os.agent import topics
+    if not topics.active(workspace) or topic_place(path, workspace) is not False:
+        return None
+    if os.path.dirname(os.path.realpath(path)) == os.path.realpath(topics.topics_dir(workspace)) \
+            and topics._read_file(path).fields.get("format") == "1":
+        return None
+    return ("no agent is shown a note there; a note belongs in orbital/topics/<topic>/<name>.md, "
+            "or in orbital/topics/_tray.md when no topic fits")
+
+
 # Runtime/internal subtrees excluded from CROSS-PROJECT (secondary-root) reads.
 # A project's ``orbital/`` holds agent internals (memory, sessions,
 # credentials-adjacent material) and ``.git/`` its VCS internals — reference
@@ -137,11 +164,14 @@ def _excluded_in_secondary(candidate_real: str, root_real: str) -> bool:
 
 def memory_file_paths(root_real: str) -> list[str]:
     """The allowlisted memory files' paths under the (real) project root; in a
-    project with topic pages, those pages too (its decisions are there)."""
+    project with topics, those too (its decisions are there): the tray, and of
+    every topic the list, ``_topic.md`` and the notes."""
     from agent_os.agent import topics
     out = [os.path.join(root_real, *rel.split("/")) for rel in SECONDARY_MEMORY_FILES]
     if topics.active(root_real):
-        out += [topics.page_path(root_real, n) for n in (*topics.topic_names(root_real), topics.TRAY)]
+        folders = [topics.topic_dir(root_real, n) for n in topics.topic_names(root_real)]
+        out += [os.path.join(d, n) for d in folders for n in ("_list.md", "_topic.md")]
+        out += [p for p in topics.note_files(root_real) if os.path.basename(os.path.dirname(p)) != "history"]
     return out
 
 
@@ -153,7 +183,12 @@ def is_memory_file(candidate_real: str, root_real: str) -> bool:
     session log (or out of the root) resolves elsewhere and fails the match,
     and so does a symlinked ``orbital/`` dir.
     """
-    return candidate_real in memory_file_paths(root_real)
+    from agent_os.agent import topics
+    if not candidate_real.startswith(topics.topics_dir(root_real) + os.sep):
+        return candidate_real in (os.path.join(root_real, *rel.split("/")) for rel in SECONDARY_MEMORY_FILES)
+    # By its place, not by listing every note: a search asks this once per file.
+    name = topics.page_name_for_path(candidate_real, root_real) if topics.active(root_real) else None
+    return bool(name) and candidate_real == os.path.join(topics.topics_dir(root_real), *f"{name}.md".split("/"))
 
 
 def hidden_in_secondary(candidate_real: str, root_real: str, *,

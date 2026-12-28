@@ -46,6 +46,7 @@ _NAME_MAX_LEN = 50
 #     HEADER_CONTRACT paragraph; the START/END markers below are that
 #     contract's first and last sentences)
 #   - the frontend classifier reads the same shapes: web/src/lib/sessionLabel.ts
+#   - Orbital's block ahead of a worker's message: onboarding/text_clean.py
 # The trigger prefix ("[Triggered by …") is deliberately NOT stripped — the
 # frontend extracts the trigger's own name from it.
 _ATTACHED_BLOCK_RE = re.compile(r"^<attached_files>\n([\s\S]*?)\n</attached_files>\n\n?")
@@ -69,9 +70,11 @@ def _strip_machine_prefixes(text: str) -> tuple[str, str | None]:
     Returns ``(remainder, attachment_fallback)`` where the fallback is the
     first attached file's basename (upload timestamp stripped), else the
     picked skill's name — used as the name when nothing human-typed remains.
-    Order: attach block, then the skill block, then the queue wrapper, then
-    the ask-answer prefix.
+    Order: Orbital's block for a worker, attach block, then the skill block,
+    then the queue wrapper, then the ask-answer prefix.
     """
+    from agent_os.onboarding.text_clean import strip_block
+    text = strip_block(text)
     fallback = None
     m = _ATTACHED_BLOCK_RE.match(text)
     if m:

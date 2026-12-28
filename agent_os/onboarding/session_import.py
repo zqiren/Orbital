@@ -53,7 +53,7 @@ from agent_os.onboarding.sources import kimi_code as _kimi_src
 from agent_os.onboarding.sources import minimax_code as _minimax_src
 from agent_os.onboarding.sources import pi as _pi_src
 from agent_os.onboarding.sources._native import cleaned_turns, history_home
-from agent_os.onboarding.text_clean import KIND_INJECTED, clean_user_text
+from agent_os.onboarding.text_clean import KIND_INJECTED, clean_user_text, opens_with_block
 
 logger = logging.getLogger(__name__)
 
@@ -213,10 +213,12 @@ def clear_cache() -> None:
 _ORBITAL_OPENERS = (
     "Other agents in this project:",
     "Skills you can use (from Orbital):",
-    # sub_agent_prompt.user_files_lines, sent to workers without a system prompt.
+    # sub_agent_prompt.user_files_lines, sent on its own before spec 229.
     "The user's own preferences, the same in every project.",
-    # sub_agent_prompt.start_memory_block, a pinned worker's first message.
-    "Project memory (from Orbital):",
+    # The block a worker's first message starts with (text_clean). With the
+    # whole message at hand ``opens_with_block`` decides; this is for a store
+    # that keeps only a short title.
+    "Project memory (from Orbital)",
     "Long-running commands: never wait on a command",
     # The recap block a dispatch starts with (daemon_v2/recap.py), current and
     # older form. A store that keeps only a short title has cut the user's own
@@ -510,7 +512,7 @@ def _claude_native(fpath: str, want: str | None) -> NativeSession | None:
         _cache_put(key, meta)
     if not meta or not meta.get("has_user"):
         return None
-    if meta.get("entrypoint") in _CLAUDE_SKIP_ENTRYPOINTS:
+    if meta.get("entrypoint") in _CLAUDE_SKIP_ENTRYPOINTS or meta.get("own"):
         return None
     cwd = meta.get("cwd")
     if want is not None and cwd and path_key(cwd) != want:
@@ -602,6 +604,7 @@ def _claude_metadata(path: str, st: os.stat_result) -> dict:
             if text:
                 # Title from the user's words, not a recap / trigger header.
                 first_user_text = _cleaned(text) or text
+                meta["own"] = opens_with_block(text)
                 meta["has_user"] = True
     from agent_os.agent.session import _derive_name
     meta["title"] = (custom_title or title or _derive_name(first_user_text))
@@ -724,8 +727,8 @@ def _codex_native_from_row(row: dict) -> NativeSession | None:
     if _codex_row_is_own(row):
         return None
     first = (row.get("first_user_message") or "").strip()
-    if not first:
-        return None  # no user message
+    if not first or opens_with_block(first):
+        return None  # no user message, or a thread Orbital ran
     rollout = row.get("rollout_path")
     if not isinstance(rollout, str) or not rollout:
         return None
@@ -807,7 +810,7 @@ def _history_native(agent: str, path: str | None, want: str | None = None) -> Na
 def _history_metadata(agent: str, path: str, st: os.stat_result) -> dict:
     from agent_os.agent.session import _derive_name
     hs = _HISTORY_SOURCES[agent].read(path)
-    if hs is None:
+    if hs is None or hs.orbital_started:
         return {}
     return {"native_id": hs.native_id, "cwd": hs.cwd,
             "title": hs.title or _derive_name(hs.first_user_text or hs.last_user_text),
@@ -947,6 +950,7 @@ def _codex_rollout_metadata(path: str, st: os.stat_result) -> dict:
             text = _codex_user_text(payload)
             if text:
                 meta["first_user"] = text
+                meta["own"] = meta.get("own") or opens_with_block(text)
         if rec.get("timestamp"):
             last_ts = rec["timestamp"]
     if "id" not in meta:

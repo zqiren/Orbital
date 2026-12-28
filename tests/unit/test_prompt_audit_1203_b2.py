@@ -139,15 +139,16 @@ def test_long_skill_description_is_capped_and_ends_on_a_word(tmp_path, no_shared
     _skill(ws / "orbital" / "skills", "weekly", "weekly-report", long)
     _skill(ws / "orbital" / "skills", "short", "short-one", "Deploy the site.")
     text = PromptBuilder(workspace=str(ws))._skills(_ctx(ws))
-    line = next(l for l in text.splitlines() if l.startswith("- weekly-report:"))
-    desc = line[len("- weekly-report: "):line.rindex(" (at ")]
+    line = next(l for l in text.splitlines() if l.startswith("- weekly:"))
+    desc = line[len("- weekly: "):]
     assert len(desc) <= skills_mod.WORKER_SKILL_DESCRIPTION_MAX
     assert desc.endswith("…")
     # Cut at a word boundary: what precedes the ellipsis is a whole word.
     body = desc[:-1]
     assert body == body.rstrip() and long.startswith(body)
     assert long[len(body)] == " "
-    assert "- short-one: Deploy the site. (at orbital/skills/short/SKILL.md)" in text
+    pattern = ws / "orbital" / "skills" / "<name>" / "SKILL.md"
+    assert f"Skills in {pattern}:\n- short: Deploy the site." in text
 
 
 def test_cap_without_spaces_still_ends_cleanly():
@@ -166,8 +167,8 @@ def test_cap_leaves_a_short_description_alone_and_drops_trailing_punctuation():
 
 def test_worker_catalog_and_manager_list_share_the_cap(tmp_path, no_shared_skills):
     long = "alpha beta gamma delta " * 30
-    note = skills_mod.worker_skills_note([{"name": "x", "description": long, "path": "/p"}])
-    assert f"- x: {skills_mod.cap_skill_description(long)} (/p)" in note
+    note = skills_mod.worker_skills_note([{"name": "x", "description": long, "path": "/s/x/SKILL.md"}])
+    assert f"- x: {skills_mod.cap_skill_description(long)}" in note.split("\n")
 
 
 # ---------------------------------------------------------------------------
@@ -186,12 +187,9 @@ def test_budget_tail_never_asks_for_a_skill_reflection(pct):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("pinned", [False, True])
-@pytest.mark.parametrize("single_line", [False, True])
-def test_worker_system_prompt_has_no_names_only_skills_line(tmp_path, monkeypatch,
-                                                            pinned, single_line):
+def test_worker_rules_have_no_names_only_skills_line(tmp_path, pinned):
     from agent_os.agent import sub_agent_prompt as sap
     from agent_os.agent.project_paths import ProjectPaths
-    monkeypatch.setattr(sap, "_single_line_prompt", lambda: single_line)
     paths = ProjectPaths(str(tmp_path))
     _skill(paths.skills_dir, "beta", "beta", "Does beta.")
     text = sap.render_sub_agent_prompt(str(tmp_path), None, "codex", ["codex"], pinned=pinned)
@@ -221,7 +219,7 @@ async def test_pinned_and_dispatched_workers_get_the_described_catalog(monkeypat
                                       prompt, "proj", "sid", "codex")
     sent = mgr._dispatch_async.await_args.args[3]
     assert sent.count("Skills you can use (from Orbital)") == 1
-    assert "- beta: Does beta. (/ws/orbital/skills/beta/SKILL.md)" in sent
+    assert "Skills in /ws/orbital/skills/<name>/SKILL.md:\n- beta: Does beta." in sent
     assert "Available skills" not in sent
 
 

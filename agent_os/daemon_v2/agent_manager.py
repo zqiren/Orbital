@@ -110,6 +110,13 @@ _WORKER_RECORD_TRANSPORTS = frozenset({
     "ACPSDKTransport",   # ACP agents (raw_input path)
     "PiRPCTransport",    # pi --mode rpc (edit/write path)
 })
+
+
+def worker_transport_records(transport) -> bool:
+    """Whether a pinned worker on this transport gets a record turn."""
+    return transport is not None and type(transport).__name__ in _WORKER_RECORD_TRANSPORTS
+
+
 _WORKER_FILE_TOOL_HINTS = ("edit", "write", "patch", "filechange", "create_file", "save_file")
 
 
@@ -3474,8 +3481,7 @@ class AgentManager:
         if not isinstance(adapters, dict):
             return False
         adapter = adapters.get(make_session_key(project_id, session_id), {}).get(handle)
-        transport = getattr(adapter, "_transport", None) if adapter is not None else None
-        return transport is not None and type(transport).__name__ in _WORKER_RECORD_TRANSPORTS
+        return worker_transport_records(getattr(adapter, "_transport", None))
 
     def _worker_run_tool_rows(self, project_id: str, session_id: str | None,
                               handle: str, session) -> list[dict] | None:
@@ -7030,8 +7036,15 @@ class AgentManager:
             lines = fork_session_lines(
                 cut, session_uuid=new_uuid, name=name,
                 parent_session_id=parent_sid, at=at, fork_rows=fork_rows)
-            return write_new_session_file(
-                os.path.dirname(parent_path), new_uuid, lines)
+            write_new_session_file(os.path.dirname(parent_path), new_uuid, lines)
+            if fork_rows:
+                try:
+                    self._sub_agent_manager.carry_sent_views(
+                        workspace, project_id, parent_uuid, new_uuid, fork_rows)
+                except Exception:
+                    logger.warning("fork: what %s was sent could not be carried "
+                                   "over — it is sent whole again", parent_uuid,
+                                   exc_info=True)
 
         await asyncio.to_thread(_write)
         # The cut row's target: a page from before spec 230 still edits by
@@ -7199,6 +7212,9 @@ class AgentManager:
                                           f"{stem}.{utc_stamp()}.jsonl")
                     if not _copy_add_only(path, backup):
                         raise FileExistsError(backup)
+                    if self._sub_agent_manager is not None:
+                        self._sub_agent_manager.cut_sent_views(
+                            workspace, project_id, ids, cut.threads, fork_rows)
                     replace_session_file(path, lines)
                     return cut, fork_rows
 

@@ -509,7 +509,7 @@ class TestCommandsArriveAsCommands:
             adapter, _prompt("explain the bug", "user_pinned", "d2"), "proj",
             SID, "claude-code")
         second = mgr._dispatch_async.await_args.args[3]
-        assert second.startswith("SEAT NOTE")
+        assert second.startswith("SKILLS NOTE\n\nSEAT NOTE")
         assert "SKILLS NOTE" in second
         assert "user: earlier question" in second
         assert "assistant: earlier answer" in second
@@ -564,7 +564,7 @@ class TestCommandsArriveAsCommands:
             adapter, _prompt("/Users/x/a.txt look", "user_pinned"), "proj",
             SID, "claude-code")
         sent = mgr._dispatch_async.await_args.args[3]
-        assert sent.startswith("SEAT NOTE")
+        assert sent.startswith("SKILLS NOTE\n\nSEAT NOTE")
         assert "SKILLS NOTE" in sent
         assert sent.endswith("/Users/x/a.txt look")
         assert adapter._orbital_first_turn_note is None
@@ -578,7 +578,7 @@ class TestCommandsArriveAsCommands:
         await mgr._dispatch_prompt_locked(
             adapter, _prompt("/compact", "management_agent"), "proj", SID,
             "claude-code")
-        assert mgr._dispatch_async.await_args.args[3].startswith("SEAT NOTE")
+        assert mgr._dispatch_async.await_args.args[3].startswith("SKILLS NOTE\n\nSEAT NOTE")
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("respawn", [False, True])

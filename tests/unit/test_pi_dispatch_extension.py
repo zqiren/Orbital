@@ -59,7 +59,7 @@ def _status(text):
 async def _started(tmp_path, *, dispatch_mcp=None, startup=None, env=None):
     ws = tmp_path / "ws"
     ws.mkdir(exist_ok=True)
-    t = PiRPCTransport(system_prompt="brief", session_dir=str(tmp_path / "pi-sessions"),
+    t = PiRPCTransport(session_dir=str(tmp_path / "pi-sessions"),
                        dispatch_mcp=dispatch_mcp, command_timeout=10.0)
     full_env = {"FAKE_PI_RECORD": str(tmp_path / "record.jsonl"),
                 "FAKE_PI_ENV_KEYS": "ORBITAL_DISPATCH_URL,ORBITAL_DISPATCH_TOKEN"}

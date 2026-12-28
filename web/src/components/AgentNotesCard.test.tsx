@@ -4,8 +4,7 @@
 
 // @vitest-environment jsdom
 
-/** The card that merges other agents' notes on a click, and asks once which
- *  of them are the user's rules. */
+/** The card that merges other agents' notes on a click. */
 
 import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -100,24 +99,19 @@ describe('AgentNotesCard', () => {
     await waitFor(() => expect((screen.getByText('Merge into project memory') as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it('follows a running merge and then asks once which notes are rules', async () => {
+  it('follows a running merge and is gone after it, also when an older daemon still offers rules', async () => {
     vi.useFakeTimers();
     get = answerWith({ folders: [folder({ state: 'merging', left: 1 })] });
-    show();
+    const { container } = show();
     await act(async () => {});
     expect(screen.getByTestId('agent-notes-merging').textContent).toContain('29 of 30');
     get = answerWith({
       folders: [folder({ state: 'merged', left: 0 })],
-      rules: [{ id: 'a1', text: 'Never deploy on Friday' }, { id: 'b2', text: 'Use pnpm' }],
+      rules: [{ id: 'a1', text: 'Never deploy on Friday' }],
     });
-    post = { kept: 1 };
     await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
-    const save = screen.getByText('Save') as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('Never deploy on Friday'));
-    await act(async () => { fireEvent.click(save); });
-    expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/rules', { ids: ['a1'] }]]);
-    expect(screen.queryByTestId('agent-notes-rules')).toBeNull();
+    expect(container.textContent).toBe('');
+    expect(posts).toEqual([]);
   });
 
   it('counts notes the same way before and during a merge', async () => {
@@ -168,7 +162,7 @@ describe('AgentNotesCard', () => {
   });
 
   it('names the files that were left out until they were seen', async () => {
-    get = answerWith({ folders: [folder({ state: 'merging', left: 1 })], left_out: ['keys.md', 'wifi.md'] });
+    get = answerWith({ folders: [folder({ state: 'merging', left: 1 })], left_out: [{ name: 'keys.md', reason: 'secret' }, { name: 'wifi.md', reason: 'secret' }] });
     show(null, true);
     const line = await screen.findByTestId('agent-notes-left-out');
     expect(line.textContent).toContain('有 2 个文件没有合并，因为看起来含有密码或密钥：keys.md、wifi.md');
@@ -176,6 +170,36 @@ describe('AgentNotesCard', () => {
     fireEvent.click(screen.getByText('知道了'));
     await waitFor(() => expect(screen.queryByTestId('agent-notes')).toBeNull());
     expect(posts[0][0]).toBe('/api/v2/projects/p1/agent-notes/left-out-seen');
+  });
+
+  it('says the true reason for each file that was left out, one line per reason', async () => {
+    const left_out = [{ name: 'dump.md', reason: 'too_large' }, { name: 'keys.md', reason: 'secret' }, { name: 'log.md', reason: 'too_large' }];
+    get = answerWith({ folders: [folder({ state: 'merged', left: 0 })], left_out });
+    const first = show();
+    const lines = async () => [...(await screen.findByTestId('agent-notes-left-out')).firstElementChild!.children].map((x) => x.textContent);
+    expect(await lines()).toEqual([
+      '1 file was not merged because it looks like it holds a password or key: keys.md',
+      '2 files were not merged because they are too large to be notes: dump.md, log.md',
+    ]);
+    expect(screen.getAllByText('Got it').length).toBe(1);
+    first.unmount();
+    const second = show(null, true);
+    expect(await lines()).toEqual([
+      '有 1 个文件没有合并，因为看起来含有密码或密钥：keys.md',
+      '有 2 个文件没有合并，因为太大，不能当作笔记：dump.md、log.md',
+    ]);
+    second.unmount();
+    localStorage.removeItem('orbital.locale');
+    get = answerWith({ folders: [], left_out: left_out.slice(0, 1) });
+    show();
+    expect(await lines()).toEqual(['1 file was not merged because it is too large to be a note: dump.md']);
+  });
+
+  it('takes a plain name from an older daemon as a file with a password or key', async () => {
+    get = answerWith({ folders: [], left_out: ['keys.md'] });
+    show();
+    expect((await screen.findByTestId('agent-notes-left-out')).textContent)
+      .toContain('1 file was not merged because it looks like it holds a password or key: keys.md');
   });
 
   it('keeps the way to sort the old notes after "not now"', async () => {

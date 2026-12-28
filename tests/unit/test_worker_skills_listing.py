@@ -105,14 +105,17 @@ def test_nothing_to_tell_gives_an_empty_note(tmp_path):
     assert worker_skills_note(rows) == ""
 
 
-def test_the_note_is_one_instruction_line_and_one_line_per_skill(layout):
+def test_the_note_is_one_instruction_line_then_each_folder_and_its_skills(layout):
     rows = _ws(layout, "codex")
     note = worker_skills_note(rows)
     lines = note.split("\n")
-    assert len(lines) == 1 + len(rows)
     assert "SKILL.md" in lines[0]
-    assert lines[1] == f"- proj-skill: Does a thing. ({layout['paths']['project']})"
-    assert lines[3] == f"- claude-skill: Does a thing. ({layout['paths']['claude']})"
+    expected = []
+    for source, name in (("project", "proj-skill"), ("global", "global-skill"),
+                         ("claude", "claude-skill")):
+        pattern = layout["paths"][source].replace(name, "<name>")
+        expected += [f"Skills in {pattern}:", f"- {name}: Does a thing."]
+    assert lines[1:] == expected
 
 
 def test_descriptions_are_one_line_and_capped(layout):
@@ -120,7 +123,7 @@ def test_descriptions_are_one_line_and_capped(layout):
     _skill(layout["global"], "long-skill", long)
     rows = _ws(layout, "codex")
     line = next(l for l in worker_skills_note(rows).split("\n") if l.startswith("- long-skill"))
-    desc = line[len("- long-skill: "):line.rindex(" (")]
+    desc = line[len("- long-skill: "):]
     assert len(desc) <= 200 and desc.endswith("…")
 
 
