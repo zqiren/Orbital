@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Bringing the notes other agents keep for a project into its topic pages.
+"""Bringing the notes other agents keep for a project into its topics.
 
 ``folders`` lists them and needs no model. ``start`` is the user's click; only
 then do the jobs below run, by the same runner and with the same checks as the

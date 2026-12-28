@@ -154,7 +154,7 @@ def test_the_index_and_the_brief_name_full_paths_for_a_worktree_session(topic_ws
         topic_ws, "pi", None, new_thread=True,
         working=_worker(topic_ws, working_dir="/wt/fix", base_branch="main")._orbital_working_rules())
     assert "started from `main`: /wt/fix" in text
-    assert f"`{topics.shown_path(topic_ws)}/orbital/topics/flying.md`" in text
+    assert f"`{topics.shown_path(topic_ws)}/orbital/topics/flying/_list.md`" in text
     assert "`orbital/" not in text
 
 
@@ -476,7 +476,7 @@ def test_a_worker_that_is_never_asked_to_record_is_promised_nothing(
     assert "write them only when the user asks you to record something" in text
     for kept in ("PINNED MODE: you are conversing directly with the user",
                  "- Things waiting on the user that must outlive this conversation",
-                 "- Never create a topic file, move notes between them, or edit the part of " if topic
+                 "- Never move notes between topics, or edit a _list.md or the part of " if topic
                  else "- NEVER reorganize, dedupe, trim, or rewrite these files or "):
         assert kept in text and kept in today
 

@@ -103,8 +103,9 @@ class EditTool(Tool):
                 with open(resolved, "w", encoding="utf-8") as f:
                     f.write(new_content)
 
-            from agent_os.agent import topics
+            from agent_os.agent import topic_record, topics
             topics.after_write(self._memory_home or self._workspace, resolved)
+            warns = [*warns, *topic_record.not_kept(self._memory_home or self._workspace, resolved, new_content)]
 
             out = json.dumps({"path": path, "status": "success", "replacements": 1})
             if warns:

@@ -161,8 +161,8 @@ def read_file(workspace: str, key: str) -> dict:
 
 
 def _from_topics(workspace: str, files: list[dict]) -> list[dict]:
-    """In a project with topic pages the decisions and lessons stand on those
-    pages, each note marked as one or the other. The page shows them under
+    """In a project with topics the decisions and lessons stand in their note
+    files, each marked as one or the other. The page shows them under
     the same two names (a note that is neither counts as a lesson), with
     ``INDEX.md`` as the file to open; what a new session loads of them is the
     index. Notes still in the two old files count too. ``paths``: the files
@@ -171,8 +171,7 @@ def _from_topics(workspace: str, files: list[dict]) -> list[dict]:
     paths = []
     for name in (*topics.topic_names(workspace), topics.TRAY):
         page = topics.read_page(workspace, name)
-        if page.raw:
-            paths.append(topics.rel_page(name))
+        paths += [topics.shown_path(os.path.relpath(f.path, workspace)) for f in page.parts if f.raw]
         for b in page.notes:
             key = "decisions" if b.fields.get("kind") == "decision" else "lessons"
             notes[key].append({**entry_of(page.lines, b), "section": page.title})

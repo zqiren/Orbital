@@ -63,21 +63,26 @@ def is_layer1(rel: str) -> bool:
 
 
 def is_topic_page(rel: str) -> bool:
-    """A topic page, the tray or a topic's history: memory the user edits, so
-    it is tracked by path like the Layer-1 files, and restored like any other
-    file."""
+    """A note file or ``_topic.md`` of a topic, the tray or a topic's history:
+    memory the user edits, so it is tracked by path like the Layer-1 files, and
+    restored like any other file. Not ``_list.md``: Orbital builds it."""
     return rel.startswith(TOPICS_PREFIX) and rel.endswith(".md") and rel.count("/") <= 3 \
-        and (rel.count("/") == 2 or rel.startswith(TOPICS_PREFIX + "history/"))
+        and not rel.endswith("/_list.md")
 
 
 def list_topic_pages(workspace: str) -> list[str]:
+    root = os.path.join(workspace, *TOPICS_PREFIX.split("/")[:-1])
     out = []
-    for sub in ("", "history/"):
+    try:
+        subs = ["", *(f"{n}/" for n in os.listdir(root))]
+    except OSError:
+        return out
+    for sub in subs:
         try:
-            names = os.listdir(os.path.join(workspace, *TOPICS_PREFIX.split("/")[:-1], sub))
-        except OSError:
+            names = os.listdir(os.path.join(root, sub))
+        except OSError:                        # a file, or a folder that is gone
             continue
-        out += [f"{TOPICS_PREFIX}{sub}{n}" for n in names if n.endswith(".md")]
+        out += [rel for n in names if is_topic_page(rel := f"{TOPICS_PREFIX}{sub}{n}")]
     return sorted(out)
 
 

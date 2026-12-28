@@ -2,13 +2,13 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Changing an existing project to topic pages, once.
+"""Changing an existing project to topics, once.
 
 ``adopt`` runs at a project's first use: a full copy that nothing ever cleans
 up, ids for every old note, the new layout. No model. From then on the notes
 in DECISIONS / LESSONS and their archives are ``pending``; ``topic_tidy``
 moves them in small batches, and until a file is empty agents are shown it as
-before. Each note is written to its page first and taken out of the old file
+before. Each note is written to its topic first and taken out of the old file
 second, so a stop at any point leaves at most a second copy with the same id,
 which ``settle`` takes away.
 
@@ -33,7 +33,7 @@ ARCHIVES = topics._OLD_ARCHIVES
 #: for searching, never shown.
 UNSORTED_HISTORY = "_unsorted"
 BACKUP_PREFIX = "before-topics-"          # not a prefix the pruning knows
-MOVED_LINE = "The notes of this file are in the topic files now; `orbital/INDEX.md` says which."
+MOVED_LINE = "The notes of this file are in `orbital/topics/` now; `orbital/INDEX.md` says where to look."
 
 
 class MoveFailed(RuntimeError):
@@ -258,6 +258,10 @@ def _memory_files(workspace: str) -> list[str]:
         else:
             out += [f"{folder}/{n}/MEMORY.md" for n in sorted(os.listdir(base))
                     if os.path.isfile(os.path.join(base, n, "MEMORY.md"))]
+    # Topics are there already when only Orbital's bookkeeping was lost.
+    for base, _dirs, names in os.walk(topics.topics_dir(workspace)):
+        out += [os.path.relpath(os.path.join(base, n), root).replace(os.sep, "/")
+                for n in sorted(names) if n.endswith(".md")]
     return out
 
 
@@ -312,7 +316,7 @@ def _canonical_file(workspace: str, filename: str, taken: set[str]) -> None:
 
 
 def adopt(workspace: str) -> bool:
-    """Change this project to topic pages; True when it now uses them. Raises
+    """Change this project to topics; True when it now uses them. Raises
     nothing: on any trouble the project keeps working the old way."""
     if not topics.ENABLED or not workspace or not os.path.isdir(workspace):
         return False
@@ -342,8 +346,9 @@ _used: set[str] = set()
 
 def first_use(workspace: str | None) -> None:
     """Called when an agent is about to work in the project: change it to
-    topic pages if it is not yet, and once per run of Orbital take in what an
-    older version or an open chat put in the old files. Never raises."""
+    topics if it is not yet, once per run of Orbital take in what an older
+    version or an open chat put in the old files, and build the lists and the
+    index from the files as they are now. Never raises."""
     if not topics.ENABLED or not workspace:
         return
     try:
@@ -352,6 +357,8 @@ def first_use(workspace: str | None) -> None:
             if key not in _used:
                 settle(workspace)
                 _used.add(key)
+            else:                      # what someone edited since then counts now
+                topics.refresh_index(workspace)
         elif adopt(workspace):
             _used.add(key)
     except Exception:  # noqa: BLE001 — the round goes on with the files as they are
@@ -433,7 +440,7 @@ def retire_old(workspace: str, filename: str, eid: str, page: str, new_id: str,
 
 def moved_note(page: topics.Page, b: state_blocks.Block, where: dict[int, dict[str, str]],
                filename: str) -> list[str]:
-    """An old note as it is written on a topic page: the same words, with
+    """An old note as it is written to a topic: the same words, with
     what its place in the old file said about it in its hidden line."""
     labels = {k: topics.clean_label(v, 200) for k, v in where.get(b.start, {}).items()
               if k not in b.fields}
@@ -446,7 +453,7 @@ def moved_note(page: topics.Page, b: state_blocks.Block, where: dict[int, dict[s
 
 
 def places(workspace: str) -> dict[str, str]:
-    """``id -> topic`` for every note on a page or in a topic's history."""
+    """``id -> topic`` for every note in a topic or its history."""
     out: dict[str, str] = {}
     names = topics.topic_names(workspace)
     for n in names:
@@ -457,23 +464,21 @@ def places(workspace: str) -> dict[str, str]:
 
 
 def _parts_whole(parts: list[state_blocks.Block], original: state_blocks.Block) -> bool:
-    """Do the pieces of a split note hold all its words?"""
+    """Do the pieces of a split note hold all its words, in order? Another
+    piece may be left over: a stopped try cut the note elsewhere."""
     def flat(b) -> list[str]:
         return [w for w in topics.words(b).split() if w not in ("-", "*", "+")]
     want = flat(original)
-    left = [flat(p) for p in parts]
-    pos = 0
-    while left:
-        piece = next((p for p in left if want[pos:pos + len(p)] == p and p), None)
-        if piece is None:
-            return False
-        left.remove(piece)
-        pos += len(piece)
-    return pos == len(want)
+
+    def covers(pos: int, left: list[list[str]]) -> bool:
+        return pos == len(want) or any(
+            covers(pos + len(p), left[:i] + left[i + 1:]) for i, p in enumerate(left)
+            if p and p not in left[:i] and want[pos:pos + len(p)] == p)
+    return covers(0, [flat(p) for p in parts])
 
 
 def settle(workspace: str) -> None:
-    """Bring old files and pages in step, without a model: take away what a
+    """Bring old files and topics in step, without a model: take away what a
     stopped move left behind, send new notes in the old files to the tray and
     replaced ones to the topic that replaced them, then the usual upkeep."""
     with topics.lock(workspace):
@@ -483,19 +488,27 @@ def settle(workspace: str) -> None:
         if not any(_page(workspace, f).raw for f in (*LIVE, *ARCHIVES)):
             topics.reconcile(workspace)
             return
-        on_pages: dict[str, list[state_blocks.Block]] = {}
-        said: dict[str, str] = {}
+        in_topics: dict[str, list[state_blocks.Block]] = {}
+        live: dict[str, list[state_blocks.Block]] = {}         # by their words
         halves: dict[str, list[state_blocks.Block]] = {}
-        for name in (*topics.topic_names(workspace), topics.TRAY, UNSORTED_HISTORY):
-            pages = [topics.read_history(workspace, name)]
-            if name != UNSORTED_HISTORY:
-                pages.append(topics.read_page(workspace, name))
-            for p in pages:
-                for b in p.notes:
-                    on_pages.setdefault(b.id or "", []).append(b)
-                    said[topics.words(b)] = name
-                    if b.fields.get("split_from"):
-                        halves.setdefault(b.fields["split_from"], []).append(b)
+        # History files on their own too: a topic can have replaced notes only.
+        shown = [*topics.pages(workspace), topics.read_page(workspace, topics.TRAY)]
+        for p in shown:
+            for b in p.notes:
+                live.setdefault(topics.words(b), []).append(b)
+        for p in (*shown, *(topics.read_history(workspace, n) for n in topics._history_names(workspace))):
+            for b in p.notes:
+                in_topics.setdefault(b.id or "", []).append(b)
+                if b.fields.get("split_from"):
+                    halves.setdefault(b.fields["split_from"], []).append(b)
+
+        def moved(b: state_blocks.Block) -> bool:
+            """Is it there itself, or is another live note that says the same
+            and protects as much? One in history alone is no reason to go."""
+            said = topics.words(b)
+            return any(topics.words(x) == said and topics.protection(b) <= topics.protection(x)
+                       for x in (*in_topics.get(b.id, ()), *live.get(said, ()))) \
+                or (b.id in halves and _parts_whole(halves[b.id], b))
         for f in (*LIVE, *ARCHIVES):
             page = _page(workspace, f)
             if not page.raw or not page.writable:
@@ -511,8 +524,7 @@ def settle(workspace: str) -> None:
                     if rest:
                         fresh.append(topics.make_note(re.sub(r"^\s*(?:[-*+]\s+)?", "", rest[0]), rest[1:]))
                     done.append(b)
-                elif topics.words(b) in said or (
-                        b.id in halves and _parts_whole(halves[b.id], b)):
+                elif moved(b):
                     done.append(b)
                 elif b.id not in known.get(f, ()):
                     if f in LIVE:
@@ -521,7 +533,7 @@ def settle(workspace: str) -> None:
                     else:
                         known.setdefault(f, []).append(b.id)
             if fresh:
-                clash = [n for n in fresh if state_blocks.parse("\n".join(n))[1][0].id in on_pages]
+                clash = [n for n in fresh if state_blocks.parse("\n".join(n))[1][0].id in in_topics]
                 fresh = [topics.set_labels(n, {"id": None}) if n in clash else n for n in fresh]
                 topics.add_notes(workspace, topics.TRAY, fresh)
             if done:

@@ -1,4 +1,4 @@
-"""Keeping topic pages in shape and moving an old project's notes to them
+"""Keeping topics in shape and moving an old project's notes to them
 (agent_os/agent/topic_tidy.py, topic_move.py). The model is a stand-in."""
 import asyncio
 import json
@@ -74,7 +74,22 @@ def old_project(ws, seed=0, live=24, gone=8, lines=EN):
 
 
 def all_words(ws):
-    return topic_tidy.inventory(ws)
+    return {w for _id, w in topic_tidy.inventory(ws)}
+
+
+def topic_text(ws, name):
+    """What all files of a topic say."""
+    folder = topics.topic_dir(ws, name)
+    return "".join(get(ws, f"topics/{name}/{n}") for n in sorted(os.listdir(folder)))
+
+
+def tree(ws):
+    """Every memory file and its bytes, the backups and Orbital's bookkeeping left out."""
+    out = {}
+    for base, _dirs, names in os.walk(os.path.join(ws, ORBITAL)):
+        if "backups" not in base:
+            out.update({os.path.join(base, n): topics._read_bytes(os.path.join(base, n)) for n in names if n.endswith(".md")})
+    return out
 
 
 def assert_nothing_lost(ws, notes):
@@ -99,7 +114,7 @@ def drain(ws, model, limit=300):
 
 @pytest.mark.parametrize("lines", [EN, ZH])
 @pytest.mark.parametrize("seed", range(4))
-def test_every_old_note_ends_up_on_a_page_word_for_word(tmp_path, seed, lines):
+def test_every_old_note_ends_up_in_a_topic_word_for_word(tmp_path, seed, lines):
     ws = str(tmp_path)
     old_project(ws, seed, lines=lines)
     raw = {f: get(ws, f) for f in (*topic_move.LIVE, *topic_move.ARCHIVES)}
@@ -117,7 +132,7 @@ def test_every_old_note_ends_up_on_a_page_word_for_word(tmp_path, seed, lines):
     assert len(ids) == len(set(ids)) and None not in ids
     assert "_ARCHIVE.md" not in get(ws, "INDEX.md")
     # labels an older or newer Orbital put there are still there
-    assert "odd:x" in "".join(get(ws, f"topics/{n}.md") for n in topics.topic_names(ws))
+    assert "odd:x" in "".join(topic_text(ws, n) for n in topics.topic_names(ws))
 
 
 def test_the_backup_is_a_full_copy_and_a_second_try_uses_it_again(tmp_path, monkeypatch):
@@ -218,7 +233,7 @@ def test_the_hidden_line_under_a_code_block_stays_with_its_note(tmp_path):
 
 
 def test_a_note_with_a_blank_line_in_its_code_moves_whole_and_unchanged(tmp_path):
-    """Written by hand or with an agent's own tools on a page."""
+    """Written by hand or with an agent's own tools."""
     ws = started(str(tmp_path))
     code = "  ```sh\n  a\n\n  # then\n  b\n  ```\n"
     put(ws, "topics/_tray.md", "- Do it cold\n  <!--mem id:cold-->\n" + code + "- Next\n  <!--mem id:next-->\n")
@@ -226,8 +241,91 @@ def test_a_note_with_a_blank_line_in_its_code_moves_whole_and_unchanged(tmp_path
     b = topics.read_page(ws, topics.TRAY).notes[0]
     topics.add_notes(ws, "build", [b.lines])
     topics.drop_notes(ws, topics.TRAY, [b])
-    assert code in get(ws, "topics/build.md") and [n.id for n in topics.read_page(ws, "build").notes][0] == "cold"
+    assert code in get(ws, "topics/build/cold.md") and {n.id for n in topics.read_page(ws, "build").notes} == {"cold", "x"}
     assert "then" not in get(ws, "topics/_tray.md") and "- Next" in get(ws, "topics/_tray.md")
+
+
+# --- old notes that need not be read again ------------------------------------------
+
+def old_batch(ws):
+    put(ws, "DECISIONS.md", "# DECISIONS\n\n- We ship on Tuesday\n  <!--mem id:dec created:2026-01-01-->\n")
+    put(ws, "LESSONS.md", "# LESSONS\n\n" + "".join(
+        f"- {text}\n  <!--mem id:{i} created:2026-01-01{more}-->\n{detail}" for i, text, more, detail in (
+            ("empty", "The release", "", ""), ("detail", "The build", "", "  - fails when cold\n"),
+            ("kept", "Sign after copying", "", ""), ("again", "Copy, then sign", "", ""),
+            ("past", "Branch x is green", "", ""), ("astray", "Batch 7 went out", "", ""),
+            ("warn", "Never run it twice", "", ""), ("mine", "Ask me first", " kind:rule", ""),
+            ("chose", "Chosen: sqlite", "", ""), ("a", "Same as b", "", ""), ("b", "Same as a", "", ""),
+            ("gone", "Same as past", "", ""), ("self", "Same as itself", "", ""), ("odd", "Odd reason", "", ""))))
+    assert topic_move.adopt(ws)
+    run(ws, {"topics": [{"name": "t1", "title": "T1", "when": "Before t1"}, {"name": "t2", "title": "T2", "when": "Before t2"}]})
+
+
+def test_the_clean_up_sends_three_kinds_to_history_and_nothing_else(tmp_path):
+    ws = str(tmp_path)
+    old_batch(ws)
+    before = topic_tidy.inventory(ws)
+    assert "leave_out" in topic_tidy.next_job(ws).prompt
+    out = {"topic": "t1", "kind": "lesson", "leave_out": "passing"}
+    assert run(ws, {"notes": {"dec": {**out, "kind": "lesson"}}})[1]          # its file says it is a decision
+    rep = {"topic": "t1", "kind": "lesson", "leave_out": "repeat"}
+    assert run(ws, {"notes": {
+        "empty": {"topic": "t1", "leave_out": "empty"}, "detail": {"topic": "t1", "leave_out": "empty"},
+        "kept": {"topic": "t2"}, "again": {**rep, "same_as": "kept"},
+        "past": {**out, "topic": "t2"}, "astray": {**out, "topic": "tray"},
+        "warn": {**out, "before": "running it"}, "mine": out, "chose": {**out, "kind": "decision"},
+        "a": {**rep, "same_as": "b"}, "b": {**rep, "same_as": "a"}, "gone": {**rep, "same_as": "past"},
+        "self": {**rep, "same_as": "self"}, "odd": {**out, "leave_out": ["old"]}}}) == ("old:LESSONS.md", True)
+    ids = {n: {b.id for b in topics.read_history(ws, n).notes} for n in ("t1", "t2", topic_move.UNSORTED_HISTORY)}
+    assert ids == {"t1": {"empty", "again"}, "t2": {"past"}, topic_move.UNSORTED_HISTORY: {"astray"}}
+    assert {b.id for b in topics.read_page(ws, "t1").notes} == {
+        "dec", "detail", "warn", "mine", "chose", "a", "b", "gone", "self", "odd"}
+    assert {b.id for b in topics.read_page(ws, "t2").notes} == {"kept"}
+    assert topics.read_page(ws, topics.TRAY).notes == [] and topic_move.pending(ws) == {}
+    assert topic_tidy.inventory(ws) == before
+    again = next(b for b in topics.read_history(ws, "t1").notes if b.id == "again")
+    assert again.fields["replaced_by"] == "kept" and again.fields["retired"]
+    assert topic_move.MOVED_LINE in get(ws, "LESSONS.md") and "`orbital/topics/`" in topic_move.MOVED_LINE
+    assert "history/t1.md" in get(ws, "topics/t1/_list.md")
+
+
+def test_a_repeat_of_a_note_that_was_not_filed_stays(tmp_path):
+    ws = str(tmp_path)
+    old_batch(ws)
+    run(ws, {"notes": {"dec": {"topic": "t1"}}})
+    run(ws, {"notes": {"again": {"topic": "t1", "leave_out": "repeat", "same_as": "kept"}, "kept": {"topic": "nowhere"}}})
+    assert {b.id for b in topics.read_page(ws, "t1").notes} == {"dec", "again"}
+
+
+def test_a_stop_after_history_was_written_leaves_one_copy(tmp_path):
+    """Also when the topic itself has no note yet."""
+    ws = str(tmp_path)
+    old_batch(ws)
+    run(ws, {"notes": {"dec": {"topic": "t1"}}})
+    before = topic_tidy.inventory(ws)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(topic_move, "remove_old", lambda *a, **k: (_ for _ in ()).throw(Killed()))
+        m.setattr(topic_tidy, "_put_back", lambda *a: None)
+        with pytest.raises(Killed):
+            run(ws, {"notes": {"past": {"topic": "t2", "leave_out": "passing"}, "kept": {"topic": "t1"}}})
+    assert "t2" not in topics.topic_names(ws) and topic_tidy.inventory(ws) != before
+    topic_move.settle(ws)
+    assert topic_tidy.inventory(ws) == before
+    assert not {"past", "kept"} & set(topic_move.pending(ws)["LESSONS.md"])
+
+
+def test_the_backup_holds_topics_when_only_the_bookkeeping_was_lost(tmp_path):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    drain(ws, StandIn(1))
+    was, words_ = {os.path.relpath(p, os.path.join(ws, ORBITAL)): raw for p, raw in tree(ws).items()}, all_words(ws)
+    os.remove(os.path.join(ws, ORBITAL, topics.STATE_FILENAME))
+    assert topic_move.adopt(ws)
+    backup = topics.read_state(ws)["backup"]
+    for rel, raw in was.items():
+        assert topics._read_bytes(os.path.join(ws, ORBITAL, backup, rel)) == raw, rel
+    assert all_words(ws) == words_
 
 
 # --- stopped at any point ----------------------------------------------------
@@ -291,8 +389,8 @@ def test_stopped_at_every_step_no_note_is_lost_and_the_next_start_finishes(tmp_p
     assert finished and stops > 25
 
 
-def test_stopped_at_every_step_of_splitting_joining_and_grouping(tmp_path, monkeypatch):
-    monkeypatch.setattr(topic_tidy, "PAGE_TOKENS", 260)
+def test_stopped_at_every_step_of_dividing_and_joining(tmp_path, monkeypatch):
+    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 260)
     monkeypatch.setattr(topic_tidy, "INDEX_LINES", 5)
     monkeypatch.setattr(topic_tidy, "TRAY_SORT_AT", 4)
     kinds, stops = set(), 0
@@ -319,7 +417,7 @@ def test_stopped_at_every_step_of_splitting_joining_and_grouping(tmp_path, monke
         assert len(seen) == len(set(seen))
         if count[0] <= n:
             break
-    assert stops > 15 and {"tray", "split", "index:join", "index:group"} <= kinds
+    assert stops > 15 and {"tray", "divide", "index:join"} <= kinds
 
 
 # --- others writing the old files -------------------------------------------
@@ -343,7 +441,7 @@ def test_what_an_older_orbital_or_an_open_chat_adds_goes_to_the_tray(tmp_path):
     assert topic_move.old_notes(ws, "LESSONS.md") == topic_move.old_notes(ws, "DECISIONS.md") == []
     assert_nothing_lost(ws, notes)
     for name in topics.topic_names(ws):
-        assert f"orbital/topics/{name}.md" in get(ws, "INDEX.md")
+        assert f"orbital/topics/{name}/_list.md" in get(ws, "INDEX.md")
 
 
 @pytest.mark.parametrize("under", ["", "  - put under it by an agent\n"])
@@ -384,8 +482,8 @@ def test_text_typed_into_an_old_file_does_not_leave_with_its_last_note(tmp_path)
 
 
 def test_going_back_to_an_older_version_that_puts_the_old_files_back(tmp_path):
-    """Someone copies the backup over the new files: the notes that are on
-    pages already are recognised by their words and not doubled."""
+    """Someone copies the backup over the new files: the notes that are in
+    topics already are recognised by their words and not doubled."""
     ws = str(tmp_path)
     old_project(ws)
     topic_move.adopt(ws)
@@ -395,6 +493,186 @@ def test_going_back_to_an_older_version_that_puts_the_old_files_back(tmp_path):
     topic_move.settle(ws)
     seen = [topics.words(b) for n in (*topics.topic_names(ws), topics.TRAY) for b in topics.read_page(ws, n).notes]
     assert len(seen) == len(set(seen))
+
+
+TWINS = ("# LESSONS\n\n- Never erase backups\n  <!--mem id:old created:2026-01-01-->\n"
+         "- Never erase backups\n  <!--mem id:protect created:2026-01-02{more}-->\n")
+
+
+def lessons(ws, text, *topic_names):
+    """A project just changed to topics, its notes planned into ``topic_names``."""
+    put(ws, "LESSONS.md", text)
+    assert topic_move.adopt(ws)
+    run(ws, {"topics": [{"name": n, "title": n.upper(), "when": f"Before {n}"} for n in topic_names]})
+
+
+@pytest.mark.parametrize("more", [" kind:rule", ""])
+def test_an_old_note_does_not_leave_because_history_says_the_same(tmp_path, more):
+    ws = str(tmp_path)
+    lessons(ws, TWINS.replace("{more}", more), "t1")
+    assert run(ws, {"notes": {"old": {"topic": "tray", "leave_out": "passing"}, "protect": {"topic": "nowhere"}}})[1]
+    assert topic_move.pending(ws) == {"LESSONS.md": ["protect"]}
+    topic_move.settle(ws)
+    assert [b.id for b in topic_move.old_notes(ws, "LESSONS.md")] == ["protect"]
+    assert run(ws, {"notes": {"protect": {"topic": "t1"}}})[1]
+    b, = topics.read_page(ws, "t1").notes
+    assert (b.id, b.fields["kind"]) == ("protect", "rule" if more else "lesson") and topic_move.pending(ws) == {}
+
+
+def test_a_new_line_in_an_old_file_that_history_says_too_goes_to_the_tray(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, "- Never erase backups\n  <!--mem id:old created:2026-01-01-->\n", "t1")
+    run(ws, {"notes": {"old": {"topic": "t1", "leave_out": "passing"}}})
+    put(ws, "LESSONS.md", "- Never erase backups\n")
+    topic_move.settle(ws)
+    assert [b.text for b in topics.read_page(ws, topics.TRAY).notes] == ["Never erase backups"]
+
+
+def test_a_rule_does_not_leave_an_old_file_for_a_plain_note_that_says_the_same(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, TWINS.replace("{more}", " kind:rule"), "t1")
+    run(ws, {"notes": {"old": {"topic": "t1"}, "protect": {"topic": "nowhere"}}})
+    assert topic_move.pending(ws) == {"LESSONS.md": ["protect"]}
+    run(ws, {"notes": {"protect": {"topic": "t1"}}})
+    assert {b.id: b.fields["kind"] for b in topics.read_page(ws, "t1").notes} == {"old": "lesson", "protect": "rule"}
+
+
+def test_a_change_that_leaves_an_old_note_in_history_only_as_another_is_undone(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, TWINS.replace("{more}", ""), "t1")
+    was = tree(ws)
+    old, protect = topic_move.old_notes(ws, "LESSONS.md")
+    with pytest.raises(topic_move.MoveFailed, match="only another"), topic_tidy.guarded(ws):
+        topics.add_history(ws, "t1", [old.lines])
+        topic_move.remove_old(ws, "LESSONS.md", [old, protect])
+    assert tree(ws) == was
+
+
+# --- a note that changed after the question ----------------------------------
+
+@pytest.mark.parametrize("edit", [("alpha beta", "Never erase backups"), ("created:2026-01-01", "created:2026-01-01 kind:rule")])
+def test_an_old_note_changed_after_the_question_waits(tmp_path, edit):
+    ws = str(tmp_path)
+    lessons(ws, "- alpha beta\n  <!--mem id:a created:2026-01-01-->\n- Other\n  <!--mem id:b created:2026-01-02-->\n", "t1")
+    job = topic_tidy.next_job(ws)
+    put(ws, "LESSONS.md", get(ws, "LESSONS.md").replace(*edit))
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer({"notes": {
+        "a": {"topic": "t1", "leave_out": "passing"}, "b": {"topic": "t1", "leave_out": "repeat", "same_as": "a"}}})))
+    assert topic_move.pending(ws) == {"LESSONS.md": ["a"]} and edit[1] in get(ws, "LESSONS.md")
+    assert [b.id for b in topics.read_page(ws, "t1").notes] == ["b"] and not topics.read_history(ws, "t1").notes
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("edit", [("Fact ", "No longer fact "), ("<!--mem ", "<!--mem before:tagging ")])
+def test_a_pair_with_a_note_changed_after_the_question_is_not_applied(tmp_path, side, edit):
+    ws = started(str(tmp_path))
+    ids = topics.add_notes(ws, "ci", [topics.make_note(f"Fact {i}") for i in range(6)], title="CI", when="Before CI")
+    job = topic_tidy.next_job(ws)
+    rel = f"topics/ci/{ids[side]}.md"
+    put(ws, rel, get(ws, rel).replace(*edit))
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer({
+        "replaced": [{"id": ids[0], "by": ids[1]}, {"id": ids[2], "by": ids[3]}], "disagree": [[ids[side], ids[4]]]})))
+    assert [b.id for b in topics.read_history(ws, "ci").notes] == [ids[2]]
+    assert not any(b.fields.get("disagrees") for b in topics.read_page(ws, "ci").notes)
+    assert topic_tidy.next_job(ws).key == "compare:ci" and f"[{ids[side]}]" in topic_tidy.next_job(ws).prompt.split("New notes:")[1]
+
+
+def test_a_tray_note_changed_after_the_question_stays_there(tmp_path):
+    ws = started(str(tmp_path))
+    ids = tray(ws, 10)
+    topics.add_notes(ws, "t1", [topics.make_note("x")], title="T1", when="Before t1")
+    job = topic_tidy.next_job(ws)
+    put(ws, "topics/_tray.md", get(ws, "topics/_tray.md").replace("- Note number 3\n", "- Never do number 3\n"))
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer({"notes": {i: {"topic": "t1"} for i in ids}})))
+    assert [b.text for b in topics.read_page(ws, topics.TRAY).notes] == ["Never do number 3"]
+    assert ids[3] not in topics.read_state(ws)["tray_seen"]
+
+
+def test_a_note_changed_after_the_question_is_not_divided_off(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    ids = big_topic(ws, monkeypatch)
+    job = topic_tidy.next_job(ws)
+    rel = f"topics/big/{ids[0]}.md"
+    put(ws, rel, get(ws, rel).replace("Fact big 0", "Something else"))
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer(divided(ids[:10]))))
+    assert {b.id for b in topics.read_page(ws, "two").notes} == set(ids[1:10])
+
+
+def test_a_note_made_a_rule_while_it_moves_is_not_dropped(tmp_path):
+    ws = str(tmp_path)
+    one = two_topics(ws)
+    with pytest.raises(topic_move.MoveFailed, match="edited|twice"), topic_tidy.guarded(ws):
+        topics.add_notes(ws, "b", [one.lines])
+        put(ws, "topics/a/one.md", get(ws, "topics/a/one.md").replace("odd:x", "odd:x kind:rule"))
+        topics.drop_notes(ws, "a", [one])
+    assert [b.fields.get("kind") for b in topics.read_page(ws, "a").notes] == ["rule"]
+    assert "one" not in {b.id for b in topics.read_page(ws, "b").notes}
+
+
+# --- labels, pieces and repeats of filed notes --------------------------------
+
+def test_pieces_keep_the_warning_unless_the_answer_gives_one_its_own(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, "- alpha beta gamma\n  <!--mem id:abc created:2026-01-01 before:deploy-->\n", "t1")
+    assert run(ws, {"notes": {"abc": {"parts": [
+        {"text": "alpha", "topic": "t1"}, {"text": "beta", "topic": "t1", "before": " "},
+        {"text": "gamma", "topic": "t1", "before": "tagging"}]}}})[1]
+    assert {b.text: b.fields.get("before") for b in topics.read_page(ws, "t1").notes} == {
+        "alpha": "deploy", "beta": "deploy", "gamma": "tagging"}
+
+
+def test_a_note_of_the_decisions_file_stays_a_decision(tmp_path):
+    ws = str(tmp_path)
+    put(ws, "DECISIONS.md", "- We ship on Tuesday\n  <!--mem id:dec created:2026-01-01-->\n"
+                            "- One. Two.\n  <!--mem id:cut created:2026-01-01-->\n")
+    lessons(ws, "", "t1")
+    assert run(ws, {"notes": {"dec": {"topic": "t1", "kind": "fact", "leave_out": "passing"}, "cut": {"parts": [
+        {"text": "One.", "topic": "t1", "kind": "fact"}, {"text": "Two.", "topic": "t1", "kind": "lesson"}]}}})[1]
+    assert [b.fields["kind"] for b in topics.read_page(ws, "t1").notes] == ["decision"] * 3
+
+
+@pytest.mark.parametrize("parts", [("alpha", "beta gamma"), ("alpha beta", "gamma")])
+def test_a_split_that_was_stopped_is_finished(tmp_path, parts):
+    """Also when the next answer cuts the note elsewhere."""
+    ws = str(tmp_path)
+    lessons(ws, "- alpha beta gamma\n  <!--mem id:abc created:2026-01-01-->\n", "t1")
+    topics.add_notes(ws, topics.TRAY, [topics.make_note("alpha", id="alpha", split_from="abc")])      # the stop
+    topic_move.settle(ws)
+    assert topic_move.pending(ws) == {"LESSONS.md": ["abc"]}
+    assert run(ws, {"notes": {"abc": {"parts": [{"text": p, "topic": "t1"} for p in parts]}}}) == ("old:LESSONS.md", True)
+    assert topic_move.pending(ws) == {}
+    said = [b.text for n in ("t1", topics.TRAY) for b in topics.read_page(ws, n).notes]
+    assert sorted(said) == sorted({"alpha", *parts})
+
+
+def test_a_repeat_of_a_note_that_was_cut_stays(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, "- alpha beta\n  <!--mem id:ab created:2026-01-01-->\n- Same as alpha\n  <!--mem id:again created:2026-01-01-->\n", "t1")
+    run(ws, {"notes": {"ab": {"parts": [{"text": "alpha", "topic": "t1"}, {"text": "beta", "topic": "t1"}]},
+                       "again": {"topic": "t1", "leave_out": "repeat", "same_as": "ab"}}})
+    assert {b.text for b in topics.read_page(ws, "t1").notes} == {"alpha", "beta", "Same as alpha"}
+    assert not topics.read_history(ws, "t1").notes
+
+
+def test_a_join_stopped_after_it_copied_history_leaves_one(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    for n in ("a", "b"):
+        topics.add_notes(ws, n, [topics.make_note(f"Fact {n}"), topics.make_note(f"Gone {n}")], title=n, when=f"Before {n}")
+        topics.retire(ws, f"gone-{n}")
+    put(ws, "topics/history/b.md", get(ws, "topics/history/b.md") + "\nWords of my own.\n")
+    before = topic_tidy.inventory(ws)
+    with monkeypatch.context() as m:
+        m.setattr(topics, "_remove", lambda path, *a, _real=topics._remove: (_ for _ in ()).throw(Killed())
+                  if "history" in path else _real(path, *a))
+        m.setattr(topics, "write_page", lambda page, *a, _real=topics.write_page, **k: (_ for _ in ()).throw(Killed())
+                  if page.path == topics.history_path(ws, "b") else _real(page, *a, **k))
+        with pytest.raises(Killed):
+            topic_tidy._join(ws, "a", topics.read_page(ws, "b"))
+    assert topic_tidy.inventory(ws) != before
+    topic_move.settle(ws)
+    assert topic_tidy.inventory(ws) == before
+    assert {b.id for b in topics.read_history(ws, "a").notes} == {"gone-a", "gone-b"}
+    assert "Words of my own." in get(ws, "topics/history/b.md")
 
 
 # --- splitting a note --------------------------------------------------------
@@ -422,7 +700,7 @@ def test_a_note_is_cut_only_where_its_own_words_are():
 
 def started(ws):
     os.makedirs(os.path.join(ws, ORBITAL, "topics"), exist_ok=True)
-    topics.update_state(ws, format=1, adopted="2026-12-26")
+    topics.update_state(ws, format=2, adopted="2026-12-26")
     return ws
 
 
@@ -461,92 +739,178 @@ def test_the_tray_is_sorted_at_ten_new_notes_and_what_stays_does_not_start_it_ag
     assert topic_tidy.next_job(ws).key == "tray"
 
 
-# --- pages ------------------------------------------------------------------
+# --- topics -----------------------------------------------------------------
 
-def big_page(ws, n=20, name="big"):
-    return topics.add_notes(ws, name, [topics.make_note(f"Fact {name} {i} " + "word " * 220) for i in range(n)],
-                            title="Big", when="Before big things")
-
-
-def test_two_records_land_while_a_split_is_applied(tmp_path, monkeypatch):
-    """One while the model thinks, one between reading a page and writing it."""
-    from agent_os.agent import memory_editor, record_reply
-    ws = started(str(tmp_path))
-    ids = big_page(ws)
+def big_topic(ws, monkeypatch, n=20):
+    """A topic whose list is too long, with nothing new to compare."""
+    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 600)
+    ids = topics.add_notes(ws, "big", [topics.make_note(f"Fact big {i} " + "word " * 220) for i in range(n)],
+                           title="Big", when="Before big things")
     topic_tidy._mark_compared(ws, ids)
+    topics.reconcile(ws)
+    return ids
+
+
+def divided(move, **more):
+    return {"stays": {"title": "One", "when": "Before one"}, "new": {"name": "two", "title": "Two", "when": "Before two"},
+            "move": move, **more}
+
+
+def test_a_topic_with_a_long_list_becomes_two(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    ids = big_topic(ws, monkeypatch)
+    put(ws, "topics/big/named-by-an-agent.md", "- Fact with a name\n  <!--mem id:named kind:rule-->\n")
+    other = topics.add_notes(ws, "small", [topics.make_note("Goes along", also="big"), topics.make_note("Stays", also="big")],
+                             title="Small", when="Before small things")
+    topic_tidy._mark_compared(ws, ["named", *other])
+    before = topic_tidy.inventory(ws)
+    job = topic_tidy.next_job(ws)
+    assert job.key == "divide:big"
+    assert all(f"[{i}]" in job.prompt for i in (*ids, "named", *other)) and "word " * 60 not in job.prompt
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer(divided([*ids[:10], "named", other[0]]))))
+    one, two = topics.read_page(ws, "big"), topics.read_page(ws, "two")
+    assert {b.id for b in two.notes} == {*ids[:10], "named"} and {b.id for b in one.notes} == set(ids[10:])
+    assert (one.title, one.when, two.title, two.when) == ("One", "Before one", "Two", "Before two")
+    assert topic_tidy.inventory(ws) == before
+    assert "Goes along" in get(ws, "topics/two/_list.md") and "Goes along" not in get(ws, "topics/big/_list.md")
+    assert "- Stays" in get(ws, "topics/big/_list.md")
+    assert topic_tidy.list_tokens(ws, "big") <= topic_tidy.LIST_TOKENS
+    assert "orbital/topics/two/_list.md" in get(ws, "INDEX.md")
+    assert topic_tidy.next_job(ws) is None or topic_tidy.next_job(ws).key == "divide:two"
+
+
+@pytest.mark.parametrize("reply", [
+    lambda ids: divided([]), lambda ids: divided(ids), lambda ids: divided([ids[0], "made-up"]),
+    lambda ids: divided(ids[0]), lambda ids: divided([[ids[0]]]), lambda ids: divided(ids[:3], stays={"title": "One"}),
+    lambda ids: divided(ids[:3], new={"name": "two", "title": "Two", "when": ""}), lambda ids: {}])
+def test_a_division_that_is_no_division_changes_nothing(tmp_path, monkeypatch, reply):
+    ws = started(str(tmp_path))
+    ids = big_topic(ws, monkeypatch)
+    was = tree(ws)
+    assert run(ws, reply(ids)) == ("divide:big", False)
+    assert tree(ws) == was
+
+
+def test_two_records_land_while_a_division_is_applied(tmp_path, monkeypatch):
+    """One while the model thinks, one between reading a topic and writing it."""
+    from agent_os.agent import memory_editor
+    ws = started(str(tmp_path))
+    ids = big_topic(ws, monkeypatch)
     before = all_words(ws)
     job = topic_tidy.next_job(ws)
-    assert job.key == "split:big"
 
     def record(text):
-        rec = record_reply.parse(ws, f"<orbit-record>\n<add path=\"orbital/topics/big.md\">\n- {text}\n</add>\n</orbit-record>")
-        record_reply.apply(ws, rec, session_id="s", agent="codex")
+        topics.add_notes(ws, "big", [topics.make_note(text)])
+        topics.reconcile(ws)
 
-    real, late = topics._replace, []
+    real, late = topics._remove, []
 
-    def replace(path, seen, text, attrib=None):
-        if path.endswith("big.md") and not late:
+    def remove(path, seen, attrib=None):
+        if not late:
             late.append(1)                        # an agent's own tool, no lock
-            with open(path, "ab") as f:
-                f.write(b"- Written by hand in between\n")
-        return real(path, seen, text, attrib)
+            put(ws, "topics/big/by-hand.md", "- Written by hand in between\n")
+        return real(path, seen, attrib)
 
     async def go():
         async def ask(_prompt):
             async with memory_editor.record_lock(ws):
                 record("Learned while the model was thinking")
-            return json.dumps({"stays": {"title": "One", "when": "Before one"},
-                               "new": {"name": "two", "title": "Two", "when": "Before two"},
-                               "move": ids[:10] + ["made-up"]})
-        monkeypatch.setattr(topics, "_replace", replace)
-        waiting = asyncio.create_task(topic_tidy.run_job(ws, job, ask))
-        ok = await waiting
+            return json.dumps(divided(ids[:10]))
+        monkeypatch.setattr(topics, "_remove", remove)
+        ok = await topic_tidy.run_job(ws, job, ask)
         async with memory_editor.record_lock(ws):
             record("Learned right after")
         return ok
-    assert asyncio.run(go())
-    assert late
-    now = all_words(ws)
-    assert before <= now
-    one, two = topics.read_page(ws, "big"), topics.read_page(ws, "two")
-    assert {b.id for b in two.notes} == set(ids[:10])
-    said = {topics.words(b) for b in one.notes}
+    assert asyncio.run(go()) and late
+    assert before <= all_words(ws)
+    assert {b.id for b in topics.read_page(ws, "two").notes} == set(ids[:10])
+    said = {topics.words(b) for b in topics.read_page(ws, "big").notes}
     assert {"Learned while the model was thinking", "Written by hand in between", "Learned right after"} <= said
-    assert (one.title, one.when, two.title) == ("One", "Before one", "Two")
-    assert "orbital/topics/two.md" in get(ws, "INDEX.md")
 
 
-def test_two_records_waiting_for_the_lock_while_a_split_is_applied(tmp_path):
+def test_two_records_waiting_for_the_lock_while_a_division_is_applied(tmp_path, monkeypatch):
     from agent_os.agent import memory_editor
     ws = started(str(tmp_path))
-    ids = big_page(ws)
-    topic_tidy._mark_compared(ws, ids)
+    ids = big_topic(ws, monkeypatch)
     job = topic_tidy.next_job(ws)
 
     async def go():
         async def record(n):
             async with memory_editor.record_lock(ws):
                 await asyncio.to_thread(topics.add_notes, ws, "big", [topics.make_note(f"Record {n}")])
-        tasks = [asyncio.create_task(topic_tidy.run_job(ws, job, answer(
-            {"stays": {"title": "One", "when": "x"}, "new": {"name": "two", "title": "Two", "when": "y"},
-             "move": ids[:10]}))), *(asyncio.create_task(record(n)) for n in (1, 2))]
+        tasks = [asyncio.create_task(topic_tidy.run_job(ws, job, answer(divided(ids[:10])))),
+                 *(asyncio.create_task(record(n)) for n in (1, 2))]
         return await asyncio.gather(*tasks)
     assert asyncio.run(go())[0]
     assert {"Record 1", "Record 2"} <= all_words(ws)
     assert len(topics.read_page(ws, "big").notes) + len(topics.read_page(ws, "two").notes) == 22
 
 
+# --- the check around every change ----------------------------------------------
+
+def two_topics(ws):
+    started(ws)
+    put(ws, "topics/a/_topic.md", b"---\r\nformat: 2\r\ntitle: A\r\nwhen: Before a\r\nmine: kept\r\n---\r\n")
+    put(ws, "topics/a/one.md", b"\xef\xbb\xbf- One\r\n  <!--mem id:one created:2026-01-01 odd:x-->\r\n  - detail  two\r\n")
+    topics.add_notes(ws, "b", [topics.make_note("Two", id="two")], title="B", when="Before b")
+    tray(ws, 2)
+    topics.reconcile(ws)
+    return topics.read_page(ws, "a").notes[0]
+
+
+def test_an_undone_change_puts_back_bytes_folders_and_topics(tmp_path):
+    ws = str(tmp_path)
+    one = two_topics(ws)
+    was, state = tree(ws), topics.read_state(ws)
+    with pytest.raises(ZeroDivisionError), topic_tidy.guarded(ws):
+        topics.add_notes(ws, "made", [one.lines], title="Made", when="Before made")
+        topics.drop_notes(ws, "a", [one])                     # its last note: the topic goes
+        topics.retire(ws, "two")
+        topics.reconcile(ws)
+        assert topics.topic_names(ws) == ["made"]
+        1 / 0
+    assert tree(ws) == was and topics.read_state(ws) == state
+    assert sorted(os.listdir(topics.topics_dir(ws))) == ["_tray.md", "a", "b"]
+
+
+def test_an_undone_topic_stays_when_somebody_put_a_note_in_it(tmp_path):
+    ws = str(tmp_path)
+    one = two_topics(ws)
+    with pytest.raises(ZeroDivisionError), topic_tidy.guarded(ws):
+        topics.add_notes(ws, "made", [one.lines], title="Made", when="Before made")
+        put(ws, "topics/made/theirs.md", "- Theirs\n")
+        1 / 0
+    made = topics.read_page(ws, "made")
+    assert [b.text for b in made.notes] == ["Theirs"] and made.when == "Before made"
+    assert "Theirs" in get(ws, "topics/made/_list.md") and "One" not in get(ws, "topics/made/_list.md")
+
+
+@pytest.mark.parametrize("what,change", [
+    ("lost", lambda ws, b: topics.drop_notes(ws, "a", [b])),
+    ("changed", lambda ws, b: topics.change_note(ws, "a", b, ["- Other words", *b.lines[1:]])),
+    ("twice", lambda ws, b: topics.add_notes(ws, "b", [b.lines])),
+    ("twice", lambda ws, b: topics.add_history(ws, "a", [b.lines])),
+    ("only another", lambda ws, b: topics.drop_notes(ws, topics.TRAY, [
+        x for x in topics.read_page(ws, topics.TRAY).notes if x.id == "twin"]))])
+def test_a_lost_a_changed_and_a_doubled_note_are_caught(tmp_path, what, change):
+    ws = str(tmp_path)
+    one = two_topics(ws)
+    topics.add_notes(ws, topics.TRAY, [topics.make_note("Note number 0", id="twin")])
+    topics.reconcile(ws)
+    was = tree(ws)
+    with pytest.raises(topic_move.MoveFailed, match=what), topic_tidy.guarded(ws):
+        change(ws, one)
+    assert tree(ws) == was
+
+
 def test_a_change_that_would_lose_a_note_is_undone(tmp_path, monkeypatch):
     ws = started(str(tmp_path))
-    ids = big_page(ws)
-    topic_tidy._mark_compared(ws, ids)
+    ids = big_topic(ws, monkeypatch)
     job = topic_tidy.next_job(ws)
-    was = {n: get(ws, f"topics/{n}") for n in os.listdir(os.path.join(ws, ORBITAL, "topics"))}
+    was = tree(ws)
     monkeypatch.setattr(topics, "add_notes", lambda *a, **k: [])       # the bug
-    assert asyncio.run(topic_tidy.run_job(ws, job, answer(
-        {"stays": {"title": "One", "when": "x"}, "new": {"name": "two", "title": "Two", "when": "y"},
-         "move": ids[:10]}))) is False
-    assert {n: get(ws, f"topics/{n}") for n in os.listdir(os.path.join(ws, ORBITAL, "topics"))} == was
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer(divided(ids[:10])))) is False
+    assert tree(ws) == was
 
 
 # --- somebody saves a file while a job writes ---------------------------------
@@ -560,26 +924,26 @@ def busy_project(ws, kind, monkeypatch):
         return StandIn(3)
     started(ws)
     put(ws, "INDEX.md", "# INDEX\n\n- `src/` — the code\n- `web/` — the pages\n")
-    for i in range(6):
+    for i in range(4):
         topics.add_notes(ws, f"small{i}", [topics.make_note(f"Small fact {i}.{k}", ["more of it"], also="small0" if i else "")
-                                           for k in range(3)], title=f"S{i}", when=f"Before {i}")
+                                           for k in range(2)], title=f"S{i}", when=f"Before {i}")
     if kind == "tray":
-        tray(ws, 12)
-    elif kind == "split":
-        topic_tidy._mark_compared(ws, big_page(ws))
+        tray(ws, 10)
+    elif kind == "divide":
+        big_topic(ws, monkeypatch, 14)
     elif kind == "compare":
         topics.add_notes(ws, "small1", [topics.make_note(f"Newer {k}", before="doing it" if k == 1 else "") for k in range(5)])
     elif kind.startswith("index"):
         monkeypatch.setattr(topic_tidy, "INDEX_LINES", 3)
         topic_tidy._mark_compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
-        topics.update_state(ws, index_step={"index:files": 0, "index:join": 1, "index:group": 2}[kind])
+        topics.update_state(ws, index_step={"index:files": 0, "index:join": 1}[kind])
     topics.reconcile(ws)
     return StandIn(5)
 
 
 def lines_of(ws):
     """Every line a person could read in the memory files, by file."""
-    return {p: get(ws, os.path.relpath(p, os.path.join(ws, ORBITAL))) for p in topic_tidy._files(ws) if os.path.isfile(p)}
+    return {p: raw.decode("utf-8") for p, raw in tree(ws).items() if not p.endswith("_list.md")}
 
 
 HAND = {
@@ -593,12 +957,12 @@ HAND = {
 
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize("hand", HAND)
-@pytest.mark.parametrize("kind", ["old", "tray", "split", "compare", "index:files", "index:join", "index:group"])
+@pytest.mark.parametrize("kind", ["old", "tray", "divide", "compare", "index:files", "index:join"])
 def test_what_somebody_saves_while_a_job_writes_is_never_undone(tmp_path, kind, hand, fails):
     """The save lands before every write of the job in turn, on each kind of
     file; the job then goes through or fails at its end."""
     turned_back, went_through = 0, 0
-    for at in range(60):
+    for at in (*range(20), *range(20, 200, 3)):
         r = random.Random(f"{kind}{hand}{at}")
         ws = str(tmp_path / f"p{at}")
         with pytest.MonkeyPatch.context() as m:
@@ -611,8 +975,8 @@ def test_what_somebody_saves_while_a_job_writes_is_never_undone(tmp_path, kind, 
             def meddle():
                 count[0] += 1
                 if count[0] == at + 1:
-                    files = [p for p in topic_tidy._files(ws) if os.path.isfile(p) and "/history/" not in p
-                             and "_group" not in p and (p.endswith("INDEX.md") or "\n- " in open(p).read())]
+                    files = [p for p, t in sorted(lines_of(ws).items()) if "/history/" not in p
+                             and (p.endswith("INDEX.md") or "\n- " in "\n" + t)]
                     path = r.choice(files)
                     # An editor saves what it has open: the text now, or the text from before the job.
                     text = was[path] if path in was and r.random() < 0.4 else open(path, encoding="utf-8").read()
@@ -657,30 +1021,28 @@ def test_what_somebody_saves_while_a_job_writes_is_never_undone(tmp_path, kind, 
 
 
 def test_a_job_that_is_undone_alone_leaves_every_byte_as_it_was(tmp_path):
-    for kind in ("old", "tray", "split", "compare", "index:files", "index:join", "index:group"):
+    for kind in ("old", "tray", "divide", "compare", "index:files", "index:join"):
         ws = str(tmp_path / kind.replace(":", "-"))
         with pytest.MonkeyPatch.context() as m:
             model = busy_project(ws, kind, m)
             job = topic_tidy.next_job(ws)
             state = topics.read_state(ws)
-            was = {p: topics._read_bytes(p) for p in topic_tidy._files(ws)}
+            was = tree(ws)
             m.setattr(topic_tidy, "inventory", lambda w: 1 / 0)
             assert not asyncio.run(topic_tidy.run_job(ws, job, model))
-        assert {p: topics._read_bytes(p) for p in topic_tidy._files(ws)} == was
+        assert tree(ws) == was
         now = topics.read_state(ws)
         assert {k: v for k, v in now.items() if k not in ("failed", "fails", "pause_until")} == state
 
 
-def test_a_when_line_the_user_wrote_meanwhile_stays(tmp_path):
+def test_a_when_line_the_user_wrote_meanwhile_stays(tmp_path, monkeypatch):
     ws = started(str(tmp_path))
-    ids = big_page(ws)
-    topic_tidy._mark_compared(ws, ids)
+    ids = big_topic(ws, monkeypatch)
     job = topic_tidy.next_job(ws)
-    put(ws, "topics/big.md", get(ws, "topics/big.md").replace("when: Before big things", "when: Before MY things"))
-    mine = get(ws, "topics/big.md")
-    assert not asyncio.run(topic_tidy.run_job(ws, job, answer(
-        {"stays": {"title": "One", "when": "x"}, "new": {"name": "two", "title": "Two", "when": "y"}, "move": ids[:10]})))
-    assert get(ws, "topics/big.md") == mine and topics.topic_names(ws) == ["big"]
+    put(ws, "topics/big/_topic.md", get(ws, "topics/big/_topic.md").replace("when: Before big things", "when: Before MY things"))
+    mine = get(ws, "topics/big/_topic.md")
+    assert not asyncio.run(topic_tidy.run_job(ws, job, answer(divided(ids[:10]))))
+    assert get(ws, "topics/big/_topic.md") == mine and topics.topic_names(ws) == ["big"]
 
 
 def test_comparing_retires_a_replaced_note_and_its_warning(tmp_path):
@@ -704,9 +1066,34 @@ def test_comparing_retires_a_replaced_note_and_its_warning(tmp_path):
     assert topic_tidy.next_job(ws) is None
 
 
+def test_comparing_shows_new_notes_in_full_and_the_rest_as_list_lines(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    old = topics.add_notes(ws, "ci", [topics.make_note(f"Old {i}", [f"old detail {i}"], created="2026-01-01") for i in range(8)],
+                           title="CI", when="Before CI work")
+    topic_tidy._mark_compared(ws, old)
+    new = topics.add_notes(ws, "ci", [topics.make_note(f"New {i}", ["new detail " * 60]) for i in range(5)])
+    monkeypatch.setattr(topic_tidy, "BATCH_TOKENS", 1000)       # room for two or three of the new ones
+    asked = []
+    while (job := topic_tidy.next_job(ws)) is not None:
+        listed, full = job.prompt.split("Other notes:")[1].split("New notes:")
+        mine = [i for i in new if f"[{i}]" in full]
+        assert mine and len(mine) < 5 and not set(mine) & set(asked)
+        assert all(f"[{i}]" in listed for i in {b.id for b in topics.read_page(ws, "ci").notes} - set(mine)) and "detail" not in listed
+        # Neither a pair of old notes nor "repeated" on a note seen as one line counts.
+        assert asyncio.run(topic_tidy.run_job(ws, job, answer({
+            "replaced": [{"id": old[0], "by": old[1]}, *([{"id": old[2], "by": mine[0]}] if not asked else [])],
+            "repeated": [{"id": old[3], "same_as": mine[0]}], "disagree": [[old[4], old[5]]]})))
+        asked += mine
+        assert set(topics.read_state(ws)["compared"]) & set(new) == set(asked)
+    assert sorted(asked) == sorted(new)
+    assert "comparing" not in topics.read_state(ws)
+    assert [b.id for b in topics.read_history(ws, "ci").notes] == [old[2]]
+    assert not any(b.fields.get("disagrees") for b in topics.read_page(ws, "ci").notes)
+
+
 # --- the index --------------------------------------------------------------
 
-def test_a_long_index_is_shortened_in_three_steps(tmp_path):
+def test_a_long_index_is_shortened_in_two_steps(tmp_path):
     ws = started(str(tmp_path))
     put(ws, "INDEX.md", "# INDEX\n\n- `web/ci.yml` — the pipeline\n")
     for i in range(90):
@@ -716,15 +1103,36 @@ def test_a_long_index_is_shortened_in_three_steps(tmp_path):
     notes = all_words(ws)
     assert topic_tidy.index_size(ws)[0] > 80
     jobs = [k for k, ok in drain(ws, StandIn(1)) if ok]
-    assert jobs[:3] == ["index:files", "index:join", "index:group"]
+    assert jobs == ["index:files", "index:join"]
     assert_nothing_lost(ws, notes)
     assert topic_tidy.index_size(ws)[0] <= 80
     index = get(ws, "INDEX.md")
     assert "web/ci.yml" not in index
     assert "`web/ci.yml` — the pipeline" in all_words(ws)
-    listed = index + "".join(get(ws, f"topics/{n}") for n in os.listdir(os.path.join(ws, ORBITAL, "topics"))
-                             if n.startswith("_group-"))
-    assert all(f"{n}.md" in listed for n in topics.topic_names(ws))
+    assert all(f"/{n}/_list.md" in index for n in topics.topic_names(ws))
+
+
+def test_topics_join_only_when_their_lists_fit_in_one(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    for name, n in (("a", 1), ("b", 1), ("c", 6), ("d", 1), ("mine", 1)):       # long notes, short lists: that is what counts
+        topics.add_notes(ws, name, [topics.make_note(f"Fact {name} {i} " + "x" * 100, ["word " * 400]) for i in range(n)],
+                         title=name.upper(), when=f"Before {name}")
+    topics.add_notes(ws, "d", [topics.make_note("Points there", also="b,c")])
+    put(ws, "topics/mine/by-me.md", "Text of my own, no note.\n")
+    topics.reconcile(ws)
+    topic_tidy._mark_compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
+    monkeypatch.setattr(topic_tidy, "INDEX_LINES", 3)
+    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 260)
+    before = topic_tidy.inventory(ws)
+    job = topic_tidy.next_job(ws)
+    assert job.key == "index:join" and "mine (list" not in job.prompt
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer({"join": [
+        {"into": "c", "from": ["d"], "title": "Too long", "when": "Before both"},
+        {"into": "a", "from": ["b", "mine"], "title": "A and B", "when": "Before a or b"}]})))
+    assert topics.topic_names(ws) == ["a", "c", "d", "mine"] and topic_tidy.inventory(ws) == before
+    assert topics.read_page(ws, "a").when == "Before a or b"
+    assert "Points there" in get(ws, "topics/a/_list.md")
+    assert next(b for b in topics.read_page(ws, "d").notes if b.text == "Points there").fields["also"] == "a,c"
 
 
 # --- failures ----------------------------------------------------------------

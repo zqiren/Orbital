@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""What an agent is shown of a project that uses topic pages (``topics``).
+"""What an agent is shown of a project that uses topics (``topics``).
 
 At the start: the working rules and the user's rules in full (agents Orbital
 only passes messages to; Orbital's own agent has its rules in its system
@@ -44,15 +44,16 @@ BLOCK_START = "Project memory (from Orbital)"
 HEADER = "Project memory (from Orbital), as of now. The files on disk are the current version."
 ONE_MEMORY = ("It is the one memory of this project, shared by every agent that works in it. Do not keep "
               "notes about the project anywhere else: no other agent would see them.")
-HOW = ("Open a topic file before you act when its line matches what you are about to do. Check "
-       "the lines again whenever the work changes direction, not only now. Rules the user set for "
-       "one kind of work stand at the top of its file (kind:rule).")
+HOW = ("Open a topic's list before you act when its line matches what you are about to do, then open "
+       "the notes in that list that bear on the work. Each note is one file in the topic's folder. "
+       "Check the lines again whenever the work changes direction, not only now. Rules the user set "
+       "for one kind of work stand first in a topic's list, uncut.")
 #: Behind rules that left the list: a clean-up may have moved them.
-MOVED_RULES = "A rule that left this list for the top of a topic file still applies to that kind of work."
+MOVED_RULES = "A rule moved from here to the top of a topic's list still applies to that kind of work."
 FOOTER = "--- end of project memory ---"
 CHANGED_HEADER = "Project memory (from Orbital): what changed since it was last sent here."
 MOVED_HEADER = (
-    "Project memory (from Orbital). This project now keeps its lasting notes in topic files. "
+    "Project memory (from Orbital). This project now keeps its lasting notes in topic folders. "
     "Earlier instructions in this conversation that name DECISIONS.md or LESSONS.md as the place "
     "to read or write decisions and lessons no longer apply: read the index below, and do not "
     "write to those two files.")
@@ -199,7 +200,7 @@ def start_text(workspace: str, parts: dict, header: str = HEADER) -> str:
     if parts["index"]:
         out.append(f"[Index: {topics.shown_path(ProjectPaths(workspace).index)}]\n{HOW}\n" + "\n".join(parts["index"]))
     for path, view in parts["old"].items():
-        out.append(f"[{path}, being sorted into topic files]\n{view}")
+        out.append(f"[{path}, being sorted into topics]\n{view}")
     if parts["now"]:
         status = topics.shown_path(ProjectPaths(workspace).project_state)
         out.append(f"[Current status: {status}]\n{parts['now']}")
@@ -208,7 +209,7 @@ def start_text(workspace: str, parts: dict, header: str = HEADER) -> str:
 
 def _target(line: str) -> str:
     """What an index line is about: its file, else its words."""
-    m = topics._TOPIC_LINE_RE.search(line) or re.search(r"→ `([^`]+)`\s*$", line)
+    m = re.search(r"→ `([^`]+)`\s*$", line)
     return m.group(1) if m else line
 
 
@@ -242,7 +243,7 @@ def change_text(before: dict, after: dict) -> str:
         out.append("No longer in the index: " + ", ".join(gone))
     done = [p for p in (before.get("old") or {}) if p not in after["old"]]
     if done:
-        out.append("Now sorted into topic files, so no longer read: " + ", ".join(done))
+        out.append("Now sorted into topics, so no longer read: " + ", ".join(done))
     return "\n\n".join([CHANGED_HEADER, *out, FOOTER]) if out else ""
 
 
@@ -314,7 +315,7 @@ def for_worker(workspace: str, handle: str, sent: dict | None, *, new_thread: bo
     known = (sent or {}).get("parts") or {}
     if new_thread:
         return start_text(workspace, parts), parts
-    if "index" not in known:       # nothing sent, or before the topic files
+    if "index" not in known:       # nothing sent, or before the topics
         return start_text(workspace, parts, MOVED_HEADER), parts
     if working and not known.get("working"):
         return start_text(workspace, parts), parts

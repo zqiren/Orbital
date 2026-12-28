@@ -339,9 +339,10 @@ _MISSING_FILE_NOTE = "(the file does not exist yet — write it if there is some
 
 
 def classify_written_path(workspace: str, path) -> str | None:
-    """``"memory"`` for one of the four Layer-1 files, ``"workspace"`` for a
-    file outside ``orbital/``, None for anything else (other orbital/ files,
-    empty or non-string paths). Relative paths resolve against the workspace
+    """``"memory"`` for one of the four Layer-1 files, the tray, a topic's
+    note file or its ``_topic.md``; ``"workspace"`` for a file outside
+    ``orbital/``; None for anything else (other orbital/ files, among them the
+    ``_list.md`` Orbital builds, empty or non-string paths). Relative paths resolve against the workspace
     the way the edit/write tools resolve them."""
     if not workspace or not isinstance(path, str) or not path.strip():
         return None
@@ -351,10 +352,13 @@ def classify_written_path(workspace: str, path) -> str | None:
     orbital = os.path.normpath(os.path.join(workspace, "orbital"))
     if os.path.dirname(full) == orbital and os.path.basename(full) in _MEMORY_FILE_NAMES:
         return "memory"
-    if os.path.dirname(full) == os.path.join(orbital, "topics") and full.endswith(".md"):
-        return "memory"
     if full == orbital or full.startswith(orbital + os.sep):
-        return None
+        from agent_os.agent import topics
+        name = topics.page_name_for_path(full, workspace)
+        if name is None:
+            return None
+        file = name.partition("/")[2]
+        return "memory" if name == topics.TRAY or file == "_topic" or file[:1] not in ("", "_", ".") else None
     return "workspace"
 
 
@@ -2708,7 +2712,8 @@ class AgentLoop:
     def _note_written_path(self, tc: dict, tool_content) -> None:
         """Track what edit/write touched this run: the four memory files make
         the run self-recorded (no record turn); anything outside orbital/ is
-        listed on the [MEMORY] row."""
+        listed on the [MEMORY] row. A note in a topic does neither: during a
+        run the agent notes one rule, the record asks for the rest."""
         if tc.get("name") not in ("edit", "write"):
             return
         if isinstance(tool_content, str) and tool_content.startswith("Error"):
@@ -2717,7 +2722,10 @@ class AgentLoop:
         path = args.get("path") if isinstance(args, dict) else None
         kind = classify_written_path(self._workspace() or "", path)
         if kind == "memory":
-            self._run_memory_written = True
+            from agent_os.agent import topics
+            ws = self._workspace()
+            if not topics.page_name_for_path(os.path.join(ws, path.strip()), ws):
+                self._run_memory_written = True
         elif kind == "workspace":
             shown = path.strip()
             ws = self._workspace() or ""

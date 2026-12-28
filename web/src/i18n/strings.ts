@@ -895,7 +895,7 @@ export const STRINGS = {
   "agentNotes.clean": { en: "Clean up", zh: "整理规则" },
   "agentNotes.clean.dismiss": { en: "Dismiss", zh: "关闭" },
   "agentNotes.clean.failed": { en: "The clean-up did not finish. Your rules are unchanged.", zh: "规则没有整理完，原有规则没有改动。" },
-  "agentNotes.clean.hint": { en: "Rules for one kind of work move to that topic's file, word for word. Of a repeated rule, the newer one stays. Goals and preferences are not changed. Uses {payer}.", zh: "只用于一类工作的规则会原文移到对应的主题文件，重复的规则保留较新的一条。目标和偏好不会改动。用量计入{payer}。" },
+  "agentNotes.clean.hint": { en: "Rules for one kind of work move to that topic, word for word. Of a repeated rule, the newer one stays. Goals and preferences are not changed. Uses {payer}.", zh: "只用于一类工作的规则会原文移到对应的主题，重复的规则保留较新的一条。目标和偏好不会改动。用量计入{payer}。" },
   "agentNotes.clean.hintAria": { en: "About cleaning up the rules", zh: "关于整理规则" },
   "agentNotes.clean.moved.one": { en: "{n} rule moved to {topic}.", zh: "{n} 条规则移到了「{topic}」。" },
   "agentNotes.clean.moved.other": { en: "{n} rules moved to {topic}.", zh: "{n} 条规则移到了「{topic}」。" },

@@ -1,4 +1,4 @@
-"""A scripted stand-in for the model that keeps topic pages in order.
+"""A scripted stand-in for the model that keeps topics in order.
 
 It answers every question of ``topic_tidy`` in the right form, choosing at
 random (seeded): ids it was shown, now and then one that does not exist, and
@@ -41,7 +41,7 @@ class StandIn:
             return {"facts": [{"text": "Fact: " + " ".join(ln.split()[:30]), "topic": r.choice([*known, "tray", "none"]),
                                "kind": "fact", "day": r.choice(["", "2026-03-04", "yesterday"]),
                                "rule": "always" in ln.lower()} for ln in lines[:4]] + [3]}
-        if '"leave_out"' in prompt:
+        if '"leave_out"' in prompt and '"unconfirmed"' in prompt:
             return {"notes": {i: {"topic": r.choice([*known, "tray"]), "kind": "lesson",
                                   "leave_out": "personal" if "birthday" in text else "",
                                   "rule": "always" in text.lower(), "unconfirmed": "seems to like" in text}
@@ -69,22 +69,26 @@ class StandIn:
                           "kind": r.choice(["lesson", "decision", "fact", "odd"]),
                           "before": r.choice(["", "", "running \"it\" --> now"]),
                           "also": r.sample(known, min(1, len(known)))}
+                if '"leave_out"' in prompt and r.random() < 0.4:
+                    out[i].update(leave_out=r.choice(["empty", "repeat", "passing", "odd", 3]),
+                                  same_as=r.choice([*notes, "nope", None]), before="", also=[])
             return {"notes": out}
         if '"stays"' in prompt:
             ids = list(notes)
             r.shuffle(ids)
             return {"stays": {"title": "First half", "when": "Before the first"},
                     "new": {"name": "half", "title": "Second half", "when": "Before the second"},
-                    "move": ids[: max(1, len(ids) // 2)] + ["nope"]}
+                    "move": ids[: max(1, len(ids) // 2)]}
         if '"replaced"' in prompt:
             ids = list(notes)
             r.shuffle(ids)
+            ids += re.findall(r"^\[([^\]\s]+)\] ", data[-2], re.M) + ["nope"] * 5
             return {"replaced": [{"id": ids[0], "by": ids[1]}], "repeated": [{"id": ids[2], "same_as": ids[0]},
                     {"id": ids[3], "same_as": ids[1]}], "disagree": [[ids[1], ids[4]]], "when": "Before all of it"}
         if '"move": {' in prompt:
             return {"move": {"1": known[0], "99": known[0]}}
         if '"join"' in prompt:
-            names = re.findall(r"^([\w-]+) \(about", data[-1], re.M)
-            return {"join": [{"into": names[0], "from": names[1:3], "title": "Joined", "when": "Before both"}]}
-        names = re.findall(r"^([\w-]+) \(last", data[-1], re.M)
-        return {"groups": [{"title": "An area", "pages": names[:12]}, {"title": "Alone", "pages": names[12:13]}]}
+            names = re.findall(r"^([\w-]+) \(list of", data[-1], re.M)
+            return {"join": [{"into": names[i], "from": names[i + 1:i + 3], "title": f"Joined {i}", "when": f"Before {i}"}
+                             for i in range(0, len(names) - 1, 3)]}
+        return {}

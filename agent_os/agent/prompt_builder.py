@@ -609,7 +609,7 @@ class PromptBuilder:
             "- Each project's memory is readable at `<path>/orbital/instructions/project_goals.md`, "
             "`<path>/orbital/PROJECT_STATE.md`, `<path>/orbital/INDEX.md` and "
             "`<path>/orbital/DECISIONS.md`"
-            + (" (or the topic files its INDEX.md names)" if topics.ENABLED else "")
+            + (" (or the topic lists its INDEX.md names, and the notes they name)" if topics.ENABLED else "")
             + "; the rest of its `orbital/`, and `.git/`, is excluded.",
             "- When the user says \"my projects\", they usually mean the projects "
             "listed above — look there before asking which project they mean.",
@@ -694,18 +694,21 @@ class PromptBuilder:
         if by_topic:
             files = (
                 f"Your long-term memory is in {orbital}/. You are shown the current status and an\n"
-                "index of topic files when a conversation starts, and changes to the index as they\n"
+                "index of topics when a conversation starts, and changes to the index as they\n"
                 "happen.\n"
-                "- topics/*.md: what was decided, learned and found out, one file per topic. Before\n"
-                "  you act, open the file whose index line matches what you are about to do, and\n"
-                "  check the lines again whenever the work changes direction. Rules the user set for\n"
-                "  that kind of work stand at the top of the file (kind:rule).\n"
+                "- topics/<topic>/: what was decided, learned and found out. A topic is a folder,\n"
+                "  each note in it is one file, and its _list.md has one line per note. Before you\n"
+                "  act, open the list whose index line matches what you are about to do, then the\n"
+                "  notes in it that bear on the work, and check the lines again whenever the work\n"
+                "  changes direction. Rules the user set for that kind of work stand first in the\n"
+                "  list, uncut.\n"
                 "- topics/_tray.md: notes no topic fits yet.\n"
                 "- PROJECT_STATE.md: what is true NOW (focus, in-progress work, blockers, next steps).\n"
-                "- INDEX.md: key files, then one line per topic. Orbital builds the topic lines.\n"
+                "- INDEX.md: key files, then one line per topic. Orbital builds the topic\n"
+                "  lines and every _list.md; never edit those.\n"
                 "Do not update these files during a run. At the end of every run (and before a long\n"
                 "run compacts) the daemon asks you what to record. Nothing is ever deleted to save\n"
-                "room; Orbital sorts and splits the topic files itself.\n\n"
+                "room; Orbital sorts and divides the topics itself.\n\n"
                 "Sources and older notes:\n"
                 "- Follow the pointer. When memory names a file as the source of truth for a kind\n"
                 "  of output, open that file before producing that output; a derivative described\n"
@@ -756,8 +759,8 @@ class PromptBuilder:
             + (
                 "- If it's a rule for this project, ask: does it apply to any task?\n"
                 f"  - Yes → append to {orbital}/instructions/user_directives.md\n"
-                "  - Only to one kind of work, and a topic file's index line names that work → add it to that\n"
-                "    file above its other notes: `- <the user's exact words>`, and `  kind: rule` on the line\n"
+                "  - Only to one kind of work, and a topic's index line names that work → write it as a new\n"
+                "    file in that topic's folder: `- <the user's exact words>`, and `  kind: rule` on the line\n"
                 "    under it. This is the one note you write during a run.\n"
                 "  - No topic fits, or you cannot tell → as with yes. Never topics/_tray.md.\n"
                 if by_topic else
@@ -779,7 +782,7 @@ class PromptBuilder:
             '- If unclear → ask: "Should this apply to just this project or all your projects?"\n\n'
             'When the user says "forget X" or "stop doing X":\n'
             f"- If it's a rule for this project → remove the matching line from {orbital}/instructions/user_directives.md"
-            + (" or the matching\n  `kind:rule` note from its topic file\n" if by_topic else "\n") +
+            + (" or the file\n  of the matching `kind:rule` note from its topic's folder\n" if by_topic else "\n") +
             # The user-level file is outside the workspace and
             # remember_about_user only appends to it.
             "- If it's a personal/global fact → tell the user to remove it in Global Settings → About You\n\n"

@@ -239,9 +239,10 @@ def render_sub_agent_prompt(
     if topic_pages:
         # The first message of the conversation brings the index and the
         # user's rules as text (topic_views), so this only names the places.
-        lines.append(f"- {paths.index}         — index: key files, then one line per topic file saying when to open it")
-        lines.append(f"- {topics.topics_dir(workspace)}{os.sep}       — topic files: decisions, lessons and facts; "
-                     "open one BEFORE you do what its index line describes")
+        lines.append(f"- {paths.index}         — index: key files, then one line per topic saying when to open its list")
+        lines.append(f"- {topics.topics_dir(workspace)}{os.sep}       — one folder per topic: _list.md has one line per note, "
+                     "each note (a decision, lesson or fact) is one file; open a topic's list BEFORE you do "
+                     "what its index line describes, then the notes that bear on it")
     else:
         lines.append(f"- {paths.decisions}       — project decisions to respect")
         lines.append(f"- {paths.lessons}       — past learnings")
@@ -285,7 +286,7 @@ def render_sub_agent_prompt(
         else:
             how = "say in your final reply what a later agent needs to know, so it gets saved there."
         lines.append(
-            "The project state, the index and the topic files are the one memory of this project, "
+            "The project state, the index and the topics are the one memory of this project, "
             "shared by every agent that works in it. Keep no notes about the project in a memory "
             f"of your own, where no other agent would see them: {how}"
         )
@@ -341,7 +342,7 @@ def render_sub_agent_prompt(
         # write paths for the same facts, and a mid-run write suppressed the
         # record turn.
         lines.append("Project memory (pinned mode):")
-        files = (f"{paths.project_state} and the topic files" if topic_pages else
+        files = (f"{paths.project_state} and the topics" if topic_pages else
                  f"{paths.project_state}, {paths.decisions} and {paths.lessons}")
         if not record_request:
             lines.append(
@@ -375,9 +376,10 @@ def render_sub_agent_prompt(
         outside = f"outside {asker} " if record_request else ""
         if topic_pages:
             lines.append(
-                "- Never create a topic file, move notes between them, or edit the part of "
-                f"{paths.index} between its topics markers: Orbital does that. Edit one of "
-                f"these files {outside}only when the user asks."
+                "- Never move notes between topics, or edit a _list.md or the part of "
+                f"{paths.index} between its topics markers: Orbital does that. Make a new topic "
+                "only when none fits: a folder with a _topic.md of one line saying when to look "
+                f"there. Edit one of these files {outside}only when the user asks."
             )
         else:
             lines.append(

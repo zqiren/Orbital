@@ -313,6 +313,16 @@ def test_per_call_memory_section_no_longer_carries_the_shape_rules(tmp_path):
     ("./orbital/DECISIONS.md", "memory"),
     ("orbital/LESSONS.md", "memory"),
     ("orbital/INDEX.md", "memory"),
+    ("orbital/topics/_tray.md", "memory"),
+    ("orbital/topics/releasing/abc123.md", "memory"),
+    ("orbital/topics/new-topic/_topic.md", "memory"),
+    ("orbital/topics/releasing/_list.md", None),          # Orbital builds it
+    ("orbital/topics/releasing/_other.md", None),
+    ("orbital/topics/releasing/data.txt", None),
+    ("orbital/topics/releasing/deep/a.md", None),
+    ("orbital/topics/history/releasing.md", None),
+    ("orbital/topics/releasing.md", None),                # no longer a topic, never read
+    ("orbital/topics/releasing/../../ASKS.md", None),
     ("orbital/ASKS.md", None),
     ("orbital/sessions/x.jsonl", None),
     ("src/app.py", "workspace"),
@@ -323,6 +333,39 @@ def test_classify_written_path(tmp_path, path, expected):
     assert classify_written_path(str(tmp_path), path) == expected
     if expected == "memory":
         assert classify_written_path(str(tmp_path), os.path.join(str(tmp_path), path)) == "memory"
+
+
+def test_a_record_turn_may_write_a_topics_notes_and_header_but_not_its_list(tmp_path):
+    _, _, loop = _rig(tmp_path, _ScriptedLLM([_reply("x")]))
+
+    def allowed(path, tool="write"):
+        return loop._record_turn_tool_allowed({"name": tool, "arguments": {"path": path}})
+    for path in ("orbital/topics/releasing/a.md", "orbital/topics/new-topic/_topic.md", "orbital/topics/_tray.md"):
+        assert allowed(path) and allowed(path, "edit"), path
+    for path in ("orbital/topics/releasing/_list.md", "orbital/topics/history/releasing.md"):
+        assert not allowed(path) and not allowed(path, "edit"), path
+
+
+@pytest.mark.parametrize("path,by_worker", [
+    ("orbital/topics/releasing/a.md", True),
+    ("orbital/topics/releasing/_topic.md", True),
+    ("orbital/topics/_tray.md", True),
+    ("orbital/topics/releasing/_list.md", False),
+])
+def test_a_note_in_a_topic_leaves_orbitals_own_run_to_be_recorded(tmp_path, path, by_worker):
+    """During a run the agent notes one rule; what else the run did still has
+    to be asked for. A worker writes there only when it was asked to record."""
+    from agent_os.daemon_v2.agent_manager import worker_turn_changed_files
+    _, _, loop = _rig(tmp_path, _ScriptedLLM([_reply("x")]))
+    since = loop._files_since
+    for p in (path, os.path.join(str(tmp_path), path)):
+        loop._note_written_path({"name": "write", "arguments": {"path": p}}, "Wrote it")
+    assert loop._run_changed_files == [] and not loop._run_memory_written
+    assert loop._memory_record_wanted() and loop._files_since == since
+    rows = [{"name": "Write", "arguments": {"file_path": os.path.join(str(tmp_path), path)}}]
+    assert worker_turn_changed_files(rows, str(tmp_path)) == ([], by_worker)
+    loop._note_written_path({"name": "write", "arguments": {"path": "orbital/PROJECT_STATE.md"}}, "Wrote it")
+    assert not loop._memory_record_wanted()
 
 
 # ---------------------------------------------------------------------------
