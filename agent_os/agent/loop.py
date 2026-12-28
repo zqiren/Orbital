@@ -480,10 +480,12 @@ def build_topic_record_text(workspace: str, changed_files: list[str],
 
 
 def user_texts(rows: list[dict]) -> list[str]:
-    """What the user wrote in a conversation."""
+    """What the user wrote in a conversation. A ``source: "daemon"`` row is
+    Orbital's own message (a worker's result, a record request): it can quote
+    notes, so it never counts as the user's words."""
     out = []
     for row in rows:
-        if row.get("role") != "user":
+        if row.get("role") != "user" or row.get("source") == "daemon":
             continue
         content = row.get("content")
         if isinstance(content, list):

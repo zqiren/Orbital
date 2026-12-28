@@ -2445,6 +2445,13 @@ class SubAgentManager:
         except ValueError as e:
             self._dispatch_tokens.pop(dispatch_token, None)
             return f"Error: unsupported transport in manifest: {e}"
+        if working_rules is not None:
+            # Known only now: the transport the worker really runs on.
+            from agent_os.daemon_v2.agent_manager import worker_transport_records
+            working_rules = functools.partial(
+                working_rules,
+                record_request=(worker_transport_records(transport)
+                                and not (project or {}).get("is_scratch")))
         if transport is not None and workspace and launch_dir != workspace:
             transport.ledger_workspace = workspace
         if dispatch_token is not None:

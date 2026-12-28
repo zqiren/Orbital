@@ -159,6 +159,7 @@ def render_sub_agent_prompt(
     working_dir: str | None = None,
     base_branch: str | None = None,
     background_record: bool = False,
+    record_request: bool = True,
     global_preferences_path: str = "",
     user_memory_path: str = "",
 ) -> str:
@@ -188,6 +189,11 @@ def render_sub_agent_prompt(
             says Orbital records in the background. Fixed per agent, never
             per session: a session that falls back to the in-session record
             keeps the same prompt (that message explains itself).
+        record_request: Whether Orbital records after this worker's turns at
+            all. False (no record turn for its transport, or a session with
+            no project): the pinned text promises none, and the memory files
+            are written only when the user asks. Wins over
+            ``background_record``.
         global_preferences_path / user_memory_path: The user's own files, the
             same ones the management agent inlines (AgentConfig carries both;
             ``user_memory_path`` is "" when the user-memory toggle is off).
@@ -247,7 +253,9 @@ def render_sub_agent_prompt(
     # request wins. A dispatched worker may not write the memory files, so it
     # reports the change for the manager's record turn; a pinned worker
     # records it itself when the "[Orbital memory]" message comes.
-    if pinned and background_record:
+    if pinned and not record_request:
+        record = "record the change only if the user asks you to"
+    elif pinned and background_record:
         record = "the change is recorded after your turn"
     elif pinned:
         record = "record the change when your turn ends"
@@ -268,7 +276,9 @@ def render_sub_agent_prompt(
         # One memory for every agent. What its own notebook still holds is
         # named in the index until it is merged (topic_import).
         peers_with_memory = []
-        if pinned and background_record:
+        if pinned and not record_request:
+            how = "save what you learn there only when the user asks you to record it."
+        elif pinned and background_record:
             how = "Orbital saves what you learn there after each turn."
         elif pinned:
             how = "save what you learn there when your turn ends and Orbital asks what to record."
@@ -333,7 +343,14 @@ def render_sub_agent_prompt(
         lines.append("Project memory (pinned mode):")
         files = (f"{paths.project_state} and the topic files" if topic_pages else
                  f"{paths.project_state}, {paths.decisions} and {paths.lessons}")
-        if background_record:
+        if not record_request:
+            lines.append(
+                f"- {files} "
+                "are not kept current from this conversation: write them only "
+                "when the user asks you to record something; read them to "
+                "answer whether something was recorded."
+            )
+        elif background_record:
             # Spec 224: the record runs on a fork of this session; the
             # session itself never sees the "[Orbital memory]" message.
             lines.append(
@@ -354,16 +371,18 @@ def render_sub_agent_prompt(
             )
         # Spec 221: the record turn keeps INDEX for pinned workers too, so
         # they may add or fix a line when the message asks — nothing more.
+        asker = "an \"[Orbital memory]\" message" if record_request else "the user"
+        outside = f"outside {asker} " if record_request else ""
         if topic_pages:
             lines.append(
                 "- Never create a topic file, move notes between them, or edit the part of "
                 f"{paths.index} between its topics markers: Orbital does that. Edit one of "
-                "these files outside an \"[Orbital memory]\" message only when the user asks."
+                f"these files {outside}only when the user asks."
             )
         else:
             lines.append(
                 "- NEVER reorganize, dedupe, trim, or rewrite these files or "
-                f"{paths.index} wholesale. When an \"[Orbital memory]\" message "
+                f"{paths.index} wholesale. When {asker} "
                 f"asks, you may add a line to {paths.index} or fix a line it "
                 "names. Cleanup and other project chores stay with the system."
             )
@@ -387,7 +406,7 @@ def render_sub_agent_prompt(
             )
         lines.append(
             "Do not modify the other orbital-managed files (instructions/, except "
-            "instructions/project_goals.md when an \"[Orbital memory]\" message asks "
+            f"instructions/project_goals.md when {asker} asks "
             "you to draft or revise it; sub_agents/"
             + (")." if topic_pages else " other than your own MEMORY.md).")
         )

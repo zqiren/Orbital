@@ -106,6 +106,13 @@ _WORKER_RECORD_TRANSPORTS = frozenset({
     "ACPSDKTransport",   # ACP agents (raw_input path)
     "PiRPCTransport",    # pi --mode rpc (edit/write path)
 })
+
+
+def worker_transport_records(transport) -> bool:
+    """Whether a pinned worker on this transport gets a record turn."""
+    return transport is not None and type(transport).__name__ in _WORKER_RECORD_TRANSPORTS
+
+
 _WORKER_FILE_TOOL_HINTS = ("edit", "write", "patch", "filechange", "create_file", "save_file")
 
 
@@ -3422,8 +3429,7 @@ class AgentManager:
         if not isinstance(adapters, dict):
             return False
         adapter = adapters.get(make_session_key(project_id, session_id), {}).get(handle)
-        transport = getattr(adapter, "_transport", None) if adapter is not None else None
-        return transport is not None and type(transport).__name__ in _WORKER_RECORD_TRANSPORTS
+        return worker_transport_records(getattr(adapter, "_transport", None))
 
     def _worker_run_tool_rows(self, project_id: str, session_id: str | None,
                               handle: str, session) -> list[dict] | None:

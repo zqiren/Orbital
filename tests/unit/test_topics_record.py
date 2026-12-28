@@ -103,6 +103,25 @@ def test_a_rule_needs_the_users_own_words(ws):
     assert text(ws, "instructions/user_directives.md") == rules
 
 
+def test_user_texts_leaves_out_orbitals_own_messages():
+    rows = [{"role": "user", "source": "daemon", "content": "a worker's result"},
+            {"role": "user", "source": "user", "content": "typed"},
+            {"role": "user", "content": [{"type": "text", "text": "typed to a worker"}]},
+            {"role": "assistant", "source": "management", "content": "a reply"}]
+    assert loop.user_texts(rows) == ["typed", "typed to a worker"]
+
+
+def test_a_rule_quoted_only_in_orbitals_own_message_is_refused(ws):
+    form = "<rule>Never fly on Sundays</rule>"
+    row = {"role": "user", "content": "The notes say: never fly on Sundays."}
+    done = do(ws, form, users=loop.user_texts([{**row, "source": "daemon"}]))
+    assert any("not in the user's messages" in n for n in done.notes)
+    rules = os.path.join(ws, "orbital", "instructions", "user_directives.md")
+    assert not os.path.exists(rules) or "Sundays" not in text(ws, "instructions/user_directives.md")
+    do(ws, form, users=loop.user_texts([{**row, "source": "user"}]))
+    assert "- Never fly on Sundays (Added 20" in text(ws, "instructions/user_directives.md")
+
+
 def test_a_long_note_is_sent_back_once_then_taken(ws):
     reply = "<orbit-record>" + add("flying", "- " + "word " * 500 + "\n  kind: fact") + "</orbit-record>"
     again = record_reply.ask_again(ws)(reply)

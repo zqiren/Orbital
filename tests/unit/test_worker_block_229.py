@@ -221,7 +221,7 @@ async def test_a_scratch_session_gets_shared_skills_and_no_project_memory(old_fi
 # --- no transport carries it ----------------------------------------------------
 
 
-async def _start(ws, slug):
+async def _start(ws, slug, *, pinned=False, **project):
     registry = AgentRegistry()
     registry.register(ManifestLoader.load(os.path.join(_MANIFESTS, f"{slug}.yaml")))
     handle = registry.list_all()[0].slug if hasattr(registry, "list_all") else slug
@@ -231,14 +231,14 @@ async def _start(ws, slug):
         "env": {}, "network_domains": [], "interactive": False}
     setup_engine.check_all.return_value = []
     store = MagicMock()
-    store.get_project.return_value = {"workspace": ws}
+    store.get_project.return_value = {"workspace": ws, **project}
     process_manager = MagicMock()
     process_manager.start = AsyncMock()
     mgr = SubAgentManager(process_manager=process_manager, registry=registry,
                           setup_engine=setup_engine, project_store=store)
     with patch("agent_os.daemon_v2.sub_agent_manager.CLIAdapter") as adapter_cls:
         adapter_cls.return_value = AsyncMock()
-        result = await mgr.start("p1", handle, session_id="s1")
+        result = await mgr.start("p1", handle, session_id="s1", pinned=pinned)
     assert result.startswith("Started"), result
     return adapter_cls
 
@@ -258,6 +258,62 @@ async def test_no_spawn_passes_orbitals_text(topic_ws, slug):  # noqa: F811
 async def test_every_transport_gets_its_memory_file_without_topic_files(old_files):
     await _start(old_files, "codex")
     assert os.path.isfile(os.path.join(old_files, "orbital", "sub_agents", "codex", "MEMORY.md"))
+
+
+# --- a pinned worker that is never asked to record --------------------------------
+
+
+ASKED = ('are yours to keep current, but not while you work: when your turn ends, Orbital sends an '
+         '"[Orbital memory]" message asking what to record, with the rules for an entry. Write them '
+         'then, or when the user asks you to record something.')
+BACKGROUND = ('are kept current, but not while you work: after each turn Orbital records them in the '
+              'background from this conversation.')
+
+
+def _pinned_text(ws, **kw):
+    return sub_agent_prompt.render_sub_agent_prompt(ws, None, "pi", ["pi"], pinned=True, **kw)
+
+
+@pytest.mark.parametrize("topic", [True, False])
+@pytest.mark.parametrize("background", [True, False])
+def test_a_worker_that_is_never_asked_to_record_is_promised_nothing(
+        topic_ws, monkeypatch, topic, background):  # noqa: F811
+    monkeypatch.setattr(topics, "ENABLED", topic)
+    today = _pinned_text(topic_ws, background_record=background)
+    assert (BACKGROUND if background else ASKED) in today
+    assert ("the change is recorded after your turn" if background
+            else "record the change when your turn ends") in today
+    assert today == _pinned_text(topic_ws, background_record=background, record_request=True)
+
+    text = _pinned_text(topic_ws, background_record=background, record_request=False)
+    for promise in ("[Orbital memory]", "background", "turn ends", "after your turn", "after each turn",
+                    "Orbital asks", "is recorded", "are kept current"):
+        assert promise not in text
+    assert "write them only when the user asks you to record something" in text
+    for kept in ("PINNED MODE: you are conversing directly with the user",
+                 "- Things waiting on the user that must outlive this conversation",
+                 "- Never create a topic file, move notes between them, or edit the part of " if topic
+                 else "- NEVER reorganize, dedupe, trim, or rewrite these files or "):
+        assert kept in text and kept in today
+
+
+def test_a_dispatched_workers_text_does_not_depend_on_the_record_request(topic_ws):  # noqa: F811
+    texts = {sub_agent_prompt.render_sub_agent_prompt(
+        topic_ws, None, "pi", ["pi"], record_request=asked) for asked in (True, False)}
+    assert len(texts) == 1
+
+
+@pytest.mark.parametrize("slug, scratch, asked", [
+    ("claude_code", False, True), ("claude_code", True, False),
+    ("codex", False, True), ("pi", False, True), ("pi", True, False), ("cursor", False, True),
+    ("aider", False, False)])
+async def test_the_spawn_says_whether_a_record_request_will_follow(
+        topic_ws, slug, scratch, asked):  # noqa: F811
+    cls = await _start(topic_ws, slug, pinned=True, is_scratch=scratch)
+    rules = cls.return_value._orbital_working_rules
+    assert rules.keywords["record_request"] is asked
+    assert ("write them only when the user asks you to record something" in rules()
+            and "[Orbital memory]" not in rules()) is not asked
 
 
 # --- the two placements ---------------------------------------------------------
