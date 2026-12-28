@@ -9,7 +9,8 @@
  * its context, its choices and one line for words.
  *
  *  - A tap on a choice selects it and goes to the next question; a second
- *    tap clears it. Enter in the field goes on too, and sends from the last.
+ *    tap clears it. Enter in the field goes to the next question without an
+ *    answer, and sends only once none is left.
  *  - Back and Next move without answering: a question left blank stays open.
  *  - Nothing goes out until Send, which delivers every answer together (the
  *    page sends each to the conversation that asked).
@@ -21,6 +22,7 @@ import { useT } from '../../i18n/useT';
 import { getAgentIcon, MAIN_AGENT_HANDLE } from '../../utils/agentIcons';
 import { EMPTY_DRAFT, draftWords, type AskDraft } from '../../hooks/useAskDrafts';
 import MarkdownContent from '../MarkdownContent';
+import { ChevronLeft, ChevronRight } from '../icons';
 import type { TodoItem } from './todoModel';
 
 export interface TodoQuestionCardProps {
@@ -114,25 +116,48 @@ export default function TodoQuestionCard({
             if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key !== 'Enter' || e.shiftKey) return;
             e.preventDefault();
-            if (last) onSend();
-            else go(index + 1);
+            // From here on, then around: the next question still without an
+            // answer. Only when none is left does Enter send.
+            const blank = [...items.slice(index + 1), ...items.slice(0, index + 1)]
+              .find((i) => !draftWords(i.key === item.key ? draft : drafts[i.key]));
+            if (blank) setAt(blank.key);
+            else onSend();
           }}
         />
       </div>
       <div className="td-qfoot">
-        <span className="td-qcount" data-testid="todo-question-count">
-          {items.length > 1 ? `${index + 1} / ${items.length}` : ''}
+        {/* Where you are, with the way back and on beside the number. */}
+        <span className="td-qstep">
+          {items.length > 1 && (
+            <button
+              type="button"
+              className="td-qnav"
+              data-testid="todo-question-back"
+              aria-label={t('artifacts.prev')}
+              title={t('artifacts.prev')}
+              disabled={index === 0}
+              onClick={() => go(index - 1)}
+            >
+              <ChevronLeft size={14} aria-hidden="true" />
+            </button>
+          )}
+          <span className="td-qcount" data-testid="todo-question-count">
+            {items.length > 1 ? `${index + 1} / ${items.length}` : ''}
+          </span>
+          {items.length > 1 && (
+            <button
+              type="button"
+              className="td-qnav"
+              data-testid="todo-question-next"
+              aria-label={t('artifacts.next')}
+              title={t('artifacts.next')}
+              disabled={last}
+              onClick={() => go(index + 1)}
+            >
+              <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          )}
         </span>
-        {items.length > 1 && (
-          <>
-            <button type="button" className="td-qnav" data-testid="todo-question-back" disabled={index === 0} onClick={() => go(index - 1)}>
-              {t('artifacts.prev')}
-            </button>
-            <button type="button" className="td-qnav" data-testid="todo-question-next" disabled={last} onClick={() => go(index + 1)}>
-              {t('artifacts.next')}
-            </button>
-          </>
-        )}
         {filled > 0 && (
           <button type="button" className="td-send" data-testid="todo-send" disabled={sending} onClick={onSend}>
             {filled === 1 ? t('todo.send.one') : t('todo.send.other', { n: filled })}

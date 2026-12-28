@@ -7,7 +7,8 @@ import type { SessionAsk } from '../hooks/useSessionAsks';
 import { EMPTY_DRAFT, draftWords, type AskDraft } from '../hooks/useAskDrafts';
 import { changeOptionPrefill, isChangeOption } from '../utils/changeOptionPrefill';
 import { useT } from '../i18n/useT';
-import { ASK_ACTION, AskHead } from './AskCard';
+import { AskHead } from './AskCard';
+import { ChevronLeft, ChevronRight } from './icons';
 import MarkdownContent from './MarkdownContent';
 
 interface AskListCardProps {
@@ -151,27 +152,32 @@ export default function AskListCard({
           </section>
         );
       })}
-      <div className="flex items-center gap-1 pl-[18px] pr-1 pb-1">
-        <span className="mr-auto text-caption text-secondary tabular-nums" data-testid="ask-list-count">
+      {/* Where you are, with the way back and on beside the number. */}
+      <div className="flex items-center gap-0.5 pl-2.5 pr-1 pb-1 text-secondary">
+        <button
+          type="button"
+          className="grid h-6 w-6 max-md:h-11 max-md:w-9 place-items-center rounded-md hover:bg-card-hover hover:text-primary disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-secondary"
+          data-testid="ask-list-back"
+          aria-label={t('artifacts.prev')}
+          title={t('artifacts.prev')}
+          disabled={index === 0}
+          onClick={() => go(index - 1)}
+        >
+          <ChevronLeft size={14} aria-hidden="true" />
+        </button>
+        <span className="px-0.5 text-caption tabular-nums" data-testid="ask-list-count">
           {index + 1} / {asks.length}
         </span>
         <button
           type="button"
-          className={`${ASK_ACTION} rounded-lg px-2.5 py-1 max-md:min-h-[44px] disabled:opacity-40 disabled:hover:text-secondary`}
-          data-testid="ask-list-back"
-          disabled={index === 0}
-          onClick={() => go(index - 1)}
-        >
-          {t('artifacts.prev')}
-        </button>
-        <button
-          type="button"
-          className={`${ASK_ACTION} rounded-lg px-2.5 py-1 max-md:min-h-[44px] disabled:opacity-40 disabled:hover:text-secondary`}
+          className="grid h-6 w-6 max-md:h-11 max-md:w-9 place-items-center rounded-md hover:bg-card-hover hover:text-primary disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-secondary"
           data-testid="ask-list-next"
+          aria-label={t('artifacts.next')}
+          title={t('artifacts.next')}
           disabled={index >= asks.length - 1}
           onClick={() => go(index + 1)}
         >
-          {t('artifacts.next')}
+          <ChevronRight size={14} aria-hidden="true" />
         </button>
       </div>
     </div>

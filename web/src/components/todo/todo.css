@@ -147,20 +147,22 @@ textarea.td-fieldin::placeholder { color: var(--color-muted); }
 textarea.td-fieldin:focus { border-color: var(--color-accent); background: transparent; }
 /* Foot: where you are, back and next; Send once anything is answered. */
 .td-qfoot { display: flex; align-items: center; gap: 4px; min-height: 30px; margin-top: 2px; }
-.td-qcount { margin-right: auto; font-size: var(--text-caption); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+.td-qstep { display: flex; align-items: center; gap: 2px; margin: 0 auto 0 -6px; color: var(--color-secondary); }
+.td-qcount { padding: 0 2px; font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
 .td-qnav {
-  height: 30px; padding: 0 10px; border-radius: 8px; font-size: var(--text-body); color: var(--color-secondary);
+  width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; color: var(--color-secondary);
   transition: background-color .12s, color .12s;
 }
 .td-qnav:hover:not(:disabled) { color: var(--color-primary); background: color-mix(in srgb, var(--wb-tint) 60%, transparent); }
-.td-qnav:disabled { opacity: .4; cursor: default; }
+.td-qnav:disabled { opacity: .35; cursor: default; }
 .td-send {
   height: 30px; margin-left: 6px; padding: 0 14px; border-radius: 15px; white-space: nowrap;
   background: var(--color-accent); color: #fff; font-size: var(--text-body); font-weight: 500;
 }
 .td-send:disabled { opacity: .6; cursor: default; }
 .wb-phone .td-q { padding: 16px; }
-.wb-phone .td-opt, .wb-phone .td-qnav, .wb-phone .td-send { min-height: 44px; }
+.wb-phone .td-opt, .wb-phone .td-send { min-height: 44px; }
+.wb-phone .td-qnav { width: 36px; height: 44px; }
 .wb-phone .td-send { border-radius: 22px; }
 .wb-phone .td-fieldin { padding: 10px; font-size: 16px; }
 

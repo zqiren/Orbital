@@ -261,6 +261,10 @@ describe('To-do page', () => {
       expect(screen.getByTestId('todo-question-next')).toBeDisabled();
       fireEvent.click(options()[0]);                                   // the last one: stays
       shows('Sort the old notes?');
+      // Enter with a question still blank shows it and sends nothing.
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      shows('Resume the pause?');
+      expect(injects).toHaveLength(0);
       expect(screen.getByTestId('todo-send')).toHaveTextContent('Send 3 answers');
       fireEvent.click(screen.getByTestId('todo-send'));
       await screen.findByText('Sent');
