@@ -13,9 +13,10 @@
  * while typing and starts on 自动 (`POST /workbench/todos`, which routes the
  * way the composer's 自动 does). The ring takes a to-do off the list
  * (`done by:user` through the Workbench ✓ route): the card fades, a toast
- * offers Undo (reopen). Answering an ask takes it off too: an ask an agent
- * waits on, or one with choices, has its answer on its card, and one Send at
- * the bottom delivers every filled answer together. Each answer goes to the
+ * offers Undo (reopen). Answering an ask takes it off too: the asks agents
+ * wait on (and asks with choices) are stepped through one at a time in the
+ * question card above the list (TodoQuestionCard), and its one Send
+ * delivers every filled answer together. Each answer goes to the
  * conversation that asked, through the chat's own send (several asks of one
  * conversation as one message); an ask of no conversation closes in the
  * user's words (`POST /workbench/{pid}/asks/{id}/answer`). The Done fold
@@ -44,6 +45,7 @@ import { projectDisplayName } from '../utils/projectDisplayName';
 import { sendWorkbenchTask } from './workbench/sendTask';
 import ProjectPicker from './workbench/ProjectPicker';
 import TodoCard from './todo/TodoCard';
+import TodoQuestionCard from './todo/TodoQuestionCard';
 import { answerable, buildTodo, type TodoItem } from './todo/todoModel';
 import { draftWords, type AskDraft } from '../hooks/useAskDrafts';
 import { formatAskAnswers } from '../utils/askAnswer';
@@ -190,14 +192,17 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
   const handleDraft = useCallback((item: TodoItem, draft: AskDraft) => {
     setDrafts((cur) => ({ ...cur, [item.key]: draft }));
   }, []);
-  // What Send delivers: the listed asks with words, in the page's order. A
-  // to-do that left the list (closed elsewhere) takes its draft with it.
-  const filled = useMemo(
+  // The questions the card steps through, in the page's order; Send delivers
+  // the ones with words. A to-do that left the list (closed elsewhere) takes
+  // its draft with it.
+  const questions = useMemo(
     () => model.groups.flatMap((g) => g.items)
-      .filter((i) => answerable(i) && !!i.askId && !leaving.has(i.key))
-      .map((item) => ({ item, words: draftWords(drafts[item.key]) }))
-      .filter((a) => a.words),
-    [model, drafts, leaving],
+      .filter((i) => answerable(i) && !!i.askId && !leaving.has(i.key)),
+    [model, leaving],
+  );
+  const filled = useMemo(
+    () => questions.map((item) => ({ item, words: draftWords(drafts[item.key]) })).filter((a) => a.words),
+    [questions, drafts],
   );
   const filledRef = useRef(filled);
   useEffect(() => { filledRef.current = filled; }, [filled]);
@@ -351,14 +356,11 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
       onTick={handleTick}
       onUntick={reopen}
       onHandOff={(it) => void handleHandOff(it)}
-      draft={drafts[item.key]}
-      onDraft={done ? undefined : handleDraft}
-      onSend={() => void sendAnswers()}
     />
   );
 
   return (
-    <div className={`wb-page td-page relative flex-1 min-h-0 flex ${phone ? 'wb-phone' : 'sheet'}${filled.length > 0 ? ' has-send' : ''}`} data-testid="todo-page">
+    <div className={`wb-page td-page relative flex-1 min-h-0 flex ${phone ? 'wb-phone' : 'sheet'}`} data-testid="todo-page">
       <div className="td-scroller flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden" data-testid="todo-scroller">
         <div className="td-col">
           <div
@@ -418,6 +420,16 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
             </div>
           </div>
 
+          <TodoQuestionCard
+            items={questions}
+            drafts={drafts}
+            onDraft={handleDraft}
+            onSend={() => void sendAnswers()}
+            sending={sending}
+            agentName={agentName}
+            onOpen={handleOpen}
+          />
+
           <div data-testid="todo-list">
             {model.groups.map((g) => (
               <section key={g.projectId} className="td-group" data-testid="todo-group" data-project={g.projectId}>
@@ -453,20 +465,6 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
           )}
         </div>
       </div>
-
-      {filled.length > 0 && (
-        <div className="td-sendbar">
-          <button
-            type="button"
-            className="td-send"
-            data-testid="todo-send"
-            disabled={sending}
-            onClick={() => void sendAnswers()}
-          >
-            {filled.length === 1 ? t('todo.send.one') : t('todo.send.other', { n: filled.length })}
-          </button>
-        </div>
-      )}
 
       {toast && (
         <div className="td-toast" role="status" data-testid="todo-toast" key={toast.n}>

@@ -111,9 +111,19 @@
 .td-state { flex: none; display: flex; align-items: center; justify-content: center; width: 14px; height: 14px; margin-left: 6px; }
 .td-state.need { color: var(--color-accent); }
 
-/* The answer, on an ask an agent waits on or one with choices: the choices
-   as pills, one quiet line for words. The page's Send delivers it. */
-.td-answer { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; cursor: default; }
+/* ── The question card: the asks agents wait on, one at a time ── */
+.td-q {
+  position: relative; min-width: 0; margin: 0 0 22px; padding: 18px 24px 16px 22px; display: flex; flex-direction: column; gap: 10px;
+  background: var(--float-layer); border-radius: var(--r-card); box-shadow: var(--float-shadow);
+}
+.td-qfrom {
+  display: flex; align-items: center; min-width: 0; max-width: 100%; align-self: flex-start;
+  font-size: var(--text-caption); line-height: var(--text-caption--line-height); color: var(--color-secondary); white-space: nowrap;
+}
+button.td-qfrom:hover .td-sname { text-decoration: underline; text-underline-offset: 3px; }
+.td-qtext { font-size: var(--text-body); line-height: var(--td-lh); font-weight: 500; color: var(--color-primary); overflow-wrap: anywhere; }
+.td-qtext code { font-family: var(--font-mono); font-size: .88em; padding: .05em .3em; border-radius: 4px; background: var(--color-code-surface); }
+.td-qdetail { max-height: 12rem; overflow-y: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .td-opts { display: flex; flex-wrap: wrap; gap: 6px; }
 .td-opt {
   max-width: 100%; padding: 3px 12px; border-radius: 16px; border: 1px solid var(--color-border); text-align: left;
@@ -135,19 +145,24 @@ textarea.td-fieldin {
 }
 textarea.td-fieldin::placeholder { color: var(--color-muted); }
 textarea.td-fieldin:focus { border-color: var(--color-accent); background: transparent; }
-.wb-phone .td-opt { min-height: 44px; }
-.wb-phone .td-fieldin { padding: 10px; font-size: 16px; }
-
-/* The one Send for every filled answer, above where the toast shows. */
-.td-sendbar { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 61; max-width: 90%; }
+/* Foot: where you are, back and next; Send once anything is answered. */
+.td-qfoot { display: flex; align-items: center; gap: 4px; min-height: 30px; margin-top: 2px; }
+.td-qcount { margin-right: auto; font-size: var(--text-caption); color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+.td-qnav {
+  height: 30px; padding: 0 10px; border-radius: 8px; font-size: var(--text-body); color: var(--color-secondary);
+  transition: background-color .12s, color .12s;
+}
+.td-qnav:hover:not(:disabled) { color: var(--color-primary); background: color-mix(in srgb, var(--wb-tint) 60%, transparent); }
+.td-qnav:disabled { opacity: .4; cursor: default; }
 .td-send {
-  display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border-radius: 18px; white-space: nowrap;
+  height: 30px; margin-left: 6px; padding: 0 14px; border-radius: 15px; white-space: nowrap;
   background: var(--color-accent); color: #fff; font-size: var(--text-body); font-weight: 500;
-  box-shadow: 0 8px 24px rgb(0 0 0 / .18); animation: td-toast-in .2s ease-out;
 }
 .td-send:disabled { opacity: .6; cursor: default; }
-.td-page.has-send .td-toast { bottom: 64px; }
-.td-page.has-send .td-col { padding-bottom: 72px; }
+.wb-phone .td-q { padding: 16px; }
+.wb-phone .td-opt, .wb-phone .td-qnav, .wb-phone .td-send { min-height: 44px; }
+.wb-phone .td-send { border-radius: 22px; }
+.wb-phone .td-fieldin { padding: 10px; font-size: 16px; }
 
 /* Age on the right; on a to-do with no session the hover arrow takes its place. */
 .td-side { position: relative; flex: none; min-width: 52px; display: flex; align-items: center; justify-content: flex-end; height: var(--td-lh); }

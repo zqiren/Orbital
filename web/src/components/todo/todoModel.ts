@@ -20,7 +20,8 @@
  * To-dos ticked in this client are hidden until the feed agrees.
  *
  * `answerable`: an ask an agent is waiting on (it has a session) or one that
- * offers choices can be answered on the page; a plain to-do has no field.
+ * offers choices is a question the page's question card steps through; a
+ * plain to-do is not.
  *
  * Pure: the store and the project list in, the page's groups out, so the
  * docked list's count and the strip's dot agree with the page.
@@ -47,6 +48,8 @@ export interface TodoItem {
   text: string;
   /** The choices the agent offered with an ask; [] when none. */
   options: string[];
+  /** Markdown context under an ask's question ("" when none). */
+  detail: string;
   sessionId: string | null;
   sessionName: string | null;
   /** The session's worker; null = Orbital. */
@@ -104,6 +107,7 @@ function askItem(t: TodoEntry, rows: Map<string, WorkbenchFeedRow>, done: boolea
     askId: t.id,
     text: t.text,
     options: t.options ?? [],
+    detail: t.detail ?? '',
     sessionId: t.session_id,
     sessionName: t.session_name ?? row?.name ?? null,
     agent: t.agent ?? row?.agent ?? null,
@@ -156,6 +160,7 @@ export function buildTodo(feed: FeedState, projects: readonly TodoProject[]): To
         askId: null,
         text: need.text || row.name || '',
         options: [],
+        detail: '',
         sessionId: row.session_id,
         sessionName: row.name,
         agent: row.agent,
