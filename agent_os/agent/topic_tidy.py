@@ -42,6 +42,7 @@ INDEX_TOKENS = 3000
 BATCH_TOKENS = 8000             # note text in one question
 PLAN_TOKENS = 12000             # headlines in one question
 ASK_FIRST_TOKENS = 100_000      # old notes to sort before the user is asked once
+OLD_NOTES_JOBS = ("plan", "old:")   # how the keys of the jobs that sort them begin
 GIVE_UP_AFTER = 3
 GIVE_UP_S = 7 * 86400
 PAUSE_S = 1800
@@ -920,6 +921,14 @@ def sorting(workspace: str) -> bool:
     return bool(state.get("ask") and state.get("sort_ok") and topic_move.pending(workspace))
 
 
+def sort_left(workspace: str) -> int:
+    """How many old notes are to be sorted, which comes before a merge. 0
+    while the user has not said yes, when they were asked."""
+    if topics.read_state(workspace).get("sort_ok") is False or ask_first(workspace):
+        return 0
+    return sum(map(len, topic_move.pending(workspace).values()))
+
+
 def sort_now(workspace: str) -> None:
     """The user started the sorting after "not now"."""
     topics.update_state(workspace, sort_ok=True, failed=None, pause_until=None, fails=None)
@@ -928,8 +937,7 @@ def sort_now(workspace: str) -> None:
 def _candidates(workspace: str):
     from agent_os.agent import topic_import, topic_rules
     yield topic_rules.job(workspace)           # the user clicked and is waiting
-    may_sort = topics.read_state(workspace).get("sort_ok") is not False and not ask_first(workspace)
-    if may_sort and topic_move.pending(workspace):
+    if sort_left(workspace):
         plan = _plan_job(workspace)
         yield plan
         if plan is None or _known_topics(workspace):

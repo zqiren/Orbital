@@ -37,6 +37,9 @@ export interface AgentNotes {
   /** Tokens of old notes the user was asked about and has not said yes to. */
   unsorted: number;
   sorting: boolean;
+  /** The project's own old notes still to sort, while that is what is being
+   *  done; a merge goes on after them. */
+  sortLeft: number;
   /** Null: nothing to show. */
   ownRules: OwnRules | null;
 }
@@ -75,6 +78,7 @@ export function parseAgentNotes(raw: unknown): AgentNotes | null {
     leftOut: Array.isArray(r.left_out) ? r.left_out.filter((x): x is string => typeof x === 'string') : [],
     unsorted: num(r.unsorted),
     sorting: r.sorting === true,
+    sortLeft: num(r.sort_left),
     ownRules: parseOwnRules(r.own_rules),
   };
 }

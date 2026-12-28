@@ -129,22 +129,49 @@ describe('AgentNotesCard', () => {
     expect((await screen.findByTestId('agent-notes-merging')).textContent).toContain('0 of 12');
   });
 
+  it('counts the older notes while they are sorted first, then the merge, in a quiet line', async () => {
+    vi.useFakeTimers();
+    const merging = (left: number) => [folder({ count: 192, left, state: 'merging' })];
+    get = answerWith({ folders: merging(192), sorting: true, sort_left: 505 });
+    show();
+    await act(async () => {});
+    const line = () => screen.getByTestId('agent-notes-merging');
+    expect(line().textContent).toBe('Sorting older memory first: 505 notes left');
+    expect(line().querySelector('.animate-spin')).toBeTruthy();
+    // One line and nothing else: no card around it, no second word on the sorting.
+    expect(screen.queryByTestId('agent-notes')).toBeNull();
+    expect(screen.queryByTestId('agent-notes-sorting')).toBeNull();
+    get = answerWith({ folders: merging(192), sorting: true, sort_left: 1 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(line().textContent).toBe('Sorting older memory first: 1 note left');
+    get = answerWith({ folders: merging(180), sort_left: 0 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
+    expect(line().textContent).toBe('Merging notes into project memory: 12 of 192');
+  });
+
+  it('counts the older notes in Chinese', async () => {
+    get = answerWith({ folders: [folder({ state: 'merging' })], sort_left: 505 });
+    show(null, true);
+    expect((await screen.findByTestId('agent-notes-merging')).textContent).toBe('先整理旧记忆：还剩 505 条');
+  });
+
   it('says that a merge stopped and goes on with it on a click', async () => {
     get = answerWith({ folders: [folder({ state: 'stopped', left: 12 })] });
     post = answerWith({ folders: [folder({ state: 'merging', left: 12 })] });
     show('claude-code');
     expect((await screen.findByTestId('agent-notes-stopped')).textContent).toContain('Merging stopped at 18 of 30 notes');
+    expect(screen.getByTestId('agent-notes').contains(screen.getByTestId('agent-notes-stopped'))).toBe(true);
+    expect(screen.queryByTestId('agent-notes-merging')).toBeNull();
     fireEvent.click(screen.getByText('Try again'));
     await screen.findByTestId('agent-notes-merging');
     expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/merge', { agent: 'claude-code' }]]);
   });
 
-  it('names the files that were left out, on the same card, until they were seen', async () => {
+  it('names the files that were left out until they were seen', async () => {
     get = answerWith({ folders: [folder({ state: 'merging', left: 1 })], left_out: ['keys.md', 'wifi.md'] });
     show(null, true);
     const line = await screen.findByTestId('agent-notes-left-out');
     expect(line.textContent).toContain('有 2 个文件没有合并，因为看起来含有密码或密钥：keys.md、wifi.md');
-    expect(screen.getByTestId('agent-notes').contains(screen.getByTestId('agent-notes-merging'))).toBe(true);
     post = answerWith({ folders: [folder({ state: 'merged', left: 0 })] });
     fireEvent.click(screen.getByText('知道了'));
     await waitFor(() => expect(screen.queryByTestId('agent-notes')).toBeNull());

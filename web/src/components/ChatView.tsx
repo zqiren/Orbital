@@ -6656,7 +6656,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               <WorkerModeSelect
                 modes={pinnedModes.info.modes}
                 value={shownMode}
-                initial={pinnedModes.info.initial}
                 onChange={handleWorkerModeChange}
               />
             )}

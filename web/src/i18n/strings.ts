@@ -923,6 +923,8 @@ export const STRINGS = {
   "agentNotes.sort.hint": { en: "Uses {payer}. A full copy of the notes is already saved.", zh: "用量计入{payer}。完整备份已经存好。" },
   "agentNotes.sort.hintAria": { en: "About sorting these notes", zh: "关于整理旧记忆" },
   "agentNotes.sort.waiting": { en: "About {tokens} tokens of older memory are not sorted by topic yet.", zh: "约 {tokens} token 的旧记忆还没有按主题整理。" },
+  "agentNotes.sortFirst.one": { en: "Sorting older memory first: {n} note left", zh: "先整理旧记忆：还剩 {n} 条" },
+  "agentNotes.sortFirst.other": { en: "Sorting older memory first: {n} notes left", zh: "先整理旧记忆：还剩 {n} 条" },
   "agentNotes.sorting": { en: "Sorting the older memory by topic", zh: "正在按主题整理旧记忆" },
   "agentNotes.stopped": { en: "Merging stopped at {done} of {n} notes", zh: "合并停在 {done}/{n} 条笔记" },
   "notes.card.full.one": { en: "{agent} has {n} memory of this project. Every agent here can use it now.", zh: "{agent} 对这个项目有 {n} 条记忆，现在这里的每个 Agent 都能用。" },

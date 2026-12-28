@@ -7,9 +7,10 @@
  * computer: above the composer of the project page, and on a phone (which has
  * no project page) on the empty chat, in place of the imported-notes card. The
  * button is the only thing that merges them into the project's memory; finding
- * them starts no agent. While a merge runs the same card shows how far it is,
- * or that it stopped, and afterwards it asks once which of the notes are the
- * user's rules. It also names the files a merge left out for holding a
+ * them starts no agent. While a merge runs, a quiet line in place of the card
+ * counts what is being done: the project's own old notes, which are sorted
+ * first, then the merge. A merge that stopped is a card again, and after a
+ * merge it asks once which of the notes are the user's rules. It also names the files a merge left out for holding a
  * password or key, and keeps the way to sort a large project's old notes after
  * the user said "not now" to that question. When the user's own rules have
  * grown long it offers to clean them up, on a click, and says what moved.
@@ -24,7 +25,7 @@ import { useT } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import { mergeProgress, parseAgentNotes, type AgentNotes } from '../utils/agentNotes';
 import HintSign from './HintSign';
-import { X } from './icons';
+import { Loader2, X } from './icons';
 
 const POLL_MS = 4000;             // only while a merge, the sorting or a clean-up is not finished and the card is on screen
 
@@ -103,9 +104,20 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   const seen = () => void send('left-out-seen', { agent: pinned ?? '' }, refresh);
   const unsorted = notes.unsorted > 0 && notes.runsOn !== null;
   const own = ownRulesCard(notes);
-  if (!main && notes.leftOut.length === 0 && !notes.sorting && !unsorted && !own) return null;
+  const working = progress !== null && !progress.stopped;
+  if (!main && !working && notes.leftOut.length === 0 && !notes.sorting && !unsorted && !own) return null;
   return (
     <div className={`flex w-full flex-col gap-2 ${className}`}>
+      {working && (
+        <div className="flex items-center gap-2 px-3.5 text-left text-caption tabular-nums text-secondary" data-testid="agent-notes-merging">
+          <Loader2 size={12} aria-hidden="true" className="shrink-0 animate-spin motion-reduce:animate-none" />
+          <span className="min-w-0">
+            {notes.sortLeft > 0
+              ? t(`agentNotes.sortFirst.${notes.sortLeft === 1 ? 'one' : 'other'}`, { n: notes.sortLeft })
+              : t('agentNotes.merging', { done: progress.done, n: progress.total })}
+          </span>
+        </div>
+      )}
       {(main || notes.leftOut.length > 0) && (
         <div className={`${CARD} flex flex-col gap-2.5`} data-testid="agent-notes">
           {main}
@@ -119,7 +131,7 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
           )}
         </div>
       )}
-      {notes.sorting && <div className={CARD} data-testid="agent-notes-sorting">{t('agentNotes.sorting')}</div>}
+      {notes.sorting && !working && <div className={CARD} data-testid="agent-notes-sorting">{t('agentNotes.sorting')}</div>}
       {unsorted && (
         <div className={`${CARD} ${LINE}`} data-testid="agent-notes-unsorted">
           <span className="min-w-0 flex-1">
@@ -181,11 +193,10 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
 
   function mergeCard(notes: AgentNotes): ReactNode {
     if (progress) {
-      const numbers = { done: progress.done, n: progress.total };
-      if (!progress.stopped) return <div data-testid="agent-notes-merging">{t('agentNotes.merging', numbers)}</div>;
+      if (!progress.stopped) return null;      // the quiet line
       return (
         <div className={LINE} data-testid="agent-notes-stopped">
-          <span className="min-w-0 flex-1">{t('agentNotes.stopped', numbers)}</span>
+          <span className="min-w-0 flex-1">{t('agentNotes.stopped', { done: progress.done, n: progress.total })}</span>
           {notes.runsOn !== null && (
             <button type="button" className={BUTTON} disabled={busy}
               onClick={() => void send('merge', { agent: pinned ?? '' }, refresh)}>
