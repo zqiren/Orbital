@@ -5300,8 +5300,14 @@ class SubAgentManager:
 
         ``session_id`` selects which session's adapter slate to stop in.
         """
+        return (await self._stop(project_id, handle, session_id=session_id))[1]
+
+    async def _stop(self, project_id: str, handle: str, *,
+                    session_id: str | None = None) -> tuple[str, str]:
+        """``stop``'s body: ``(outcome, message)``, the outcome being the
+        teardown's (``stopped`` | ``not_running`` | ``unkillable``) or
+        ``timeout`` when the kill was still going after the wait budget."""
         session_id = self._resolve_session_id(session_id)
-        sk = make_session_key(project_id, session_id)
         prompt_key = (project_id, session_id, handle)
         # A stop is also cancellation of work that has not reached the
         # provider yet.  Pending in-flight interactions are rejected by the
@@ -5332,13 +5338,13 @@ class SubAgentManager:
                 "(adapter slot retained meanwhile — no force-drop)",
                 handle, self.TEARDOWN_WAIT_BUDGET,
             )
-            return f"Stopping {handle} (kill continuing in background)"
+            return "timeout", f"Stopping {handle} (kill continuing in background)"
         except asyncio.CancelledError:
             # Caller cancelled — the shielded teardown still runs to
             # completion on its own; never abandon a kill mid-flight.
             raise
         if result == "not_running":
-            return f"Agent '{handle}' not running"
+            return result, f"Agent '{handle}' not running"
         # NOTE (shutdown-ordering coupling, TASK-honest-completion fix 4 /
         # trigger-fix piece 3): adapter.stop() inside the teardown cancels
         # the SDK bg task, whose finally pushes a turn_complete tagged
@@ -5351,9 +5357,9 @@ class SubAgentManager:
             project_id, handle, session_id=session_id,
         )
         if result == "unkillable":
-            return (f"Stop FAILED for {handle}: process not confirmed dead; "
-                    f"slot retained (broken)")
-        return f"Stopped {handle}"
+            return result, (f"Stop FAILED for {handle}: process not confirmed dead; "
+                            f"slot retained (broken)")
+        return result, f"Stopped {handle}"
 
     @staticmethod
     def _snapshot_kill_targets(adapter) -> list:
@@ -5982,8 +5988,11 @@ class SubAgentManager:
         return False
 
     async def stop_all(self, project_id: str, *,
-                       session_id: str | None = None) -> None:
-        """Stop all sub-agent adapters for a session.
+                       session_id: str | None = None) -> list[str]:
+        """Stop all sub-agent adapters for a session. Returns the handles
+        whose teardown was NOT confirmed (still being killed, unkillable, or
+        the stop raised); ``list_active`` cannot say, as it drops a worker
+        whose main process is gone while its teardown is still going.
 
         ``session_id`` selects which session's adapter slate to drain;
         defaults to ``DEFAULT_SESSION_ID``. Other sessions in the same
@@ -5992,6 +6001,7 @@ class SubAgentManager:
         session_id = self._resolve_session_id(session_id)
         sk = make_session_key(project_id, session_id)
         self._stopping.add(sk)
+        unconfirmed: list[str] = []
         try:
             lock = self._get_lock(project_id, session_id=session_id)
             async with lock:
@@ -5999,9 +6009,13 @@ class SubAgentManager:
                 handles = list(adapters.keys())
             for handle in handles:
                 try:
-                    await self.stop(project_id, handle, session_id=session_id)
+                    outcome, _ = await self._stop(project_id, handle, session_id=session_id)
+                    if outcome not in ("stopped", "not_running"):
+                        unconfirmed.append(handle)
                 except Exception as e:
                     logger.warning("Failed to stop sub-agent %s: %s", handle, e)
+                    unconfirmed.append(handle)
+            return unconfirmed
         finally:
             self._stopping.discard(sk)
             self._lifecycle_locks.pop(sk, None)

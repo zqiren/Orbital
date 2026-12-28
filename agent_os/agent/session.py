@@ -576,7 +576,14 @@ class Session:
                         elif msg.get("event") == "sub_agent_thread":
                             # Resume identity rows: append-only, last row per
                             # handle wins (TASK-resume-persistence).
-                            if msg.get("handle") and isinstance(
+                            if msg.get("handle") and msg.get("thread") == {}:
+                                # Spec 230: retired by an edit in place. The
+                                # cut-away native thread is no resume source
+                                # and no source log; its older rows stay in
+                                # the file so it is still known as Orbital's.
+                                session.sub_agent_threads.pop(msg["handle"], None)
+                                session.sub_agent_thread_history.pop(msg["handle"], None)
+                            elif msg.get("handle") and isinstance(
                                     msg.get("thread"), dict):
                                 session.sub_agent_threads[msg["handle"]] = (
                                     dict(msg["thread"])
@@ -1509,8 +1516,13 @@ class Session:
 
 
 # ---------------------------------------------------------------------------
-# Spec 156: fork a session at an edited user message
+# Spec 156 / 230: cut a session's log at a user message (fork, edit in place)
 # ---------------------------------------------------------------------------
+
+
+# Under the sessions folder: a whole copy of a log per edit in place
+# (``{stem}.{UTC}.jsonl``). Not listed by any version (listing is not recursive).
+REWOUND_DIRNAME = ".rewound"
 
 
 class ForkError(Exception):
@@ -1534,28 +1546,36 @@ class ForkSessionRunning(ForkError):
 
 
 class ForkCut:
-    """A parent log split at the edited user row (file order).
+    """A parent log split at a user row (file order), or kept whole.
 
     ``start_meta``: the parent's session_start (None for a legacy log);
     ``threads``: its latest ``sub_agent_thread`` record per handle (the
     native session that holds every prompt, before and after the cut); ``kept``:
-    every conversation row before the edited row, as stored on disk;
-    ``edited``: that row; ``after``: the conversation rows after it."""
+    every conversation row before the cut row, as stored on disk;
+    ``edited``: the cut row (None: no cut); ``after``: the conversation rows
+    after it."""
 
     def __init__(self, start_meta, threads, kept, edited, after):
         self.start_meta: dict | None = start_meta
         self.threads: dict[str, dict] = threads
         self.kept: list[dict] = kept
-        self.edited: dict = edited
+        self.edited: dict | None = edited
         self.after: list[dict] = after
 
 
-def cut_for_fork(text: str, at: str) -> ForkCut:
-    """Split a parent JSONL at its first user row stamped ``at``.
+def _log_lines(text: str) -> list[str]:
+    """The physical lines of a session log. Split on newlines only, as
+    ``Session.load`` reads it: ``str.splitlines`` also breaks at U+2028 and
+    the like, which rows store unescaped, and would lose such a row."""
+    return text.split("\n")
 
-    Raises ``ForkMessageNotFound`` when no user row carries that timestamp
-    and ``ForkMessageNotEditable`` for an automation's trigger row or a queue
-    item. Rows are parsed from the on-disk form (image blob references stay
+
+def cut_for_fork(text: str, at: str | None) -> ForkCut:
+    """Split a parent JSONL at its first user row stamped ``at``; None keeps
+    every row.
+
+    Raises ``ForkMessageNotFound`` when no user row carries that timestamp.
+    Rows are parsed from the on-disk form (image blob references stay
     references); corrupted lines are skipped as ``Session.load`` skips them.
     """
     start_meta: dict | None = None
@@ -1563,7 +1583,7 @@ def cut_for_fork(text: str, at: str) -> ForkCut:
     kept: list[dict] = []
     after: list[dict] = []
     edited: dict | None = None
-    for line in text.splitlines():
+    for line in _log_lines(text):
         line = line.strip()
         if not line:
             continue
@@ -1582,27 +1602,86 @@ def cut_for_fork(text: str, at: str) -> ForkCut:
             continue
         if edited is not None:
             after.append(row)
-        elif row.get("role") == "user" and row.get("timestamp") == at:
+        elif at is not None and row.get("role") == "user" and row.get("timestamp") == at:
             edited = row
         else:
             kept.append(row)
-    if edited is None:
+    if at is not None and edited is None:
         raise ForkMessageNotFound(f"no user message at {at!r}")
-    content = edited.get("content")
-    if trigger_type_of(content) is not None or (
-            isinstance(content, str) and content.startswith("[QUEUE ITEM")):
-        raise ForkMessageNotEditable("an automation or queue message cannot be edited")
     return ForkCut(start_meta, threads, kept, edited, after)
 
 
+def check_editable(row: dict) -> None:
+    """Raise ``ForkMessageNotEditable`` for an automation's trigger row or a
+    queue item: the user did not write those."""
+    content = row.get("content")
+    if trigger_type_of(content) is not None or (
+            isinstance(content, str) and content.startswith("[QUEUE ITEM")):
+        raise ForkMessageNotEditable("an automation or queue message cannot be edited")
+
+
+def rewound_session_lines(text: str, cut: ForkCut,
+                          fork_rows: list[dict] | None = None) -> list[str]:
+    """Spec 230: the log of a session cut in place before ``cut.edited``.
+
+    One ordered walk: every meta row stays where it stands (so
+    ``session_start`` stays first) except the ``sub_agent_fork`` rows of an
+    earlier edit, every conversation row before the cut stays, every one from
+    it on goes. Kept rows are their stored lines. Then an empty
+    ``sub_agent_thread`` record per handle that had one (its native thread
+    remembers the removed turns) and the new ``sub_agent_fork`` rows.
+
+    ``session_start`` takes one change, ``pinned_target`` = the edited row's
+    target."""
+    edited = cut.edited
+    target = edited.get("target")
+    target = target if isinstance(target, str) and target else None
+    lines: list[str] = []
+    saw_start = past_cut = False
+    for raw in _log_lines(text):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            row = None
+        if not isinstance(row, dict):
+            if not past_cut:
+                lines.append(line + "\n")
+            continue
+        if row.get("role") == "meta":
+            if row.get("event") == "sub_agent_fork":
+                continue
+            if row.get("event") == "session_start" and not saw_start:
+                saw_start = True
+                if row.get("pinned_target") != target:
+                    line = json.dumps({**row, "pinned_target": target}, ensure_ascii=False)
+            lines.append(line + "\n")
+            continue
+        if row.get("role") == "user" and row.get("timestamp") == edited.get("timestamp"):
+            past_cut = True
+        if not past_cut:
+            lines.append(line + "\n")
+    for handle, record in cut.threads.items():
+        if record:
+            lines.append(json.dumps(
+                {"role": "meta", "event": "sub_agent_thread", "handle": handle,
+                 "thread": {}}, ensure_ascii=False) + "\n")
+    for row in fork_rows or ():
+        lines.append(json.dumps(row, ensure_ascii=False) + "\n")
+    return lines
+
+
 def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
-                       parent_session_id: str, at: str,
+                       parent_session_id: str, at: str | None,
                        fork_rows: list[dict] | None = None) -> list[str]:
     """The fork's JSONL lines: a fresh session_start, the kept rows re-stamped
     with the fork's identity (every other field unchanged, so ``_meta``,
     ``_kind``, compaction offsets, blob references, timestamps and nonces
     survive), then the ``sub_agent_fork`` rows. No parent meta row is ever
-    copied: two sessions must never resume one native worker session."""
+    copied: two sessions must never resume one native worker session.
+    ``at`` None is a fork of the whole chat."""
     parent = cut.start_meta or {}
     meta: dict = {
         "role": "meta",
@@ -1618,8 +1697,7 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
     }
     if name:
         meta["name"] = name
-    target = cut.edited.get("target")
-    meta["pinned_target"] = target if isinstance(target, str) and target else None
+    meta["pinned_target"] = parent.get("pinned_target") or None
     if isinstance(parent.get("sub_agent_params"), dict) and parent["sub_agent_params"]:
         meta["sub_agent_params"] = parent["sub_agent_params"]
     for key in ("manager_card_id", "sub_agent_params_own"):
@@ -1633,7 +1711,7 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
     # A fork goes on working where its parent worked (the same worktree).
     if isinstance(parent.get("worktree"), dict):
         meta["worktree"] = dict(parent["worktree"])
-    meta["forked_from"] = {"session_id": parent_session_id, "at": at}
+    meta["forked_from"] = {"session_id": parent_session_id, "at": at or _now()}
     lines = [json.dumps(meta, ensure_ascii=False) + "\n"]
     for row in cut.kept:
         lines.append(json.dumps(
@@ -1646,15 +1724,22 @@ def fork_session_lines(cut: ForkCut, *, session_uuid: str, name: str | None,
 
 def write_new_session_file(sessions_dir: str, session_uuid: str,
                            lines: list[str]) -> str:
-    """Write a whole new session log atomically: a temp file in the sessions
-    dir (its name does not end in ``.jsonl``, so a leftover is never listed),
-    fsynced, then ``os.replace`` onto ``{session_uuid}.jsonl``. The log
-    appears whole or not at all. Refuses to replace an existing log."""
+    """Write a whole new session log (``replace_session_file``). Refuses to
+    replace an existing log."""
     os.makedirs(sessions_dir, exist_ok=True)
     final = os.path.join(sessions_dir, f"{session_uuid}.jsonl")
     if os.path.exists(final):
         raise FileExistsError(final)
-    tmp = os.path.join(sessions_dir, f".{session_uuid}.jsonl.fork-tmp")
+    replace_session_file(final, lines)
+    return final
+
+
+def replace_session_file(final: str, lines: list[str]) -> None:
+    """Write a session log atomically: a temp file in the sessions dir (its
+    name does not end in ``.jsonl``, so a leftover is never listed), fsynced,
+    then ``os.replace`` onto ``final``. ``final`` is the old log or the new
+    one, never a part."""
+    tmp = os.path.join(os.path.dirname(final), f".{os.path.basename(final)}.fork-tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="") as fh:
             fh.writelines(lines)
@@ -1667,11 +1752,11 @@ def write_new_session_file(sessions_dir: str, session_uuid: str,
         except OSError:
             pass
         raise
-    return final
 
 
 def persist_user_row(session: Session, content: str,
-                     nonce: str | None = None) -> dict:
+                     nonce: str | None = None,
+                     row_meta: dict | None = None) -> dict:
     """THE single writer of an injected user message (bug #59).
 
     Whoever injects a user message persists it — right there, synchronously,
@@ -1696,6 +1781,9 @@ def persist_user_row(session: Session, content: str,
     omitted rather than stored as empty strings, matching the previous
     ``AgentLoop.run()`` behaviour byte for byte.
 
+    ``row_meta`` is stored as the row's ``_meta`` (spec 230: ``retry``),
+    which no provider is sent.
+
     Returns the appended message dict (already enriched by ``append`` with
     timestamp / session ids / any ``on_append`` observer fields).
     """
@@ -1706,6 +1794,8 @@ def persist_user_row(session: Session, content: str,
     }
     if nonce:
         message["nonce"] = nonce
+    if row_meta:
+        message["_meta"] = dict(row_meta)
     session.append(message)
     return message
 

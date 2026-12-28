@@ -2,14 +2,11 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   rebuildEditedContent,
   splitUserWire,
   forkSessionName,
-  stashForkSend,
-  takeForkSend,
-  __resetForkSendsForTests,
 } from './editMessage';
 import { buildAttachmentsBlock } from '../lib/attachment-parsing';
 import { buildInlineSkillBlock, buildSkillBlock } from '../lib/skill-parsing';
@@ -93,34 +90,27 @@ describe('rebuildEditedContent (spec 156 §5.2)', () => {
   });
 });
 
-describe('forkSessionName (spec 156 §5.8)', () => {
+describe('forkSessionName (spec 230 §5.3)', () => {
   const at = new Date(2026, 10, 10, 14, 32).toISOString();
   const zh = (k: Parameters<typeof translate>[1], v?: Record<string, string | number>) => translate('zh', k, v);
 
-  it('names the fork after the parent and the edited message time', () => {
-    expect(forkSessionName('合同审阅', at, zh)).toBe('合同审阅 · 改自 14:32');
-    expect(forkSessionName('Contract review', at)).toBe('Contract review · edited 14:32');
+  it('names the fork after the original and the time of the reply', () => {
+    expect(forkSessionName('合同审阅', at, zh)).toBe('合同审阅 · 分叉 14:32');
+    expect(forkSessionName('Contract review', at)).toBe('Contract review · fork 14:32');
   });
 
   it('a fork of a fork keeps one suffix, in either language', () => {
-    expect(forkSessionName('合同审阅 · 改自 09:05', at, zh)).toBe('合同审阅 · 改自 14:32');
-    expect(forkSessionName('合同审阅 · edited 09:05', at, zh)).toBe('合同审阅 · 改自 14:32');
-    expect(forkSessionName('Review · 改自 09:05 · edited 10:00', at)).toBe('Review · edited 14:32');
+    expect(forkSessionName('合同审阅 · 分叉 09:05', at, zh)).toBe('合同审阅 · 分叉 14:32');
+    expect(forkSessionName('合同审阅 · fork 09:05', at, zh)).toBe('合同审阅 · 分叉 14:32');
+  });
+
+  it('the suffixes edits left before they stayed in the chat are cut too', () => {
+    expect(forkSessionName('合同审阅 · 改自 09:05', at, zh)).toBe('合同审阅 · 分叉 14:32');
+    expect(forkSessionName('Review · 改自 09:05 · edited 10:00', at)).toBe('Review · fork 14:32');
   });
 
   it('a name that merely contains the word is left alone', () => {
-    expect(forkSessionName('edited 14:00 notes', at)).toBe('edited 14:00 notes · edited 14:32');
-  });
-});
-
-describe('fork send stash', () => {
-  beforeEach(() => __resetForkSendsForTests());
-
-  it('is read once, per project and session', () => {
-    stashForkSend('p1', 's2', { content: 'c', target: 'codex', body: 'b' });
-    expect(takeForkSend('p2', 's2')).toBeNull();
-    expect(takeForkSend('p1', 's2')).toEqual({ content: 'c', target: 'codex', body: 'b' });
-    expect(takeForkSend('p1', 's2')).toBeNull();
+    expect(forkSessionName('fork 14:00 notes', at)).toBe('fork 14:00 notes · fork 14:32');
   });
 });
 

@@ -1250,6 +1250,16 @@ export interface UserMessageEvent {
   content: string;
   nonce: string;
   timestamp: string;
+  /** Spec 230: a retry. Its row is stored, not drawn. */
+  retry?: boolean;
+}
+
+/** Spec 230: the session was cut before its user message stamped `at`. */
+export interface ChatRewoundEvent {
+  type: 'chat.rewound';
+  project_id: string;
+  session_id?: string;
+  at: string;
 }
 
 export interface AgentNotifyEvent {
@@ -1616,6 +1626,7 @@ export type WebSocketEvent =
   | SubAgentQueueDroppedEvent
   | SubAgentStatusEvent
   | UserMessageEvent
+  | ChatRewoundEvent
   | AgentNotifyEvent
   | PendingDispatchedEvent
   | PendingCancelledEvent

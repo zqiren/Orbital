@@ -2,14 +2,14 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Spec 156 phase A: edit a sent message → fork the session.
+"""Spec 156 phase A / 230 §5.3: fork a session.
 
 The fork is a new session file holding the parent's conversation up to (not
-including) the edited user row, re-stamped with the fork's identity; the
+including) a user row, or all of it, re-stamped with the fork's identity; the
 parent file is never written; no resume record is copied, so every worker
 starts fresh in the fork with the whole kept history as its recap; the route
 refuses while the session runs and answers 404 for an unknown session or
-message.
+message. Editing in place is ``test_session_rewind.py``.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 from agent_os import telemetry
 from agent_os.agent import session as session_mod
 from agent_os.agent.session import (
-    ForkMessageNotEditable, ForkMessageNotFound, ForkSessionRunning, Session,
+    ForkMessageNotFound, ForkSessionRunning, Session,
     cut_for_fork, fork_session_lines, write_new_session_file,
 )
 from agent_os.api.routes import agents_v2
@@ -35,7 +35,6 @@ from agent_os.daemon_v2.agent_manager import AgentManager, ProjectHandle
 from agent_os.daemon_v2.models import make_session_key
 from agent_os.daemon_v2.recap import build_recap, source_log_entries
 from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
-from agent_os.telemetry.rollup import build_ping
 
 PID = "proj156"
 PARENT = "proj156_aaaa1111"
@@ -182,7 +181,7 @@ async def test_fork_copies_the_prefix_restamped_and_leaves_the_parent_untouched(
     assert body[0]["nonce"] == "n1" and body[1]["_meta"] == {"x": 1}
     # No parent meta row of any kind.
     assert [r for r in body if r.get("role") == "meta"] == []
-    assert emitted.count("message_edited") == 1
+    assert "message_edited" not in emitted
     assert emitted.count("session_created") == 1
 
 
@@ -224,18 +223,66 @@ async def test_fork_model_view_equals_the_parent_view_before_the_edit(
 
 
 @pytest.mark.asyncio
-async def test_pinned_fork_carries_the_edited_rows_target(tmp_path, emitted):
+async def test_a_fork_keeps_the_parents_own_pin(tmp_path, emitted):
+    """``target`` (the cut row's) is still answered: a page from before spec
+    230 sends its edited message there."""
     ws = str(tmp_path)
-    _s, _view, ts3 = _build_parent(ws, target="claude-code")
+    s, _view, ts3 = _build_parent(ws, target="claude-code")
+    s.set_pinned_target("codex")
     mgr = _manager(ws)
     result = await mgr.fork_session(PID, PARENT, at=ts3)
     assert result["target"] == "claude-code"
     fork = Session.load(os.path.join(_sessions_dir(ws), f"{result['session_id']}.jsonl"))
-    assert fork.pinned_target == "claude-code"
+    assert fork.pinned_target == "codex"
 
 
 @pytest.mark.asyncio
-async def test_editing_the_first_message_forks_an_empty_conversation(
+async def test_without_at_the_whole_chat_is_forked(tmp_path, emitted):
+    ws = str(tmp_path)
+    _build_parent(ws)
+    before = _sha(_parent_path(ws))
+    mgr = _manager(ws)
+    result = await mgr.fork_session(PID, PARENT, name="Parent chat · fork 10:06")
+    assert result["target"] is None
+    rows = _rows(os.path.join(_sessions_dir(ws), f"{result['session_id']}.jsonl"))
+    parent_body = [r for r in _rows(_parent_path(ws)) if r.get("role") != "meta"]
+    assert _strip_ids(rows[1:]) == _strip_ids(parent_body)
+    assert rows[0]["forked_from"]["session_id"] == PARENT and rows[0]["forked_from"]["at"]
+    assert _sha(_parent_path(ws)) == before
+    # Nothing after the cut: the whole native thread is forked.
+    assert mgr._sub_agent_manager.claude_fork_rows.call_args.args[2] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut_row", [
+    _user("message 1", "T9", _meta={"retry": True}),
+    _user("[Triggered by schedule 'daily']\ndo it", "T9"),
+    _user("[QUEUE ITEM | id: q1 | attempt 1]\nYou are working on a queue item.", "T9"),
+], ids=["hidden retry", "automation", "queue item"])
+async def test_a_fork_may_be_cut_before_any_user_row(tmp_path, emitted, cut_row):
+    ws = str(tmp_path)
+    s = Session.new(PARENT, ws, session_id=PARENT)
+    s.append(_user("message 1", "T1"))
+    s.append({"role": "assistant", "content": "first attempt", "timestamp": "T2"})
+    s.append(cut_row)
+    s.append({"role": "assistant", "content": "second attempt", "timestamp": "T10"})
+    new = (await _manager(ws).fork_session(PID, PARENT, at="T9"))["session_id"]
+    fork = Session.load(os.path.join(_sessions_dir(ws), f"{new}.jsonl"))
+    assert [m["content"] for m in fork.get_messages()] == ["message 1", "first attempt"]
+
+
+@pytest.mark.asyncio
+async def test_a_row_holding_a_unicode_line_separator_is_kept(tmp_path, emitted):
+    ws = str(tmp_path)
+    s = Session.new(PARENT, ws, session_id=PARENT)
+    s.append(_user("a\u2028b\x85c", "T1"))
+    new = (await _manager(ws).fork_session(PID, PARENT))["session_id"]
+    fork = Session.load(os.path.join(_sessions_dir(ws), f"{new}.jsonl"))
+    assert [m["content"] for m in fork.get_messages()] == ["a\u2028b\x85c"]
+
+
+@pytest.mark.asyncio
+async def test_forking_before_the_first_message_is_an_empty_conversation(
         tmp_path, emitted):
     ws = str(tmp_path)
     _build_parent(ws)
@@ -262,16 +309,6 @@ async def test_unknown_session_and_unknown_message(tmp_path, emitted):
         await mgr.fork_session(PID, PARENT, at="2026-11-09T10:01:30.000001+00:00")
     assert "message_edited" not in emitted and "session_created" not in emitted
     assert _session_files(ws) == [f"{PARENT}.jsonl"]
-
-
-@pytest.mark.parametrize("content", [
-    "[Triggered by schedule 'daily']\ndo it",
-    "[QUEUE ITEM | id: q1 | attempt 1]\nYou are working on a queue item.",
-])
-def test_automation_and_queue_rows_are_not_editable(content):
-    text = json.dumps(_user(content, "T1")) + "\n"
-    with pytest.raises(ForkMessageNotEditable):
-        cut_for_fork(text, "T1")
 
 
 @pytest.mark.asyncio
@@ -422,25 +459,6 @@ def test_copied_transcript_paths_name_the_cut_in_a_fork():
 
 
 # ---------------------------------------------------------------------------
-# Telemetry rollup
-# ---------------------------------------------------------------------------
-
-
-def test_rollup_counts_messages_edited():
-    spool = MagicMock()
-    spool.read_day.return_value = [{"event": "message_edited"},
-                                   {"event": "message_edited"},
-                                   {"event": "session_created"}]
-    identity = MagicMock()
-    identity.install_id = "inst_x"
-    identity.first_seen = "2026-11-01"
-    identity.milestones = {}
-    ping = build_ping(identity, spool, "2026-11-09", "0.21.0", "darwin")
-    assert ping["counters"]["messages_edited"] == 2
-    assert ping["counters"]["sessions"] == 1
-
-
-# ---------------------------------------------------------------------------
 # The route
 # ---------------------------------------------------------------------------
 
@@ -499,25 +517,38 @@ def test_route_409_while_running(tmp_path, emitted):
     assert (r.status_code, r.json()["detail"]) == (409, "session_running")
 
 
-def test_route_400_for_a_trigger_row(tmp_path, emitted):
+def test_route_marks_the_fork_read_and_sends_nothing(tmp_path, emitted, monkeypatch):
+    from agent_os.api.routes import workbench
     ws = str(tmp_path)
-    os.makedirs(_sessions_dir(ws))
-    with open(_parent_path(ws), "w") as fh:
-        fh.write(json.dumps({"role": "meta", "event": "session_start",
-                             "session_id": PARENT}) + "\n")
-        fh.write(json.dumps(_user("[Triggered by schedule 'x']\ngo", "T1")) + "\n")
+    _build_parent(ws)
+    asked, marked = [], []
+
+    async def latest(pid, sid):
+        asked.append((pid, sid))
+        return ("key", "2026-11-09T10:06:30+00:00")
+
+    async def mark(pid, seen):
+        marked.append((pid, seen))
+    monkeypatch.setattr(workbench, "latest_reply", latest)
+    monkeypatch.setattr(workbench, "mark_read", mark)
     mgr = _manager(ws)
+    mgr.inject_message = AsyncMock()
     client, saved = _client(mgr)
     try:
-        r = client.post(f"/api/v2/agents/{PID}/sessions/{PARENT}/fork", json={"at": "T1"})
+        r = client.post(f"/api/v2/agents/{PID}/sessions/{PARENT}/fork",
+                        json={"name": "Parent chat · fork 10:06"})
     finally:
         _restore(saved)
-    assert (r.status_code, r.json()["detail"]) == (400, "message_not_editable")
+    assert r.status_code == 200, r.text
+    assert asked == [(PID, r.json()["session_id"])]
+    assert marked == [(PID, ("key", "2026-11-09T10:06:30+00:00"))]
+    mgr.inject_message.assert_not_awaited()
+    mgr._sub_agent_manager.send.assert_not_called()
 
 
 def test_route_non_ascii_session_id_and_at_from_chat(tmp_path, emitted):
     """The client URL-encodes a non-ASCII session id and sends ``at`` exactly
-    as /chat returned the row's timestamp; the fork's pin equals ``target``."""
+    as /chat returned the row's timestamp."""
     from urllib.parse import quote
     ws = str(tmp_path)
     sid = "合同审阅_08ebefdd"
@@ -543,5 +574,4 @@ def test_route_non_ascii_session_id_and_at_from_chat(tmp_path, emitted):
     out = r.json()
     assert out["target"] == "codex"
     rows = _rows(os.path.join(_sessions_dir(ws), f"{out['session_id']}.jsonl"))
-    assert rows[0]["pinned_target"] == out["target"]
     assert [x["content"] for x in rows[1:]] == ["第一条", "好"]

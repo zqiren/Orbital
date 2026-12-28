@@ -56,7 +56,9 @@ export interface Activity {
 export type DisplayItem = DisplayItemShape & { reply_at?: string };
 
 type DisplayItemShape =
-  | { type: 'user_message'; content: string; timestamp: string; target?: string; isHistorical?: boolean }
+  /** `retry` (spec 230): the message was sent again. Not drawn, but still an
+   *  item: it is where the attempt's turn starts. */
+  | { type: 'user_message'; content: string; timestamp: string; target?: string; isHistorical?: boolean; retry?: boolean }
   | {
       type: 'agent_message';
       content: string;
@@ -2119,6 +2121,7 @@ export function transformChatHistory(
         content: msg.content ?? '',
         timestamp: msg.timestamp,
         ...(msg.target && { target: msg.target }),
+        ...(msg._meta?.retry === true && { retry: true }),
       });
       i++;
       continue;

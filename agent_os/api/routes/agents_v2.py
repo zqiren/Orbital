@@ -305,6 +305,9 @@ class InjectRequest(BaseModel):
     # An older daemon ignores the field (the to-do just stays session-less).
     todo_id: str | None = None
     attachments: list[InjectAttachment] | None = None
+    # Spec 230: the latest message sent again. Its row is stored
+    # (``_meta.retry``) and answered like any other; the chat does not draw it.
+    retry: bool = False
     # Spec 132: one skill per message, sent as a ``<use_skill>`` block after
     # the attachments block. An old SPA never sends it; an old daemon ignores
     # it (pydantic default).
@@ -1963,6 +1966,19 @@ async def _inject_message(project_id: str, req: InjectRequest):
         where = body.get("project_id", project_id) if isinstance(body, dict) else project_id
         await _link_todo(where, req.session_id, req.todo_id)
         return body
+    # Spec 230: counted before the gate below and until the send has returned,
+    # so an edit in place never cuts the chat under it.
+    begin = getattr(_agent_manager, "begin_send", None)
+    if not callable(begin):
+        return await _deliver_message(project_id, req)
+    begin(project_id, req.session_id)
+    try:
+        return await _deliver_message(project_id, req)
+    finally:
+        _agent_manager.end_send(project_id, req.session_id)
+
+
+async def _deliver_message(project_id: str, req: InjectRequest):
     # Verify project exists before attempting inject
     project = _project_store.get_project(project_id)
     if project is None:
@@ -2134,6 +2150,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
             user_msg["nonce"] = req.nonce
         if attachment_dicts is not None:
             user_msg["attachments"] = attachment_dicts
+        if req.retry:
+            user_msg["_meta"] = {"retry": True}
         # Persist the authored user message BEFORE dispatch, and adopt the
         # resolved concrete session id for dispatch + ack + lifecycle. A pure
         # resolve-then-append: it never starts/queues the management loop.
@@ -2334,6 +2352,7 @@ async def _inject_message(project_id: str, req: InjectRequest):
                 session_id=req.session_id,
                 **({"routed_by": req.routed_by} if req.routed_by else {}),
                 **({"worktree": new_worktree} if new_worktree else {}),
+                **({"row_meta": {"retry": True}} if req.retry else {}),
                 # A message that queues keeps its attachments and the asks it
                 # answers (in memory) so the composer's queue block can put
                 # both back on edit.
@@ -3247,38 +3266,54 @@ async def patch_project_sub_agent_params(project_id: str, req: SubAgentParamsReq
 
 
 class ForkSessionRequest(BaseModel):
-    """Spec 156 §5.3: ``at`` is the edited user row's ``timestamp`` exactly
-    as the chat history returned it; ``name`` is the display name the
-    client built (``{name} · 改自 HH:MM``)."""
-    at: str
+    """``at`` is a user row's ``timestamp`` exactly as the chat history
+    returned it: cut before it. Omitted: the whole chat. ``name`` is the
+    fork's display name, built by the client. ``in_place`` (spec 230): cut
+    this session itself, for an edited message; needs ``at``."""
+    at: str | None = None
     name: str | None = None
+    in_place: bool = False
 
 
 @router.post("/agents/{project_id}/sessions/{session_id}/fork")
 async def fork_session(project_id: str, session_id: str, req: ForkSessionRequest):
-    """Spec 156: edit a sent message → a new session with the history before
-    it. The parent session is read, never written. The edited message is not
-    sent here: the client sends it into the returned session with the
-    ordinary send, so the optimistic bubble, queueing, pinned dispatch and
-    recap are the ones every send uses. (Retry, spec 164 §2.3, is a plain
-    same-session send and never comes here.)
+    """Fork (spec 230 §5.3): a new session with the history before ``at``, or
+    all of it; this session is read, never written, and the new one is marked
+    read. With ``in_place`` (§5.1) an edited message: this session itself is
+    cut before ``at``. Neither sends anything: the client sends the edited
+    message into the same session with the ordinary send, so the optimistic
+    bubble, queueing, pinned dispatch and recap are the ones every send uses.
 
     - 404 ``Project not found`` / ``Session not found`` / ``message_not_found``
-    - 409 ``session_running`` while the manager or a worker turn is running
-    - 400 ``message_not_editable`` for an automation's or a queue item's row
+    - 409 ``session_running`` while the manager or a worker turn is running;
+      in place also for background work, a send in flight, or a worker whose
+      stop was not confirmed
+    - 400 ``at_required`` / ``message_not_editable`` (an automation's or a
+      queue item's row), in place only
     - 503 while the session file stays locked
-    - 200 ``{session_id, session_uuid, target, name}``
+    - 200 ``{session_id, session_uuid, target}``, and ``name`` for a fork
     """
     from agent_os.agent.session import (
         ForkError, ForkMessageNotFound, ForkSessionRunning,
     )
     if _project_store is not None and _project_store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    if req.in_place and not req.at:
+        raise HTTPException(status_code=400, detail="at_required")
     await _materialize_if_imported(project_id, session_id)
     try:
-        return await _agent_manager.fork_session(
-            project_id, session_id, at=req.at,
+        if req.in_place:
+            return await _agent_manager.rewind_session(
+                project_id, session_id, at=req.at)
+        forked = await _agent_manager.fork_session(
+            project_id, session_id, at=req.at or None,
             name=(req.name or "").strip() or None)
+        # It ends with a reply the user has just forked from: not news.
+        from agent_os.api.routes import workbench as workbench_routes
+        await workbench_routes.mark_read(
+            project_id, await workbench_routes.latest_reply(
+                project_id, forked["session_id"]))
+        return forked
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Session not found")
     except ForkSessionRunning as exc:

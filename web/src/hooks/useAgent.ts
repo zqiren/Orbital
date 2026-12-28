@@ -176,6 +176,8 @@ export function useAgent() {
       // Spec 225: this send hands a to-do (an ask id) to the session; the
       // daemon links them after the send. An older daemon ignores it.
       todoId?: string,
+      // Spec 230: the latest message sent again; stored, not drawn.
+      retry?: boolean,
     ) => {
       const answers: readonly AskReply[] =
         answering === undefined ? [] : 'id' in answering ? [answering] : answering;
@@ -200,6 +202,7 @@ export function useAgent() {
             ...(routedBy && { routed_by: routedBy }),
             ...(worktree && { worktree }),
             ...(todoId && { todo_id: todoId }),
+            ...(retry && { retry: true }),
           }),
         },
       );
