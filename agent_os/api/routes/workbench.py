@@ -403,6 +403,30 @@ async def reopen_ask(project_id: str, ask_id: str):
     return {"status": "ok"}
 
 
+class AnswerRequest(BaseModel):
+    answer: str
+
+
+@router.post("/{project_id}/asks/{ask_id}/answer")
+async def answer_ask(project_id: str, ask_id: str, req: AnswerRequest):
+    """The user answered, on the To-do page, an ask that no conversation
+    opened: it closes in their words (``by:answer``) and no agent is told,
+    because none asked. An ask a conversation opened is answered through
+    that conversation's own send instead. Orbital's own question (sort the
+    old memory notes?) is acted on here. 404 for an unknown ask; an ask
+    already closed is a no-op 200."""
+    project = _require_project(project_id)
+    words = req.answer.strip()
+    if not words:
+        raise HTTPException(status_code=400, detail="Empty answer")
+    closed = await asyncio.to_thread(_append, project, "done", ask_id, _answer_note(words), "answer")
+    from agent_os.daemon_v2 import topic_keeper
+    if closed and topic_keeper.answered(project.get("workspace", ""), ask_id, words) \
+            and _agent_manager is not None:
+        _agent_manager.topic_upkeep(project_id, None, "")
+    return {"status": "ok", "closed": closed}
+
+
 # --------------------------------------------------------------------------
 # Spec 225 — a to-do typed on the To-do page
 # --------------------------------------------------------------------------

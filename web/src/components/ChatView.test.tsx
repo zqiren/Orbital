@@ -2717,6 +2717,66 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('How many seats?');
   });
 
+  it('the asks show one at a time: a tap on an option goes to the next, Previous and Next move without answering', async () => {
+    await withAsk([CHOICE, ASK, WHEN]);
+    const shown = () => [...container.querySelectorAll<HTMLElement>('[data-testid="ask-list-item"][data-current]')].map((el) => el.dataset.ask);
+    const count = () => container.querySelector('[data-testid="ask-list-count"]')!.textContent;
+    const nav = (which: 'back' | 'next') => container.querySelector<HTMLButtonElement>(`[data-testid="ask-list-${which}"]`)!;
+    expect(shown()).toEqual(['def456']);
+    expect(count()).toBe('1 / 3');
+    expect(nav('back').disabled).toBe(true);
+    expect(field('abc123').closest('section')!.className).toBe('hidden');
+    // Picked: the next ask shows, nothing is sent, and the choice is kept.
+    await press(option('def456', 'Hall'));
+    expect(shown()).toEqual(['abc123']);
+    expect(count()).toBe('2 / 3');
+    expect(sent).toEqual([]);
+    await press(nav('next'));
+    expect(shown()).toEqual(['fed789']);
+    expect(nav('next').disabled).toBe(true);
+    await press(nav('back'));
+    await press(nav('back'));
+    expect(shown()).toEqual(['def456']);
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
+    // Clearing a choice stays on its ask.
+    await press(option('def456', 'Hall'));
+    expect(shown()).toEqual(['def456']);
+    // The one skipped stays open: Send delivers only the answered one.
+    await press(option('def456', 'Rooftop'));
+    await press(sendButton());
+    expect(sendCall().answering).toEqual({ id: 'def456', words: 'Rooftop' });
+  });
+
+  it('Enter shows the next ask and never sends while one is still without an answer', async () => {
+    await withAsk([ASK, CHOICE, WHEN]);
+    const shown = () => [...container.querySelectorAll<HTMLElement>('[data-testid="ask-list-item"][data-current]')].map((el) => el.dataset.ask);
+    const enter = async (box: HTMLElement) => {
+      await act(async () => {
+        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      await frame();
+    };
+    await fill(field('abc123'), 'Keep them');
+    await enter(field('abc123'));
+    expect(shown()).toEqual(['def456']);
+    // Enter on an ask left blank goes on too; the last one wraps to the blank one.
+    await enter(field('def456'));
+    expect(shown()).toEqual(['fed789']);
+    await fill(field('fed789'), '40');
+    await enter(field('fed789'));
+    expect(shown()).toEqual(['def456']);
+    expect(sent).toEqual([]);
+    // The only blank one: Enter in it stays, and still sends nothing.
+    await enter(field('def456'));
+    expect(shown()).toEqual(['def456']);
+    expect(sent).toEqual([]);
+    // Every ask answered: now Enter sends them all.
+    await fill(field('def456'), 'Hall');
+    await enter(field('def456'));
+    await flushEffects();
+    expect((sendCall().answering as unknown as unknown[]).length).toBe(3);
+  });
+
   it('a second tap clears an option; an option and words go together', async () => {
     await withAsk([ASK, CHOICE]);
     await press(option('def456', 'Hall'));

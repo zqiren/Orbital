@@ -341,6 +341,26 @@ async def test_answering_from_the_composer_moves_the_ask_to_done(tmp_path, world
     assert done[("proj_a", "a00001")]["closed_by"] == "answer"
 
 
+@pytest.mark.asyncio
+async def test_an_ask_of_no_conversation_is_answered_on_the_page(tmp_path, world):
+    projects, sessions = world
+    client, ws = _client(tmp_path, projects, sessions)
+    r = await client.post("/api/v2/workbench/proj_a/asks/a00003/answer", json={"answer": " the  blue one "})
+    assert r.status_code == 200 and r.json() == {"status": "ok", "closed": True}
+    a = {x.id: x for x in asks.read_asks(os.path.join(projects[0]["workspace"], "orbital"))}["a00003"]
+    assert a.state == "done" and a.closed_by == "answer"
+    with open(os.path.join(projects[0]["workspace"], "orbital", "ASKS.md"), encoding="utf-8") as f:
+        assert "the blue one" in f.read()
+    assert ("proj_a", {"type": "workbench.changed", "project_id": "proj_a"}) in ws.events
+    body = (await client.get("/api/v2/workbench/feed")).json()
+    assert ("proj_a", "a00003") not in {(t["project_id"], t["id"]) for t in body["todos"]}
+    # Already closed: nothing more is written. Empty or unknown: refused.
+    again = await client.post("/api/v2/workbench/proj_a/asks/a00003/answer", json={"answer": "red"})
+    assert again.json() == {"status": "ok", "closed": False}
+    assert (await client.post("/api/v2/workbench/proj_a/asks/a00002/answer", json={"answer": "  "})).status_code == 400
+    assert (await client.post("/api/v2/workbench/proj_a/asks/ffffff/answer", json={"answer": "x"})).status_code == 404
+
+
 def test_close_answered_ask_writes_by_answer(tmp_path, world):
     projects, sessions = world
     _client(tmp_path, projects, sessions)
