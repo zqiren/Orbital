@@ -12,7 +12,7 @@ import os
 from dataclasses import dataclass
 from enum import Enum
 
-from agent_os.agent.skills import SkillLoader, cap_skill_description
+from agent_os.agent.skills import SkillLoader, render_skill_list
 from agent_os.utils.text_io import read_text_lenient
 
 
@@ -950,13 +950,11 @@ class PromptBuilder:
             "validated steps and known pitfalls from earlier runs.",
             "",
             "Skills available:",
+            render_skill_list([
+                *({**s, "path": f"orbital/skills/{s['dir_name']}/SKILL.md"} for s in skills),
+                *shared,
+            ]),
         ]
-        # Descriptions capped like the worker's catalog (skills.py).
-        for skill in skills:
-            rel = f"orbital/skills/{skill.get('dir_name') or os.path.basename(os.path.dirname(skill['path']))}/SKILL.md"
-            lines.append(f"- {skill['name']}: {cap_skill_description(skill['description'])} (at {rel})")
-        for skill in shared:
-            lines.append(f"- {skill['name']}: {cap_skill_description(skill['description'])} (at {skill['path']})")
         return "\n".join(lines)
 
     def _runtime(self, context: PromptContext) -> str:

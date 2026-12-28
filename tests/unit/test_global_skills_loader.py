@@ -137,8 +137,14 @@ _PROJECT_ONLY_SKILLS = (
     "If a skill below matches your task, read its SKILL.md before you start: it holds\n"
     "validated steps and known pitfalls from earlier runs.\n\n"
     "Skills available:\n"
-    "- Invoices: File invoices. (at orbital/skills/invoices/SKILL.md)"
+    "Skills in orbital/skills/<name>/SKILL.md:\n"
+    "- invoices: File invoices."
 )
+
+
+def _heading(path):
+    """The heading of the folder the skill at ``path`` sits in."""
+    return f"Skills in {os.path.join(os.path.dirname(os.path.dirname(path)), '<name>', 'SKILL.md')}:"
 
 
 def test_prompt_without_global_skills_is_byte_identical(env):
@@ -183,7 +189,7 @@ def test_global_skill_changes_only_the_skills_section(env):
         if label != "skills":
             assert text_a == text_b, label
     skills_text = dict(parts_after)["skills"]
-    assert skills_text == _PROJECT_ONLY_SKILLS + f"\n- pdf-tidy: Tidy PDFs. (at {gpath})"
+    assert skills_text == _PROJECT_ONLY_SKILLS + f"\n{_heading(gpath)}\n- pdf-tidy: Tidy PDFs."
 
 
 def test_global_skill_alone_replaces_planning_discipline_with_listing(env):
@@ -192,7 +198,7 @@ def test_global_skill_alone_replaces_planning_discipline_with_listing(env):
     skills_mod.configure_global_skills_dir(str(gdir))
     text = dict(PromptBuilder(workspace=str(ws)).semi_stable_parts(_ctx(ws)))["skills"]
     assert text.startswith("## Skills\n")
-    assert text.endswith(f"Skills available:\n- pdf-tidy: Tidy PDFs. (at {gpath})")
+    assert text.endswith(f"Skills available:\n{_heading(gpath)}\n- pdf-tidy: Tidy PDFs.")
 
 
 def test_prompt_hides_global_skill_shadowed_by_project(env):
@@ -270,10 +276,10 @@ def test_prompt_lists_home_skills_after_global_sorted_with_paths(env):
     skills_mod.configure_global_skills_dir(str(gdir))
     text = dict(PromptBuilder(workspace=str(ws)).semi_stable_parts(_ctx(ws)))["skills"]
     assert text == _PROJECT_ONLY_SKILLS + "".join([
-        f"\n- pdf-tidy: Tidy PDFs. (at {gpath})",
-        f"\n- alpha: A. (at {apath})",
-        f"\n- mid: M. (at {mpath})",
-        f"\n- zeta: Z. (at {zpath})",
+        f"\n{_heading(gpath)}\n- pdf-tidy: Tidy PDFs.",
+        f"\n{_heading(apath)}\n- alpha: A.",
+        f"\n{_heading(mpath)}\n- mid: M.",
+        f"\n{_heading(zpath)}\n- zeta: Z.",
     ])
 
 

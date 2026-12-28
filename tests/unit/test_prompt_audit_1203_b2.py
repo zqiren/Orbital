@@ -139,15 +139,15 @@ def test_long_skill_description_is_capped_and_ends_on_a_word(tmp_path, no_shared
     _skill(ws / "orbital" / "skills", "weekly", "weekly-report", long)
     _skill(ws / "orbital" / "skills", "short", "short-one", "Deploy the site.")
     text = PromptBuilder(workspace=str(ws))._skills(_ctx(ws))
-    line = next(l for l in text.splitlines() if l.startswith("- weekly-report:"))
-    desc = line[len("- weekly-report: "):line.rindex(" (at ")]
+    line = next(l for l in text.splitlines() if l.startswith("- weekly:"))
+    desc = line[len("- weekly: "):]
     assert len(desc) <= skills_mod.WORKER_SKILL_DESCRIPTION_MAX
     assert desc.endswith("…")
     # Cut at a word boundary: what precedes the ellipsis is a whole word.
     body = desc[:-1]
     assert body == body.rstrip() and long.startswith(body)
     assert long[len(body)] == " "
-    assert "- short-one: Deploy the site. (at orbital/skills/short/SKILL.md)" in text
+    assert "Skills in orbital/skills/<name>/SKILL.md:\n- short: Deploy the site." in text
 
 
 def test_cap_without_spaces_still_ends_cleanly():
@@ -166,8 +166,8 @@ def test_cap_leaves_a_short_description_alone_and_drops_trailing_punctuation():
 
 def test_worker_catalog_and_manager_list_share_the_cap(tmp_path, no_shared_skills):
     long = "alpha beta gamma delta " * 30
-    note = skills_mod.worker_skills_note([{"name": "x", "description": long, "path": "/p"}])
-    assert f"- x: {skills_mod.cap_skill_description(long)} (/p)" in note
+    note = skills_mod.worker_skills_note([{"name": "x", "description": long, "path": "/s/x/SKILL.md"}])
+    assert f"- x: {skills_mod.cap_skill_description(long)}" in note.split("\n")
 
 
 # ---------------------------------------------------------------------------
@@ -221,7 +221,7 @@ async def test_pinned_and_dispatched_workers_get_the_described_catalog(monkeypat
                                       prompt, "proj", "sid", "codex")
     sent = mgr._dispatch_async.await_args.args[3]
     assert sent.count("Skills you can use (from Orbital)") == 1
-    assert "- beta: Does beta. (/ws/orbital/skills/beta/SKILL.md)" in sent
+    assert "Skills in /ws/orbital/skills/<name>/SKILL.md:\n- beta: Does beta." in sent
     assert "Available skills" not in sent
 
 

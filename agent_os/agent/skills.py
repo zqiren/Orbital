@@ -19,6 +19,7 @@ import zipfile
 
 import yaml
 
+from agent_os.agent.memory_entries import est_tokens
 from agent_os.utils.atomic_write import atomic_write_text
 
 # Frontmatter lines read before giving up on a closing ``---``, and the H1
@@ -254,25 +255,65 @@ WORKER_NATIVE_SKILL_FOLDERS: dict[str, tuple[tuple[str, str], ...]] = {
     "codex": (("home", ".agents"), ("home", ".codex"),
               ("workspace", ".agents"), ("workspace", ".codex")),
 }
-# One line per skill, in the worker's note and the manager's "## Skills" list.
+# The longest a description gets in the skills list, and what the whole list
+# may cost (``est_tokens``): 1% of a 200k window, fixed because Orbital does
+# not know every worker's window (spec 229).
 WORKER_SKILL_DESCRIPTION_MAX = 200
+SKILLS_LIST_BUDGET_TOKENS = 2000
 # Left off a cut description before its "…", so it never ends "word,…".
 _CUT_TRAILING = " \t,;:-–—(/，、；：（"
 
 
-def cap_skill_description(description) -> str:
-    """One line, at most ``WORKER_SKILL_DESCRIPTION_MAX`` characters. A longer
-    description is cut at the last word break that keeps at least half of
-    it (anywhere for text without spaces, e.g. Chinese), trailing
-    punctuation dropped, and ends with "…"."""
+def cap_skill_description(description, cap: int = WORKER_SKILL_DESCRIPTION_MAX) -> str:
+    """One line, at most ``cap`` characters. A longer description is cut at
+    the last word break that keeps at least half of it (anywhere for text
+    without spaces, e.g. Chinese), trailing punctuation dropped, and ends
+    with "…"; "" when the cap leaves room for no text before the "…"."""
     desc = " ".join(str(description or "").split())
-    if len(desc) <= WORKER_SKILL_DESCRIPTION_MAX:
+    if len(desc) <= cap:
         return desc
-    cut = desc[:WORKER_SKILL_DESCRIPTION_MAX - 1]
+    cut = desc[:max(cap - 1, 0)]
     space = cut.rfind(" ")
-    if space >= WORKER_SKILL_DESCRIPTION_MAX // 2 and desc[len(cut)] != " ":
+    if space >= cap // 2 and desc[len(cut)] != " ":
         cut = cut[:space]
-    return cut.rstrip(_CUT_TRAILING) + "…"
+    cut = cut.rstrip(_CUT_TRAILING)
+    return cut + "…" if cut else ""
+
+
+def render_skill_list(skills: list[dict]) -> str:
+    """The skills list every agent is sent (spec 229): the ``path`` and
+    ``description`` of each skill, grouped by the folder that holds it, in
+    the order given. A group's heading says the folder's path once; a line
+    names a skill by its directory, so its SKILL.md is the heading with that
+    name put in.
+
+    All descriptions share one cap, the largest at which the list fits
+    ``SKILLS_LIST_BUDGET_TOKENS``. Names are never dropped, even when they
+    alone are over it. The text sits in a cached prompt prefix: it depends
+    on ``skills`` and nothing else."""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for s in skills:
+        folder_end = len(os.path.dirname(s["path"]))
+        name = os.path.basename(s["path"][:folder_end])
+        pattern = s["path"][:folder_end - len(name)] + "<name>" + s["path"][folder_end:]
+        groups.setdefault(pattern, []).append((name, s.get("description") or ""))
+
+    def render(cap: int) -> str:
+        lines = []
+        for pattern, rows in groups.items():
+            lines.append(f"Skills in {pattern}:")
+            for name, description in rows:
+                desc = cap_skill_description(description, cap)
+                lines.append(f"- {name}: {desc}" if desc else f"- {name}")
+        return "\n".join(lines)
+
+    # Every cap is tried, not bisected: the "…" costs more than the letters
+    # it replaces, so a larger cap can be the cheaper one.
+    for cap in range(WORKER_SKILL_DESCRIPTION_MAX, 0, -1):
+        text = render(cap)
+        if est_tokens(text) <= SKILLS_LIST_BUDGET_TOKENS:
+            return text
+    return render(0)
 
 
 def _native_skills(agent: str, workspace: str, home: str) -> tuple[set[str], set[str]]:
@@ -318,17 +359,12 @@ def worker_skills(workspace: str, agent: str, *, home: str | None = None,
 
 
 def worker_skills_note(skills: list[dict]) -> str:
-    """The text a worker is sent: one instruction line, then ``- name:
-    description (path)`` per skill. ``""`` with nothing to tell."""
+    """The text a worker is sent: one instruction line, then the skills list
+    (``render_skill_list``). ``""`` with nothing to tell."""
     if not skills:
         return ""
-    lines = ["Skills you can use (from Orbital): when your task matches one, "
-             "read its SKILL.md first and follow it."]
-    for s in skills:
-        desc = cap_skill_description(s.get("description"))
-        lines.append(f"- {s['name']}: {desc} ({s['path']})" if desc
-                     else f"- {s['name']} ({s['path']})")
-    return "\n".join(lines)
+    return ("Skills you can use (from Orbital): when your task matches one, "
+            "read its SKILL.md first and follow it.\n" + render_skill_list(skills))
 
 
 # ---------------------------------------------------------------------------
