@@ -130,6 +130,8 @@ describe('sendNowOutcome', () => {
       .toEqual({ dropRow: false, notice: 'chat.queued.refused.timeout' });
     expect(sendNowOutcome({ status: 'refused', sent: false, queued: true, reason: 'not_steerable' }))
       .toEqual({ dropRow: false, notice: 'chat.queued.refused.command' });
+    expect(sendNowOutcome({ sent: false, status: 'refused', queued: true, reason: 'updating' }))
+      .toEqual({ dropRow: false, notice: 'chat.queued.refused.updating' });
     // A reason this build does not know reads as the common one.
     expect(sendNowOutcome({ status: 'refused', sent: false, queued: true, reason: 'new_reason' }))
       .toEqual({ dropRow: false, notice: 'chat.queued.refused.turnEnded' });
@@ -144,7 +146,7 @@ describe('sendNowOutcome', () => {
   });
   it('every notice has English and Chinese text', () => {
     for (const key of ['chat.queued.refused.turnEnded', 'chat.queued.refused.timeout',
-      'chat.queued.refused.command', 'chat.queued.fellBack'] as const) {
+      'chat.queued.refused.command', 'chat.queued.refused.updating', 'chat.queued.fellBack'] as const) {
       expect(STRINGS[key].en).toBeTruthy();
       expect(STRINGS[key].zh).toBeTruthy();
     }

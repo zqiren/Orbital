@@ -13,7 +13,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import threading
 import time
@@ -30,8 +29,9 @@ from agent_os.telemetry.diagnostics import (
     error_class_of,
     install_kind_of,
 )
+from agent_os.agents import cli_updates
 from agent_os.agents.handshake import HANDSHAKE_TIMEOUT_S
-from agent_os.agents.setup_engine import agent_store_has, invalidate_with_cause
+from agent_os.agents.setup_engine import agent_store_has, invalidate_with_cause, release_key
 from agent_os.agents.setup_types import not_ready, status_ready
 from agent_os.agents.installer import (
     InstallInProgress,
@@ -53,9 +53,9 @@ _setup_engine = None
 _sub_agent_config_store = None
 _ws_manager = None
 _installer: SubAgentInstaller | None = None
-# The sub-agent manager, for the update route's "is a worker running" check
-# (spec 116 D8). None when unwired (tests, older app factories): no check.
+# The sub-agent manager: an update waits until it has no process of the agent.
 _sub_agent_manager = None
+_agent_updates: cli_updates.CliUpdates | None = None
 # Login / update jobs keyed by job_id (spec 116 D2: the update job is the
 # same runner with ``kind="update"``). Running entries plus the last
 # ``LOGIN_JOB_HISTORY`` terminal ones (spec 113 A3): reason, return code,
@@ -122,6 +122,7 @@ def configure(settings_store, credential_store=None, setup_engine=None,
               sub_agent_manager=None):
     global _settings_store, _credential_store, _setup_engine, _project_store
     global _sub_agent_config_store, _ws_manager, _installer, _sub_agent_manager
+    global _agent_updates
     _settings_store = settings_store
     _credential_store = credential_store
     _project_store = project_store
@@ -135,6 +136,11 @@ def configure(settings_store, credential_store=None, setup_engine=None,
     # the app it serves.
     _installer = SubAgentInstaller(setup_engine=setup_engine,
                                    ws_manager=ws_manager)
+    _agent_updates = cli_updates.CliUpdates(
+        engine=setup_engine, sub_agents=sub_agent_manager,
+        broadcast=lambda event: _ws_manager is not None
+        and _ws_manager.broadcast_global(event),
+        run_job=_run_update_job, not_started=_update_not_started)
     # Batch 1122: the model lists ACP agents advertise in real sessions.
     _install_acp_model_lists(setup_engine)
 
@@ -1278,7 +1284,12 @@ async def _augment_live_models(entries: list[dict], *,
                   ("acp-seen", _augment_acp_seen_models))
     original = copy.deepcopy(entries)
     jobs = []
+    held = getattr(_setup_engine, "status_held", None)
     for name, augment in augmenters:
+        if callable(held) and held(name) is True:
+            # Being updated (spec 232): its CLI is not started for a list.
+            _serve_last_live(name, entries)
+            continue
         mine = copy.deepcopy(original)
         jobs.append((name, mine, _model_schemas(mine),
                      asyncio.ensure_future(augment(mine))))
@@ -1372,6 +1383,8 @@ def start_sub_agent_status_updates(engine, ws_manager, *, warm_after: float = 0.
         loop.call_soon_threadsafe(ws_manager.broadcast_global,
                                   {"type": SUB_AGENTS_UPDATED, "reason": "status"})
 
+    # Spec 232: look for newer versions once that first sweep is in.
+    loop.call_later(warm_after, _look_for_updates)
     set_listener = getattr(engine, "set_status_listener", None)
     if callable(set_listener):
         set_listener(_on_change)
@@ -1577,6 +1590,7 @@ async def list_sub_agent_settings(check: bool = False):
     entries = await asyncio.to_thread(
         _status_entries, True, cause="settings" if check else None)
     if check:
+        _look_for_updates()
         # Spec 212: the card opening probes every account of an agent that
         # has several, in the background (changes: agent.accounts_updated).
         for entry in entries:
@@ -1801,6 +1815,8 @@ async def focus_check_sub_agents():
     check. The engine starts at most one background sweep per
     ``FOCUS_RECHECK_MIN_INTERVAL_SECONDS`` however many windows ask; what it
     changes arrives as ``sub_agents.updated``. Answers at once."""
+    if _agent_updates is not None:
+        _agent_updates.look_on_focus()
     check = getattr(_setup_engine, "check_on_focus", None)
     if not callable(check):
         return {"started": False}
@@ -1860,27 +1876,14 @@ async def refresh_sub_agent_status():
     # instead of reporting them pending the way the routine sweep does.
     entries = await asyncio.to_thread(_status_entries, False, HANDSHAKE_TIMEOUT_S,
                                       cause="refresh")
+    _look_for_updates()
     return await _augment_live_models(entries)
 
 
-def _find_npm(binary: str | None) -> str | None:
-    """The npm to update an npm-method install with: the one next to the CLI
-    first (an nvm / fnm layout keeps ``bin/claude`` beside ``bin/npm``, and
-    PATH's npm may belong to another node), then PATH. ``shutil.which``
-    applies PATHEXT, so Windows gets ``npm.cmd``."""
-    names = ("npm.cmd", "npm.exe", "npm") if os.name == "nt" else ("npm",)
-    if binary:
-        directory = os.path.dirname(binary)
-        for name in names:
-            candidate = os.path.join(directory, name)
-            if os.path.isfile(candidate):
-                return candidate
-    return shutil.which("npm")
-
-
 def _npm_update_command(manifest, binary: str | None) -> str | None:
-    """``npm install -g <package>@latest`` for an npm-method install, or None
-    (native / unknown install, no ``npm_package`` declared, npm not found).
+    """``npm install -g <package>@latest`` for an npm layout
+    ``cli_updates.install_of`` does not know (pnpm, ``~/.claude/local``), or
+    None (native / unknown install, no ``npm_package``, npm not found).
 
     1018 bench item 5: ``claude update`` on an npm install gave up after 39 s
     with the package half-removed. npm run directly, under
@@ -1890,14 +1893,10 @@ def _npm_update_command(manifest, binary: str | None) -> str | None:
     package = getattr(manifest.setup, "npm_package", None)
     if not package or install_kind_of(binary) != "npm":
         return None
-    npm = _find_npm(binary)
+    npm = cli_updates.find_npm(binary)
     if not npm:
         return None
-    argv = [npm, "install", "-g", f"{package}@latest"]
-    if os.name == "nt":
-        return subprocess.list2cmdline(argv)
-    import shlex
-    return shlex.join(argv)
+    return cli_updates.shell_line([npm, "install", "-g", f"{package}@latest"])
 
 
 def _manual_update_command(slug: str) -> str | None:
@@ -1930,7 +1929,14 @@ def _resolve_setup_command(slug: str, action: str) -> str | None:
         return None
     binary = _setup_engine.resolve_binary(manifest)
     if action == "update":
-        cmd = manifest.setup.update_command
+        setup = manifest.setup
+        install = cli_updates.install_of(binary, setup.npm_package)
+        known = _agent_updates.command_for(
+            manifest, binary, install, cli_updates.release_channel(slug)) \
+            if _agent_updates is not None else None
+        if known:
+            return known
+        cmd = setup.update_command
         if not cmd:
             return None
         npm_cmd = _npm_update_command(manifest, binary)
@@ -2126,7 +2132,8 @@ async def _run_login_job(slug: str, job_id: str, command: str,
                          kind: str = "login",
                          input_prompt: str | None = None,
                          env: dict | None = None,
-                         account: dict | None = None) -> None:
+                         account: dict | None = None,
+                         target: str | None = None) -> None:
     """Background task: run the CLI login (or update) command, broadcast progress.
 
     Captures stdout+stderr line by line and emits sanitised ``login.progress``
@@ -2141,8 +2148,9 @@ async def _run_login_job(slug: str, job_id: str, command: str,
     ``update_command`` through this same runner. Every event carries
     ``kind`` so the card can tell the two apart; the post-run verification
     differs (D3): an update is verified when the RE-PROBED version is at or
-    above the floor — never by the exit code, since a pre-2.1.288 npm
-    updater reports success with only the stub installed.
+    above the floor, and at or above ``target`` when the job names the
+    version it installs (spec 232) — never by the exit code, since a
+    pre-2.1.288 npm updater reports success with only the stub installed.
 
     Spec 113 A1/A3: every terminal emits its reason (``spawn_error`` /
     ``timeout`` / ``nonzero_exit``; ``unverified`` is its own event for a
@@ -2229,13 +2237,26 @@ async def _run_login_job(slug: str, job_id: str, command: str,
     # downloads); a login against an idle timeout (the user is in a browser).
     deadline = started + UPDATE_TIMEOUT_SECONDS if is_update else None
 
+    if is_update and hasattr(_setup_engine, "hold_status"):
+        _setup_engine.hold_status(slug)
+
     def _drop_cached_detection() -> None:
         # Re-check status now that the auth state / the install may have
         # changed. This has to come before the re-check below so the list the
         # UI refetches and the verdict we broadcast read the same fresh state.
-        if _setup_engine is not None and hasattr(_setup_engine, "invalidate_cache"):
+        if hasattr(_setup_engine, "release_status"):
+            _setup_engine.release_status(slug)
+            # By file time and size, and npm gives every version's files the
+            # same time: an updated launcher can look unchanged.
+            _setup_engine.forget_versions()
+            from agent_os.agent.transports.claude_models import clear_claude_models_cache
+            from agent_os.agent.transports.codex_models import clear_codex_models_cache
+            clear_claude_models_cache()
+            clear_codex_models_cache()
+        elif _setup_engine is not None and hasattr(_setup_engine, "invalidate_cache"):
             invalidate_with_cause(_setup_engine, "install")
-        if is_update and _setup_engine is not None                 and hasattr(_setup_engine, "invalidate_resolved_path"):
+        if is_update and _setup_engine is not None \
+                and hasattr(_setup_engine, "invalidate_resolved_path"):
             # The updater may have moved the binary (npm → native migration
             # into ~/.local/bin) or removed it; the next probe must find the
             # new one, or none (116 D3, 1018 bench item 5).
@@ -2247,7 +2268,7 @@ async def _run_login_job(slug: str, job_id: str, command: str,
         ``(verified, cli_missing)``; a probe that could not run is neither."""
         nonlocal diagnostics
         _drop_cached_detection()
-        verified, after = await _update_now_sufficient(slug)
+        verified, after = await _update_now_sufficient(slug, target)
         if after is None:
             return False, False
         diagnostics = {
@@ -2267,6 +2288,8 @@ async def _run_login_job(slug: str, job_id: str, command: str,
             reason = CLI_MISSING_AFTER_UPDATE
         _finish("failed", reason=reason, return_code=return_code,
                 timed_out=timed_out, verified=False if is_update else None, exc=exc)
+        manual = _manual_update_command(slug) if cli_missing else None
+        job["manual_command"] = manual
         if _ws_manager is None:
             return
         event = {
@@ -2285,7 +2308,6 @@ async def _run_login_job(slug: str, job_id: str, command: str,
         if is_update:
             event["verified"] = False
         if cli_missing:
-            manual = _manual_update_command(slug)
             if manual:
                 event["manual_command"] = manual
         _ws_manager.broadcast_global(event)
@@ -2451,22 +2473,27 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _update_now_sufficient(slug: str):
+async def _update_now_sufficient(slug: str, target: str | None = None):
     """Spec 116 D3: after ``<cli> update`` exits, re-probe the version and
     compare it with the manifest floor. Exit 0 is necessary, not sufficient
     — a 2.1.288-era npm updater reports success with only the stub in place
-    (then ``--version`` fails and the agent reads as not installed).
+    (then ``--version`` fails and the agent reads as not installed). With a
+    ``target``, a version still below it is a failure too.
 
     Returns ``(verified, status)``; ``status`` is None when no probe ran.
     """
     if _setup_engine is None or not hasattr(_setup_engine, "check_agent"):
         return False, None
     try:
-        status = await asyncio.to_thread(_setup_engine.check_agent, slug)
+        # The real engine re-checks this agent into the cached sweep, so the
+        # other agents' entries stay.
+        check = getattr(_setup_engine, "refresh_agent", _setup_engine.check_agent)
+        status = await asyncio.to_thread(check, slug)
     except Exception:
         logger.exception("post-update version re-check failed for %s", slug)
         return False, None
-    return bool(status.installed and status.version
+    reached = target is None or (release_key(status.version) or ()) >= release_key(target)
+    return bool(status.installed and status.version and reached
                 and not getattr(status, "update_needed", False)), status
 
 
@@ -2542,50 +2569,91 @@ async def submit_login_input(slug: str, job_id: str, req: LoginInputRequest):
     return {"job_id": job_id, "slug": slug, "status": "sent"}
 
 
-def _worker_running(slug: str) -> bool:
-    """Spec 116 D8: is a ``slug`` worker alive in any project? Replacing the
-    binary under a live process is what the update must not do. Unknown
-    (no manager wired) reads as not running."""
-    if _sub_agent_manager is None:
-        return False
-    probe = getattr(_sub_agent_manager, "has_live_adapter", None)
-    if not callable(probe):
-        return False
-    try:
-        return bool(probe(slug))
-    except Exception:
-        logger.warning("could not tell whether %s is running", slug, exc_info=True)
-        return False
+async def _run_update_job(job: cli_updates.Job) -> dict:
+    """Run one job of the update list through the login-job runner; answers
+    with its entry (status, reason, output tail)."""
+    entry = _login_jobs[job.job_id] = {
+        "slug": job.slug, "status": "running", "command": job.command,
+        "kind": "update", "started_at": _now_iso()}
+    await _run_login_job(job.slug, job.job_id, job.command, kind="update",
+                         target=job.target)
+    return entry
+
+
+def _update_not_started(job: cli_updates.Job) -> None:
+    """A waiting update failed before it could run (its worker could not be
+    stopped): the event that ends the Settings page's wait."""
+    if _ws_manager is not None:
+        _ws_manager.broadcast_global({
+            "type": "login.failed", "job_id": job.job_id, "slug": job.slug,
+            "kind": "update", "reason": job.reason, "verified": False})
+
+
+def agent_updates() -> cli_updates.CliUpdates | None:
+    """The update jobs of this daemon (spec 232), None until ``configure``."""
+    return _agent_updates
+
+
+def _look_for_updates() -> None:
+    if _agent_updates is not None:
+        _agent_updates.look()
+
+
+class AgentUpdatesRequest(BaseModel):
+    slugs: list[str]
+
+
+@router.get("/settings/agent-updates")
+async def list_agent_updates():
+    """The update card's rows: newer versions of the agents the user works
+    with, and the updates waiting, running or just ended. Read from memory;
+    starts nothing."""
+    return _agent_updates.rows() if _agent_updates is not None else []
+
+
+@router.post("/settings/agent-updates/start")
+async def start_agent_updates(req: AgentUpdatesRequest):
+    """Update (or retry) these agents. Each waits until Orbital has no
+    process of it; changes arrive as ``agent_updates.changed``."""
+    if _agent_updates is None:
+        return []
+    _agent_updates.start(req.slugs)
+    return _agent_updates.rows()
+
+
+@router.post("/settings/agent-updates/dismiss")
+async def dismiss_agent_updates():
+    """The user closed a finished or failed run: forget its rows."""
+    if _agent_updates is None:
+        return []
+    _agent_updates.dismiss()
+    return _agent_updates.rows()
 
 
 @router.post("/settings/sub-agents/{slug}/update")
 async def trigger_sub_agent_update(slug: str):
-    """Run the CLI's own updater (spec 116 D2) through the login-job runner.
+    """Update one agent from its Settings card (spec 116 D2), through the
+    same job list as the update card (spec 232).
 
-    Returns immediately with a ``job_id``; progress streams over WebSocket
-    as ``login.progress`` / ``login.complete`` / ``login.failed`` with
-    ``kind: "update"``. ``login.complete.verified`` is whether the re-probed
-    version reached the manifest floor (D3). 400 when the manifest declares
-    no ``update_command``; 409 while a worker of this agent is running (D8).
+    Answers at once with ``{job_id, slug, status}``: ``waiting`` while the
+    agent is in use, else ``running``. Progress streams over WebSocket as
+    ``login.progress`` / ``login.complete`` / ``login.failed`` with
+    ``kind: "update"``; ``login.complete.verified`` is whether the re-probed
+    version is the wanted one (the manifest floor when none was offered).
+    400 when Orbital has no update command for this install.
     """
     # Off the loop: resolving the CLI path can probe it by subprocess
     # (spec 171 A3).
     command = await asyncio.to_thread(_resolve_setup_command, slug, "update")
-    if not command:
+    if not command or _agent_updates is None:
         raise HTTPException(
             status_code=400,
             detail=f"sub-agent '{slug}' does not expose an update command",
         )
-    if _worker_running(slug):
-        raise HTTPException(
-            status_code=409,
-            detail=f"a {slug} task is running; wait for it to finish before updating",
-        )
-    job_id = uuid4().hex[:12]
-    _login_jobs[job_id] = {"slug": slug, "status": "running", "command": command,
-                           "kind": "update", "started_at": _now_iso()}
-    asyncio.create_task(_run_login_job(slug, job_id, command, kind="update"))
-    return {"job_id": job_id, "slug": slug, "status": "running"}
+    manifest = _registry_manifest(slug)
+    job = _agent_updates.start_from_settings(
+        slug, getattr(manifest, "name", None) or slug, command)
+    return {"job_id": job.job_id, "slug": slug, "status": job.state}
 
 
 @router.get("/settings/sub-agents/login-jobs")

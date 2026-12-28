@@ -39,6 +39,7 @@ from unittest.mock import patch
 import psutil
 import pytest
 
+from agent_os.agents import cli_updates
 from agent_os.agents.setup_engine import SetupEngine
 from agent_os.api.routes import settings as settings_routes
 
@@ -738,7 +739,7 @@ class TestUpdateRoute:
         """The route only schedules the job; never let a command run here."""
         calls: list[tuple] = []
 
-        async def _fake(slug, job_id, command, kind="login"):
+        async def _fake(slug, job_id, command, kind="login", target=None):
             calls.append((slug, job_id, command, kind))
         monkeypatch.setattr(settings_routes, "_run_login_job", _fake)
         return calls
@@ -757,29 +758,46 @@ class TestUpdateRoute:
         assert info.value.status_code == 400
         assert no_real_job == []
 
-    def test_409_while_a_worker_of_that_agent_is_running(self, login_env, monkeypatch,
-                                                         no_real_job):
+    def _wire(self, monkeypatch, sam):
+        engine = _real_engine_with("claude update")
+        monkeypatch.setattr(settings_routes, "_setup_engine", engine)
+        monkeypatch.setattr(settings_routes, "_agent_updates", cli_updates.CliUpdates(
+            engine=engine, sub_agents=sam, broadcast=lambda event: None,
+            run_job=settings_routes._run_update_job,
+            not_started=settings_routes._update_not_started))
+        monkeypatch.setattr(engine, "check_all_cached", lambda: [])
+
+    def test_waits_while_a_worker_of_that_agent_is_running(self, login_env, monkeypatch,
+                                                           no_real_job):
+        """Spec 232 (was a 409): the update is kept and starts once the
+        worker is gone. A second click is the same job."""
         from types import SimpleNamespace
-        from fastapi import HTTPException
-        monkeypatch.setattr(settings_routes, "_setup_engine",
-                            _real_engine_with("claude update"))
-        monkeypatch.setattr(settings_routes, "_sub_agent_manager",
-                            SimpleNamespace(has_live_adapter=lambda slug: slug == "claude-code"))
-        with pytest.raises(HTTPException) as info:
-            asyncio.run(settings_routes.trigger_sub_agent_update("claude-code"))
-        assert info.value.status_code == 409
-        assert no_real_job == []
+        from agent_os.daemon_v2.models import make_session_key
+        from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
+
+        async def _go():
+            sam = SubAgentManager(SimpleNamespace())
+            sam._adapters[make_session_key("p", "s")] = {"claude-code": object()}
+            self._wire(monkeypatch, sam)
+            first = await settings_routes.trigger_sub_agent_update("claude-code")
+            second = await settings_routes.trigger_sub_agent_update("claude-code")
+            await asyncio.sleep(0)
+            assert no_real_job == []
+            sam._adapters.clear()
+            settings_routes._agent_updates.pump()
+            await asyncio.sleep(0.01)
+            return first, second
+        first, second = asyncio.run(_go())
+        assert first["status"] == "waiting"
+        assert second["job_id"] == first["job_id"]
+        assert [c[1] for c in no_real_job] == [first["job_id"]]
 
     def test_starts_an_update_job(self, login_env, monkeypatch, no_real_job):
-        from types import SimpleNamespace
-        monkeypatch.setattr(settings_routes, "_setup_engine",
-                            _real_engine_with("claude update"))
-        monkeypatch.setattr(settings_routes, "_sub_agent_manager",
-                            SimpleNamespace(has_live_adapter=lambda slug: False))
+        self._wire(monkeypatch, None)
 
         async def _go():
             body = await settings_routes.trigger_sub_agent_update("claude-code")
-            await asyncio.sleep(0)  # let the scheduled task run
+            await asyncio.sleep(0.01)  # let the scheduled task run
             return body
         body = asyncio.run(_go())
         assert body["status"] == "running" and body["slug"] == "claude-code"

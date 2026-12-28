@@ -75,6 +75,7 @@ def test_sole_launcher_worker_is_the_one_codex_or_pi_mid_turn(manager, tmp_path)
     def adapter(idle):
         return SimpleNamespace(is_alive=lambda: True, is_idle=lambda: idle)
     manager._adapters = {}
+    manager._prompt_queues = {}
     manager._launcher_workers = set()
     manager._resolve_session_id = lambda sid: sid
     manager._adapter_status = lambda a, *rest: "idle" if a.is_idle() else "running"

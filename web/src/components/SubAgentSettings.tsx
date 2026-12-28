@@ -746,8 +746,8 @@ function InstalledRow({ entry, open, onToggle, onOpen, onChanged, extra }: RowPr
   // Update (spec 116 D2/D3): the same job runner as login, told apart by
   // `kind: 'update'` on every event. `updating` spans the job; the notice is
   // 'failed' when the re-probed version is still below the floor (or the
-  // updater failed), 'busy' when the daemon refused (409) because a worker
-  // of this agent is running (D8).
+  // updater failed), 'busy' while it waits for the agent to be out of use
+  // (spec 232); it then starts by itself.
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updating, setUpdating] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<'failed' | 'busy' | null>(null);
@@ -788,7 +788,11 @@ function InstalledRow({ entry, open, onToggle, onOpen, onChanged, extra }: RowPr
       if (event.slug !== entry.slug) return;
       // Spec 212: an added account's sign-in is that row's (SubAgentAccounts).
       if (isAccountLoginEvent(event)) return;
-      if (event.kind === 'update') return; // updater output carries no sign-in URL
+      if (event.kind === 'update') { // updater output carries no sign-in URL
+        setUpdating(true); // one that waited has started
+        setUpdateNotice(null);
+        return;
+      }
       const url = pickLoginUrl(event.line);
       if (url) setLoginUrl(prev => prev ?? url);
     };
@@ -899,18 +903,15 @@ function InstalledRow({ entry, open, onToggle, onOpen, onChanged, extra }: RowPr
     setActionError(null);
     setUpdateNotice(null);
     try {
-      await api(`/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/update`, {
+      const job = await api<{ status?: string }>(`/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/update`, {
         method: 'POST',
       });
       // Progress streams over the WS; the terminal event ends `updating`.
-      setUpdating(true);
+      if (job?.status === 'waiting') setUpdateNotice('busy');
+      else if (job?.status === 'failed') setUpdateNotice('failed');
+      else setUpdating(true);
     } catch (e) {
-      const status = e && typeof e === 'object' ? (e as { status?: number }).status : undefined;
-      if (status === 409) {
-        setUpdateNotice('busy');
-      } else {
-        setActionError(e instanceof Error ? e.message : String(e));
-      }
+      setActionError(e instanceof Error ? e.message : String(e));
     } finally {
       setUpdateBusy(false);
     }

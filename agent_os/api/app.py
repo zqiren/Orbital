@@ -13,6 +13,7 @@ import logging
 import logging.handlers
 import os
 import sys
+import time
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import PlainTextResponse
@@ -172,6 +173,22 @@ def start_sub_agent_status(setup_engine, ws_manager) -> None:
     enter the app lifespan do not probe the developer's real CLIs."""
     settings_routes.start_sub_agent_status_updates(
         setup_engine, ws_manager, warm_after=STARTUP_SWEEP_DELAY_S)
+
+
+def agents_in_use(project_store, agent_manager, now: float | None = None) -> set[str]:
+    """Spec 232: the agents pinned in a session active in the last 30 days,
+    in any project. Reads session logs: call it off the event loop."""
+    from agent_os.agents.cli_updates import USED_WITHIN_S
+    from agent_os.api.routes.workbench import _parse_ts
+
+    since = (now if now is not None else time.time()) - USED_WITHIN_S
+    used = set()
+    for project in project_store.list_projects():
+        for row in agent_manager.list_sessions(project["project_id"]):
+            at = _parse_ts(row.get("last_activity_at"))
+            if row.get("pinned_target") and at is not None and at.timestamp() >= since:
+                used.add(row["pinned_target"])
+    return used
 
 
 def schedule_sandbox_grant_refresh(platform_provider, workspaces: list[str]):
@@ -708,8 +725,10 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
         # In-app upgrade (agent_os/updater.py): installs only in the packaged
         # app, with the desktop shell's quit hooks; inert everywhere else.
         updater.configure(ws_manager, offered=lambda: checker.status)
+        # An agent's update counts as work: npm cut off half way leaves no CLI.
         updater.register_work_probe(lambda: updater.count_busy_projects(
-            project_store, agent_manager, sub_agent_manager))
+            project_store, agent_manager, sub_agent_manager)
+            + int(settings_routes.agent_updates().installing))
         await asyncio.to_thread(updater.get_updater().on_startup)
 
     @app.on_event("shutdown")
@@ -789,9 +808,12 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
         sub_agent_config_store=sub_agent_config_store,
         ws_manager=ws_manager,
         project_store=project_store,
-        # Spec 116 D8: the update route refuses while a worker is alive.
+        # Spec 232: an update waits until no process of the agent is left.
         sub_agent_manager=sub_agent_manager,
     )
+    settings_routes.agent_updates().used_agents = (
+        lambda: agents_in_use(project_store, agent_manager))
+    agent_manager._agent_updates = settings_routes.agent_updates()
     app.include_router(settings_routes.router)
 
     # 7a-update. In-app upgrade (agent_os/updater.py)

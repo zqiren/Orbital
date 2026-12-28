@@ -7,7 +7,7 @@
  * the phone's project list both draw: the notices and the connection line.
  */
 
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { X } from '../icons';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
@@ -136,7 +136,11 @@ export function SidebarNotices({ projects, importFailed = false, importLeft, imp
   );
 }
 
-export function ConnectionLine({ connectionState }: { connectionState: SidebarConnection }) {
+export function ConnectionLine({ connectionState, trailing }: {
+  connectionState: SidebarConnection;
+  /** At the line's right end (the desktop's agent update count). */
+  trailing?: ReactNode;
+}) {
   const t = useT();
   const updatePillShown = useUpdatePillShown();
   return (
@@ -168,6 +172,7 @@ export function ConnectionLine({ connectionState }: { connectionState: SidebarCo
               ? t('sidebar.conn.daemonOffline')
               : t('sidebar.conn.disconnected')}
       </span>
+      {trailing}
     </div>
   );
 }

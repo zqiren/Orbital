@@ -218,28 +218,3 @@ class TestAuthGate:
         result = await manager.start("p1", "claude-code", session_id="s1")
         assert "click Update" in result
         assert manager.last_start_failure_meta("p1", "claude-code")["reason"] == "update_needed"
-
-
-# ---------------------------------------------------------------------------
-# Spec 116 D8 — is a worker of this agent alive anywhere?
-# ---------------------------------------------------------------------------
-
-class TestHasLiveAdapter:
-
-    def test_registered_adapter_counts_even_when_idle(self):
-        manager = SubAgentManager(_ProcessManager())
-        manager._adapters[make_session_key("p1", "s1")] = {
-            "claude-code": SimpleNamespace(is_alive=lambda: True)}
-        assert manager.has_live_adapter("claude-code") is True
-        assert manager.has_live_adapter("codex") is False
-
-    def test_dead_transport_does_not_count(self):
-        manager = SubAgentManager(_ProcessManager())
-        manager._adapters[make_session_key("p1", "s1")] = {
-            "claude-code": SimpleNamespace(is_alive=lambda: False)}
-        assert manager.has_live_adapter("claude-code") is False
-
-    def test_adapter_without_is_alive_counts(self):
-        manager = SubAgentManager(_ProcessManager())
-        manager._adapters[make_session_key("p2", "s9")] = {"claude-code": object()}
-        assert manager.has_live_adapter("claude-code") is True

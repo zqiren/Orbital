@@ -47,6 +47,7 @@ from agent_os.daemon_v2.fanout import (
     STALL_AFTER_S as _FANOUT_STALL_AFTER_S,
 )
 from agent_os.daemon_v2.sub_agent_visibility import resolve_visible_sub_agent_slugs
+from agent_os.daemon_v2.update_gate import UpdateGate, process_alive
 from agent_os.daemon_v2.models import (
     SessionKey,
     detect_os,
@@ -120,6 +121,9 @@ class _QueuedPrompt:
     # steer) but reads not-running on every user-facing surface, and its
     # live output is not broadcast (``_published_status``).
     hidden: bool = False
+    # ``send(fresh=True)`` held during an update (spec 232): the thread is
+    # reset when it goes out.
+    fresh: bool = False
 
 
 #: The loopback entries every seat-holder needs in NO_PROXY (spec 184 §5.2).
@@ -338,6 +342,8 @@ class SubAgentManager:
         # Strong refs for queued-prompt drains that must first rebuild a dead
         # transport (spec 098); see _rebuild_and_drain.
         self._rebuild_tasks: set[asyncio.Task] = set()
+        # Strong refs to the tasks that send what an update held (spec 232).
+        self._release_tasks: set[asyncio.Task] = set()
         # "Approve all" is Orbital's existing temporary (10 minute) bypass,
         # never a request for a provider-persistent allow grant.
         self._permission_bypass_until: dict[tuple[str, str, str], float] = {}
@@ -1138,6 +1144,14 @@ class SubAgentManager:
         kind = getattr(getattr(manifest, "runtime", None), "transport", None)
         if kind not in ("sdk", "codex-appserver") or self._setup_engine is None:
             return None
+        if self.is_updating(slug):
+            from agent_os.daemon_v2.worker_commands import ProbeDeferred
+            raise ProbeDeferred(slug)
+        with self._gate.use(slug):
+            return await self._probe_worker_commands(slug, kind, workspace)
+
+    async def _probe_worker_commands(self, slug: str, kind: str,
+                                     workspace: str) -> list[dict] | None:
         try:
             # Off the loop: resolving the binary can probe it by subprocess,
             # and the env reads keys from the Keychain (spec 171 A3).
@@ -1177,7 +1191,8 @@ class SubAgentManager:
         without leaving a session behind: its transport allows it and its
         login did not just fail on a dispatch (``auth_expired``). Readiness
         (installed, signed in) is the caller's test; nothing is spawned."""
-        if self._ask_once_kind(slug) is None or self._setup_engine is None:
+        if (self._ask_once_kind(slug) is None or self._setup_engine is None
+                or self.is_updating(slug)):
             return False
         try:
             for status in self._setup_engine.check_all_cached() or []:
@@ -1194,10 +1209,17 @@ class SubAgentManager:
         dispatch, but no session or history is written, no tools run, and the
         process is stopped before returning. Raises ``ValueError`` for an
         agent that cannot answer that way (nothing is spawned) and
-        ``RuntimeError`` when the turn fails. The caller bounds the time."""
+        ``RuntimeError`` when the turn fails or the agent is being updated.
+        The caller bounds the time."""
         kind = self._ask_once_kind(slug)
         if kind is None or self._setup_engine is None:
             raise ValueError(f"{slug} cannot answer a one-off question")
+        if self.is_updating(slug):
+            raise RuntimeError(f"{slug} is being updated")
+        with self._gate.use(slug):
+            return await self._ask_once(slug, kind, prompt, cwd=cwd)
+
+    async def _ask_once(self, slug: str, kind: str, prompt: str, *, cwd: str) -> str:
         # Off the loop: resolving the binary can probe it by subprocess, and
         # the env reads keys from the Keychain (spec 171 A3).
         config = await asyncio.to_thread(
@@ -1876,9 +1898,10 @@ class SubAgentManager:
             if isinstance(start_env, dict) and DISPATCH_TOKEN_ENV in start_env:
                 env = {**start_env, DISPATCH_TOKEN_ENV: token}
         try:
-            return await record_fork.run_fork(
-                transport, text, store=store, allow_write=allow, env=env,
-                dispatch_mcp=dispatch_mcp, cut=cut, **reply_form)
+            with self._gate.use(handle):
+                return await record_fork.run_fork(
+                    transport, text, store=store, allow_write=allow, env=env,
+                    dispatch_mcp=dispatch_mcp, cut=cut, **reply_form)
         finally:
             if token is not None:
                 self._dispatch_tokens.pop(token, None)
@@ -2009,19 +2032,150 @@ class SubAgentManager:
             }
         return None
 
-    def has_live_adapter(self, handle: str) -> bool:
-        """Spec 116 D8: is an adapter for ``handle`` registered in ANY session
-        whose transport is not known-dead? An idle SDK worker still holds its
-        CLI process, so "idle" is not "safe to replace the binary under"."""
-        for slate in self._adapters.values():
+    # ------------------------------------------------------------------
+    # Updating an agent's CLI (spec 232 §5.4)
+    # ------------------------------------------------------------------
+
+    @property
+    def _gate(self) -> UpdateGate:
+        # setdefault: tolerates instances built without __init__ (tests).
+        return self.__dict__.setdefault("_update_gate", UpdateGate())
+
+    def is_updating(self, handle: str) -> bool:
+        return handle in self._gate.updating
+
+    def begin_update(self, handle: str) -> bool:
+        """Mark ``handle`` as being updated if Orbital has no process of it
+        and none on the way; False (nothing marked) otherwise. No ``await``
+        inside, so a send has either been counted or sees the mark."""
+        gate = self._gate
+        self._settle_undead(handle)
+        if (gate.uses[handle] or gate.stopping(handle) or gate.stuck(handle)
+                or any(handle in slate for slate in self._adapters.values())
+                or any(key[2] == handle for key in self._flights())):
+            return False
+        gate.updating.add(handle)
+        return True
+
+    def end_update(self, handle: str) -> None:
+        """The install is over, well or badly: send what it held. Each
+        conversation stays held until its first message is dispatched, so a
+        new message cannot pass the older ones."""
+        gate = self._gate
+        for key in [k for k, queue in self._prompt_queues.items()
+                    if k[2] == handle and queue]:
+            gate.releasing.add(key)
+            task = asyncio.create_task(self._release_held(key),
+                                       name=f"release-{key[0]}-{handle}")
+            self._release_tasks.add(task)
+            task.add_done_callback(self._release_tasks.discard)
+        gate.updating.discard(handle)
+
+    def stuck_after_stop(self, handle: str) -> bool:
+        """A stop of this agent ended without confirming its process dead,
+        and that process still runs."""
+        return bool(self._gate.stuck(handle))
+
+    def _settle_undead(self, handle: str) -> None:
+        """Forget the unconfirmed processes of ``handle`` that have died, and
+        release the broken slot kept for them."""
+        gate = self._gate
+        stuck = gate.stuck(handle)
+        for key in [k for k in gate.undead
+                    if k[2] == handle and k not in gate.teardowns and k not in stuck]:
+            del gate.undead[key]
+            adapter = self._adapters.get(make_session_key(key[0], key[1]), {}).get(handle)
+            if adapter is not None and getattr(adapter, "_broken", False) is True:
+                self._release_slot(*key)
+
+    def _hold_for_update(self, key: tuple[str, str, str], prompt: _QueuedPrompt) -> str:
+        queue = self._prompt_queues.setdefault(key, deque())
+        queue.append(prompt)
+        return (f"Message queued for {key[2]} (position {len(queue)}): it is being "
+                f"updated and gets the message when the update ends. "
+                f"Transcript: {prompt.transcript_path}")
+
+    async def _release_held(self, key: tuple[str, str, str]) -> None:
+        """Send the first message an update held in this conversation; the
+        rest follow one by one at each turn end (``_on_prompt_turn_closed``).
+
+        It leaves the queue under the lifecycle lock, like a delete and the
+        normal advance, so each has a definite order. If it cannot start, it
+        and everything behind it get the "not sent" marker."""
+        project_id, session_id, handle = key
+        gate = self._gate
+        lock = self._get_lock(project_id, session_id=session_id)
+        try:
+            async with lock:
+                queue = self._prompt_queues.get(key)
+                if not queue:
+                    self._prompt_queues.pop(key, None)
+                    return
+                prompt = queue.popleft()
+            try:
+                with gate.use(handle):
+                    result = await self._send_admitted(
+                        project_id, handle, prompt.message,
+                        session_id=session_id, dispatch_id=prompt.dispatch_id,
+                        initiator=prompt.initiator, daemon_turn=prompt.daemon_turn,
+                        held_row=prompt.held_row, hidden=prompt.hidden,
+                        fresh=prompt.fresh)
+            except Exception:
+                logger.exception("sending %s/%s its held message raised",
+                                 project_id, handle)
+                result = "Error: send raised"
+            if not result.startswith("Error"):
+                return
+            logger.warning("held message for %s/%s could not go out: %s",
+                           project_id, handle, result)
+            async with lock:
+                dropped = self._prompt_queues.pop(key, None)
+                # From here a new message is sent (and refused) on its own.
+                gate.releasing.discard(key)
+            dropped = [prompt, *(dropped or ())]
+            await self._mark_queued_prompts_dropped(
+                dropped, project_id, handle, session_id=session_id,
+                why="the sub-agent was no longer available before dispatch",
+            )
+        finally:
+            gate.releasing.discard(key)
+
+    async def stop_unused_workers(self, handle: str, unused_s: float) -> None:
+        """Stop the workers of ``handle`` nothing has used for ``unused_s``
+        seconds, so its waiting update can start. The user asked for that
+        update; no other agent of those conversations is touched."""
+        for (project_id, session_id), slate in list(self._adapters.items()):
             adapter = slate.get(handle)
-            if adapter is None:
+            if adapter is None or not self._unused_for(
+                    adapter, project_id, session_id, handle, unused_s):
                 continue
-            is_alive = getattr(adapter, "is_alive", None)
-            if callable(is_alive) and is_alive() is False:
-                continue
+            logger.info("stopping %s of project %s session %s, unused, for its update",
+                        handle, project_id, session_id)
+            await self.stop(project_id, handle, session_id=session_id)
+
+    def _unused_for(self, adapter, project_id: str, session_id: str, handle: str,
+                    unused_s: float) -> bool:
+        if self._gate.uses[handle]:
+            return False
+        if adapter.is_alive() is False:
             return True
-        return False
+        key = (project_id, session_id, handle)
+        if (key in self._prompt_active or self._prompt_queues.get(key)
+                or self._adapter_status(adapter, *key) != "idle"
+                or self._awaiting_approval(adapter, *key)
+                or self.background_commands(*key)):
+            return False
+        jobs = getattr(self, "_job_registry", None)
+        if jobs is not None and any(j["state"] == "running" for j in
+                                    jobs.list_jobs(project_id, session_id)):
+            return False
+        now = time.monotonic()
+        clock = self.__dict__.setdefault("_last_worker_activity", {})
+        if now - clock.setdefault(make_session_key(project_id, session_id), now) < unused_s:
+            return False
+        background = self.seconds_since_background_activity(
+            project_id, session_id=session_id)
+        return background is None or background >= unused_s
 
     async def _gate_status(self, handle: str):
         """The setup status the pre-dispatch gates decide on: the last status
@@ -2956,6 +3110,7 @@ class SubAgentManager:
             def _done(t, _key=key):
                 if flights.get(_key) is t:
                     del flights[_key]
+                self._gate.freed()
             task.add_done_callback(_done)
         return task
 
@@ -3102,8 +3257,37 @@ class SubAgentManager:
         if dispatch_id is None:
             from uuid import uuid4
             dispatch_id = f"{session_id}:{uuid4().hex[:8]}"
+        prompt_key = (project_id, session_id, handle)
+        # Spec 232: from here to the count below nothing suspends, so an
+        # update either sees this send or is seen by it.
+        if self._gate.holds(prompt_key):
+            transcript = self._transcripts.get(prompt_key)
+            return self._hold_for_update(prompt_key, _QueuedPrompt(
+                message=message, dispatch_id=dispatch_id,
+                transcript_path=transcript.filepath if transcript else "unknown",
+                initiator=initiator, daemon_turn=daemon_turn, held_row=held_row,
+                hidden=hidden, fresh=fresh))
+        with self._gate.use(handle):
+            return await self._send_admitted(
+                project_id, handle, message, session_id=session_id, depth=depth,
+                fresh=fresh, dispatch_id=dispatch_id, initiator=initiator,
+                daemon_turn=daemon_turn, held_row=held_row, hidden=hidden)
+
+    async def _send_admitted(self, project_id: str, handle: str, message: str,
+                             *, session_id: str, dispatch_id: str, initiator: str,
+                             depth: int = 0, fresh: bool = False,
+                             daemon_turn: bool = False,
+                             held_row: "HeldUserRow | None" = None,
+                             hidden: bool = False) -> str:
+        """``send`` once no update holds this worker."""
         sk = make_session_key(project_id, session_id)
         prompt_key = (project_id, session_id, handle)
+        # This worker is being stopped (the idle sweep, the user's Stop): it
+        # still has its slot, but dispatching into it would answer "not
+        # running". Wait for the stop, then start it again below.
+        teardowns = self._gate.teardowns.get(prompt_key)
+        if teardowns:
+            await asyncio.wait(set(teardowns))
         # Spec 184: a takeover rebuild of this worker is in flight (started
         # at pin time, or by a concurrent send): wait for it, then send into
         # whatever it left in the slot. Never a second rebuild.
@@ -3484,8 +3668,10 @@ class SubAgentManager:
         """Whether a user's send to ``handle`` may hold its chat row back
         until dispatch: the worker is already running in this session, so
         nothing spawns before the dispatch (a spawn keeps the old order:
-        row first, then the start)."""
+        row first, then the start). Yes too while an update holds it."""
         session_id = self._resolve_session_id(session_id)
+        if self._gate.holds((project_id, session_id, handle)):
+            return True
         return handle in self._adapters.get(make_session_key(project_id, session_id), {})
 
     def list_held_prompts(self, project_id: str) -> list[dict]:
@@ -3587,8 +3773,9 @@ class SubAgentManager:
           error, a CLI without steering), so the task was stopped after all
           rather than the button doing nothing.
         - ``{"status": "refused", "sent": False, "queued": True, "reason":
-          "turn_ended" | "timeout" | "not_steerable"}``: not steered and
-          nothing stopped; it goes out when the turn ends. The turn was just
+          "turn_ended" | "timeout" | "not_steerable" | "updating"}``: not
+          steered and nothing stopped; it goes out when the turn (or the
+          agent's update) ends. The turn was just
           over, or the worker did not answer in time (it may yet have taken
           it, so stopping or re-sending now could deliver it twice), or the
           row is a worker command, which never goes into a running turn.
@@ -3600,6 +3787,9 @@ class SubAgentManager:
             if prompt is None:
                 return {"status": "gone", "sent": False}
             handle = key[2]
+            if self._gate.holds(key):
+                return {"status": "refused", "sent": False, "queued": True,
+                        "reason": "updating"}
             adapter = self._adapters.get(
                 make_session_key(project_id, session_id), {}).get(handle)
             into = (self._running_user_turn(project_id, session_id, handle)
@@ -3630,37 +3820,38 @@ class SubAgentManager:
             queue.remove(prompt)
             queue.appendleft(prompt)
             pending = self._prompt_queues.pop(key, None)
-        try:
-            await self.stop_for_user(project_id, handle, session_id=session_id)
-        except Exception:
-            # The queue is in our hands now: a stop that raises (live
-            # 2026-12-02, Windows: the process-tree reap raised
-            # psutil.AccessDenied) must not take the user's queued messages
-            # with it. They are handed to send() all the same, which
-            # respawns the worker, queues behind a turn that survived, or
-            # writes each one's row and "not sent" marker.
-            logger.exception("send now: stopping %s/%s raised; sending its "
-                             "queued messages anyway", project_id, handle)
-        while pending:
-            item = pending.popleft()
+        with self._gate.use(handle):   # stopped only to start again
             try:
-                result = await self.send(
-                    project_id, handle, item.message,
-                    session_id=session_id, dispatch_id=item.dispatch_id,
-                    initiator=item.initiator, daemon_turn=item.daemon_turn,
-                    held_row=getattr(item, "held_row", None),
-                    **({"hidden": True} if getattr(item, "hidden", False) else {}),
-                )
+                await self.stop_for_user(project_id, handle, session_id=session_id)
             except Exception:
-                logger.exception("send now to %s/%s raised", project_id, handle)
-                result = "Error: send raised"
-            if result.startswith("Error"):
-                pending.appendleft(item)
-                await self._mark_queued_prompts_dropped(
-                    pending, project_id, handle, session_id=session_id,
-                    why="the sub-agent was no longer available before dispatch",
-                )
-                break
+                # The queue is in our hands now: a stop that raises (live
+                # 2026-12-02, Windows: the process-tree reap raised
+                # psutil.AccessDenied) must not take the user's queued messages
+                # with it. They are handed to send() all the same, which
+                # respawns the worker, queues behind a turn that survived, or
+                # writes each one's row and "not sent" marker.
+                logger.exception("send now: stopping %s/%s raised; sending its "
+                                 "queued messages anyway", project_id, handle)
+            while pending:
+                item = pending.popleft()
+                try:
+                    result = await self.send(
+                        project_id, handle, item.message,
+                        session_id=session_id, dispatch_id=item.dispatch_id,
+                        initiator=item.initiator, daemon_turn=item.daemon_turn,
+                        held_row=getattr(item, "held_row", None),
+                        **({"hidden": True} if getattr(item, "hidden", False) else {}),
+                    )
+                except Exception:
+                    logger.exception("send now to %s/%s raised", project_id, handle)
+                    result = "Error: send raised"
+                if result.startswith("Error"):
+                    pending.appendleft(item)
+                    await self._mark_queued_prompts_dropped(
+                        pending, project_id, handle, session_id=session_id,
+                        why="the sub-agent was no longer available before dispatch",
+                    )
+                    break
         out = {"status": "sent", "sent": True}
         if fallback:
             out["fallback"] = "stop_and_send"
@@ -4382,7 +4573,7 @@ class SubAgentManager:
             # rebuilt process. Only the head counts; a user message behind a
             # daemon turn is handled when it reaches the head.
             head = queue[0]
-            if transport_dead or self._takeover_due(
+            if transport_dead or head.fresh or self._takeover_due(
                     adapter, head.initiator, head.daemon_turn) \
                     or await self._spawn_config_stale(
                         project_id, handle, adapter, session_id=session_id):
@@ -4435,11 +4626,19 @@ class SubAgentManager:
         they did before. If the rebuild fails, every prompt not yet handed
         over gets a timeline row instead of vanishing.
         """
+        with self._gate.use(handle):
+            await self._rebuild_and_drain_admitted(project_id, handle, session_id)
+
+    async def _rebuild_and_drain_admitted(self, project_id: str, handle: str,
+                                          session_id: str) -> None:
         key = (project_id, session_id, handle)
         async with self._get_lock(project_id, session_id=session_id):
             pending = self._prompt_queues.pop(key, None)
         logger.info("queued prompts for %s/%s wait on a dead or outdated "
                     "transport — rebuilding it with resume", project_id, handle)
+        # Only the head resets the thread: a reset further back would stop
+        # the turn the head just started.
+        fresh = bool(pending) and pending[0].fresh
         while pending:
             prompt = pending.popleft()
             try:
@@ -4450,7 +4649,9 @@ class SubAgentManager:
                     daemon_turn=prompt.daemon_turn,
                     held_row=getattr(prompt, "held_row", None),
                     **({"hidden": True} if getattr(prompt, "hidden", False) else {}),
+                    **({"fresh": True} if fresh else {}),
                 )
+                fresh = False
             except Exception:
                 logger.exception("rebuild of %s/%s for a queued prompt failed",
                                  project_id, handle)
@@ -5322,6 +5523,7 @@ class SubAgentManager:
             self._kill_confirm_and_release(project_id, session_id, handle),
             name=f"teardown-{project_id}-{handle}",
         )
+        self._gate.track_teardown(prompt_key, teardown)
         try:
             result = await asyncio.wait_for(
                 asyncio.shield(teardown), timeout=self.TEARDOWN_WAIT_BUDGET,
@@ -5393,14 +5595,6 @@ class SubAgentManager:
         if not victims:
             return True
 
-        def _is_alive(p) -> bool:
-            try:
-                return p.is_running() and p.status() != _psutil.STATUS_ZOMBIE
-            except _psutil.NoSuchProcess:
-                return False
-            except _psutil.Error:
-                return True     # cannot tell: not confirmed dead
-
         def _wait(procs: list) -> list:
             """Who is still alive after ``grace_s``. ``wait_procs`` raises
             ``AccessDenied`` on Windows for a process we may not open for
@@ -5410,10 +5604,10 @@ class SubAgentManager:
                 return _psutil.wait_procs(procs, timeout=grace_s)[1]
             except _psutil.Error:
                 deadline = time.monotonic() + grace_s
-                alive = [p for p in procs if _is_alive(p)]
+                alive = [p for p in procs if process_alive(p)]
                 while alive and time.monotonic() < deadline:
                     time.sleep(0.05)
-                    alive = [p for p in alive if _is_alive(p)]
+                    alive = [p for p in alive if process_alive(p)]
                 return alive
 
         alive = _wait(victims)
@@ -5454,7 +5648,12 @@ class SubAgentManager:
             if isinstance(registry, BackgroundWorkRegistry):
                 doomed = registry.live_commands(project_id, session_id, handle)
 
-            victims = self._snapshot_kill_targets(adapter)
+            # With what an earlier stop could not confirm dead: that stop's
+            # transport has forgotten its process.
+            key = (project_id, session_id, handle)
+            victims = [*self._snapshot_kill_targets(adapter),
+                       *self._gate.undead.get(key, [])]
+            self._gate.undead[key] = victims
             try:
                 await asyncio.wait_for(
                     adapter.stop(), timeout=self.ADAPTER_STOP_TIMEOUT,
@@ -5473,19 +5672,8 @@ class SubAgentManager:
                 self._reap_stragglers, victims, self.STOP_CONFIRM_GRACE,
             )
             if confirmed:
-                adapters.pop(handle, None)
-                if not adapters:
-                    self._adapters.pop(sk, None)
-                self._revoke_dispatch_token(adapter)
-                # The per-spawn composition dies with the spawn that read it.
-                # Only once the process is CONFIRMED dead: an unkillable slot
-                # keeps its file, and the spawn-time gc_stale sweeps it later.
-                from agent_os.agents.composition import unlink_rendered
-                unlink_rendered(
-                    getattr(adapter, "_rendered_config_path", None))
-                if isinstance(registry, BackgroundWorkRegistry):
-                    registry.clear(project_id, session_id, handle)
-                self._publish_status(project_id, session_id, handle)
+                del self._gate.undead[key]
+                self._release_slot(project_id, session_id, handle, adapter)
             else:
                 # NEVER pop-and-leak: keep the slot so the process stays
                 # addressable; broken refuses reuse; Part F's backstop
@@ -5505,6 +5693,29 @@ class SubAgentManager:
                 project_id, session_id, handle, doomed,
             )
         return "stopped"
+
+    def _release_slot(self, project_id: str, session_id: str, handle: str,
+                      adapter=None) -> None:
+        """Free a worker's slot once its processes are confirmed dead.
+        ``adapter``: the one that was stopped (``list_active`` may have
+        cleared its slot meanwhile); default the slot's own."""
+        sk = make_session_key(project_id, session_id)
+        adapters = self._adapters.get(sk, {})
+        held = adapters.pop(handle, None)
+        adapter = adapter if adapter is not None else held
+        if not adapters:
+            self._adapters.pop(sk, None)
+        self._revoke_dispatch_token(adapter)
+        # The per-spawn composition dies with the spawn that read it.
+        # Only once the process is CONFIRMED dead: an unkillable slot
+        # keeps its file, and the spawn-time gc_stale sweeps it later.
+        from agent_os.agents.composition import unlink_rendered
+        unlink_rendered(getattr(adapter, "_rendered_config_path", None))
+        from agent_os.daemon_v2.background_work import BackgroundWorkRegistry
+        registry = getattr(self._process_manager, "background_work", None)
+        if isinstance(registry, BackgroundWorkRegistry):
+            registry.clear(project_id, session_id, handle)
+        self._publish_status(project_id, session_id, handle)
 
     async def _report_background_loss(self, project_id: str, session_id: str,
                                       handle: str, commands: list[str]) -> None:
@@ -5996,8 +6207,12 @@ class SubAgentManager:
         try:
             lock = self._get_lock(project_id, session_id=session_id)
             async with lock:
-                adapters = self._adapters.get(sk, {})
-                handles = list(adapters.keys())
+                # With the agents whose messages an update holds: no worker
+                # runs, but the messages must not go out after this.
+                handles = [*self._adapters.get(sk, {}),
+                           *(h for (pid, sid, h) in self._prompt_queues
+                             if (pid, sid) == (project_id, session_id)
+                             and h not in self._adapters.get(sk, {}))]
             for handle in handles:
                 try:
                     await self.stop(project_id, handle, session_id=session_id)
@@ -6033,7 +6248,8 @@ class SubAgentManager:
         terminated, killed and confirmed here."""
         if procs is None:
             procs = self.snapshot_worker_procs()
-        sessions = list(self._adapters)
+        sessions = list({*self._adapters, *(make_session_key(pid, sid)
+                                            for pid, sid, _ in self._prompt_queues)})
         if sessions:
             logger.info("SubAgentManager shutdown: stopping workers in %d session(s)",
                         len(sessions))
@@ -6105,8 +6321,25 @@ class SubAgentManager:
                 })
             else:
                 dead.append(handle)
+        if not published:
+            # Spec 232: a message held by an update is work in flight for the
+            # daemon (Orbital's turn ended to wait for it). The user sees the
+            # message waiting, not a running agent.
+            for (pid, sid, handle) in {*self._prompt_queues, *self._gate.releasing}:
+                if ((pid, sid) == (project_id, session_id) and handle not in adapters
+                        and self._gate.holds((pid, sid, handle))):
+                    result.append({"handle": handle, "display_name": handle,
+                                   "status": "running", "awaiting_approval": False,
+                                   "permission_mode": None})
         for handle in dead:
-            self._revoke_dispatch_token(adapters.pop(handle, None))
+            adapter = adapters.pop(handle, None)
+            key = (project_id, session_id, handle)
+            # A dead reader reads not-alive before its CLI has been killed
+            # (spec 098): an update must not start under that process.
+            left = [p for p in self._snapshot_kill_targets(adapter) if process_alive(p)]
+            if left and key not in self._gate.teardowns:
+                self._gate.undead[key] = left
+            self._revoke_dispatch_token(adapter)
             logger.debug("cleaned stale adapter %s for %s", handle, sk)
         if not adapters:
             self._adapters.pop(sk, None)
@@ -6172,8 +6405,9 @@ class SubAgentManager:
         if status in ("running", "background-running"):
             if key not in starts:
                 starts[key] = datetime.now(timezone.utc).isoformat()
-        else:
-            starts.pop(key, None)
+        elif starts.pop(key, None) is not None:
+            # Also after a turn the CLI ran on its own (a background job's report).
+            self._note_worker_activity(key[0], key[1])
 
     def turn_starts(self, project_id: str) -> dict[str, str]:
         """``{session_id: ISO}``: the earliest open worker turn per session."""

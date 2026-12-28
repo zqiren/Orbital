@@ -41,12 +41,17 @@ const spies = {
   onNewInProject: vi.fn(), onOpenAutomations: vi.fn(), onOpenProjectSettings: vi.fn(), onNewProject: vi.fn(),
   onImportProjects: vi.fn(), onSearch: vi.fn(), onNewSession: vi.fn(),
 };
+const NO_UPDATES: DesktopSidebarProps['agentUpdates'] = {
+  rows: [], heldUntil: 0, quiet: false, ran: false, hidden: false, open: false, view: null,
+  start: vi.fn(), toggle: vi.fn(), close: vi.fn(), reopen: vi.fn(),
+};
 function Harness({ start = { name: 'list' }, ...over }: { start?: Route } & Partial<DesktopSidebarProps>) {
   const [route, setRoute] = useState<Route>(start);
   return (
     <>
       <button type="button" onClick={() => setRoute({ name: 'project', projectId: 'p2', sessionId: 'c1' })}>elsewhere</button>
       <DesktopSidebar
+        agentUpdates={NO_UPDATES}
         projects={PROJECTS} agentStatuses={{}} statusSummaries={{}} pendingApprovals={{}} subAgentsRunning={{}}
         unreadCounts={{}} route={route} connectionState="connected" waiting={false} todoCount={0} todoNeedsYou={false}
         importing={false} importFailed={false} onRetryImport={vi.fn()} onDismissImportFailure={vi.fn()}

@@ -320,6 +320,8 @@ def settings_env(monkeypatch, tmp_path):
     engine, probes, state = _stub_engine(tmp_path, delay=0.05)
     monkeypatch.setattr(routes, "_setup_engine", engine)
     monkeypatch.setattr(routes, "_sub_agent_config_store", None)
+    # An earlier test's app leaves its own behind, with that app's engine.
+    monkeypatch.setattr(routes, "_agent_updates", None)
 
     async def no_models(*_a, **_kw):
         return None

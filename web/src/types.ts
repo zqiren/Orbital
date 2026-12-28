@@ -1401,6 +1401,11 @@ export interface SubAgentsUpdatedEvent {
   reason?: 'status' | 'models';
 }
 
+// The update card's rows changed (spec 232): read them again.
+export interface AgentUpdatesChangedEvent {
+  type: 'agent_updates.changed';
+}
+
 export interface TriggerCreatedEvent {
   type: 'trigger.created';
   project_id: string;
@@ -1647,6 +1652,7 @@ export type WebSocketEvent =
   | LoginFailedEvent
   | LoginInputNeededEvent
   | SubAgentsUpdatedEvent
+  | AgentUpdatesChangedEvent
   | QuotaUpdatedEvent
   | AccountsUpdatedEvent
   | UpdateAvailableEvent

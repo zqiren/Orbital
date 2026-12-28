@@ -18,6 +18,8 @@ import { useWebSocket, type ConnectionState } from './hooks/useWebSocket';
 import { listenForPathCheckInvalidation } from './utils/pathCheckStore';
 import { bumpPricingVersion } from './budget/pricingVersion';
 import UpdatePill from './components/UpdatePill';
+import AgentUpdateCard from './components/AgentUpdateCard';
+import { useAgentUpdates } from './hooks/useAgentUpdates';
 import type {
   AgentRunStatus,
   ApprovalRequestEvent,
@@ -441,6 +443,9 @@ export default function App() {
     setMobileView('content');
   });
   useNewSessionShortcut(() => handleNewSession());
+  // Kept here, not in the sidebar: a folded sidebar must not forget the run.
+  const agentUpdates = useAgentUpdates(!isMobile);
+  const [updateCorner, setUpdateCorner] = useState<HTMLElement | null>(null);
   // ⌘B / Ctrl+B folds the sidebar; ⌘⇧B, which folded the session column that
   // is now part of it, does the same.
   useAppShortcut('projects', isMobile ? undefined : toggleSidebar);
@@ -967,6 +972,7 @@ export default function App() {
       ) : (
         <DesktopSidebar
           {...sidebarProps}
+          agentUpdates={agentUpdates}
           todoNeedsYou={todoNeedsYou}
           onSearch={() => setSearchOpen(true)}
           onWorkbench={handleOpenWorkbench}
@@ -989,7 +995,7 @@ export default function App() {
           each route's page is a rounded `.sheet` inset into it (index.css).
           The sheet pads its own content past the macOS band, so <main> clears
           the band only on a phone, where there is no sheet. */}
-      <main className={`flex-1 min-w-0 overflow-hidden flex flex-col max-md:pt-titlebar max-md:bg-card ${contentHidden ? 'hidden' : ''}`}>
+      <main className={`relative flex-1 min-w-0 overflow-hidden flex flex-col max-md:pt-titlebar max-md:bg-card ${contentHidden ? 'hidden' : ''}`}>
         {/* Phone header (spec 154 §5.9): the Orbital mark goes home, the
             right button opens the project list. An open project draws its
             own single row instead (batch 1214). */}
@@ -1100,6 +1106,7 @@ export default function App() {
                   route={route}
                   setRoute={setRoute}
                   onRefreshProject={refreshProject}
+                  updateCorner={setUpdateCorner}
                 />
               )}
             </ProjectDetail>
@@ -1149,6 +1156,8 @@ export default function App() {
         {route.name === 'blocked' && (
           <div data-testid="blocked-route-stub" />
         )}
+
+        {!isMobile && <AgentUpdateCard updates={agentUpdates} corner={updateCorner} />}
       </main>
 
       {/* New Project is a modal overlay (backlog #25), not page content —
