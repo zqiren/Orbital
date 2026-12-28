@@ -103,6 +103,9 @@ class FakeManager:
         return {"status": "ok", "session_id": sid, "session_uuid": sid,
                 "pinned_target": self.pinned.get(project_id)}
 
+    async def supervise_message(self, *a, **k):
+        return "", None
+
     async def inject_message(self, project_id, content, *, session_id=None, nonce=None,
                              routed_by=None, queue_meta=None):
         self.log.append(("inject", project_id))

@@ -29,6 +29,7 @@ from agent_os.agent import topic_move, topics
 from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.agent.supervisor import strip_supervisor
 from agent_os.agents.setup_engine import StaleOkView
 from agent_os.agents.setup_types import AgentSetupStatus, handshake_failed
 from agent_os.daemon_v2.job_launcher import ensure_launcher, worker_instructions
@@ -3766,7 +3767,7 @@ class SubAgentManager:
             await self._lifecycle_observer.on_message_routed(
                 project_id, handle,
                 initiator=prompt.initiator,
-                message_preview=prompt.message[:100],
+                message_preview=strip_supervisor(prompt.message)[:100],
                 transcript_path=prompt.transcript_path,
                 session_id=session_id,
                 dispatch_id=prompt.dispatch_id,

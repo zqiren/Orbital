@@ -61,6 +61,7 @@ def _make_app(workspace, *, with_sub_agent=False):
     # persisted-message assertions read a real (canonical, never subagent_) log.
     agent_manager = MagicMock()
     agent_manager.inject_message = AsyncMock(return_value="delivered")
+    agent_manager.supervise_message = AsyncMock(return_value=("", None))
 
     def _persist_mention(pid, sid, user_msg):
         uuid = sid or "proj_test_chat0001"

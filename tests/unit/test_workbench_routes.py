@@ -72,6 +72,9 @@ class FakeAgentManager:
         sid = f"minted_{self._counter}"
         return {"status": "ok", "session_id": sid, "session_uuid": sid}
 
+    async def supervise_message(self, *a, **k):
+        return "", None
+
     async def inject_message(self, project_id, content, *, session_id=None, nonce=None):
         self.injected.append((project_id, content, session_id))
         return "started"

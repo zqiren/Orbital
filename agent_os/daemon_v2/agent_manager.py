@@ -39,6 +39,9 @@ from agent_os.agent.loop import (
 from agent_os.agent.prompt_builder import PromptBuilder, PromptContext
 from agent_os.agent.providers.openai_compat import LLMProvider
 from agent_os.agent.session import Session, persist_user_row
+from agent_os.agent.supervisor import (
+    read_state as read_supervisor_state, seat_of, step as supervisor_step,
+)
 from agent_os.agent.tools.registry import ToolRegistry
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.agent.workspace_files import WorkspaceFileManager, run_session_end_routine
@@ -712,6 +715,51 @@ class AgentManager:
         if self._handles.get(make_session_key(project_id, session_id)) is not None:
             return True
         return self._resolve_session_uuid_on_disk(project_id, session_id) is not None
+
+    # ------------------------------------------------------------------
+    # Supervisor mode (agent/supervisor.py)
+    # ------------------------------------------------------------------
+
+    async def supervise_message(self, project_id: str, session_id: str | None,
+                                target: str | None, requested: bool | None,
+                                *, alone: bool = False) -> tuple[str, dict | None]:
+        """``(block, state)`` for one user message. ``block`` goes at the end
+        of the message as the model receives it (empty: nothing to add);
+        ``state`` is what to store once the message went out
+        (``store_supervisor``; None: unchanged), so a refused send leaves
+        the next one its line. ``requested`` is the toggle as the send
+        carried it; None keeps the session's stored state. ``alone``: a message that takes no line; only
+        the toggle is read."""
+        if not session_id:
+            return "", None
+        handle = self._handles.get(make_session_key(project_id, session_id))
+        if handle is not None:
+            stored = getattr(handle.session, "supervisor", None)
+        else:
+            def _read():
+                from agent_os.agent.session import read_session_start
+                found = self._resolve_session_uuid_on_disk(project_id, session_id)
+                return (read_session_start(found[1]) or {}).get("supervisor") if found else None
+            stored = await asyncio.to_thread(_read)
+        state = read_supervisor_state(stored)
+        on = state["on"] if requested is None else requested
+        seat = seat_of(target)
+        if alone:
+            return "", (None if on == state["on"] else {**state, "on": on})
+        block, told = supervisor_step(state, on=on, seat=seat)
+        new = {"on": on, "told": told}
+        return block, (None if new == state else new)
+
+    async def store_supervisor(self, project_id: str, session_id: str,
+                               state: dict) -> None:
+        """Stamp ``supervise_message``'s state on the session the message
+        went into. Never raises: the message is already out."""
+        try:
+            await retry_session_lock(
+                lambda: self.patch_session(project_id, session_id, supervisor=state))
+        except Exception:  # noqa: BLE001
+            logger.warning("supervisor state of %s/%s not stored", project_id,
+                           session_id, exc_info=True)
 
     def remove_session_worktree(self, project_id: str, worktree: dict | None, *,
                                 except_session: str | None = None,
@@ -7238,6 +7286,7 @@ class AgentManager:
                       pinned_target=_UNSET,
                       clear_routed_by: bool = False,
                       manager_card=_UNSET,
+                      supervisor: dict | None = None,
                       sub_agent_account: tuple[str, str] | None = None) -> dict:
         """Update a session's display state in memory + on disk.
 
@@ -7284,6 +7333,8 @@ class AgentManager:
                 session.set_routed_by(None)
             if manager_card is not self._UNSET:
                 session.set_manager_card(manager_card)
+            if supervisor is not None:
+                session.set_supervisor(supervisor)
 
         # Live handle path: mutate in memory (also rewrites the meta line).
         for (pid, sid), handle in self._handles.items():
@@ -7481,6 +7532,9 @@ class AgentManager:
                 # Session worktree (2026-12-03): the branch mark. Absent for a
                 # session in the project folder, as on a disk entry.
                 **self._worktree_entry(getattr(handle.session, "worktree", None)),
+                # Supervisor mode's toggle; absent when off.
+                **({"supervisor": True} if read_supervisor_state(
+                    getattr(handle.session, "supervisor", None))["on"] else {}),
             })
         # Merge in disk-only sessions not currently hydrated in memory, so the
         # sidebar shows every persisted session log. In-memory entries above

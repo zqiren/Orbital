@@ -35,6 +35,7 @@ from agent_os.agent.providers.types import (
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.skills import SkillLoader
 from agent_os.agent.skill_catalog import SkillCatalog
+from agent_os.agent.supervisor import strip_supervisor
 from agent_os.agents.setup_types import not_ready, status_ready
 from agent_os.daemon_v2.agent_md_seeder import (
     AGENT_MD_FILENAME,
@@ -45,6 +46,7 @@ from agent_os.daemon_v2.agent_md_seeder import (
 from agent_os.daemon_v2.default_skills_installer import install_default_skills
 from agent_os.daemon_v2.sub_agent_transcript import read_sub_agent_summary
 from agent_os.daemon_v2.provider_errors import ProviderConfigError
+from agent_os.daemon_v2.recap import is_worker_command
 from agent_os.onboarding.deferred_seed import DEFERRED_SEED_FIELD, ensure_project_seeded
 from agent_os.utils.file_lock import (
     FileLockError,
@@ -326,6 +328,9 @@ class InjectRequest(BaseModel):
     # worktree) or ``{"path": <an existing checkout>}``. Ignored for a session
     # that already exists (the choice is fixed); an older daemon ignores it.
     worktree: InjectWorktree | None = None
+    # Supervisor mode: the composer's toggle, stored on the session. Absent
+    # (a queued item, an automation, an older client) keeps the stored state.
+    supervisor: bool | None = None
 
     @field_validator("content")
     @classmethod
@@ -2110,7 +2115,15 @@ async def _inject_message(project_id: str, req: InjectRequest):
             if to_manager else None)
         skill_prefix = format_skill_prefix(entry["name"], entry["path"],
                                            inline_body=inline_body)
-    effective_content = attach_prefix + skill_prefix + req.content
+    # A retried message comes back with the line it was sent with; the line of
+    # this send is decided afresh below.
+    effective_content = strip_supervisor(attach_prefix + skill_prefix + req.content)
+    # Supervisor mode: the line at the end of the message as the model reads
+    # it. A worker's own command (`/compact`) goes out alone, so it gets none.
+    supervisor_line, new_supervisor = await _agent_manager.supervise_message(
+        project_id, req.session_id, req.target, req.supervisor,
+        alone=bool(req.target) and is_worker_command(effective_content))
+    turn_note += supervisor_line
 
     if req.target and _sub_agent_manager is not None:
         # Route to sub-agent (Path B: a direct send — the composer pin).
@@ -2305,6 +2318,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
         position_of = getattr(_sub_agent_manager, "queued_position", None)
         position = (position_of(project_id, mention_session_id, req.target, dispatch_id)
                     if callable(position_of) else None)
+        if new_supervisor:
+            await _agent_manager.store_supervisor(project_id, req.session_id, new_supervisor)
         if isinstance(position, int) and position > 0:
             body = {"status": "queued_behind", "handle": req.target,
                     "dispatch_id": dispatch_id, "position": position}
@@ -2349,6 +2364,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
             await _drop_unused_worktree(project_id, req.session_id, new_worktree)
             raise HTTPException(status_code=400,
                                 detail=provider_error_detail(e))
+        if new_supervisor:
+            await _agent_manager.store_supervisor(project_id, req.session_id, new_supervisor)
         # inject_message returns either a str (legacy: "queued"/"delivered"/
         # "started") or a dict (new: auto-deny-on-paused-approval branch,
         # includes status + approval_dismissed + dismissed_tool_call_id).

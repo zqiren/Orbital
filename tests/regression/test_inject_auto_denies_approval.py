@@ -250,6 +250,7 @@ class TestInjectResponseShape:
 
         # Stub agent_manager.inject_message to return the dismissal dict
         agent_manager = MagicMock()
+        agent_manager.supervise_message = AsyncMock(return_value=("", None))
 
         async def _inject(project_id, content, *, nonce=None, session_id=None):
             return {
@@ -292,6 +293,7 @@ class TestInjectResponseShape:
         agents_v2._sub_agent_manager = None
 
         agent_manager = MagicMock()
+        agent_manager.supervise_message = AsyncMock(return_value=("", None))
 
         async def _inject(project_id, content, *, nonce=None, session_id=None):
             return "delivered"

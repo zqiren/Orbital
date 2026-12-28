@@ -37,6 +37,7 @@ def _wire(monkeypatch, *, send_result="delivered"):
     ws_manager = MagicMock()
     ws_manager.broadcast = MagicMock()
     agent_manager = MagicMock()
+    agent_manager.supervise_message = AsyncMock(return_value=("", None))
     # The target send persists via the canonical resolver
     # AgentManager.persist_mention_message(project_id, session_id, user_msg),
     # which returns the ONE concrete session id threaded to dispatch + ack +

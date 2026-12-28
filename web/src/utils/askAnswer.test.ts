@@ -25,6 +25,11 @@ describe('stripTurnNote (spec 160 round 4)', () => {
     expect(parseAskAnswer(shown)).toEqual({ question: '这样理解对吗？', rest: '对，做第 1 步' });
   });
 
+  it('hides supervisor mode\'s line', () => {
+    expect(stripTurnNote('split this\n\n<orbital_supervisor>Supervisor mode is on.</orbital_supervisor>'))
+      .toBe('split this');
+  });
+
   it('leaves every other message byte-identical', () => {
     const plain = 'Fix the <b>tag</b> in README\n\nthanks';
     expect(stripTurnNote(plain)).toBe(plain);
