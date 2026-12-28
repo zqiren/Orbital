@@ -33,8 +33,9 @@ logger = logging.getLogger(__name__)
 
 JOBS_PER_ROUND = 40               # with a key; a guard, not a target
 JOBS_PER_MERGE = 400              # the user clicked: go on until it is done
-MERGE_FAILURES = 6                # useless answers in a row before a merge stops
+MAX_FAILURES = 6                  # useless answers in a row before a run stops
 ANSWER_TIMEOUT_S = 600.0
+NO_RESPONSE = "(no response)"     # what a transport returns for a turn without a reply, a used-up plan too
 
 ASK = {
     "en": ("This project has about {tokens} tokens of older memory notes. Orbital can sort them into "
@@ -137,7 +138,7 @@ class TopicKeeper:
                     # Read each time: the click can come while a run is going.
                     merge = await asyncio.to_thread(topic_import.merging, workspace)
                     clicked = merge or await asyncio.to_thread(topic_rules.asked, workspace)
-                    if not done and (not clicked or job.unanswered or failures >= MERGE_FAILURES):
+                    if not done and (job.unanswered or failures >= MAX_FAILURES):
                         break
                     if n >= (JOBS_PER_MERGE if clicked else JOBS_PER_ROUND if keyed else 1):
                         break
@@ -164,9 +165,10 @@ class TopicKeeper:
 
     def _plan(self, slug: str):
         async def ask(prompt: str) -> str:
-            return await asyncio.wait_for(
+            reply = await asyncio.wait_for(
                 self._am._sub_agent_manager.ask_once(slug, prompt, cwd=_neutral_folder()),
                 ANSWER_TIMEOUT_S)
+            return "" if reply == NO_RESPONSE else reply
         return ask
 
     async def _key(self, project_id: str, workspace: str, session_id: str | None):

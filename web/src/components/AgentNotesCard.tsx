@@ -8,10 +8,11 @@
  * no project page) on the empty chat, in place of the imported-notes card. The
  * button is the only thing that merges them into the project's memory; finding
  * them starts no agent. While a merge runs the same card shows how far it is,
- * or that it stopped. It also names the files a merge left out for holding a
- * password or key, and keeps the way to sort a large project's old notes after
- * the user said "not now" to that question. When the user's own rules have
- * grown long it offers to clean them up, on a click, and says what moved.
+ * or that it stopped. It also names the files a merge left out, for holding a
+ * password or key or for their size, and keeps the way to sort a large
+ * project's old notes after the user said "not now" to that question. When the
+ * user's own rules have grown long it offers to clean them up, on a click, and
+ * says what moved.
  *
  * A project whose memory is not in topic files yet, or with no such notes,
  * shows `fallback`. Nothing renders while the first answer loads.
@@ -87,8 +88,9 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   }
 
   if (notes === undefined) return null;
+  const anyLeftOut = !!notes && notes.leftOut.secret.length + notes.leftOut.tooLarge.length > 0;
   if (!notes?.active || (notes.folders.length === 0
-    && notes.leftOut.length === 0 && notes.unsorted === 0 && !notes.sorting && !notes.ownRules)) {
+    && !anyLeftOut && notes.unsorted === 0 && !notes.sorting && !notes.ownRules)) {
     return <>{fallback}</>;
   }
 
@@ -97,21 +99,27 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
     ? t('agentNotes.payer.key')
     : t('agentNotes.payer.plan', { agent: agents?.find((a) => a.slug === notes.runsOn)?.name ?? notes.runsOn });
   const main = mergeCard(notes);
-  const names = notes.leftOut.join(locale === 'zh' ? '、' : ', ');
+  const leftOutLine = (key: 'leftOut' | 'leftOutLarge', files: string[]) => files.length > 0 && (
+    <div>
+      {t(`agentNotes.${key}.${files.length === 1 ? 'one' : 'other'}`,
+        { n: files.length, names: files.join(locale === 'zh' ? '、' : ', ') })}
+    </div>
+  );
   const seen = () => void send('left-out-seen', { agent: pinned ?? '' }, refresh);
   const unsorted = notes.unsorted > 0 && notes.runsOn !== null;
   const own = ownRulesCard(notes);
-  if (!main && notes.leftOut.length === 0 && !notes.sorting && !unsorted && !own) return null;
+  if (!main && !anyLeftOut && !notes.sorting && !unsorted && !own) return null;
   return (
     <div className={`flex w-full flex-col gap-2 ${className}`}>
-      {(main || notes.leftOut.length > 0) && (
+      {(main || anyLeftOut) && (
         <div className={`${CARD} flex flex-col gap-2.5`} data-testid="agent-notes">
           {main}
-          {notes.leftOut.length > 0 && (
+          {anyLeftOut && (
             <div className={LINE} data-testid="agent-notes-left-out">
-              <span className="min-w-0 flex-1 break-words">
-                {t(`agentNotes.leftOut.${notes.leftOut.length === 1 ? 'one' : 'other'}`, { n: notes.leftOut.length, names })}
-              </span>
+              <div className="min-w-0 flex-1 break-words">
+                {leftOutLine('leftOut', notes.leftOut.secret)}
+                {leftOutLine('leftOutLarge', notes.leftOut.tooLarge)}
+              </div>
               <button type="button" className={BUTTON} disabled={busy} onClick={seen}>{t('agentNotes.leftOut.seen')}</button>
             </div>
           )}

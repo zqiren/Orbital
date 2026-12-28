@@ -797,6 +797,9 @@ def apply(workspace: str, record: Record, *, session_id: str | None = None,
 
 def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: str | None,
                   agent: str, attrib: dict, user_texts) -> None:
+    with topics.lock(workspace):
+        if topic_record._strays(workspace):    # adding a note builds the lists anew
+            topic_record.absorb(workspace)
     rules = list(record.rules)
     coming = {topic_record.folder_for(b.topic) for b in record.blocks if b.rel == TOPICS and b.when}
     for b in record.blocks:

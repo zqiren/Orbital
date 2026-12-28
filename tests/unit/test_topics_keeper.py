@@ -11,7 +11,7 @@ from agent_os.agent.providers.types import TokenUsage
 from agent_os.budget.ledger import ledger_path
 from agent_os.daemon_v2 import topic_keeper
 from agent_os.daemon_v2.topic_keeper import TopicKeeper
-from tests.unit.test_topics_tidy import all_words, assert_nothing_lost, get, old_project, put
+from tests.unit.test_topics_tidy import all_words, assert_nothing_lost, big_topic, clock, get, old_project, put, started
 from tests.unit.topic_standin import StandIn
 
 
@@ -142,6 +142,57 @@ def test_a_failure_waits_and_a_reached_budget_stops(tmp_path, monkeypatch):
     monkeypatch.setattr(TopicKeeper, "_over_budget", lambda *a: True)
     rounds(am)
     assert am.model.asked == []
+
+
+@pytest.mark.parametrize("keyed", [True, False])
+def test_one_job_that_never_gets_a_usable_answer_holds_up_no_other(tmp_path, monkeypatch, keyed):
+    """Eight days; the topic whose division fails gets a note in every round."""
+    ws, now = started(str(tmp_path)), clock(monkeypatch)
+    big_topic(ws, monkeypatch, 14)
+    divides, compares = [], []
+
+    async def model(prompt):
+        if '"stays"' in prompt:
+            divides.append(now[0])
+            return '{"stays": {}, "move": []}'
+        compares.append(prompt.split('The topic "')[1].split('"')[0])
+        return '{"replaced": [], "repeated": [], "disagree": [], "when": ""}'
+    am = Manager(ws, keyed=keyed, model=model)
+    for n in range(32):
+        for name in ("big", "ci", "docs"):
+            topics.add_notes(ws, name, [topics.make_note(f"Learned {n} about {name}")], title=name.title(), when=f"Before {name}")
+        rounds(am, 1, "" if keyed else "claude-code")
+        assert not topic_tidy.paused(ws)
+        now[0] += 6 * 3600
+    assert all(sum(t <= x < t + topic_tidy.GIVE_UP_S for x in divides) <= topic_tidy.GIVE_UP_AFTER for t in divides)
+    assert len(divides) == topic_tidy.GIVE_UP_AFTER + 1              # and once more after a week
+    assert min(compares.count(name) for name in ("Big", "Ci", "Docs")) >= (6 if keyed else 5)       # 32 notes, 5 at a time
+
+
+def test_a_used_up_plan_pauses_the_project(tmp_path):
+    """Both transports report the limit on the side and return this text."""
+    ws = started(str(tmp_path))
+    topics.add_notes(ws, "ci", [topics.make_note(f"Fact {k}") for k in range(5)], title="CI", when="Before CI")
+
+    async def used_up(_prompt):
+        return "(no response)"
+    am = Manager(ws, keyed=False, model=used_up)
+    rounds(am, 3, "claude-code")
+    assert len(am.asked) == 1 and topic_tidy.paused(ws)
+    assert "bad" not in topics.read_state(ws)["failed"]["compare:ci"]
+
+
+def test_a_model_that_answers_nothing_usable_ends_the_run(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    for i in range(5):
+        topics.add_notes(ws, f"t{i}", [topics.make_note(f"Fact {i}.{k}") for k in range(5)], title=f"T{i}", when=f"Before {i}")
+
+    async def model(_prompt):
+        asked.append(1)
+        return "no"
+    asked = []
+    rounds(Manager(ws, keyed=True, model=model))
+    assert len(asked) == topic_keeper.MAX_FAILURES
 
 
 def test_the_question_for_a_very_large_project_is_asked_once(tmp_path, monkeypatch):

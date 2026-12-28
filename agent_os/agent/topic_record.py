@@ -16,8 +16,12 @@ uses the reply form. A note is a bullet with indented label lines::
       also: running-tests
       replaces: - Tag first, CI later.
 
-``fold`` turns the label lines into the note's hidden line. They count only in
-a note that has a ``kind:`` line, so a person's own "before: lunch" stays text.
+``fold`` turns the label lines into the note's hidden line. They count in a
+note that has a ``kind:`` line; ``before:`` and ``also:`` also without one when
+the note comes by a record, so a person's own "before: lunch" stays text.
+
+An agent may write a note where no agent is shown it (a loose file, a deeper
+folder, the list). ``absorb`` moves those to the tray (``_strays``).
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import contextlib
 import logging
 import os
 import re
+from dataclasses import replace
 
 from agent_os.agent import memory_entries, state_blocks, topic_rules, topics
 from agent_os.agent.project_paths import ProjectPaths
@@ -39,6 +44,7 @@ NOTE_TOKENS = 400
 _LABEL_RE = re.compile(
     r"^\s+(?:- )?(kind|before|also|replaces|supersedes|unconfirmed)\s*[:：]\s*(\S.*?)\s*$", re.I)
 _QUOTES = " \"'“”「」"
+_LIST_ROW_RE = re.compile(r"→\s*`?(?:\.\./(?:[^`/]+/)?)?[^`/]+\.md`?\s*$")     # as Orbital builds one
 _RULE_RE = re.compile(r"<rule(?:\s+covers\s*=\s*([\"'])([^\n]*?)\1)?\s*>(.*?)</rule\s*>", re.S | re.I)
 
 
@@ -240,14 +246,17 @@ def _topics_in(workspace: str, value: str, coming) -> list[str]:
     return [n for n in dict.fromkeys(out) if n != topics.TRAY]
 
 
-def fold(workspace: str, note: list[str], coming=()) -> tuple[list[str], dict[str, str], str]:
+def fold(workspace: str, note: list[str], coming=(), *, recorded: bool = False
+         ) -> tuple[list[str], dict[str, str], str]:
     """``(the note without its label lines, the labels, the line or id it
-    replaces)``. Unchanged when it has no ``kind:`` line. ``coming``: see
-    ``topic_named``."""
+    replaces)``. Without a ``kind:`` line it is unchanged, but for ``before:``
+    and an ``also:`` that names a topic when the note is ``recorded``: a new
+    one by an agent. ``coming``: see ``topic_named``."""
     found = [(i, m.group(1).lower(), m.group(2)) for i, ln in enumerate(note)
              if i and (m := _LABEL_RE.match(ln))]
-    if not any(k == "kind" for _i, k, _v in found):
-        return note, {}, ""
+    has_kind = any(k == "kind" for _i, k, _v in found)
+    if not has_kind:
+        found = [x for x in found if recorded and x[1] in ("before", "also")]
     labels: dict[str, str] = {}
     replaces, gone = "", set()
     for i, k, v in found:
@@ -260,6 +269,8 @@ def fold(workspace: str, note: list[str], coming=()) -> tuple[list[str], dict[st
         elif k == "also":
             if names := _topics_in(workspace, v, coming):
                 labels[k] = ",".join(names)
+            elif not has_kind:
+                continue
         elif k == "unconfirmed":
             if v.lower() not in ("no", "false", "否"):
                 labels[k] = "yes"
@@ -341,7 +352,7 @@ def not_kept(workspace: str, path: str, content: str) -> list[str]:
     out = []
     for b in wrote:
         said = topics.words(fold(workspace, b.lines)[0])
-        if said in here:
+        if said in here or topics.words(b) in here:
             continue
         for topic in (*topics.topic_names(workspace), topics.TRAY):
             other = topics.read_page(workspace, topic)
@@ -354,28 +365,194 @@ def not_kept(workspace: str, path: str, content: str) -> list[str]:
     return out
 
 
+def label_new(workspace: str, path: str, content: str) -> str:
+    """``content`` that Orbital's own tool is about to write to ``path``, with
+    ``before:`` and ``also:`` of the notes that are new in it as labels. The
+    tool gives every note its id, so ``absorb`` cannot tell the new ones."""
+    name = topics.page_name_for_path(path, workspace) if topics.active(workspace) else None
+    if name is None or name == topics.TRAY or name.partition("/")[2].startswith("_"):
+        return content
+    head, _fields, body = topics._header(content.replace("\r\n", "\n").replace("\r", "\n"))
+    _body, lines, blocks = topics._notes_in(body)
+    old = {memory_entries._bullet_key(b) for b in topics._read_file(path).notes}
+    changed = False
+    for b in reversed(blocks):
+        if b.has_comment or memory_entries._bullet_key(b) in old:
+            continue
+        note, labels, _wanted = fold(workspace, b.lines, recorded=True)
+        if labels and "kind" not in labels:            # with a kind ``absorb`` does it
+            lines[b.start:b.end + 1] = topics.set_labels(note, labels)
+            changed = True
+    return "\n".join([*head, *lines]) if changed else content
+
+
+# --- notes in a place no agent is shown -------------------------------------
+
+def _md_files(folder: str, names) -> list[str]:
+    return [p for n in sorted(names) if n.endswith(".md")
+            and os.path.isfile(p := os.path.join(folder, n)) and not os.path.islink(p)]
+
+
+def _strays(workspace: str) -> list[tuple[topics.Page, list]]:
+    """``(file, its notes)`` for the ``- `` bullets an agent wrote to a loose
+    file in ``topics/``, a folder inside a topic's, a file there whose name is
+    not a note's, below the header of ``_topic.md``, or into ``_list.md``. Not
+    ``history/``, a folder of another program (``.name``), a page of an
+    unconverted project, or a file that may not be rewritten."""
+    root = topics.topics_dir(workspace)
+    try:
+        entries = sorted(os.listdir(root))
+    except OSError:
+        return []
+    out: list[tuple[topics.Page, list]] = []
+
+    def take(page: topics.Page, notes) -> None:
+        notes = [b for b in notes if b.prefix.startswith("-")]
+        if notes and page.writable:
+            out.append((page, notes))
+
+    for path in _md_files(root, entries):
+        page = topics._read_file(path)
+        if page.name.lower() != topics.TRAY and page.fields.get("format") != "1":
+            take(page, page.notes)
+    for name in entries:
+        folder = topics.topic_dir(workspace, name)
+        if not topics._is_topic_name(name) or not os.path.isdir(folder):
+            continue
+        for at, subs, files in os.walk(folder):
+            subs[:] = sorted(s for s in subs if s[0] != ".")
+            for path in _md_files(at, files):
+                file, top = os.path.basename(path).lower(), at == folder
+                if top and file[0] not in "_.":
+                    continue
+                page = topics._read_file(path)
+                notes = page.notes
+                if file == "_list.md":
+                    # A line with a file behind it is Orbital's, also when that note is gone or
+                    # reworded by now.
+                    notes = [b for b in notes if not _LIST_ROW_RE.search(b.content_lines[0])
+                             and b.text != "No notes yet."]
+                if top and notes and file in ("_list.md", "_topic.md"):
+                    topic = topics.read_page(workspace, name)
+                    if file == "_list.md":
+                        page.writable = topic.writable         # is it built anew?
+                        shown = {topics.clean_label(topics._first_line(b), size) for b in topic.notes
+                                 for size in (topics.LIST_LINE_CHARS, len(b.raw))}
+                        notes = [b for b in notes if len(b.content_lines) > 1
+                                 or " ".join(topics._first_line(b).split()) not in shown]
+                    else:                # the line that says when to look there is no note
+                        head = topic.head or topics.header_lines(topic.title, topic.fields.get("when", ""))
+                        page, notes = replace(topic, files=None, head=head), topics._notes_in(topic.body)[2]
+                take(page, notes)
+    return out
+
+
+def _bring_in(workspace: str) -> None:
+    """Move the ``_strays`` to the tray: written there first, then taken away
+    where they were. A file with nothing else, or only headings, goes."""
+    strays = _strays(workspace)
+    taken = topics.project_ids(workspace) if strays else set()
+    for page, notes in strays:
+        taken.update(topics.add_notes(workspace, topics.TRAY, [
+            topics.set_labels(b.lines, {"id": None}) if b.id in taken else b.lines for b in notes]))
+        if page.path == topics.page_path(workspace, os.path.basename(os.path.dirname(page.path))):
+            continue                                   # a topic's list: built anew just now
+        body = topics.remove_notes(page.body, {topics.key(b) for b in notes})
+        with contextlib.suppress(topics.Changed):      # the next record takes them away
+            if os.path.basename(page.path) == "_topic.md" or any(
+                    ln.strip() and not state_blocks.heading_level(ln) for ln in body.split("\n")):
+                topics.write_page(page, body)
+            else:
+                topics._remove(page.path, page.raw)
+    if strays:
+        logger.info("memory record: notes from %d file(s) no agent is shown went to the tray", len(strays))
+
+
+def _versions(path: str):
+    """``(version, bytes or None)`` of a file in the file history, the newest first."""
+    from agent_os import history
+    svc = history.active()
+    proj, rel = (svc.project_for_path(path) if svc else None) or (None, "")
+    if proj is None or proj.store is None:
+        return
+    for v in reversed(proj.store.versions_for(rel)):
+        yield v, proj.store._safe_blob(v.get("sha"))
+
+
+def _by_hand(f: topics.Page) -> bool:
+    """Does the file history say that no agent wrote ``f`` as it is now?"""
+    v, data = next(_versions(f.path), ({}, None))
+    return data == f.raw and (v.get("attrib") or {}).get("kind") in ("user", "outside")
+
+
+def _keep_overwritten(workspace: str, topic: topics.Page, f: topics.Page) -> set[str]:
+    """An agent's own tool wrote a new note over file ``f``: a note that stood
+    there and is nowhere now goes to the topic's history, and one that only
+    changed below its first line gets its hidden line back, as with Orbital's
+    own tool (``topics.on_write``). Returns the ids of the notes before."""
+    if all(b.id for b in f.notes):
+        return set()
+    was = None
+    for _v, data in _versions(f.path):
+        if data is None:                               # there was no file before this one
+            return set()
+        if data != f.raw:
+            was = topics.parse_page(data, f.name, f.path)
+            if any(b.id for b in was.notes):
+                break
+    else:
+        return set()
+    ids = topics.project_ids(workspace)
+    body = topics.stamp_notes(f.body, set(ids), today=memory_entries._today(), prev=was.body)
+    ids |= {b.id for b in topics._notes_in(body)[2]}
+    gone = [b for b in was.notes if b.id and b.id not in ids]
+    if gone:
+        # Not one the agent wrote anew elsewhere.
+        live = {topics.words(b) for n in (*topics.topic_names(workspace), topics.TRAY)
+                for b in topics.read_page(workspace, n).notes}
+        topics.add_history(workspace, topic.name, [
+            topics.set_labels(b.lines, {"retired": memory_entries._today()})
+            for b in gone if topics.words(b) not in live], title=topic.title)
+    topics.write_page(f, body)
+    return {b.id for b in was.notes if b.id}
+
+
 def absorb(workspace: str) -> None:
-    """After agents wrote notes with their own tools: a file that is one note
-    without its bullet gets it, label lines become the hidden line, a note
-    whose words the project already has is not kept a second time, and a note
-    that says what it replaces does so."""
+    """After agents wrote notes with their own tools: a note in a place no
+    agent is shown goes to the tray, a file that is one note without its
+    bullet gets it, a note written over is kept in history, label lines become
+    the hidden line, a note whose words the project already has is not kept a
+    second time, and a note that says what it replaces does so."""
     with topics.lock(workspace):
         names = (*topics.topic_names(workspace), topics.TRAY)
         known = {b.id for n in names for b in topics.read_page(workspace, n).notes if b.id}
+        try:
+            _bring_in(workspace)
+        except topics.ReadOnly:
+            logger.warning("memory record: notes stay where no agent is shown them; the tray cannot be written")
+        by_hand: set[str] = set()
         have: set[str] = set()
         rules: set[str] = set()            # a rule in the words of a note is still a new rule
         new = []
         for name in names:
             page = topics.read_page(workspace, name)
             for f in (page.files or ()) if page.writable else ():
+                if not all(b.id for b in f.notes) and _by_hand(f):
+                    by_hand.add(f.path)
                 if f.writable and not f.notes and (note := _one_note(f.body)):
                     with contextlib.suppress(topics.Changed):      # the next record sees it
                         topics.write_page(f, "\n".join(note))
+            for f in topics.read_page(workspace, name).files or () if page.writable else ():
+                with contextlib.suppress(topics.Changed, topics.ReadOnly):
+                    if f.writable:
+                        known |= _keep_overwritten(workspace, page, f)
             topics.stamp_page(workspace, name)
             page = topics.read_page(workspace, name)
             for b in page.notes:
                 # With a hidden kind it is labelled already: its lines are its words.
-                note, labels, wanted = (b.lines, {}, "") if b.fields.get("kind") else fold(workspace, b.lines)
+                note, labels, wanted = (b.lines, {}, "") if b.fields.get("kind") else fold(
+                    workspace, b.lines, recorded=name != topics.TRAY and b.id not in known
+                    and page.file_of(b).path not in by_hand)
                 if (b.id in known and not labels and not wanted) or not (
                         page.writable and page.file_of(b).writable):
                     (rules if topic_rules.is_rule(b) else have).add(topics.words(b))
@@ -446,7 +623,7 @@ def add_from_reply(workspace: str, said_name: str, lines: list[str], *, agent: s
         have = {topics.words(b) for n in (*topics.topic_names(workspace), topics.TRAY)
                 for b in topics.read_page(workspace, n).notes}
         for b in blocks:
-            note, labels, wanted = fold(workspace, b.content_lines, coming)
+            note, labels, wanted = fold(workspace, b.content_lines, coming, recorded=True)
             labels = {k: v for k, v in labels.items() if not (k == "also" and v == name)}
             if labels.get("kind") == "rule":
                 words = topics.words(note).strip(_QUOTES)

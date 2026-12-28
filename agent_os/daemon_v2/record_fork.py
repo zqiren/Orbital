@@ -328,6 +328,7 @@ def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
     Both sides go through realpath."""
     from agent_os.agent import topics
     from agent_os.agent.project_paths import ProjectPaths
+    from agent_os.agent.tools._path_utils import topic_place
     paths = ProjectPaths(workspace)
     allowed = {_real(p) for p in (
         paths.project_state, paths.decisions, paths.lessons, paths.index,
@@ -345,11 +346,8 @@ def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
             return False
         raw = path.strip()
         full = raw if os.path.isabs(raw) else os.path.join(base, raw)
-        name = topics.page_name_for_path(full, workspace) if has_topics else None
-        if name is not None:
-            file = name.partition("/")[2]          # of the names Orbital keeps, only the header
-            return name == topics.TRAY or file == "_topic" or file[:1] not in ("", "_", ".")
-        return _real(full) in allowed
+        place = topic_place(full, workspace) if has_topics else None
+        return _real(full) in allowed if place is None else place
 
     return allow
 

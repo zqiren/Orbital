@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 COPY_TOKENS = 1200        # a longer file is read for its facts, not copied
 CHUNK_TOKENS = 6000       # of one long file in one question
 NOTEBOOK = "MEMORY.md"
+_LEFT_OUT = ("secret", "too_large")
 MAX_ASKS = 2              # then a short file goes to the tray, a long one is left
 
 _LINK_LINE_RE = re.compile(r"\]\(([^)\s]+\.md)\)")
@@ -130,9 +131,8 @@ def sources(workspace: str) -> list[agent_notes.Folder]:
     out = list(agent_notes.find(workspace).folders)
     if not workspace:
         return out
-    from agent_os.onboarding.workspace_pointers import claude_memory_dirs
     seen = {os.path.realpath(_full(workspace, f.path)) for f in out}
-    for full in claude_memory_dirs(workspace):
+    for full in agent_notes.claude_folders(workspace):
         if os.path.realpath(full) not in seen and any(f.read()[1] for f in _files(full, "claude")):
             out.append(agent_notes.Folder(full.replace("\\", "/").rstrip("/"), "claude"))
     base = os.path.join(topics.orbital_dir(workspace), "sub_agents")
@@ -161,17 +161,19 @@ def folders(workspace: str) -> list[dict]:
         out.append({
             "path": f.path, "owner": f.owner, "agent": f.agent, "count": len(notes),
             "left": len([x for x in notes if x in unread]), "unread": len(unread),
-            "tokens": int(sum(os.path.getsize(x.path) for x in unread) / 4),
+            "tokens": int(sum(s for x in unread if (s := os.path.getsize(x.path)) <= agent_notes.MAX_NOTE_BYTES) / 4),
             "state": "found" if state is None else "merged" if state.get("done") else "merging"})
     return out
 
 
-def left_out(workspace: str) -> list[str]:
-    """Names of the files a merge left out because they look like they hold a
-    key or a password, until the user has seen them (``left_out_seen``)."""
+def left_out(workspace: str) -> list[dict]:
+    """The files a merge left out, until the user has seen them
+    (``left_out_seen``): ``name``, and ``reason``, "secret" (it looks like it
+    holds a key or a password) or "too_large" (to be a note)."""
     merged = topics.read_state(workspace).get("merged") or {}
-    return sorted({name for m in merged.values() for name, f in m["files"].items()
-                   if f.get("how") == "secret" and not f.get("seen")})
+    found = {(name, f["how"]) for m in merged.values() for name, f in m["files"].items()
+             if f.get("how") in _LEFT_OUT and not f.get("seen")}
+    return [{"name": name, "reason": reason} for name, reason in sorted(found)]
 
 
 def left_out_seen(workspace: str) -> None:
@@ -179,7 +181,7 @@ def left_out_seen(workspace: str) -> None:
         merged = topics.read_state(workspace).get("merged") or {}
         for m in merged.values():
             for f in m["files"].values():
-                if f.get("how") == "secret":
+                if f.get("how") in _LEFT_OUT:
                     f["seen"] = True
         topics.update_state(workspace, merged=merged or None)
 
@@ -274,14 +276,17 @@ def _line_keys(text: str) -> list[str]:
 
 
 def pick_up(workspace: str) -> None:
-    """What needs no model: a file with a key or password in it is left out;
+    """What needs no model: a file with a key or password in it, or one larger
+    than ``agent_notes.MAX_NOTE_BYTES``, is left out;
     after the first merge a new or changed short file goes to the tray."""
     with topics.lock(workspace):
         merged = topics.read_state(workspace).get("merged") or {}
         for folder, m in merged.items():
             files = _files(_full(workspace, folder), m["owner"])
             for f in _todo(files, m["files"]):
-                if _secret(f):
+                if os.path.getsize(f.path) > agent_notes.MAX_NOTE_BYTES:
+                    _handled(workspace, folder, f, "too_large")
+                elif _secret(f):
                     _handled(workspace, folder, f, "secret")
                 elif m.get("done") and _short(f):
                     before = _earlier(workspace, f)

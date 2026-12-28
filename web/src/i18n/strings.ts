@@ -910,6 +910,8 @@ export const STRINGS = {
   "agentNotes.hintAria": { en: "About merging these notes", zh: "关于合并这些笔记" },
   "agentNotes.leftOut.one": { en: "{n} file was not merged because it looks like it holds a password or key: {names}", zh: "有 {n} 个文件没有合并，因为看起来含有密码或密钥：{names}" },
   "agentNotes.leftOut.other": { en: "{n} files were not merged because they look like they hold a password or key: {names}", zh: "有 {n} 个文件没有合并，因为看起来含有密码或密钥：{names}" },
+  "agentNotes.leftOutLarge.one": { en: "{n} file was not merged because it is too large to be a note: {names}", zh: "有 {n} 个文件没有合并，因为太大，不能当作笔记：{names}" },
+  "agentNotes.leftOutLarge.other": { en: "{n} files were not merged because they are too large to be notes: {names}", zh: "有 {n} 个文件没有合并，因为太大，不能当作笔记：{names}" },
   "agentNotes.leftOut.seen": { en: "Got it", zh: "知道了" },
   "agentNotes.merge": { en: "Merge into project memory", zh: "合并到项目记忆" },
   "agentNotes.merging": { en: "Merging notes into project memory: {done} of {n}", zh: "正在合并到项目记忆：{done}/{n} 条笔记" },

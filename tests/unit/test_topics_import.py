@@ -342,12 +342,31 @@ def test_the_files_left_out_are_named_until_the_user_has_seen_them(ws, monkeypat
     some_notes(ws, 2)
     write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter2hunter2\n")
     done, = merge_with(ws, monkeypatch, StandIn(1))
-    assert done["left_out"] == ["keys.md"] and "hunter2" not in json.dumps(done)
+    assert done["left_out"] == [{"name": "keys.md", "reason": "secret"}] and "hunter2" not in json.dumps(done)
     api, _am = routes(ws, monkeypatch, keyed=True)
     assert asyncio.run(api.agent_notes_left_out_seen("p", api.MergeAgentNotesRequest()))["left_out"] == []
     write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter3hunter3 now\n")
     topic_import.pick_up(ws)                               # changed, and still left out: said again
-    assert topic_import.left_out(ws) == ["keys.md"]
+    assert topic_import.left_out(ws) == [{"name": "keys.md", "reason": "secret"}]
+
+
+def test_each_file_left_out_comes_with_its_own_reason(ws, monkeypatch):
+    from agent_os.agent import agent_notes
+    some_notes(ws, 2)
+    write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter2hunter2\n")
+    write(claude(ws), "dump.md", "Zebra log\n" * (agent_notes.MAX_NOTE_BYTES // 10 + 1))
+    done, = merge_with(ws, monkeypatch, StandIn(1))
+    assert done["left_out"] == [{"name": "dump.md", "reason": "too_large"}, {"name": "keys.md", "reason": "secret"}]
+
+
+def test_a_file_left_out_before_there_were_two_reasons_holds_a_secret(ws):
+    # what .topics.json held then: the name, and no reason but "secret"
+    topics.update_state(ws, merged={"/gone/memory": {"owner": "claude", "started": "2026-12-01", "done": True, "files": {
+        "old.md": {"stamp": "1-1", "how": "secret"},
+        "told.md": {"stamp": "1-1", "how": "secret", "seen": True}}}})
+    assert topic_import.left_out(ws) == [{"name": "old.md", "reason": "secret"}]
+    topic_import.left_out_seen(ws)
+    assert topic_import.left_out(ws) == []
 
 
 def test_claude_goes_without_its_own_notes_unless_one_is_not_merged(ws):
@@ -370,3 +389,52 @@ def test_claude_goes_without_its_own_notes_unless_one_is_not_merged(ws):
     assert env() == off and env("codex") == {} and env("codebuddy") == {}
     write(claude(ws), "2026-05-05.md", "- a new diary, to be read by the model\n")
     assert env() == {}
+
+
+def test_a_file_too_large_to_be_a_note_is_left_out_and_named(ws, monkeypatch):
+    from agent_os.agent import agent_notes
+    some_notes(ws, 2)
+    write(claude(ws), "edge.md", "e" * agent_notes.MAX_NOTE_BYTES)
+    write(claude(ws), "dump.md", "Zebra log\n" * (agent_notes.MAX_NOTE_BYTES // 10 + 1))
+    found, = [f for f in topic_import.folders(ws) if f["agent"] == "Claude Code"]
+    assert found["tokens"] < agent_notes.MAX_NOTE_BYTES / 4 + 1000        # what will be read
+    topic_import.start(ws)
+    model = StandIn(1)
+    drain(ws, model)
+    assert not any("Zebra log" in p for p in model.asked) and not any("Zebra log" in w for w in every(ws))
+    assert any("eeee" in p for p in model.asked)
+    assert topic_import.left_out(ws) == [{"name": "dump.md", "reason": "too_large"}]
+    assert {f["state"] for f in topic_import.folders(ws)} == {"merged"}
+    topic_import.left_out_seen(ws)
+    assert topic_import.left_out(ws) == []
+
+
+def slug_folder(ws, monkeypatch, cwd=None):
+    """Claude Code's folder for the project by its name, as the CLI makes it."""
+    import re
+    home = os.path.join(os.path.dirname(ws), "home")
+    monkeypatch.setenv("ORBITAL_HISTORY_HOME", home)
+    root = os.path.join(home, ".claude", "projects",
+                        re.sub(r"[^A-Za-z0-9-]", "-", os.path.realpath(ws)))
+    write(os.path.join(root, "memory"), "tone.md", "Short answers\n")
+    if cwd:
+        write(root, "s.jsonl", json.dumps({"type": "user", "cwd": cwd}) + "\n")
+    return os.path.join(root, "memory")
+
+
+@pytest.mark.parametrize("cwd", [None, "{ws}/packages/web"])
+def test_claudes_folder_is_found_by_its_name_when_no_session_names_the_project(ws, monkeypatch, cwd):
+    from agent_os.agent import agent_notes
+    path = slug_folder(ws, monkeypatch, cwd and cwd.format(ws=ws)).replace("\\", "/")
+    assert [f.path for f in agent_notes.find(ws).folders] == [path]
+    assert [(f["path"], f["state"]) for f in topic_import.folders(ws)] == [(path, "found")]
+    assert not topic_import.own_memory_replaced(ws, "claude")
+    topic_import.start(ws)
+    drain(ws, StandIn(1))
+    assert topic_import.own_memory_replaced(ws, "claude") and "Short answers" in every(ws)
+
+
+def test_claudes_folder_of_another_project_with_the_same_name_is_not_taken(ws, monkeypatch):
+    other = os.path.dirname(os.path.realpath(ws)) + "-project"      # x/project and x-project
+    assert slug_folder(ws, monkeypatch, other)
+    assert topic_import.folders(ws) == [] and topic_import.own_memory_replaced(ws, "claude")

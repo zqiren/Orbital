@@ -34,7 +34,8 @@ def ws(tmp_path):
 
 
 def files(ws):
-    return {os.path.relpath(os.path.join(b, n), ws): open(os.path.join(b, n), "rb").read()
+    """Every file by its path from the project, with "/" on every system."""
+    return {os.path.relpath(os.path.join(b, n), ws).replace(os.sep, "/"): open(os.path.join(b, n), "rb").read()
             for b, _d, names in os.walk(ws) for n in names}
 
 
@@ -54,7 +55,7 @@ def test_every_note_of_a_page_is_in_a_folder_of_its_name(ws, capsys):
     assert b"orbital/topics/ci/_list.md" in now["orbital/INDEX.md"] and b"`web/`" in now["orbital/INDEX.md"]
     backup, = os.listdir(os.path.join(ws, "orbital", "backups"))
     for rel in was:
-        if "topics" + os.sep in rel or rel.endswith(("INDEX.md", "LESSONS.md")):
+        if "topics/" in rel or rel.endswith(("INDEX.md", "LESSONS.md")):
             assert now[rel.replace("orbital", f"orbital/backups/{backup}", 1)] == was[rel]
     topic_move.settle(ws)                                   # the app opens it: nothing is left to do
     assert files(ws) == now

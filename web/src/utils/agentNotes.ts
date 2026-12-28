@@ -31,8 +31,9 @@ export interface AgentNotes {
   /** Who would merge: '' is Orbital's key, a slug the pinned agent, null nobody. */
   runsOn: string | null;
   folders: AgentNotesFolder[];
-  /** Files a merge left out because they look like they hold a password or key. */
-  leftOut: string[];
+  /** Names of the files a merge left out, by reason: they look like they hold
+   *  a password or key, or are too large to be notes. */
+  leftOut: { secret: string[]; tooLarge: string[] };
   /** Tokens of old notes the user was asked about and has not said yes to. */
   unsorted: number;
   sorting: boolean;
@@ -68,11 +69,23 @@ export function parseAgentNotes(raw: unknown): AgentNotes | null {
       tokens: num(f.tokens),
       state: f.state === 'merging' || f.state === 'stopped' || f.state === 'merged' ? f.state : 'found',
     })),
-    leftOut: Array.isArray(r.left_out) ? r.left_out.filter((x): x is string => typeof x === 'string') : [],
+    leftOut: parseLeftOut(r.left_out),
     unsorted: num(r.unsorted),
     sorting: r.sorting === true,
     ownRules: parseOwnRules(r.own_rules),
   };
+}
+
+/** An older daemon sends plain names, and knew only the first reason. */
+function parseLeftOut(raw: unknown): AgentNotes['leftOut'] {
+  const out: AgentNotes['leftOut'] = { secret: [], tooLarge: [] };
+  for (const x of Array.isArray(raw) ? raw as unknown[] : []) {
+    const { name, reason } = (typeof x === 'string' ? { name: x, reason: 'secret' } : x ?? {}) as Record<string, unknown>;
+    if (typeof name !== 'string') continue;
+    if (reason === 'secret') out.secret.push(name);
+    if (reason === 'too_large') out.tooLarge.push(name);
+  }
+  return out;
 }
 
 /** Notes done of all notes being merged, or null when no merge is under way. */

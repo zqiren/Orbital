@@ -105,6 +105,33 @@ def session_orbital_root(cwd: str, home: str | None, path) -> str | None:
     return None
 
 
+def topic_place(path: str, workspace: str) -> bool | None:
+    """May an agent write ``path`` in a project with topics? True for a note
+    file or ``_topic.md`` of a topic and for the tray; False for any other
+    path under ``orbital/topics/``, where no agent is shown it or Orbital
+    keeps it; None outside that folder."""
+    from agent_os.agent import topics
+    name = topics.page_name_for_path(path, workspace)
+    if name is None:
+        root = os.path.realpath(topics.topics_dir(workspace))
+        return False if os.path.realpath(path).startswith(root + os.sep) else None
+    file = name.partition("/")[2]              # of the names Orbital keeps, only the header
+    return name == topics.TRAY or file == "_topic" or file[:1] not in ("", "_", ".")
+
+
+def topic_refusal(path: str, workspace: str) -> str | None:
+    """Why Orbital's own tools do not write ``path`` (``topic_place``), or
+    None. A page of a project not converted to folders stays editable."""
+    from agent_os.agent import topics
+    if not topics.active(workspace) or topic_place(path, workspace) is not False:
+        return None
+    if os.path.dirname(os.path.realpath(path)) == os.path.realpath(topics.topics_dir(workspace)) \
+            and topics._read_file(path).fields.get("format") == "1":
+        return None
+    return ("no agent is shown a note there; a note belongs in orbital/topics/<topic>/<name>.md, "
+            "or in orbital/topics/_tray.md when no topic fits")
+
+
 # Runtime/internal subtrees excluded from CROSS-PROJECT (secondary-root) reads.
 # A project's ``orbital/`` holds agent internals (memory, sessions,
 # credentials-adjacent material) and ``.git/`` its VCS internals — reference

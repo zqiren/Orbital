@@ -500,3 +500,281 @@ def test_a_topic_of_a_newer_orbital_is_not_written(ws):
     assert any("read-only" in n for n in done.notes) and notes(ws, topics.TRAY)[0].text == "Kites need wind."
     assert {k: v for k, v in files(ws).items() if k.startswith("flying/")} == \
         {k: v for k, v in before.items() if k.startswith("flying/")}
+
+
+# --- notes an agent put in a place no agent is shown --------------------------
+
+def everywhere(ws):
+    """The words of every live note, each as often as it is there."""
+    return [topics.words(b) for n in (*topics.topic_names(ws), topics.TRAY) for b in notes(ws, n)]
+
+
+def append(ws, rel, more):
+    put(ws, rel, text(ws, rel) + more)
+
+
+NEAR = ["topics/loose.md", "topics/flying/sub/n.md", "topics/flying/sub/deeper/n.md", "topics/nothing-else/sub/n.md",
+        "topics/flying/_other.md", "topics/flying/.hidden.md"]
+
+
+@pytest.mark.parametrize("rel", NEAR)
+def test_a_note_in_a_near_miss_place_comes_to_the_tray(ws, rel):
+    before = files(ws)
+    put(ws, rel, "- Kites need wind.\n  at least 8\n  kind: lesson\n  before: launching\n- String tears.\n")
+    topic_record.absorb(ws)
+    said = {topics.words(b): b for b in notes(ws, topics.TRAY)}
+    assert set(said) == {"Kites need wind. at least 8", "String tears."}
+    assert said["Kites need wind. at least 8"].fields["before"] == "launching" and all(b.id for b in said.values())
+    assert not os.path.exists(os.path.join(ws, "orbital", rel))
+    held = files(ws)
+    assert set(held) - set(before) == {"_tray.md"}
+    topic_record.absorb(ws)
+    assert files(ws) == held
+
+
+@pytest.mark.parametrize("rel", NEAR)
+def test_the_other_text_of_such_a_file_stays(ws, rel):
+    put(ws, rel, "# Thoughts\n\nSome prose.\n\n- Kites need wind.\n\n1. first step\n")
+    topic_record.absorb(ws)
+    assert [topics.words(b) for b in notes(ws, topics.TRAY)] == ["Kites need wind."]
+    assert text(ws, rel) == "# Thoughts\n\nSome prose.\n\n1. first step\n"
+
+
+@pytest.mark.parametrize("rel,body", [
+    *((rel, "# Thoughts\n\nSome prose.\n") for rel in NEAR),
+    ("topics/old-page.md", "---\nformat: 1\ntitle: Old\nwhen: Before old work\n---\n- A note of a page.\n"),
+    ("topics/newer.md", "---\nformat: 9\n---\n- A note of a newer Orbital.\n"),
+    ("topics/history/flying.md", "- An old note.\n"), ("topics/history/other.md", "- An old note.\n"),
+    ("topics/flying/.trash/n.md", "- A note a sync program keeps.\n"),
+])
+def test_a_file_that_is_no_near_miss_is_not_touched(ws, rel, body):
+    put(ws, rel, body)
+    topic_record.absorb(ws)
+    assert text(ws, rel) == body and notes(ws, topics.TRAY) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need rights on Windows")
+def test_a_link_in_a_near_miss_place_is_not_followed(ws):
+    put(ws, "../README.md", "- A line of the project's own file.\n")
+    os.symlink(os.path.join(ws, "README.md"), os.path.join(ws, "orbital", "topics", "readme.md"))
+    topic_record.absorb(ws)
+    assert text(ws, "../README.md") == "- A line of the project's own file.\n" and notes(ws, topics.TRAY) == []
+
+
+@pytest.mark.parametrize("head", ["---\nformat: 2\ntitle: flying\nwhen: Before flying a kite\n---\n", "Before flying a kite\n"])
+def test_a_note_under_a_topics_header_comes_to_the_tray_and_the_header_stays(ws, head):
+    put(ws, "topics/flying/_topic.md", head + "\nA person's words.\n\n- Kites need wind.\n  kind: fact\n")
+    topic_record.absorb(ws)
+    assert [topics.words(b) for b in notes(ws, topics.TRAY)] == ["Kites need wind."]
+    page = topics.read_page(ws, "flying")
+    assert (page.title, page.when) == ("flying", "Before flying a kite") and page.body.strip() == "A person's words."
+
+
+def test_a_when_line_written_as_a_bullet_is_no_note(ws):
+    put(ws, "topics/repairs/_topic.md", "- Before repairing a kite\n")
+    put(ws, "topics/repairs/glue.md", "- Glue dries slowly.\n")
+    topic_record.absorb(ws)
+    assert notes(ws, topics.TRAY) == [] and topics.read_page(ws, "repairs").when == "Before repairing a kite"
+
+
+@pytest.mark.parametrize("record", [True, False])
+def test_a_note_appended_to_a_list_comes_to_the_tray(ws, record):
+    long = "Never fly " + "over the old town and " * 12 + "never at night"
+    topics.add_notes(ws, "flying", [topics.make_note(long), topics.make_note("Ask first.", ["Always."], kind="rule")])
+    topics.reconcile(ws)
+    built = text(ws, "topics/flying/_list.md")
+    append(ws, "topics/flying/_list.md", "\n- Kites need wind.\n  at least 8\n  kind: lesson\n- Wind over 20 breaks the frame.\n"
+                                              "- The plan → `docs/plan.md`\n")
+    if record:                                     # its notes rebuild the lists too
+        do(ws, add("buying", "- Tape is sold out.\n  kind: fact"))
+    else:
+        topic_record.absorb(ws)
+    b, plan = notes(ws, topics.TRAY)
+    assert topics.words(b) == "Kites need wind. at least 8" and b.fields["kind"] == "lesson"
+    assert topics.words(plan) == "The plan → `docs/plan.md`"
+    assert text(ws, "topics/flying/_list.md") == built
+
+
+def test_the_line_of_a_note_that_was_deleted_or_reworded_is_no_new_note(ws):
+    topics.add_notes(ws, "flying", [topics.make_note("Kites need wind.", id="need"), topics.make_note("Stay.")])
+    os.remove(os.path.join(ws, "orbital", "topics", "flying", "need.md"))
+    put(ws, "topics/flying/wind.md", text(ws, "topics/flying/wind.md").replace("over 20", "over 30"))
+    topic_record.absorb(ws)
+    assert sorted(everywhere(ws)) == ["Stay.", "The shop closes at six.", "Wind over 30 breaks the frame."]
+
+
+def test_the_line_of_an_empty_list_is_no_note(ws):
+    put(ws, "topics/repairs/_topic.md", "Before repairing a kite\n")
+    topic_record.absorb(ws)
+    assert "No notes yet" in text(ws, "topics/repairs/_list.md")
+    topic_record.absorb(ws)
+    assert notes(ws, topics.TRAY) == []
+
+
+def test_nothing_is_lost_or_doubled_by_many_near_misses(ws):
+    copied = text(ws, "topics/flying/wind.md")
+    for i, rel in enumerate(NEAR):
+        put(ws, rel, f"- Fact {i}.\n  kind: fact\n- The same fact.\n- The shop closes at six.\n" + copied)
+    append(ws, "topics/flying/_topic.md", "- Fact 10.\n- The same fact.\n")
+    append(ws, "topics/buying/_list.md", "- Fact 11.\n- The same fact.\n- The shop closes at six.\n")
+    put(ws, "topics/flying/good.md", "- The same fact.\n  kind: fact\n")
+    topic_record.absorb(ws)
+    assert sorted(everywhere(ws)) == sorted([*(f"Fact {i}." for i in range(len(NEAR))), "Fact 10.", "Fact 11.",
+                                             "The same fact.", "The shop closes at six.", "Wind over 20 breaks the frame."])
+    assert "The same fact." in {topics.words(b) for b in notes(ws, "flying")}
+    held = files(ws)
+    topic_record.absorb(ws)
+    assert files(ws) == held
+
+
+def test_the_notes_stay_where_they_are_when_the_tray_cannot_be_written(ws):
+    put(ws, "topics/_tray.md", "---\nformat: 9\n---\n")
+    put(ws, "topics/loose.md", "- Kites need wind.\n")
+    put(ws, "topics/flying/good.md", "- Good.\n  kind: fact\n")
+    topic_record.absorb(ws)
+    assert text(ws, "topics/loose.md") == "- Kites need wind.\n"
+    assert next(b for b in notes(ws, "flying") if b.text == "Good.").fields["kind"] == "fact"
+
+
+# --- where Orbital's own tools write --------------------------------------------
+
+NO_PLACE = ["flying/_list.md", "new-topic/_list.md", "flying/_other.md", "flying/.hidden.md", "flying/a.txt", "new.md",
+            "flying/deep/a.md", "history/flying.md", "_x/a.md"]
+
+
+@pytest.mark.parametrize("rel", NO_PLACE)
+def test_orbitals_tools_refuse_a_place_no_agent_is_shown(ws, rel):
+    from agent_os.agent.tools.read import ReadTool
+    path = f"orbital/topics/{rel}"
+    if not os.path.exists(os.path.join(ws, path)):
+        put(ws, f"topics/{rel}", "- Old words.\n")
+    before = files(ws)
+    old = before[rel].split("\n")[0]
+    for out in (WriteTool(ws).execute(path=path, content="- New.\n"),
+                WriteTool(ws).execute(path=os.path.join(ws, path), content="- New.\n"),
+                EditTool(ws).execute(path=path, old_text=old, new_text="- New.")):
+        assert out.content.startswith("Error: ") and "\n" not in out.content
+        assert "orbital/topics/<topic>/<name>.md" in out.content and "orbital/topics/_tray.md" in out.content
+    assert files(ws) == before
+    assert old in str(ReadTool(ws).execute(path=path).content)
+
+
+def test_an_old_page_of_an_unconverted_project_can_still_be_edited(ws):
+    put(ws, "topics/old-page.md", "---\nformat: 1\ntitle: Old\n---\n- A note.\n")
+    assert "success" in EditTool(ws).execute(path="orbital/topics/old-page.md", old_text="A note.", new_text="Another.").content
+    assert "success" in WriteTool(ws).execute(path="orbital/topics/old-page.md", content="---\nformat: 1\n---\n- Third.\n").content
+    assert "- Third." in text(ws, "topics/old-page.md")
+
+
+def test_a_project_without_topics_has_no_such_rule(tmp_path):
+    assert "success" in WriteTool(str(tmp_path)).execute(path="orbital/topics/a/b/c.md", content="x\n").content
+
+
+# --- labels without a kind ------------------------------------------------------
+
+def test_before_and_also_count_without_a_kind_in_a_reply(ws):
+    do(ws, add("flying", "- A power line kills.\n  before: flying outdoors\n  also: buying, nothing-like-it\n")
+       + add("flying", "- Pack the bag.\n  also: bring string\n  replaces: nothing"))
+    b = next(b for b in notes(ws, "flying") if "power" in b.text)
+    assert b.text == "A power line kills." and (b.fields["before"], b.fields["also"]) == ("flying outdoors", "buying")
+    assert text(ws, "topics/flying/_list.md").startswith("- A power line kills.")
+    assert "A power line kills." in text(ws, "topics/buying/_list.md")
+    assert "Pack the bag. also: bring string replaces: nothing" in everywhere(ws)      # names no topic: it is text
+
+
+@pytest.mark.parametrize("own_tool", [True, False])
+def test_before_counts_without_a_kind_in_a_new_file_of_a_topic(ws, own_tool):
+    body = "- A power line kills.\n  before: flying outdoors\n"
+    if own_tool:
+        out = WriteTool(ws).execute(path="orbital/topics/flying/line.md", content=body).content
+        assert "Note:" not in out
+    else:
+        put(ws, "topics/flying/line.md", body)
+        topic_record.absorb(ws)
+    b = next(b for b in notes(ws, "flying") if "power" in b.text)
+    assert b.text == "A power line kills." and b.fields["before"] == "flying outdoors"
+
+
+def test_before_in_a_persons_old_note_stays_text(ws):
+    put(ws, "topics/flying/mine.md", "- Meet Ann\n  before: lunch\n")
+    topics.reconcile(ws)                                       # as at the start of a run
+    held = text(ws, "topics/flying/mine.md")
+    topic_record.absorb(ws)
+    EditTool(ws).execute(path="orbital/topics/flying/mine.md", old_text="- Meet Ann\n  before: lunch\n",
+                         new_text="- Meet Ann\n  before: lunch\n- Kites need wind.\n  before: launching\n")
+    assert text(ws, "topics/flying/mine.md").startswith(held)
+    said = {topics.words(b): b for b in notes(ws, "flying")}
+    assert "before" not in said["Meet Ann before: lunch"].fields
+    assert said["Kites need wind."].fields["before"] == "launching"
+
+
+# --- with the file history ------------------------------------------------------
+
+from tests.unit.test_history_hooks import FakeProjects  # noqa: E402
+
+
+@pytest.fixture
+async def history(ws):
+    from agent_os.history.service import FileHistory
+    s = FileHistory(FakeProjects(ws), lambda pid: [], quiet=0.2, reconcile_every=0)
+    await s.start()
+    await s.wait_ready("p1")
+    yield s.get_project("p1").store
+    await s.stop()
+
+
+def record(ws, store, rel, kind):
+    with open(os.path.join(ws, "orbital", rel), "rb") as f:
+        store.record(f"orbital/{rel}", f.read(), attrib={"kind": kind})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("settled", [True, False])
+async def test_a_note_an_agents_own_tool_overwrote_goes_to_history(ws, history, settled):
+    rel = "topics/flying/wind.md"
+    put(ws, rel, "- Something else.\n  kind: fact\n")
+    if settled:
+        record(ws, history, rel, "running")
+        put(ws, rel, "- Something else again.\n  kind: fact\n")
+    topic_record.absorb(ws)
+    old, = topics.read_history(ws, "flying").notes
+    assert old.id == "wind" and topics.words(old) == "Wind over 20 breaks the frame." and old.fields["retired"]
+    assert "Wind over 20 breaks the frame." not in everywhere(ws)
+    held = files(ws)
+    topic_record.absorb(ws)
+    assert files(ws) == held
+
+
+@pytest.mark.asyncio
+async def test_a_note_that_only_grew_or_moved_is_not_sent_to_history(ws, history):
+    put(ws, "topics/flying/wind.md", "- Wind over 20 breaks the frame.\n  measured twice\n")
+    put(ws, "topics/flying/shop.md", "- The shop closes at six.\n")
+    put(ws, "topics/buying/shop.md", "- The shop sells string.\n")
+    topic_record.absorb(ws)
+    assert topics._history_names(ws) == []
+    b, = [b for b in notes(ws, "flying") if "Wind" in b.text]
+    assert b.id == "wind" and b.text.endswith("measured twice")
+    assert sorted(everywhere(ws)) == ["The shop closes at six.", "The shop sells string.",
+                                      "Wind over 20 breaks the frame. measured twice"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,label", [("user", None), ("outside", None), ("running", "lunch")])
+async def test_before_in_a_new_note_of_a_person_stays_text(ws, history, kind, label):
+    put(ws, "topics/flying/mine.md", "- Meet Ann\n  before: lunch\n")
+    record(ws, history, "topics/flying/mine.md", kind)
+    topic_record.absorb(ws)
+    b = next(b for b in notes(ws, "flying") if "Ann" in b.text)
+    assert b.fields.get("before") == label and ("before: lunch" in b.text) == (label is None)
+
+
+@pytest.mark.asyncio
+async def test_before_in_a_persons_old_note_stays_text_when_an_agent_drops_its_hidden_line(ws, history):
+    put(ws, "topics/flying/mine.md", "- Meet Ann\n  before: lunch\n")
+    topics.reconcile(ws)
+    was = next(b for b in notes(ws, "flying") if "Ann" in b.text)
+    put(ws, "topics/flying/mine.md", "- Meet Ann\n  before: lunch\n- Kites need wind.\n  before: launching\n")
+    topic_record.absorb(ws)
+    said = {topics.words(b): b for b in notes(ws, "flying")}
+    assert said["Meet Ann before: lunch"].id == was.id
+    assert said["Kites need wind."].fields["before"] == "launching"

@@ -12,9 +12,10 @@ file lock, reads every topic again, moves only the ids named and still there,
 and then checks that every note it touched still stands word for word, and
 once (``guarded``). If one does not, the files go back to what they were.
 
-A failed or useless answer changes nothing. The same job is tried
-``GIVE_UP_AFTER`` times for the same content; a whole project pauses longer
-after each failure.
+A failure changes nothing, and there are two kinds (``run_job``). An answer
+that cannot be used counts against its job alone: after ``GIVE_UP_AFTER`` of
+them that job waits ``GIVE_UP_S`` and the others go on. When no answer came,
+the next question would fail too: the whole project pauses, longer each time.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ logger = logging.getLogger(__name__)
 TRAY_SORT_AT = 10               # new notes in the tray since the last sort
 TOPIC_NEEDS = 3                 # notes that share a moment before a topic is made
 LIST_TOKENS = 4000              # a longer list is divided: about 80 notes
+JOIN_SHARE = 0.6                # of it, for a joined list: the next notes must not divide it again
 COMPARE_AT = 5                  # new notes in a topic since it was last compared
 INDEX_LINES = 80
 INDEX_TOKENS = 3000
@@ -52,10 +54,10 @@ PAUSE_MAX_S = 86400
 @dataclass
 class Job:
     key: str                    # what it is about; failures are counted by it
-    seen: str                   # what the content was; a change starts afresh
+    seen: str                   # what the content was
     prompt: str
     apply: Callable[[dict], None]
-    unanswered: bool = False    # nobody answered: the next question would fail too
+    unanswered: bool = False    # the answer was not at fault: the next question would fail too
 
 
 class BadAnswer(ValueError):
@@ -850,8 +852,12 @@ def _compare_job(workspace: str, page: topics.Page) -> Job | None:
             if eid not in gone and by not in gone and eid not in gone.values() \
                     and here[eid].fields.get("kind") != "rule":
                 gone[eid] = by
+        if sum(i not in asked for i in gone) > len(full):
+            raise BadAnswer("it retires more notes it saw one line of than it was shown new ones")
         with guarded(workspace):
             for eid, by in gone.items():
+                if here[eid].fields.get("before"):
+                    _hand_over_warning(workspace, page.name, by, here[eid].fields["before"])
                 topics.retire(workspace, eid, replaced_by=by)
             for pair in answer.get("disagree") or []:
                 if isinstance(pair, list) and len(pair) == 2 and set(pair) <= set(here) - set(gone) \
@@ -868,6 +874,13 @@ def _compare_job(workspace: str, page: topics.Page) -> Job | None:
             topics.update_state(workspace, comparing=sorted(going) or None)
             topics.reconcile(workspace)
     return Job(f"compare:{page.name}", ",".join(b.id for b in full), prompt, apply)
+
+
+def _hand_over_warning(workspace: str, name: str, eid: str, before: str) -> None:
+    """The note that stays warns of the action too, unless it warns of one."""
+    b = next((b for b in topics.read_page(workspace, name).notes if b.id == eid), None)
+    if b is not None and not b.fields.get("before"):
+        topics.change_note(workspace, name, b, topics.set_labels(b.lines, {"before": before}))
 
 
 def _label(workspace: str, name: str, eid: str, key: str, value: str) -> None:
@@ -947,15 +960,16 @@ def _index_job(workspace: str) -> Job | None:
             return _index_job(workspace)
         return Job("index:files", str(len(keys)), prompt, apply)
 
+    limit = int(LIST_TOKENS * JOIN_SHARE)
     sizes = {p.name: list_tokens(workspace, p.name) for p in pages if _only_notes(workspace, p)}
     small = [p for p in pages if p.name in sizes
-             and any(n != p.name and sizes[p.name] + sizes[n] <= LIST_TOKENS for n in sizes)]
+             and any(n != p.name and sizes[p.name] + sizes[n] < limit for n in sizes)]
     if not small:
         next_step()
         return None
     rows = "\n".join(f"{p.name} (list of {int(sizes[p.name])} tokens): {p.title}. When: {p.when}" for p in small)
     prompt = (_HEAD + "\nThe index is too long. Join topics that are needed at the same moment. The lists of the\n"
-              f"topics you join may hold at most {LIST_TOKENS} tokens together. Join nothing that is needed at\n"
+              f"topics you join may hold at most {limit} tokens together. Join nothing that is needed at\n"
               "different moments; an empty list is a good answer. The new when line must still name every\n"
               "moment the joined lines named.\n\nTopics:\n" + _data(rows) + _TAIL
               + '{"join": [{"into": "<name>", "from": ["<name>"], "title": "...", "when": "..."}]}\n')
@@ -973,7 +987,7 @@ def _index_job(workspace: str) -> Job | None:
                 others = [n for n in j.get("from") or [] if n in asked and n != into] if info else []
                 group = {into, *others}
                 if into not in asked or not others or group & used \
-                        or sum(list_tokens(workspace, n) for n in group) > LIST_TOKENS:
+                        or sum(list_tokens(workspace, n) for n in group) >= limit:
                     continue
                 used |= group
                 for n in dict.fromkeys(others):
@@ -1076,8 +1090,9 @@ def next_job(workspace: str) -> Job | None:
             if job is None:
                 continue
             f = failed.get(job.key) or {}
-            if f.get("seen") == job.seen and f.get("n", 0) >= GIVE_UP_AFTER \
-                    and time.time() - f.get("at", 0) < GIVE_UP_S:
+            silent = f.get("n", 0) if f.get("seen") == job.seen else 0
+            if any(n >= GIVE_UP_AFTER and time.time() - at < GIVE_UP_S for n, at in (
+                    (f.get("bad", 0), f.get("bad_at", 0)), (silent, f.get("at", 0)))):
                 continue
             return job
     return None
@@ -1088,13 +1103,19 @@ def paused(workspace: str) -> bool:
 
 
 async def run_job(workspace: str, job: Job, ask) -> bool:
-    """Ask, then apply under the record lock. False when nothing changed."""
+    """Ask, then apply under the record lock. False when nothing changed.
+
+    ``failed`` keeps, by job key, ``bad`` and ``bad_at`` for answers that came
+    and could not be used, whatever the question was about, and ``n``, ``at``
+    and ``seen`` for questions about the same content that got no answer."""
     import asyncio
 
     from agent_os.agent import memory_editor
     try:
         job.unanswered = True
         reply = await ask(job.prompt)
+        if not (reply or "").strip():
+            raise RuntimeError("no answer came")
         job.unanswered = False
         async with memory_editor.record_lock(workspace):
             await asyncio.to_thread(lambda: job.apply(read_answer(reply)))
@@ -1108,11 +1129,16 @@ async def run_job(workspace: str, job: Job, ask) -> bool:
     except Exception as e:  # noqa: BLE001 — nothing changed; it is tried again later
         logger.warning("memory tidy of %s: %s did not work (%s: %s)", workspace, job.key,
                        type(e).__name__, str(e)[:300])
+        job.unanswered |= isinstance(e, OSError)      # the disk: no other answer could be written either
         with topics.lock(workspace):
             state = topics.read_state(workspace)
             failed = dict(state.get("failed") or {})
             was = failed.get(job.key) or {}
-            failed[job.key] = {"seen": job.seen, "at": time.time(),
+            if not job.unanswered:
+                failed[job.key] = {**was, "bad": was.get("bad", 0) + 1, "bad_at": time.time()}
+                topics.update_state(workspace, failed=failed)
+                return False
+            failed[job.key] = {**was, "seen": job.seen, "at": time.time(),
                                "n": was.get("n", 0) + 1 if was.get("seen") == job.seen else 1}
             fails = int(state.get("fails") or 0) + 1
             topics.update_state(workspace, failed=failed, fails=fails, pause_until=time.time()

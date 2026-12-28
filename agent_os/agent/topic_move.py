@@ -92,11 +92,12 @@ def context_of(page: topics.Page) -> dict[int, dict[str, str]]:
 
 # --- every line of an old file is a note or a heading ------------------------
 
-def canonical(text: str, taken: set[str], *, day: str) -> str:
+def canonical(text: str, taken: set[str], *, day: str, sections=()) -> str:
     """An old file with every piece of text in a note that has an id. Notes,
     headings and generated parts stay where they are; loose paragraphs become
     notes, and an indented line cut off from its note by a blank one goes back
-    to it. ``day``: the date for notes that name none."""
+    to it. ``day``: the date for notes that name none. ``sections``: headings
+    that had something under them before (``section_names``)."""
     text = memory_entries.reattach_hidden_lines(text) or ""
     lines, blocks = state_blocks.parse(text)
     by_start = {b.start: b for b in blocks}
@@ -128,7 +129,7 @@ def canonical(text: str, taken: set[str], *, day: str) -> str:
             last_note += 1
             i += 1
             continue
-        if not ln.strip() or (level and not _lonely(lines, i, level)) or (
+        if not ln.strip() or (level and (ln.strip() in sections or not _lonely(lines, i, level))) or (
                 i not in code and (memory_entries._FORMAT_LINE_RE.match(ln)
                                 or memory_entries._is_comment_only(ln)
                                 or ln.strip() in (MOVED_LINE, "---")
@@ -161,14 +162,28 @@ def canonical(text: str, taken: set[str], *, day: str) -> str:
 def _lonely(lines: list[str], i: int, level: int) -> bool:
     """A heading that holds the whole entry: nothing under it, and more than
     the name of a section."""
-    if level < 2 or memory_entries._SECTION_RE.match(lines[i]):
-        return False
-    for ln in lines[i + 1:]:
-        if ln.strip():
-            if not state_blocks.heading_level(ln) or state_blocks.heading_level(ln) > level:
-                return False
-            break
-    return level >= 3 or memory_entries.est_tokens(state_blocks.heading_text(lines[i])) > 12
+    return _could_be_entry(lines[i], level) and not _has_under(lines, i, level)
+
+
+def _could_be_entry(line: str, level: int) -> bool:
+    return level >= 2 and not memory_entries._SECTION_RE.match(line) \
+        and (level >= 3 or memory_entries.est_tokens(state_blocks.heading_text(line)) > 12)
+
+
+def _has_under(lines: list[str], i: int, level: int) -> bool:
+    ln = next((ln for ln in lines[i + 1:] if ln.strip()), "")
+    return bool(ln) and not 0 < state_blocks.heading_level(ln) <= level
+
+
+def section_names(page: topics.Page, known) -> list[str]:
+    """The headings of an old file that have something under them, or had
+    (``known``). Once their notes are sorted away they look like an entry that
+    is only a heading (``_lonely``), and are not one."""
+    inside = {i for b in page.notes for i in range(b.start, b.end + 1)}
+    return list(dict.fromkeys(
+        ln.strip() for i, ln in enumerate(page.lines)
+        if i not in inside and (level := state_blocks.heading_level(ln)) and _could_be_entry(ln, level)
+        and (ln.strip() in known or _has_under(page.lines, i, level))))
 
 
 def _known_pointer(line: str, taken: set[str]) -> bool:
@@ -301,14 +316,14 @@ def back_up(workspace: str) -> str | None:
     return f"backups/{name}"
 
 
-def _canonical_file(workspace: str, filename: str, taken: set[str]) -> None:
+def _canonical_file(workspace: str, filename: str, taken: set[str], sections=()) -> None:
     def change():
         page = _page(workspace, filename)
         if not page.raw or not page.writable:
             return
         day = date.fromtimestamp(os.stat(page.path).st_mtime).isoformat()
         text = page.text
-        new = canonical(text, taken, day=day)
+        new = canonical(text, taken, day=day, sections=sections)
         if new.rstrip("\n") != text.rstrip("\n"):
             check_same_text(text, new)
             topics._replace(page.path, page.raw, new)
@@ -502,6 +517,8 @@ def settle(workspace: str) -> None:
                 if b.fields.get("split_from"):
                     halves.setdefault(b.fields["split_from"], []).append(b)
 
+        sections = dict(state.get("sections") or {})
+
         def moved(b: state_blocks.Block) -> bool:
             """Is it there itself, or is another live note that says the same
             and protects as much? One in history alone is no reason to go."""
@@ -513,8 +530,13 @@ def settle(workspace: str) -> None:
             page = _page(workspace, f)
             if not page.raw or not page.writable:
                 continue
-            _canonical_file(workspace, f, topics.project_ids(workspace))
+            _canonical_file(workspace, f, topics.project_ids(workspace), sections.get(f, ()))
             page = _page(workspace, f)
+            # Kept before any note leaves: afterwards the file cannot tell.
+            names = section_names(page, sections.get(f, ()))
+            if names != sections.get(f, []):
+                sections = {k: v for k, v in {**sections, f: names}.items() if v}
+                topics.update_state(workspace, sections=sections or None)
             where = context_of(page)
             done, fresh = [], []
             for b in _entries(page):

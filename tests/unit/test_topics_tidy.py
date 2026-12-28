@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import random
+from types import SimpleNamespace
 
 import pytest
 
@@ -418,6 +419,39 @@ def test_stopped_at_every_step_of_dividing_and_joining(tmp_path, monkeypatch):
         if count[0] <= n:
             break
     assert stops > 15 and {"tray", "divide", "index:join"} <= kinds
+
+
+# --- headings of the old files -------------------------------------------------
+
+HEADED = ("# LESSONS\n\n## Investigate existing evidence before duplicating work, always\n- Search first\n"
+          "  <!--mem id:one created:2026-01-01-->\n\n## Layout, project context page and coordination (2026-11-29)\n\n"
+          "### Deeper\n1. Two boxes\n   <!--mem id:two created:2026-01-01-->\n\n### Never tag on a Friday\n\n"
+          "## Short and empty\n\n## Last\n- Third\n  <!--mem id:three created:2026-01-01-->\n")
+
+
+def test_a_heading_whose_notes_were_sorted_away_is_no_note(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, HEADED, "t1")
+    whole = next(b.id for b in topic_move.old_notes(ws, "LESSONS.md") if b.text == "Never tag on a Friday")
+    assert run(ws, {"notes": {eid: {"topic": "t1"} for eid in ("one", "two", whole)}})[1]
+    for _ in range(3):                                # every look at the files brings them in order
+        topic_move.settle(ws)
+        assert topics.read_page(ws, topics.TRAY).notes == []
+    assert "## Investigate existing" in get(ws, "LESSONS.md")
+    assert topic_move.pending(ws) == {"LESSONS.md": ["three"]}
+    run(ws, {"notes": {"three": {"topic": "t1"}}})
+    topic_move.settle(ws)
+    assert all_words(ws) == {"Search first", "Two boxes", "Never tag on a Friday", "Third"}
+    assert topic_move.MOVED_LINE in get(ws, "LESSONS.md") and "sections" not in topics.read_state(ws)
+
+
+def test_headings_an_open_chat_adds_later_are_told_apart_too(tmp_path):
+    ws = str(tmp_path)
+    lessons(ws, HEADED, "t1")
+    put(ws, "LESSONS.md", get(ws, "LESSONS.md") + "\n### New section\n- New note\n\n### A new entry that is only a heading\n")
+    for _ in range(3):
+        topic_move.settle(ws)
+    assert {b.text for b in topics.read_page(ws, topics.TRAY).notes} == {"New note", "A new entry that is only a heading"}
 
 
 # --- others writing the old files -------------------------------------------
@@ -1045,7 +1079,7 @@ def test_a_when_line_the_user_wrote_meanwhile_stays(tmp_path, monkeypatch):
     assert get(ws, "topics/big/_topic.md") == mine and topics.topic_names(ws) == ["big"]
 
 
-def test_comparing_retires_a_replaced_note_and_its_warning(tmp_path):
+def test_comparing_retires_a_replaced_note_and_keeps_its_warning(tmp_path):
     ws = started(str(tmp_path))
     ids = topics.add_notes(ws, "ci", [
         topics.make_note("The runner is macos-14", before="changing the CI runner"),
@@ -1058,12 +1092,40 @@ def test_comparing_retires_a_replaced_note_and_its_warning(tmp_path):
     assert ok == ("compare:ci", True)
     page = {b.id: b for b in topics.read_page(ws, "ci").notes}
     assert set(page) == set(ids[1:])
-    assert "before" not in page[ids[1]].fields             # what replaces a warning is no warning
+    assert page[ids[1]].fields["before"] == "changing the CI runner"      # the warning stays at the top of the list
     assert page[ids[2]].fields["disagrees"] == ids[3] and page[ids[3]].fields["disagrees"] == ids[2]
     gone = topics.read_history(ws, "ci").notes
     assert [(b.id, b.fields["replaced_by"]) for b in gone] == [(ids[0], ids[1])]
     assert "- Before changing CI. →" in get(ws, "INDEX.md")
     assert topic_tidy.next_job(ws) is None
+
+
+def test_the_note_that_stays_takes_over_a_warning_and_keeps_its_own(tmp_path):
+    ws = started(str(tmp_path))
+    plain, own = topics.add_notes(ws, "ci", [topics.make_note("Erasing the runner loses the cache"),
+                                             topics.make_note("Tag last", before="tagging")], title="CI", when="Before CI")
+    topic_tidy._mark_compared(ws, [plain, own])
+    new = topics.add_notes(ws, "ci", [topics.make_note(f"New {i}", before=f"act {i}") for i in range(5)])
+    before = topic_tidy.inventory(ws)
+    assert run(ws, {"repeated": [{"id": new[0], "same_as": plain}, {"id": new[1], "same_as": own}]})[1]
+    page = {b.id: b.fields.get("before") for b in topics.read_page(ws, "ci").notes}
+    assert (page[plain], page[own]) == ("act 0", "tagging") and new[0] not in page
+    assert topic_tidy.inventory(ws) == before
+    lines = [ln for ln in get(ws, "topics/ci/_list.md").split("\n") if ln.startswith("- ")]
+    assert "Erasing the runner" in "\n".join(lines[:5])          # five warnings lead, "New 0" is not one of them
+
+
+@pytest.mark.parametrize("n,ok", [(5, True), (6, False)])
+def test_one_answer_retires_no_more_old_notes_than_it_saw_new_ones(tmp_path, n, ok):
+    ws = started(str(tmp_path))
+    old = topics.add_notes(ws, "ci", [topics.make_note(f"Old {i}") for i in range(12)], title="CI", when="Before CI")
+    topic_tidy._mark_compared(ws, old)
+    new = topics.add_notes(ws, "ci", [topics.make_note(f"New {i}") for i in range(5)])
+    topics.reconcile(ws)
+    was = tree(ws)
+    assert run(ws, {"replaced": [{"id": i, "by": new[0]} for i in old[:n]], "when": "Before something else"}) == ("compare:ci", ok)
+    assert {b.id for b in topics.read_history(ws, "ci").notes} == (set(old[:n]) if ok else set())
+    assert ok or tree(ws) == was
 
 
 def test_comparing_shows_new_notes_in_full_and_the_rest_as_list_lines(tmp_path, monkeypatch):
@@ -1135,20 +1197,103 @@ def test_topics_join_only_when_their_lists_fit_in_one(tmp_path, monkeypatch):
     assert next(b for b in topics.read_page(ws, "d").notes if b.text == "Points there").fields["also"] == "a,c"
 
 
+def even_topics(ws, monkeypatch, share):
+    """Four topics, each with a list of about ``share`` of the limit, and an index that is too long."""
+    for i in range(4):
+        topics.add_notes(ws, f"t{i}", [topics.make_note(f"Fact {i}.{k} " + "x" * 100) for k in range(6)],
+                         title=f"T{i}", when=f"Before {i}")
+    topic_tidy._mark_compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
+    topics.reconcile(ws)
+    monkeypatch.setattr(topic_tidy, "INDEX_LINES", 3)
+    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", int(topic_tidy.list_tokens(ws, "t0") / share))
+
+
+def test_a_joined_topic_has_room_for_more_notes_before_it_is_divided(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    even_topics(ws, monkeypatch, 0.25)
+    job = topic_tidy.next_job(ws)
+    assert job.key == "index:join" and f"at most {int(topic_tidy.LIST_TOKENS * 0.6)} tokens" in job.prompt
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer({"join": [
+        {"into": "t0", "from": ["t1", "t2"], "title": "Three", "when": "Before three"},       # 75% of the limit
+        {"into": "t3", "from": ["t1"], "title": "Two", "when": "Before two"}]})))
+    assert topics.topic_names(ws) == ["t0", "t2", "t3"]
+    ids = topics.add_notes(ws, "t3", [topics.make_note(f"Later {k} " + "x" * 100) for k in range(6)])
+    topic_tidy._mark_compared(ws, ids)
+    assert not topic_tidy._divide_job(ws, topics.read_page(ws, "t3"))
+
+
+def test_no_question_about_joining_when_no_two_topics_fit(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    even_topics(ws, monkeypatch, 0.4)                 # two make 80% of a list
+    assert topic_tidy.next_job(ws) is None
+
+
 # --- failures ----------------------------------------------------------------
 
-def test_a_useless_answer_changes_nothing_waits_and_is_given_up(tmp_path):
-    ws = started(str(tmp_path))
+def clock(monkeypatch):
+    now = [2_000_000_000.0]
+    monkeypatch.setattr(topic_tidy, "time", SimpleNamespace(time=lambda: now[0]))
+    return now
+
+
+def test_a_useless_answer_changes_nothing_and_counts_against_its_job_alone(tmp_path, monkeypatch):
+    ws, now = started(str(tmp_path)), clock(monkeypatch)
+    topics.add_notes(ws, "ci", [topics.make_note(f"Fact {i}") for i in range(5)], title="CI", when="Before CI")
     tray(ws, 10)
     was = get(ws, "topics/_tray.md")
-    for n in range(topic_tidy.GIVE_UP_AFTER):
-        assert run(ws, "I am out of quota.") == ("tray", False)
-        assert topic_tidy.paused(ws)
+    for reply in ("no JSON", {"notes": 3}, {"notes": {}, "new_topics": 7}):     # no object, refused, breaks the reader
+        assert run(ws, reply) == ("tray", False)
+        assert not topic_tidy.paused(ws)
     assert get(ws, "topics/_tray.md") == was
+    tray(ws, 1, 50)                                   # other notes, the same job: it still waits
+    assert topic_tidy.next_job(ws).key == "compare:ci"
+    now[0] += topic_tidy.GIVE_UP_S + 1
+    assert run(ws, "again") == ("tray", False)
+    assert topic_tidy.next_job(ws).key == "compare:ci"
+    now[0] += topic_tidy.GIVE_UP_S + 1
+    assert run(ws, {"notes": {}, "new_topics": []}) == ("tray", True)
+    assert "failed" not in topics.read_state(ws)
+
+
+@pytest.mark.parametrize("reply", [RuntimeError("limit reached"), asyncio.TimeoutError(), None, "", " \n"])
+def test_when_no_answer_comes_the_project_waits_longer_each_time(tmp_path, monkeypatch, reply):
+    ws, now = started(str(tmp_path)), clock(monkeypatch)
+    tray(ws, 10)
+
+    async def ask(_prompt):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+    for wait in (1800, 3600, 7200):
+        job = topic_tidy.next_job(ws)
+        assert not asyncio.run(topic_tidy.run_job(ws, job, ask)) and job.unanswered
+        assert topics.read_state(ws)["pause_until"] == now[0] + wait
+        now[0] += wait
+        assert not topic_tidy.paused(ws)
     assert topic_tidy.next_job(ws) is None
-    tray(ws, 1, 50)                                   # something new: tried afresh
-    assert run(ws, {"notes": {}, "new_topics": []})[1]
-    assert not topic_tidy.paused(ws)
+    tray(ws, 1, 50)                                   # other notes: asked again, as before
+    assert run(ws, {"notes": {}, "new_topics": []}) == ("tray", True)
+    assert not {"failed", "fails", "pause_until"} & set(topics.read_state(ws))
+
+
+def test_a_full_disk_pauses_the_project_and_is_not_the_answers_fault(tmp_path, monkeypatch):
+    ws = started(str(tmp_path))
+    ids = tray(ws, 10)
+    topics.add_notes(ws, "t1", [topics.make_note("x")], title="T1", when="Before t1")
+    job = topic_tidy.next_job(ws)
+    with monkeypatch.context() as m:
+        m.setattr(topics, "add_notes", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+        assert not asyncio.run(topic_tidy.run_job(ws, job, answer({"notes": {i: {"topic": "t1"} for i in ids}})))
+    assert topic_tidy.paused(ws) and job.unanswered
+
+
+def test_a_job_an_older_build_gave_up_waits_as_it_did_there(tmp_path, monkeypatch):
+    ws, now = started(str(tmp_path)), clock(monkeypatch)
+    tray(ws, 10)
+    topics.update_state(ws, failed={"tray": {"seen": topic_tidy.next_job(ws).seen, "n": 3, "at": now[0]}})
+    assert topic_tidy.next_job(ws) is None
+    tray(ws, 1, 50)
+    assert topic_tidy.next_job(ws).key == "tray"
 
 
 def test_old_notes_do_not_flood_the_tray_when_no_topics_can_be_drafted(tmp_path):

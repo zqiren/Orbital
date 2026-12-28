@@ -232,6 +232,31 @@ def _instructions(workspace: str, root_real: str) -> list[Note]:
     return out
 
 
+def claude_folders(workspace: str) -> list[str]:
+    """Claude Code's memory folders for this project: those its sessions name,
+    and the one with the project's name, whose sessions may be gone or began
+    in a folder of the project. The name is not exact (``a/b`` and ``a-b``
+    share one), so not when a session there names another such folder."""
+    from agent_os.agent.transports.sdk_transport import SDKTransport
+    from agent_os.onboarding import import_scanner
+    from agent_os.onboarding.history_paths import claude_dir, history_home
+    from agent_os.onboarding.workspace_pointers import claude_memory_dirs
+    out = list(claude_memory_dirs(workspace))
+    slug = SDKTransport.claude_project_slug
+    home = os.path.join(claude_dir(history_home()), "projects", slug(workspace))
+    full = os.path.join(home, MEMORY_DIR)
+    try:
+        if full in out or not any(e.is_file() and e.name.lower().endswith(".md") for e in os.scandir(full)):
+            return out
+    except OSError:
+        return out
+    ran = [cwd for p in import_scanner._jsonl_files(home) if (cwd := import_scanner._claude_session_cwd(p))]
+    if not any(slug(cwd) == slug(workspace) and import_scanner.path_key(cwd) != import_scanner.path_key(workspace)
+               for cwd in ran):
+        out.append(full)
+    return out
+
+
 def find(workspace: str) -> Found:
     """The notes of a project: ``memory/*.md`` at its root or directly in one
     of its root dot-folders, Claude Code's memory folder for it, and other
@@ -258,8 +283,7 @@ def find(workspace: str) -> Found:
         if folder is not None:
             found.folders.append(folder)
     try:
-        from agent_os.onboarding.workspace_pointers import claude_memory_dirs
-        for full in claude_memory_dirs(workspace):
+        for full in claude_folders(workspace):
             if os.path.realpath(full) in seen:
                 continue
             folder = _folder(full, full.replace("\\", "/").rstrip("/"), "claude")
