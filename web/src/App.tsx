@@ -18,6 +18,7 @@ import { useWebSocket, type ConnectionState } from './hooks/useWebSocket';
 import { listenForPathCheckInvalidation } from './utils/pathCheckStore';
 import { bumpPricingVersion } from './budget/pricingVersion';
 import UpdatePill from './components/UpdatePill';
+import { useAgentUpdates } from './hooks/useAgentUpdates';
 import type {
   AgentRunStatus,
   ApprovalRequestEvent,
@@ -441,6 +442,8 @@ export default function App() {
     setMobileView('content');
   });
   useNewSessionShortcut(() => handleNewSession());
+  // Kept here, not in the sidebar: a folded sidebar must not forget the run.
+  const agentUpdates = useAgentUpdates(!isMobile);
   // ⌘B / Ctrl+B folds the sidebar; ⌘⇧B, which folded the session column that
   // is now part of it, does the same.
   useAppShortcut('projects', isMobile ? undefined : toggleSidebar);
@@ -967,6 +970,7 @@ export default function App() {
       ) : (
         <DesktopSidebar
           {...sidebarProps}
+          agentUpdates={agentUpdates}
           todoNeedsYou={todoNeedsYou}
           onSearch={() => setSearchOpen(true)}
           onWorkbench={handleOpenWorkbench}

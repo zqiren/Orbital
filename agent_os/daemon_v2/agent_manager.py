@@ -419,6 +419,9 @@ class AgentManager:
         # Idle-eviction sweep task (started via ``start_eviction``, cancelled
         # in ``shutdown``). None until started.
         self._eviction_task: asyncio.Task | None = None
+        # ``agents.cli_updates.CliUpdates``, wired at app startup: the idle
+        # sweep stops the unused workers its waiting updates need gone.
+        self._agent_updates = None
         # Spec 134 Part B: the daemon's JobRegistry (wired in _assemble_app).
         self._job_registry = None
         # ── Cross-project read scope (Spec 12 §2a/§2c) ─────────────────────
@@ -8315,6 +8318,14 @@ class AgentManager:
                 raise
             except Exception:
                 logger.warning("eviction sweep iteration error", exc_info=True)
+            # Spec 232: an agent whose update waits, pinned chats included.
+            try:
+                if self._agent_updates is not None:
+                    await self._agent_updates.sweep(self.EVICTION_IDLE_TIMEOUT)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("agent update sweep error", exc_info=True)
             # Spec 175: the agent browser closes after its own idle period.
             try:
                 if self._browser_manager is not None:

@@ -57,7 +57,8 @@ def test_refresh_recaptures_the_shell_path_before_probing(client, monkeypatch):
 
     resp = client.post("/api/v2/settings/sub-agents/refresh")
     assert resp.status_code == 200
-    assert order == ["merge", "check_all"]
+    # The look for newer versions (spec 232) reads the result again after it.
+    assert order[:2] == ["merge", "check_all"]
 
 
 def test_refresh_forgets_every_cached_binary_path(client, monkeypatch):

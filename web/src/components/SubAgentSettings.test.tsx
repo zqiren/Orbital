@@ -844,18 +844,24 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
     expect(await screen.findByTestId('sub-agent-update-notice-claude-code')).toHaveTextContent(/did not complete/i);
   });
 
-  it('a 409 (worker running) shows the busy hint instead of an error', async () => {
+  it('an update that waits for the agent says so and is not running yet', async () => {
     await renderOldClaude();
-    api.mockRejectedValueOnce(Object.assign(new Error('a claude-code task is running'), { status: 409 }));
+    api.mockResolvedValueOnce({ job_id: 'upd1', slug: 'claude-code', status: 'waiting' });
 
     fireEvent.click(screen.getByRole('button', { name: /^update$/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('sub-agent-update-notice-claude-code')).toHaveTextContent(
-        'A Claude Code task is running; try again when it finishes.',
+        'Claude Code is in use. It will update after 10 minutes without use.',
       );
     });
     expect(screen.getByRole('button', { name: /^update$/i })).toBeEnabled();
+    // It starts by itself later.
+    emit('login.progress', { slug: 'claude-code', job_id: 'upd1', kind: 'update', line: 'npm' });
+    await waitFor(() => {
+      expect(screen.queryByTestId('sub-agent-update-notice-claude-code')).toBeNull();
+    });
+    expect(screen.getByTestId('sub-agent-update-spinner-claude-code')).toBeInTheDocument();
   });
 
   it('login events of kind update never touch the login notice or URL', async () => {

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -297,7 +298,7 @@ class TestNpmUpdateCommand:
         npm = tmp_path / "nodejs" / ("npm.cmd" if os.name == "nt" else "npm")
         npm.parent.mkdir()
         npm.write_text("")
-        monkeypatch.setattr(settings_routes.shutil, "which",
+        monkeypatch.setattr(shutil, "which",
                             lambda name: str(npm) if name == "npm" else None)
         engine = _engine_with_binary(str(tmp_path / "AppData" / "Roaming" / "npm" / "claude.cmd"))
         monkeypatch.setattr(settings_routes, "_setup_engine", engine)
@@ -315,7 +316,7 @@ class TestNpmUpdateCommand:
         sibling = bindir / ("npm.cmd" if os.name == "nt" else "npm")
         cli.write_text("")
         sibling.write_text("")
-        monkeypatch.setattr(settings_routes.shutil, "which",
+        monkeypatch.setattr(shutil, "which",
                             lambda name: "/elsewhere/npm" if name == "npm" else None)
         monkeypatch.setattr(settings_routes, "_setup_engine", _engine_with_binary(str(cli)))
         argv = _split(settings_routes._resolve_setup_command("claude-code", "update"))
@@ -326,7 +327,7 @@ class TestNpmUpdateCommand:
         npm_dir.mkdir(parents=True)
         npm = npm_dir / ("npm.cmd" if os.name == "nt" else "npm")
         npm.write_text("")
-        monkeypatch.setattr(settings_routes.shutil, "which",
+        monkeypatch.setattr(shutil, "which",
                             lambda name: str(npm) if name == "npm" else None)
         monkeypatch.setattr(settings_routes, "_setup_engine",
                             _engine_with_binary("/home/u/.npm-global/bin/claude"))
@@ -335,21 +336,21 @@ class TestNpmUpdateCommand:
         assert _split(command)[0] == str(npm)
 
     def test_native_install_keeps_claude_update(self, monkeypatch):
-        monkeypatch.setattr(settings_routes.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/npm")
         monkeypatch.setattr(settings_routes, "_setup_engine",
                             _engine_with_binary("/home/u/.local/bin/claude"))
         assert settings_routes._resolve_setup_command("claude-code", "update") \
             == "/home/u/.local/bin/claude update"
 
     def test_unknown_install_kind_keeps_claude_update(self, monkeypatch):
-        monkeypatch.setattr(settings_routes.shutil, "which", lambda name: "/usr/bin/npm")
+        monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/npm")
         monkeypatch.setattr(settings_routes, "_setup_engine",
                             _engine_with_binary("/opt/homebrew/bin/claude"))
         assert settings_routes._resolve_setup_command("claude-code", "update") \
             == "/opt/homebrew/bin/claude update"
 
     def test_npm_install_without_npm_falls_back_to_claude_update(self, monkeypatch):
-        monkeypatch.setattr(settings_routes.shutil, "which", lambda name: None)
+        monkeypatch.setattr(shutil, "which", lambda name: None)
         monkeypatch.setattr(settings_routes, "_setup_engine",
                             _engine_with_binary("/home/u/.npm-global/bin/claude"))
         assert settings_routes._resolve_setup_command("claude-code", "update") \

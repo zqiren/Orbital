@@ -2146,12 +2146,17 @@ async def _inject_message(project_id: str, req: InjectRequest):
         # running in this chat, the row is HELD and written by send() when
         # the prompt actually goes out (at once, or after the task it waits
         # behind), so a waiting message is not in the chat until it is sent.
-        # A send that spawns the worker keeps the old order (row first).
+        # A send that spawns the worker keeps the old order (row first), and
+        # so does one an agent update holds in a conversation that does not
+        # exist yet: the row is what creates it.
         held_row = None
         holds = getattr(_sub_agent_manager, "holds_user_rows", None)
         if (isinstance(inject_session_id, str) and inject_session_id
                 and callable(holds)
-                and holds(project_id, inject_session_id, req.target) is True):
+                and holds(project_id, inject_session_id, req.target) is True
+                and (_sub_agent_manager.is_updating(req.target) is not True
+                     or await asyncio.to_thread(_agent_manager.session_has_messages,
+                                                project_id, inject_session_id))):
             from agent_os.daemon_v2.sub_agent_manager import HeldUserRow
 
             async def _persist_held(row, _sid=inject_session_id):
