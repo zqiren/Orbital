@@ -85,25 +85,37 @@ describe('DesktopSidebar — projects open in place', () => {
     expect(within(id('project-sessions-p1')).getAllByTestId(/^session-list-item-/)).toHaveLength(5);
   });
 
-  it('the name goes to the project’s page and folds or unfolds the row', () => {
+  it('the name goes to the project’s page with its conversations showing, and folds only from that page', () => {
     render(<Harness />);
     fireEvent.click(id('sidebar-project-name-p2')); // folded: opens
     expect(['p1', 'p2'].map(isOpen)).toEqual([true, true]);
     expect(selected()).toEqual(['sidebar-project-p2']);
-    fireEvent.click(id('sidebar-project-name-p1')); // open, another page up: folds, and stays folded on arrival
-    expect(['p1', 'p2'].map(isOpen)).toEqual([false, true]);
+    fireEvent.click(id('sidebar-project-name-p1')); // open, another page up: stays open
+    expect(['p1', 'p2'].map(isOpen)).toEqual([true, true]);
     expect(selected()).toEqual(['sidebar-project-p1']);
-    fireEvent.click(id('sidebar-project-name-p1')); // its page is up
+    fireEvent.click(id('sidebar-project-name-p1')); // its page is up: folds, and stays there
+    expect(isOpen('p1')).toBe(false);
+    expect(selected()).toEqual(['sidebar-project-p1']);
+    fireEvent.click(id('sidebar-project-name-p1'));
     expect(isOpen('p1')).toBe(true);
-    expect(selected()).toEqual(['sidebar-project-p1']);
+    expect(spies.onOpenProject).toHaveBeenCalledTimes(2);
   });
 
-  it('from a conversation the name leaves it for the page and folds the row', () => {
+  it('from a conversation the name leaves it for the page and keeps the row open', () => {
     render(<Harness />);
     fireEvent.click(id('session-list-item-a2'));
     fireEvent.click(id('sidebar-project-name-p1'));
     expect(spies.onOpenProject).toHaveBeenCalledWith('p1');
-    expect(isOpen('p1')).toBe(false);
+    expect(isOpen('p1')).toBe(true);
+  });
+
+  it('the name of a folded project opens it on the way to its page', () => {
+    render(<Harness />);
+    fireEvent.click(id('session-list-item-a2'));
+    fireEvent.click(id('sidebar-fold-p1'));
+    fireEvent.click(id('sidebar-project-name-p1'));
+    expect(isOpen('p1')).toBe(true);
+    expect(selected()).toEqual(['sidebar-project-p1']);
   });
 
   it('a double-click on a name counts once when it moves, twice when it does not', () => {

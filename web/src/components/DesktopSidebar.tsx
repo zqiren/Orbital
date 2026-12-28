@@ -173,16 +173,19 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
     setOpen(here.projectId, true);
   }, [here?.key, route.name, setOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The name: to the page, and fold or unfold. Marked as arrived first, or
-  // arriving would open what this folds. The second half of a double-click
-  // that moved the user is dropped: it would undo the first half.
+  // The name: to the page, with its conversations showing. On that page
+  // already, it folds or unfolds them. The second half of a double-click that
+  // moved the user is dropped: it would fold what the first half opened.
   const movedByClickRef = useRef<string | null>(null);
   function clickName(projectId: string, clicks: number) {
     if (clicks > 1 && movedByClickRef.current === projectId) return;
-    const key = `${projectId}\u0000`;
-    movedByClickRef.current = here?.key === key ? null : projectId;
-    arrivedRef.current = key;
-    setOpen(projectId, !open.has(projectId));
+    if (here?.key === `${projectId}\u0000`) {
+      movedByClickRef.current = null;
+      setOpen(projectId, !open.has(projectId));
+      return;
+    }
+    movedByClickRef.current = projectId;
+    setOpen(projectId, true);
     props.onOpenProject(projectId);
   }
 
