@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { SessionAsk } from '../hooks/useSessionAsks';
 import { EMPTY_DRAFT, draftWords, type AskDraft } from '../hooks/useAskDrafts';
 import { changeOptionPrefill, isChangeOption } from '../utils/changeOptionPrefill';
 import { useT } from '../i18n/useT';
-import { AskHead } from './AskCard';
+import { ASK_ACTION, AskHead } from './AskCard';
 import MarkdownContent from './MarkdownContent';
 
 interface AskListCardProps {
@@ -24,18 +24,29 @@ interface AskListCardProps {
 
 const FIELD = 'col-start-1 row-start-1 w-full min-w-0 px-3 py-1.5 max-md:py-2.5 text-body max-md:text-base leading-relaxed whitespace-pre-wrap break-words';
 
-/** Several open asks at once: the composer's card lists them all, each with
- *  its own options and its own words, and the composer's one Send delivers
- *  the filled ones together. A tap selects, a second tap clears. Enter goes
- *  to the next ask without an answer, and sends once none is left. The list
- *  scrolls inside itself, so Send never leaves the screen. */
+/** Several open asks at once: the composer's card shows them one at a time,
+ *  in the form a worker's question takes, each with its own options and its
+ *  own words, and the composer's one Send delivers the filled ones together.
+ *  A tap on an option selects it and goes to the next ask; a second tap
+ *  clears it. Previous and Next move without answering: an ask left blank
+ *  stays open. Enter goes to the next ask without an answer, and sends once
+ *  none is left. Every ask stays mounted (the others hidden), so the words
+ *  typed in one are still there on the way back. The card scrolls inside
+ *  itself, so Send never leaves the screen. */
 export default function AskListCard({
   asks, drafts, onDraft, onDone, onNotNeeded, onSend, workspace, onOpenPath,
 }: AskListCardProps) {
   const t = useT();
   const fields = useRef(new Map<string, HTMLTextAreaElement>());
+  // The ask on show, by id: the list changes under it (an answer sent, an
+  // ask closed elsewhere); when that ask is gone, the first one shows.
+  const [at, setAt] = useState<string | null>(null);
+  const found = asks.findIndex((a) => a.id === at);
+  const index = found >= 0 ? found : 0;
+  const go = (to: number) => setAt(asks[Math.min(Math.max(to, 0), asks.length - 1)]?.id ?? null);
 
   const focusField = (id: string, caret?: number) => {
+    setAt(id);
     requestAnimationFrame(() => {
       const el = fields.current.get(id);
       if (!el) return;
@@ -54,8 +65,14 @@ export default function AskListCard({
 
   return (
     <div
-      className="-mx-1 flex max-h-[min(50dvh,30rem)] flex-col divide-y divide-border overflow-y-auto overscroll-contain px-1"
+      className="-mx-1 flex max-h-[min(50dvh,30rem)] flex-col overflow-y-auto overscroll-contain px-1"
       data-testid="ask-list"
+      // A caret that lands in another ask's field (the composer hands its
+      // words and caret over when a second ask arrives) shows that ask.
+      onFocus={(e) => {
+        const id = (e.target as HTMLElement).closest<HTMLElement>('[data-ask]')?.dataset.ask;
+        if (id && id !== asks[index]?.id) setAt(id);
+      }}
     >
       {asks.map((ask, i) => {
         const draft = drafts[ask.id] ?? EMPTY_DRAFT;
@@ -63,9 +80,10 @@ export default function AskListCard({
         return (
           <section
             key={ask.id}
-            className="flex flex-col gap-2.5 px-1 py-3 first:pt-1 last:pb-1"
+            className={i === index ? 'flex flex-col gap-2.5 px-1 pt-1 pb-2' : 'hidden'}
             data-testid="ask-list-item"
             data-ask={ask.id}
+            data-current={i === index ? 'true' : undefined}
           >
             <AskHead ask={ask} onDone={onDone} onNotNeeded={onNotNeeded} />
             {ask.detail && (
@@ -93,6 +111,8 @@ export default function AskListCard({
                           return;
                         }
                         onDraft(ask.id, { ...draft, picked: on ? null : option });
+                        // Picked: on to the next ask, as a question form does.
+                        if (!on && i < asks.length - 1) go(i + 1);
                       }}
                       className={`max-w-full break-words rounded-[16px] border px-3 py-1 max-md:min-h-[44px] text-left text-body transition-colors duration-150 ${on
                         ? 'border-primary bg-primary text-card'
@@ -131,6 +151,29 @@ export default function AskListCard({
           </section>
         );
       })}
+      <div className="flex items-center gap-1 pl-[18px] pr-1 pb-1">
+        <span className="mr-auto text-caption text-secondary tabular-nums" data-testid="ask-list-count">
+          {index + 1} / {asks.length}
+        </span>
+        <button
+          type="button"
+          className={`${ASK_ACTION} rounded-lg px-2.5 py-1 max-md:min-h-[44px] disabled:opacity-40 disabled:hover:text-secondary`}
+          data-testid="ask-list-back"
+          disabled={index === 0}
+          onClick={() => go(index - 1)}
+        >
+          {t('artifacts.prev')}
+        </button>
+        <button
+          type="button"
+          className={`${ASK_ACTION} rounded-lg px-2.5 py-1 max-md:min-h-[44px] disabled:opacity-40 disabled:hover:text-secondary`}
+          data-testid="ask-list-next"
+          disabled={index >= asks.length - 1}
+          onClick={() => go(index + 1)}
+        >
+          {t('artifacts.next')}
+        </button>
+      </div>
     </div>
   );
 }
