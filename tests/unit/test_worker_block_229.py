@@ -22,10 +22,12 @@ import pytest
 
 from agent_os.agent import skills as skills_mod
 from agent_os.agent import sub_agent_prompt, topic_views, topics
-from agent_os.agent.session import _derive_name
+from agent_os.agent.session import Session, _derive_name
+from agent_os.agent.transports.sdk_transport import SDKTransport, prompt_uuid_for
 from agent_os.agents.manifest import ManifestLoader
 from agent_os.agents.registry import AgentRegistry
-from agent_os.daemon_v2.sub_agent_manager import SubAgentManager
+from agent_os.daemon_v2.agent_manager import AgentManager
+from agent_os.daemon_v2.sub_agent_manager import SubAgentManager, _QueuedPrompt
 from agent_os.onboarding.session_import import _codex_native_from_row, _titled_by_orbital
 from agent_os.onboarding.text_clean import KIND_AUTOMATION, KIND_USER, clean_user_text
 from tests.unit.test_topics_views import _context, _run, page, put, topic_ws  # noqa: F401
@@ -216,6 +218,188 @@ async def test_a_scratch_session_gets_shared_skills_and_no_project_memory(old_fi
     for secret in ("Shipping the kite app.", "Kites are blue", "Never fly in a storm"):
         assert secret not in sent
     assert await _send(mgr, adapter, "again") == "again"
+
+
+# --- a session forked at an edited message -----------------------------------------
+
+
+NATIVE = "11111111-aaaa-4bbb-8ccc-000000000229"
+
+
+class _Fork:
+    """A chat pinned to Claude Code whose native log holds what was really
+    sent, and the real fork of it at one of its messages."""
+
+    def __init__(self, env, tmp_path, *, hook=False):  # noqa: F811
+        self.env, self.data = env, str(tmp_path / "data")
+        env.session.set_pinned_target("claude-code")
+        self.log = os.path.join(str(tmp_path / "claude"), "projects",
+                                SDKTransport.claude_project_slug(env.ws), f"{NATIVE}.jsonl")
+        os.makedirs(os.path.dirname(self.log))
+        self.last, self.count = None, 0
+        if hook:                    # a SessionStart hook's entry opens the log
+            self._entry("attachment", "hook-0", attachment={"type": "hook_success"})
+        self.sam = self.manager()
+        self.adapter = _worker(env.ws, handle="claude-code")
+
+    def _entry(self, kind, uuid, **kw):
+        with open(self.log, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"type": kind, "uuid": uuid, "parentUuid": self.last, **kw}) + "\n")
+        self.last = uuid
+
+    def manager(self):
+        sam = _manager(self.env)
+        sam._project_store._data_dir = self.data
+        sam._registry = MagicMock()
+        sam._registry.get.return_value.runtime.transport = "sdk"
+        return sam
+
+    async def dispatch(self, session_id, adapter, text, dispatch_id):
+        await self.sam._dispatch_prompt_locked(
+            adapter, _QueuedPrompt(message=text, dispatch_id=dispatch_id, initiator="user_pinned",
+                                   transcript_path="/tmp/t.jsonl"),
+            "p1", session_id, "claude-code")
+        return self.sam._dispatch_async.await_args.args[3]
+
+    async def say(self, text):
+        self.count += 1
+        n = self.count
+        self.env.session.append({"role": "user", "content": text, "source": "user",
+                                 "target": "claude-code", "timestamp": f"T{n}"})
+        sent = await self.dispatch("s1", self.adapter, text, f"s1:{n}")
+        self.env.session.set_sub_agent_thread("claude-code", session_id=NATIVE, model="opus")
+        self._entry("user", prompt_uuid_for(f"s1:{n}"), message={"role": "user", "content": sent})
+        self._entry("assistant", f"a-{n}")
+        return sent
+
+    async def fork(self, n):
+        mgr = AgentManager(project_store=self.sam._project_store, ws_manager=MagicMock(),
+                           sub_agent_manager=self.sam, activity_translator=MagicMock(),
+                           process_manager=MagicMock())
+        mgr._platform_provider = None
+        self.new = (await mgr.fork_session("p1", "s1", at=f"T{n}"))["session_id"]
+        self.session = Session.load(os.path.join(
+            self.env.ws, "orbital", "sessions", f"{self.new}.jsonl"))
+        self.sam._session_resolver = lambda pid, sid: (
+            self.session if sid == self.new else self.env.session)
+        return self.new
+
+    async def first(self, text="edited", status=None):
+        """The fork's first message, its worker started as Orbital decides."""
+        if status is None:
+            _, status, _ = self.sam._determine_resume(self.env.ws, "p1", "claude-code", self.new)
+        self.status = status
+        return await self.dispatch(self.new, _worker(self.env.ws, status, handle="claude-code"),
+                                   text, f"{self.new}:1")
+
+    def record(self, session_id):
+        return self.sam._sent_views().get(("p1", session_id, "claude-code"))
+
+
+@pytest.fixture
+def forked(env, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setattr("agent_os.telemetry.emit", lambda *a, **k: None)
+    monkeypatch.setattr("agent_os.telemetry.latch", lambda *a, **k: None)
+    return functools.partial(_Fork, env, tmp_path)
+
+
+async def test_a_fork_that_keeps_the_block_is_sent_changes_only(topic_ws, forked):  # noqa: F811
+    f = forked()
+    for text in ("one", "two", "three"):
+        await f.say(text)
+    source = f.record("s1")
+    await f.fork(3)
+    assert await f.first() == "edited" and f.status == "resumed"
+    put(topic_ws, "instructions/user_directives.md", "- Always say please.\n- Never on Sunday.\n")
+    sent = await f.first("next")
+    assert sent.startswith(topic_views.CHANGED_HEADER) and "Never on Sunday." in sent
+    assert RULES not in sent
+    assert source and f.record("s1") == source              # the source's own is as it was
+
+
+@pytest.mark.parametrize("hook", [False, True])
+async def test_a_fork_at_the_first_message_gets_the_whole_block(topic_ws, forked, hook):  # noqa: F811
+    """With a SessionStart hook the first prompt has a parent entry, so a cut
+    exists although nothing Orbital sent is kept."""
+    f = forked(hook=hook)
+    for text in ("one", "two"):
+        await f.say(text)
+    await f.fork(1)
+    sent = await f.first()
+    assert f.status == ("resumed" if hook else "fresh")
+    assert sent.count(RULES) == 1 and "Always say please." in sent
+
+
+async def test_a_fork_that_keeps_only_a_command_gets_the_whole_block(topic_ws, forked):  # noqa: F811
+    f = forked()
+    assert await f.say("/compact") == "/compact"
+    assert RULES in await f.say("two")
+    await f.fork(2)
+    assert RULES in await f.first() and f.status == "resumed"
+
+
+async def test_a_change_sent_after_the_cut_is_not_taken_as_known(topic_ws, forked):  # noqa: F811
+    f = forked()
+    await f.say("one")
+    put(topic_ws, "instructions/user_directives.md", "- Always say please.\n- Never on Sunday.\n")
+    assert "Never on Sunday." in await f.say("two")
+    await f.fork(2)
+    assert "Never on Sunday." in await f.first()
+
+
+async def test_a_fork_before_the_workers_later_messages_keeps_all(topic_ws, forked):  # noqa: F811
+    """No message to this worker after the edit: its whole thread is kept."""
+    f = forked()
+    await f.say("one")
+    f.env.session.append({"role": "user", "content": "to Orbital", "source": "user", "timestamp": "T9"})
+    await f.fork(9)
+    assert f.session.sub_agent_forks["claude-code"]["at_uuid"] is None
+    assert await f.first() == "edited"
+
+
+async def test_a_fork_whose_worker_starts_fresh_gets_the_whole_block(topic_ws, forked):  # noqa: F811
+    f = forked()
+    for text in ("one", "two", "three"):
+        await f.say(text)
+    await f.fork(3)
+    os.remove(f.log)                                        # pruned before the first message
+    sent = await f.first()
+    assert f.status == "fresh"
+    assert sent.startswith(topic_views.HEADER) and sent.count(RULES) == 1
+
+
+async def test_a_fork_of_an_agent_without_a_native_fork_gets_the_whole_block(topic_ws, forked):  # noqa: F811
+    f = forked()
+    for text in ("one", "two"):
+        await f.say(text)
+    f.sam._registry.get.return_value.runtime.transport = "codex-appserver"
+    await f.fork(2)
+    assert f.record(f.new) is None
+    assert RULES in await f.first() and f.status == "fresh"
+
+
+@pytest.mark.parametrize("at, held", [(3, True), (1, False)])
+async def test_a_fork_without_topic_files_follows_the_same_rule(
+        old_files, forked, at, held):
+    f = forked()
+    assert "Never fly in a storm." in await f.say("one")
+    for text in ("two", "three"):
+        await f.say(text)
+    source = f.record("s1")
+    await f.fork(at)
+    sent = await f.first()
+    if held:
+        assert sent == "edited"
+    else:
+        assert RULES in sent and "Never fly in a storm." in sent
+    assert f.record("s1") == source
+
+
+def test_every_block_starts_with_the_same_words():
+    for header in (topic_views.HEADER, topic_views.MOVED_HEADER, topic_views.CHANGED_HEADER,
+                   sub_agent_prompt.WORKING_HEADER, sub_agent_prompt.START_MEMORY_HEADER):
+        assert header.startswith(topic_views.BLOCK_START)
 
 
 # --- no transport carries it ----------------------------------------------------

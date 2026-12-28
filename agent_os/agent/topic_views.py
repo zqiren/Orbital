@@ -39,6 +39,8 @@ NOW_TOKENS_UNSORTED = 2000
 OLD_FILE_TOKENS = 2000
 KEEP_VIEWS_DAYS = 60
 
+#: How every block Orbital puts ahead of a worker's message starts.
+BLOCK_START = "Project memory (from Orbital)"
 HEADER = "Project memory (from Orbital), as of now. The files on disk are the current version."
 ONE_MEMORY = ("It is the one memory of this project, shared by every agent that works in it. Do not keep "
               "notes about the project anywhere else: no other agent would see them.")
@@ -285,6 +287,17 @@ class SentViews:
                 os.remove(p)
         except OSError:
             logger.warning("could not keep what was sent to %s", key, exc_info=True)
+
+    def drop(self, key: tuple) -> None:
+        self._memory.pop(repr(key), None)
+        path = self._path(key)
+        try:
+            if path is not None:
+                os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.warning("could not forget what was sent to %s", key, exc_info=True)
 
 
 def for_worker(workspace: str, handle: str, sent: dict | None, *, new_thread: bool,

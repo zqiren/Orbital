@@ -499,6 +499,35 @@ class SDKTransport(AgentTransport):
             pass
         return False, None
 
+    @staticmethod
+    def prompts_around(native_path: str, at_uuid: str | None) -> tuple[list[str], list[str]]:
+        """The texts of the native log's user entries ``(up to and including
+        the entry at_uuid, after it)``: what a fork cut there keeps and what
+        it drops. Everything is kept when ``at_uuid`` is None. Read-only;
+        raises ``OSError`` when the log cannot be read."""
+        kept: list[str] = []
+        dropped: list[str] = []
+        into = kept
+        with open(native_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("type") == "user":
+                    content = (entry.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        content = "\n".join(
+                            b["text"] for b in content
+                            if isinstance(b, dict) and isinstance(b.get("text"), str))
+                    if isinstance(content, str):
+                        into.append(content)
+                if at_uuid and entry.get("uuid") == at_uuid:
+                    into = dropped
+        return kept, dropped
+
     # ── Spec 224: the end-of-turn record runs on a throwaway fork ─────────
 
     #: Claude Code's tools a record fork may run without restriction: they

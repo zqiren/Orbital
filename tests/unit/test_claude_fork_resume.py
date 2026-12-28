@@ -389,6 +389,25 @@ async def test_a_fork_that_cannot_start_retries_once_fresh(stub_client):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [True, False])
+async def test_a_fork_started_fresh_forgets_what_its_parent_was_sent(
+        stub_client, tmp_path, fail):
+    """Spec 229: a fork starts with its parent's sent record. A worker that
+    started fresh holds none of it, also after a command sent alone and a
+    respawn, when its own thread reads as resumed."""
+    stub_client.fail_fork = fail
+    sam = _spawn_sam(lambda *a: (
+        {"session_id": NATIVE, "fork": True, "fork_at": "t-0"}, "resumed", None))
+    sam._session_resolver = lambda pid, sid: _fork_session(tmp_path)
+    key = (PID, "f", "claude-code")
+    sam._sent_views().put(key, {"working": "W"})
+    sam._sent_views().put((PID, PARENT, "claude-code"), {"working": "W"})
+    await sam._start_from_registry(PID, "claude-code", session_id="f")
+    assert (sam._sent_views().get(key) is None) is fail
+    assert sam._sent_views().get((PID, PARENT, "claude-code"))
+
+
+@pytest.mark.asyncio
 async def test_an_ordinary_start_failure_is_not_retried(stub_client, monkeypatch):
     calls = []
 

@@ -1585,6 +1585,45 @@ class SubAgentManager:
                          "at_uuid": at_uuid})
         return rows
 
+    def carry_sent_views(self, workspace: str, project_id: str, source_session: str,
+                         new_session: str, fork_rows: list[dict]) -> None:
+        """Spec 229: a fork whose worker goes on from a native fork that holds
+        Orbital's block starts with the source's record of what was sent, so
+        its next message carries changes only.
+
+        Read from the native log, because a cut alone does not say it: a
+        SessionStart hook's entry precedes the first prompt, and a command
+        goes out without the block. The record says what was sent last, so it
+        is not copied when a dropped prompt carried a block or changes: the
+        whole block goes out, as without a record. Blocking."""
+        from agent_os.agent.topic_views import BLOCK_START
+        from agent_os.agent.transports.sdk_transport import SDKTransport
+
+        views = self._sent_views()
+        for row in fork_rows:
+            handle = row["handle"]
+            sent = views.get((project_id, source_session, handle))
+            native_path = SDKTransport.resume_source_path(workspace, row["from_session_id"])
+            if sent is None or native_path is None:
+                continue
+            kept, dropped = (
+                any(t.startswith(BLOCK_START) or f"\n{BLOCK_START}" in t for t in texts)
+                for texts in SDKTransport.prompts_around(native_path, row["at_uuid"]))
+            if kept and not dropped:
+                views.put((project_id, new_session, handle), sent["parts"])
+
+    def _forget_carried_view(self, project_id: str, session_id: str | None, handle: str) -> None:
+        """The worker of a forked session started fresh: it holds nothing of
+        what ``carry_sent_views`` copied. Blocking (reads the session)."""
+        try:
+            resolver = self._session_resolver
+            session = resolver(project_id, session_id) if resolver else None
+            forks = getattr(session, "sub_agent_forks", None)
+            if isinstance(forks, dict) and handle in forks:
+                self._sent_views().drop((project_id, session_id, handle))
+        except Exception:  # noqa: BLE001 — the spawn goes on
+            logger.warning("carried view not dropped for %s/%s", project_id, handle, exc_info=True)
+
     @staticmethod
     def _provider_confirmed_resume_outcome(
         resume_record: dict | None, resume_status: str,
@@ -2653,6 +2692,9 @@ class SubAgentManager:
         # resume was attempted at all.
         resume_status, resume_reason = self._provider_confirmed_resume_outcome(
             resume_record, resume_status, resume_reason, transport)
+        if resume_status == "fresh":
+            await asyncio.to_thread(
+                self._forget_carried_view, project_id, session_id, handle)
 
         # Create transcript for this sub-agent. §4b: reuse the handle's
         # .latest transcript across respawns so the UI stays continuous; §4d
@@ -3762,6 +3804,16 @@ class SubAgentManager:
             return ""
         return self._note_due(adapter, "skills", (project_id, session_id, handle), note)
 
+    def _sent_views(self):
+        """What each worker thread was last sent (``topic_views.SentViews``)."""
+        views = self.__dict__.get("_views_sent")
+        if views is None:
+            from agent_os.agent import topic_views
+            folder = getattr(self._project_store, "_data_dir", None)
+            views = self._views_sent = topic_views.SentViews(
+                folder if isinstance(folder, str) else None)
+        return views
+
     async def _worker_memory(self, adapter, prompt: _QueuedPrompt, project_id: str,
                              session_id: str, handle: str):
         """Orbital's block for this dispatch: ``(text or "", what to call once
@@ -3789,11 +3841,7 @@ class SubAgentManager:
                 topic_move.first_use(workspace)  # a chat open since before the update
             if prompt.daemon_turn or getattr(prompt, "hidden", False):
                 return "", None
-            views = self.__dict__.get("_views_sent")
-            if views is None:
-                folder = getattr(store, "_data_dir", None)
-                views = self._views_sent = topic_views.SentViews(
-                    folder if isinstance(folder, str) else None)
+            views = self._sent_views()
             key = (project_id, session_id, handle)
             status = getattr(adapter, "_resume_status", None)
             fresh = (isinstance(status, tuple) and bool(status) and status[0] == "fresh"

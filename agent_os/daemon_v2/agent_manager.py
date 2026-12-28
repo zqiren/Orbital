@@ -6967,8 +6967,15 @@ class AgentManager:
             lines = fork_session_lines(
                 cut, session_uuid=new_uuid, name=name,
                 parent_session_id=parent_sid, at=at, fork_rows=fork_rows)
-            return write_new_session_file(
-                os.path.dirname(parent_path), new_uuid, lines)
+            write_new_session_file(os.path.dirname(parent_path), new_uuid, lines)
+            if fork_rows:
+                try:
+                    self._sub_agent_manager.carry_sent_views(
+                        workspace, project_id, parent_uuid, new_uuid, fork_rows)
+                except Exception:
+                    logger.warning("fork: what %s was sent could not be carried "
+                                   "over — it is sent whole again", parent_uuid,
+                                   exc_info=True)
 
         await asyncio.to_thread(_write)
         from agent_os import telemetry
