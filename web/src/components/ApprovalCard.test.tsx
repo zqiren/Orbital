@@ -251,13 +251,13 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     },
   };
 
-  it('shows the question, its options, Deny, and nothing of an approval', () => {
+  it('shows the question, its options, Skip, and nothing of an approval', () => {
     render(<ApprovalCard approval={oneChoice} projectId="p1" sessionId="s1" asker="dsh" />);
     expect(screen.getByText('颜色')).toBeTruthy();
     expect(screen.getByText('用哪种颜色？')).toBeTruthy();
     expect(screen.getByRole('button', { name: '红' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '蓝' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Deny' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Skip' })).toBeTruthy();
     expect(screen.getByText('Question')).toBeTruthy();
     expect(screen.getByTestId('approval-asker').getAttribute('data-agent')).toBe('dsh');
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
@@ -281,7 +281,7 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     approveMock.mockClear();
     approveMock.mockResolvedValue({});
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
-    for (const label of ['The agent has 3 questions.', 'Which database?', 'Which platforms?', 'API token?', 'Anything else?', 'DB', 'Server']) {
+    for (const label of ['The agent has 3 questions.', 'Which database?', 'Which platforms?', 'API token?', 'Anything else?']) {
       expect(screen.getByText(label)).toBeTruthy();
     }
     const send = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement;
@@ -304,7 +304,7 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     );
   });
 
-  it('a selected multi chip looks exactly like a selected single chip', () => {
+  it('a selected multi row looks exactly like a selected single row', () => {
     // 2026-12-09: a review shot showed picked multi chips grey; it was the
     // 150 ms colour transition caught mid-way (settled, they are identical).
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" />);
@@ -317,7 +317,7 @@ describe('ApprovalCard — question kind (spec 195)', () => {
       new Set(el.className.split(/\s+/).filter((c) => c && !c.includes('max-w')));
     expect(ios.getAttribute('aria-pressed')).toBe('true');
     expect(style(ios)).toEqual(style(sqlite));
-    expect(style(ios).has('bg-primary') && style(ios).has('text-card')).toBe(true);
+    expect(style(ios).has('bg-sheet-selected')).toBe(true);
     expect([...style(ios)].some((c) => /^(opacity-|text-secondary|text-muted)/.test(c))).toBe(false);
     expect(style(android)).not.toEqual(style(ios));
   });
@@ -371,12 +371,12 @@ describe('ApprovalCard — question kind (spec 195)', () => {
     expect(screen.getByRole('button', { name: 'Approve' })).toBeTruthy();
   });
 
-  it('Deny declines the question in one click', async () => {
+  it('Skip declines the question in one click', async () => {
     denyMock.mockClear();
     denyMock.mockResolvedValue({});
     const onResolve = vi.fn();
     render(<ApprovalCard approval={threeFields} projectId="p1" sessionId="s1" onResolve={onResolve} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Deny' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     await waitFor(() => expect(denyMock).toHaveBeenCalledWith('p1', 'q-3', 'Denied by user', 's1'));
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith('q-3', 'denied'));
   });
@@ -398,7 +398,7 @@ describe('ApprovalCard — question kind (spec 195)', () => {
       />,
     );
     expect(screen.getByText('你的名字？')).toBeTruthy();
-    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Deny', 'Send']);
+    expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Skip', 'Send']);
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '小明' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     await waitFor(() =>

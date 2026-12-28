@@ -31,12 +31,38 @@ interface QuestionFormCardProps {
   askerName?: string;
 }
 
+// One row per option: a radio or check mark, the label, its description under
+// it. The picked row is tinted; the mark carries the choice.
+const row =
+  'w-full flex items-start gap-2.5 px-2.5 py-1.5 max-md:py-2.5 rounded-lg text-left transition-colors duration-150 disabled:opacity-50';
+const rowOff = 'hover:bg-card-hover cursor-pointer';
+const rowOn = 'bg-sheet-selected cursor-pointer';
 const chip =
-  'border rounded-sm text-caption px-3 py-1.5 transition-colors duration-150 disabled:opacity-50 cursor-pointer min-h-[44px] md:min-h-0 text-left';
-const chipOff = 'border-border bg-background text-primary hover:bg-card-hover';
-const chipOn = 'border-primary bg-primary text-card';
+  'border rounded-lg text-body px-3 py-1 transition-colors duration-150 disabled:opacity-50 cursor-pointer max-md:min-h-[44px]';
+const chipOff = 'border-border text-primary hover:bg-card-hover';
+const chipOn = 'border-accent bg-sheet-selected text-primary';
 const inputCls =
-  'w-full text-body px-3 py-1.5 rounded-lg border border-border bg-sidebar focus:outline-none focus:border-accent max-md:min-h-[44px]';
+  'w-full text-body px-3 py-1.5 rounded-lg border border-border bg-background focus:outline-none focus:border-accent max-md:min-h-[44px]';
+
+/** A radio (one answer) or a check box (several), drawn: it sits in a button. */
+function Mark({ multi, on }: { multi: boolean; on: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`mt-[2px] w-4 h-4 shrink-0 flex items-center justify-center border transition-colors duration-150 ${
+        multi ? 'rounded-xs' : 'rounded-full'
+      } ${on ? 'border-accent bg-accent' : 'border-muted'}`}
+    >
+      {on && (multi ? (
+        <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+          <path d="M2 5.2 4.2 7.4 8 3" stroke="white" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      ) : (
+        <span className="w-1.5 h-1.5 rounded-full bg-white" />
+      ))}
+    </span>
+  );
+}
 
 function inputType(field: FormField): string {
   if (field.type === 'secret') return 'password';
@@ -147,7 +173,6 @@ export default function QuestionFormCard({
     const d = draft[field.id] ?? { picked: [], other: '', value: '' };
     const labelId = `${uid}-${field.id}`;
     const options = field.options ?? [];
-    const described = options.some((o) => o.description);
     let control: React.ReactNode = null;
     if (field.type === 'choice' || field.type === 'multi') {
       const toggle = (id: string) => {
@@ -161,41 +186,45 @@ export default function QuestionFormCard({
           update(field.id, { picked: d.picked[0] === id ? [] : [id], other: '' });
         }
       };
+      const multi = field.type === 'multi';
+      const typed = !!d.other.trim();
       control = (
-        <div role="group" aria-labelledby={labelId} className="space-y-2">
-          <div className="flex flex-wrap gap-2">
-            {options.map((o) => {
-              const on = d.picked.includes(o.id) && !(field.type === 'choice' && d.other.trim());
-              return (
-                <button
-                  key={o.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => toggle(o.id)}
-                  disabled={submitting}
-                  className={`${chip} ${on ? chipOn : chipOff} ${described ? 'max-w-full md:max-w-[18rem]' : ''}`}
-                >
-                  <span className="block break-words">{o.label}</span>
+        <div role="group" aria-labelledby={labelId} className="flex flex-col gap-0.5 -mx-2.5">
+          {options.map((o) => {
+            const on = d.picked.includes(o.id) && !(field.type === 'choice' && typed);
+            return (
+              <button
+                key={o.id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => toggle(o.id)}
+                disabled={submitting}
+                className={`${row} ${on ? rowOn : rowOff}`}
+              >
+                <Mark multi={multi} on={on} />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-body text-primary break-words">{o.label}</span>
                   {o.description && (
-                    <span className={`block text-micro break-words ${on ? 'opacity-80' : 'text-secondary'}`}>
-                      {o.description}
-                    </span>
+                    <span className="block text-caption text-secondary break-words">{o.description}</span>
                   )}
-                </button>
-              );
-            })}
-          </div>
+                </span>
+              </button>
+            );
+          })}
           {field.other && (
-            <input
-              type="text"
-              aria-label={field.label}
-              placeholder={t('approval.question.other')}
-              value={d.other}
-              onChange={(e) => update(field.id, { other: e.target.value })}
-              onKeyDown={onEnter}
-              disabled={submitting}
-              className={`${inputCls} md:max-w-sm`}
-            />
+            <label className={`${row} ${typed ? 'bg-sheet-selected' : 'hover:bg-card-hover focus-within:bg-card-hover'} cursor-text`}>
+              <Mark multi={multi} on={typed} />
+              <input
+                type="text"
+                aria-label={field.label}
+                placeholder={t('approval.question.other')}
+                value={d.other}
+                onChange={(e) => update(field.id, { other: e.target.value })}
+                onKeyDown={onEnter}
+                disabled={submitting}
+                className="min-w-0 flex-1 bg-transparent text-body text-primary placeholder:text-muted focus:outline-none"
+              />
+            </label>
           )}
         </div>
       );
@@ -238,14 +267,15 @@ export default function QuestionFormCard({
     const Label = isInput ? 'label' : 'p';
     return (
       <div key={field.id} data-testid="question-field" data-field={field.id} className="space-y-1.5">
-        {field.header && (
-          <div className="text-micro text-secondary">{field.header}</div>
+        {/* The agent's short tag only stands in for a missing question. */}
+        {field.header && !field.label && (
+          <div className="text-body font-medium text-primary">{field.header}</div>
         )}
         {field.label && (
           <Label
             id={labelId}
             {...(isInput ? { htmlFor: `${labelId}-input` } : {})}
-            className="block text-body text-primary whitespace-pre-wrap break-words"
+            className="block text-body font-medium text-primary whitespace-pre-wrap break-words"
           >
             {field.label}
           </Label>
@@ -268,15 +298,16 @@ export default function QuestionFormCard({
   return (
     <div
       data-testid="question-card"
-      className="mb-3 shrink-0 rounded-lg border border-warning/50 border-l-[3px] border-l-warning bg-warning-surface overflow-hidden"
+      className="mb-3 shrink-0 rounded-xl border border-border bg-card overflow-hidden"
     >
-      <div className="px-4 py-1.5 border-b border-warning/20 flex items-center gap-2">
+      <div className="px-4 pt-3 flex items-center gap-2">
         <span data-testid="approval-asker" data-agent={asker ?? MAIN_AGENT_HANDLE} className="inline-flex">
           <AgentGlyph slug={asker ?? MAIN_AGENT_HANDLE} size={16} title={askerName ?? asker ?? 'Orbital'} />
         </span>
-        <span className="type-label text-warning-text">{t('approval.question.header')}</span>
+        <span className="text-caption text-secondary">{t('approval.question.header')}</span>
+        <span className="w-1.5 h-1.5 rounded-full bg-warning" aria-hidden="true" />
       </div>
-      <div className="px-4 py-3 space-y-4">
+      <div className="px-4 pt-2.5 pb-3 space-y-4">
         {title && (
           <p className="text-body font-medium text-primary whitespace-pre-wrap break-words">{title}</p>
         )}
@@ -315,21 +346,21 @@ export default function QuestionFormCard({
             className={inputCls}
           />
         )}
-        <div className="flex flex-col md:flex-row gap-2 md:justify-end pt-1 pb-1 md:pb-0">
+        <div className="flex items-center justify-end gap-3">
           <button
             type="button"
             onClick={decline}
             disabled={submitting}
-            className="border border-error/40 text-error bg-background rounded-sm text-micro px-2.5 py-1 font-medium hover:bg-error/5 transition-colors duration-150 disabled:opacity-50 cursor-pointer w-full md:w-auto min-h-[44px]"
+            className="text-body text-secondary hover:text-primary px-1 transition-colors duration-150 disabled:opacity-50 cursor-pointer max-md:min-h-[44px]"
           >
-            {t('credCard.deny')}
+            {t('approval.question.skip')}
           </button>
           {showPrimary && (
             <button
               type="button"
               onClick={sendForm}
               disabled={submitting || !complete}
-              className="bg-primary text-card rounded-sm text-caption font-medium px-3.5 py-1.5 hover:opacity-90 transition-opacity duration-150 disabled:opacity-50 cursor-pointer w-full md:w-auto min-h-[44px]"
+              className="bg-primary text-card rounded-lg text-body font-medium px-3.5 py-1 hover:opacity-90 transition-opacity duration-150 disabled:opacity-40 cursor-pointer max-md:min-h-[44px] max-md:px-5"
             >
               {primaryLabel}
             </button>

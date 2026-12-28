@@ -155,6 +155,7 @@ export const STRINGS = {
   "approval.question.no": { en: "No", zh: "否" },
   "approval.question.other": { en: "Other", zh: "其他" },
   "approval.question.placeholder": { en: "Your answer", zh: "你的回答" },
+  "approval.question.skip": { en: "Skip", zh: "跳过" },
   "approval.question.yes": { en: "Yes", zh: "是" },
   "approval.recentContext": { en: "Recent context", zh: "上下文" },
   "approval.showContent": { en: "Show content", zh: "显示内容" },
