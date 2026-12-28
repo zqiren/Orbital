@@ -15,8 +15,8 @@ lasting facts as new notes. A file counts as handled only once its note is
 saved; ``merged[folder]["files"]`` in Orbital's bookkeeping holds what each
 file looked like then. After the first merge a new or changed file that is
 short is copied to the tray by code; a changed one replaces its earlier copy.
-What looks like a rule the user stated is filed like any note and also offered
-to the user once, to tick.
+What reads like a rule is filed like any note: these are an agent's words, and
+only the user's own make a rule.
 
 ``sources`` also holds the notebooks: ``orbital/sub_agents/<agent>/MEMORY.md``,
 one per agent, which Orbital gave out before all agents shared one memory. They
@@ -30,7 +30,7 @@ import logging
 import os
 import re
 
-from agent_os.agent import agent_notes, memory_entries, state_blocks, topic_rules, topics
+from agent_os.agent import agent_notes, memory_entries, state_blocks, topics
 from agent_os.utils.text_io import read_text_lenient
 
 logger = logging.getLogger(__name__)
@@ -371,12 +371,11 @@ def _copy_job(workspace: str, todo: list[tuple[str, File]]):
               "\"tray\" when none fits. \"before\" is only for a note that warns against an action.\n"
               "Set \"leave_out\" to \"personal\" for a note about the user's private life or that is no\n"
               "matter of this project, to \"secret\" for a password or key, to \"passing\" for one that only\n"
-              "says where some finished work stood. Set \"rule\" to true when the note states a standing\n"
-              "rule the user gave. Set \"unconfirmed\" to true when it is an agent's guess about what the\n"
-              "user likes, not something the user said.\n\nTopics:\n" + tidy._data(tidy._list(known))
+              "says where some finished work stood. Set \"unconfirmed\" to true when it is an agent's guess\n"
+              "about what the user likes, not something the user said.\n\nTopics:\n" + tidy._data(tidy._list(known))
               + "\nNotes:\n" + tidy._data("\n\n".join(shown)) + tidy._TAIL
               + '{"notes": {"<id>": {"topic": "<topic name>" or "tray", "kind": "lesson|decision|fact|file",\n'
-                '  "before": "", "also": [], "leave_out": "", "rule": false, "unconfirmed": false}}}\n')
+                '  "before": "", "also": [], "leave_out": "", "unconfirmed": false}}}\n')
 
     def apply(answer: dict) -> None:
         raw = answer.get("notes")
@@ -388,7 +387,6 @@ def _copy_job(workspace: str, todo: list[tuple[str, File]]):
                   for i, (_folder, _f, n) in batch.items() if n and i not in out}
         by_topic: dict[str, list[list[str]]] = {}
         settled: set[str] = set()
-        rules = []
         for i, block in blocks.items():
             if i not in raw:
                 continue
@@ -399,8 +397,6 @@ def _copy_job(workspace: str, todo: list[tuple[str, File]]):
             for name, notes in got.items():
                 by_topic.setdefault(name, []).extend(notes)
             settled |= done
-            if i in done and raw[i].get("rule") is True:
-                rules.append(i)
         state = topics.read_state(workspace)
         tries = dict(state.get("import_tries") or {})
         for i in set(blocks) - settled:
@@ -428,8 +424,6 @@ def _copy_job(workspace: str, todo: list[tuple[str, File]]):
                         topics.retire(workspace, old, replaced_by=new)
             topics.reconcile(workspace)
             topics.update_state(workspace, import_tries=tries or None)
-            if rules:
-                _offer(workspace, [here[topics.words(blocks[i][0])] for i in rules])
             for i in settled | out | empty:
                 folder, f, _n = batch[i]
                 _handled(workspace, folder, f, "copied" if i in settled else
@@ -463,19 +457,18 @@ def _read_job(workspace: str, folder: str, f: File):
               "with its reason, under 60 words, in the language of the text. Leave out what only says\n"
               "where work stood, what is private to the user, and any password or key. Do not guess;\n"
               "an empty list is a good answer. \"day\" is the day the text gives for it, or \"\".\n"
-              "\"before\", \"rule\" and \"unconfirmed\": the action a note warns against; true for a standing\n"
-              "rule the user gave; true for an agent's guess about what the user likes.\n"
+              "\"before\" and \"unconfirmed\": the action a note warns against; true for an agent's guess\n"
+              "about what the user likes.\n"
               f"\nTopics:\n{tidy._data(tidy._list(known))}\nText ({f.name}, {f.day}):\n"
               + tidy._data("\n".join(lines)) + tidy._TAIL
               + '{"facts": [{"text": "...", "topic": "<topic name>" or "tray", "kind": "lesson|decision|fact|file",\n'
-                '  "day": "", "before": "", "also": [], "rule": false, "unconfirmed": false}]}\n')
+                '  "day": "", "before": "", "also": [], "unconfirmed": false}]}\n')
 
     def apply(answer: dict) -> None:
         facts = answer.get("facts")
         if not isinstance(facts, list):
             raise tidy.BadAnswer("no facts in the answer")
         by_topic: dict[str, list[list[str]]] = {}
-        rules = []
         for x in facts:
             if not isinstance(x, dict) or not isinstance(x.get("text"), str) or not x["text"].strip() \
                     or _SECRET_RE.search(x["text"]):
@@ -488,16 +481,10 @@ def _read_job(workspace: str, folder: str, f: File):
             got, _done = tidy._file_notes(workspace, {"notes": {"x": x}}, {"x": (note, block)}, known)
             for name, notes in (got or {topics.TRAY: [note]}).items():
                 by_topic.setdefault(name, []).extend(n for n in notes if not _already(workspace, n))
-            if x.get("rule") is True:
-                rules.append(topics.words(note))
         with tidy.guarded(workspace):
             tidy._mark_compared(workspace, tidy._write_filed(
                 workspace, {n: x for n, x in by_topic.items() if x}, known))
             topics.reconcile(workspace)
-            if rules:
-                here = {topics.words(b): b.id for n in (*topics.topic_names(workspace), topics.TRAY)
-                        for b in topics.read_page(workspace, n).notes}
-                _offer(workspace, [here[w] for w in rules if w in here])
             all_keys = set(_line_keys(text))
             kept = [k for k in dict.fromkeys([*(was.get("lines") or ()), *keys]) if k in all_keys]
             if more:
@@ -511,34 +498,3 @@ def _read_job(workspace: str, folder: str, f: File):
             _handled(workspace, folder, f, "read", lines=list(was.get("lines") or ()))
         return None
     return tidy.Job(f"import:read:{f.path}", f"{f.path}:{f.stamp}:{len(read)}", prompt, apply)
-
-
-# --- notes that look like the user's rules ------------------------------------
-
-def _offer(workspace: str, ids: list[str]) -> None:
-    have = topics.read_state(workspace).get("rule_offers") or []
-    topics.update_state(workspace, rule_offers=list(dict.fromkeys([*have, *ids])))
-
-
-def rule_offers(workspace: str) -> list[dict]:
-    """The notes to tick, once every folder is merged."""
-    ids = topics.read_state(workspace).get("rule_offers") or []
-    if not ids or merging(workspace):
-        return []
-    found = topics.locate(workspace, ids)
-    return [{"id": i, "text": found[i][1].text} for i in ids if i in found]
-
-
-def answer_rules(workspace: str, ticked: list[str]) -> int:
-    """The ticked notes become rules of this project, in their own words, and
-    leave their topic; the others stay where they were filed. Asked once."""
-    with topics.lock(workspace):
-        offered = topics.read_state(workspace).get("rule_offers") or []
-        found = topics.locate(workspace, [i for i in ticked if i in offered])
-        if found:
-            topic_rules.keep_always(workspace, [found[i][1] for i in ticked if i in found], {"source": "user"})
-            for i in found:
-                topics.retire(workspace, i)
-        topics.update_state(workspace, rule_offers=None)
-        topics.reconcile(workspace)
-        return len(found)

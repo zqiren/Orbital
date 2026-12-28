@@ -6247,10 +6247,6 @@ class MergeAgentNotesRequest(BaseModel):
     agent: str = ""             # the agent pinned to the chat, "" for none
 
 
-class AgentNotesRulesRequest(BaseModel):
-    ids: list[str] = []         # the ticked notes; none is an answer too
-
-
 def _topic_workspace(project_id: str) -> str:
     """The project's folder when its memory is kept in topic files, else ""."""
     from agent_os.agent import topics
@@ -6266,10 +6262,9 @@ async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
     if not workspace:
         return {"active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0,
                 "sorting": False, "own_rules": None}
-    folders, rules, left_out, unsorted, sorting, own_rules = await asyncio.to_thread(
-        lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace),
-                 topic_import.left_out(workspace), topic_tidy.waiting_to_sort(workspace),
-                 topic_tidy.sorting(workspace),
+    folders, left_out, unsorted, sorting, own_rules = await asyncio.to_thread(
+        lambda: (topic_import.folders(workspace), topic_import.left_out(workspace),
+                 topic_tidy.waiting_to_sort(workspace), topic_tidy.sorting(workspace),
                  topic_rules.card(workspace, _agent_manager.user_file_paths())))
     keeper = _agent_manager.topic_keeper
     if not keeper.running(project_id):         # nobody is at it: it stopped before the end
@@ -6279,7 +6274,8 @@ async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
     return {"active": True,
             "runs_on": await keeper.merge_runs_on(project_id, agent),
             "folders": [{k: v for k, v in f.items() if k not in ("path", "unread")} for f in folders],
-            "rules": rules, "left_out": left_out, "unsorted": unsorted,
+            "rules": [],                       # always empty; an older phone page requires the key
+            "left_out": left_out, "unsorted": unsorted,
             "sorting": sorting and keeper.running(project_id), "own_rules": own_rules}
 
 
@@ -6352,21 +6348,6 @@ async def agent_notes_left_out_seen(project_id: str, req: MergeAgentNotesRequest
     if workspace:
         await asyncio.to_thread(topic_import.left_out_seen, workspace)
     return await _agent_notes(project_id, workspace, req.agent)
-
-
-@router.post("/projects/{project_id}/agent-notes/rules")
-async def answer_agent_notes_rules(project_id: str, req: AgentNotesRulesRequest):
-    """Which of the merged notes are the user's rules."""
-    from agent_os.agent import memory_editor, topic_import, topics
-    workspace = _topic_workspace(project_id)
-    if not workspace:
-        raise HTTPException(status_code=409, detail="Nothing to answer")
-    try:
-        async with memory_editor.record_lock(workspace):
-            kept = await asyncio.to_thread(topic_import.answer_rules, workspace, req.ids)
-    except topics.ReadOnly:
-        raise HTTPException(status_code=409, detail="The project rules file cannot be changed") from None
-    return {"kept": kept}
 
 
 @router.get("/projects/{project_id}/sub-agent-memory")

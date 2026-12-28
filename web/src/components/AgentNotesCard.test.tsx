@@ -4,8 +4,7 @@
 
 // @vitest-environment jsdom
 
-/** The card that merges other agents' notes on a click, and asks once which
- *  of them are the user's rules. */
+/** The card that merges other agents' notes on a click. */
 
 import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -100,24 +99,19 @@ describe('AgentNotesCard', () => {
     await waitFor(() => expect((screen.getByText('Merge into project memory') as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it('follows a running merge and then asks once which notes are rules', async () => {
+  it('follows a running merge and is gone after it, also when an older daemon still offers rules', async () => {
     vi.useFakeTimers();
     get = answerWith({ folders: [folder({ state: 'merging', left: 1 })] });
-    show();
+    const { container } = show();
     await act(async () => {});
     expect(screen.getByTestId('agent-notes-merging').textContent).toContain('29 of 30');
     get = answerWith({
       folders: [folder({ state: 'merged', left: 0 })],
-      rules: [{ id: 'a1', text: 'Never deploy on Friday' }, { id: 'b2', text: 'Use pnpm' }],
+      rules: [{ id: 'a1', text: 'Never deploy on Friday' }],
     });
-    post = { kept: 1 };
     await act(async () => { await vi.advanceTimersByTimeAsync(4100); });
-    const save = screen.getByText('Save') as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
-    fireEvent.click(screen.getByLabelText('Never deploy on Friday'));
-    await act(async () => { fireEvent.click(save); });
-    expect(posts).toEqual([['/api/v2/projects/p1/agent-notes/rules', { ids: ['a1'] }]]);
-    expect(screen.queryByTestId('agent-notes-rules')).toBeNull();
+    expect(container.textContent).toBe('');
+    expect(posts).toEqual([]);
   });
 
   it('counts notes the same way before and during a merge', async () => {

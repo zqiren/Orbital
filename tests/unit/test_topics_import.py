@@ -7,7 +7,7 @@ import os
 import pytest
 
 from agent_os.agent import state_blocks, topic_import, topic_tidy, topic_views, topics
-from tests.unit.test_topics_tidy import all_words, answer, drain, started
+from tests.unit.test_topics_tidy import answer, drain, started
 from tests.unit.topic_standin import StandIn
 
 
@@ -129,26 +129,21 @@ def test_text_in_an_index_file_is_not_lost(ws):
     assert any("Written straight into the index" in w for w in every(ws))
 
 
-def test_notes_like_rules_are_offered_once_and_only_ticked_ones_become_rules(ws):
+def test_a_note_that_reads_like_a_rule_is_filed_like_any_other(ws):
     write(claude(ws), "r1.md", "Always answer in Chinese\n\nThe user said so.\n")
-    write(claude(ws), "r2.md", "Always run the slow tests\n")
+    write(claude(ws), "2026-03-01.md", "- Always run the slow tests\n")
     write(claude(ws), "x.md", "The user seems to like blue\n")
     topic_import.start(ws)
-    assert topic_import.rule_offers(ws) == []
-    drain(ws, StandIn(2))
-    offers = topic_import.rule_offers(ws)
-    assert {o["text"].split(" The")[0] for o in offers} == {"Always answer in Chinese", "Always run the slow tests"}
-    before = all_words(ws)
-    pick = next(o["id"] for o in offers if "Chinese" in o["text"])
-    assert topic_import.answer_rules(ws, [pick, "made-up"]) == 1
-    rules = open(os.path.join(ws, "orbital", "instructions", "user_directives.md"), encoding="utf-8").read()
-    assert rules == "- Always answer in Chinese\n  The user said so.\n"
-    assert topic_import.rule_offers(ws) == []
+    model = StandIn(1)                                   # flags both as rules, asked or not
+    drain(ws, model)
+    assert any('"leave_out"' in p for p in model.asked) and any('"facts"' in p for p in model.asked)
+    assert not any('"rule"' in p for p in model.asked)
     now = every(ws)
-    assert not any(w.startswith("Always answer") for w in now) and any(w.startswith("Always run") for w in now)
-    assert before <= all_words(ws)                       # the ticked one is in history
-    blue = next(b for w, (_n, b) in now.items() if "blue" in w)
-    assert blue.fields["unconfirmed"] == "yes"
+    ruled = [b for w, (_n, b) in now.items() if "Always answer in Chinese" in w or "Always run the slow tests" in w]
+    assert len(ruled) == 2 and all(b.fields["kind"] != "rule" for b in ruled)
+    assert not os.path.exists(os.path.join(ws, "orbital", "instructions", "user_directives.md"))
+    assert "rule_offers" not in topics.read_state(ws)
+    assert next(b for w, (_n, b) in now.items() if "blue" in w).fields["unconfirmed"] == "yes"
 
 
 def test_a_note_nobody_files_goes_to_the_tray(ws):
@@ -219,7 +214,7 @@ def test_the_notebooks_orbital_gave_out_are_merged_and_an_empty_one_is_none(ws):
     assert "closes at 16:00" not in model.asked[-1]
 
 
-# --- the click, the ticks and Claude Code's own memory, as the app does them ----
+# --- the click and Claude Code's own memory, as the app does them ----
 
 def routes(ws, monkeypatch, **manager):
     from types import SimpleNamespace
@@ -272,8 +267,17 @@ def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
         "own_rules": None}
     with pytest.raises(HTTPException):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest()))
-    with pytest.raises(HTTPException):
-        asyncio.run(api.answer_agent_notes_rules("p", api.AgentNotesRulesRequest(ids=["x"])))
+
+
+def test_offers_an_earlier_version_left_behind_are_shown_to_nobody(ws, monkeypatch):
+    some_notes(ws, 2)
+    done, = merge_with(ws, monkeypatch, StandIn(1))
+    assert done["rules"] == []                             # an older phone page needs the key
+    left = [b.id for _n, b in every(ws).values()][:1]
+    topics.update_state(ws, rule_offers=left)
+    api, _am = routes(ws, monkeypatch, keyed=True)
+    assert asyncio.run(api.list_agent_notes("p", ""))["rules"] == []
+    assert topics.read_state(ws)["rule_offers"] == left
 
 
 def merge_with(ws, monkeypatch, model, clicks=1):

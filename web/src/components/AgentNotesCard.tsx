@@ -8,8 +8,7 @@
  * no project page) on the empty chat, in place of the imported-notes card. The
  * button is the only thing that merges them into the project's memory; finding
  * them starts no agent. While a merge runs the same card shows how far it is,
- * or that it stopped, and afterwards it asks once which of the notes are the
- * user's rules. It also names the files a merge left out for holding a
+ * or that it stopped. It also names the files a merge left out for holding a
  * password or key, and keeps the way to sort a large project's old notes after
  * the user said "not now" to that question. When the user's own rules have
  * grown long it offers to clean them up, on a click, and says what moved.
@@ -47,7 +46,6 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   const at = `${projectId}|${pinned ?? ''}`;
   const base = `/api/v2/projects/${encodeURIComponent(projectId)}/agent-notes`;
   const [state, setState] = useState<{ at: string; notes: AgentNotes | null } | null>(null);
-  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const notes = state?.at === at ? state.notes : undefined;
 
@@ -89,7 +87,7 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
   }
 
   if (notes === undefined) return null;
-  if (!notes?.active || (notes.folders.length === 0 && notes.rules.length === 0
+  if (!notes?.active || (notes.folders.length === 0
     && notes.leftOut.length === 0 && notes.unsorted === 0 && !notes.sorting && !notes.ownRules)) {
     return <>{fallback}</>;
   }
@@ -192,44 +190,6 @@ export default function AgentNotesCard({ projectId, agents, pinned, className = 
               {t('agentNotes.retry')}
             </button>
           )}
-        </div>
-      );
-    }
-
-    if (notes.rules.length > 0) {
-      const answer = (ids: string[]) =>
-        void send('rules', { ids }, () => setState({ at, notes: { ...notes, rules: [] } }));
-      return (
-        <div className="flex flex-col gap-2.5" data-testid="agent-notes-rules">
-          <p>{t('agentNotes.rules')}</p>
-          <ul className="flex max-h-[40vh] flex-col gap-2 overflow-y-auto">
-            {notes.rules.map((rule) => (
-              <li key={rule.id}>
-                <label className="flex cursor-pointer items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    className="mt-1 shrink-0 accent-accent"
-                    checked={ticked.has(rule.id)}
-                    onChange={() => setTicked((was) => {
-                      const next = new Set(was);
-                      if (!next.delete(rule.id)) next.add(rule.id);
-                      return next;
-                    })}
-                  />
-                  <span className="min-w-0 break-words">{rule.text}</span>
-                </label>
-              </li>
-            ))}
-          </ul>
-          <div className="flex flex-wrap gap-1.5">
-            <button type="button" className={BUTTON} disabled={busy || ticked.size === 0}
-              onClick={() => answer(notes.rules.filter((r) => ticked.has(r.id)).map((r) => r.id))}>
-              {t('agentNotes.rules.save')}
-            </button>
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => answer([])}>
-              {t('agentNotes.rules.none')}
-            </button>
-          </div>
         </div>
       );
     }
