@@ -27,7 +27,7 @@
 .side-body:has(.session-selbar) .side-scroll { padding-bottom: 52px; }
 .side-foot-slot { position: absolute; left: 6px; right: 6px; bottom: 0; }
 .side-label { display: flex; align-items: center; height: 28px; margin-top: 6px; padding: 0 6px 0 16px; }
-.side-foot { position: relative; flex: none; margin: 0 8px; padding: 8px 4px 10px; border-top: 1px solid var(--color-chrome-line); }
+.side-foot { flex: none; margin: 0 8px; padding: 8px 4px 10px; border-top: 1px solid var(--color-chrome-line); }
 
 /* The connection dot and its word, on the rows' own grid. */
 .side-foot [data-testid="sidebar-connection"] { gap: 15px; padding-left: 21px; }

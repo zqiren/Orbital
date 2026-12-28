@@ -1310,6 +1310,9 @@ interface ChatViewProps {
   landingStart?: ProjectStart;
   onStartSession?: () => Promise<string | undefined>;
   onLandingSent?: (sessionId: string, text: string) => void;
+  /** Gets the element over the composer that the agent update card stands
+   *  in. Absent: a pane beside a page, which never holds the card. */
+  updateCorner?: (el: HTMLElement | null) => void;
 }
 
 /** Spec 195: a pinned message waiting in a worker's queue. `held` (the
@@ -1474,7 +1477,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingStart = 'used', onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingStart = 'used', onStartSession, onLandingSent, updateCorner }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -6411,6 +6414,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           />
         )}
       </div>
+
+      {/* The agent update card's place: on the composer, or at the foot of an
+          empty project, whose composer is in the middle. */}
+      {updateCorner && <div ref={updateCorner} className={`auc-slot ${centred ? 'is-foot' : ''}`} />}
 
       {/* backlog #44: jump-to-latest pill. Shown ONLY when the user has
           scrolled up AND new content has since arrived. Arrow-only, no count —

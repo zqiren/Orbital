@@ -5,6 +5,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 const apiMock = vi.hoisted(() => vi.fn());
@@ -38,11 +39,13 @@ const DAY = 24 * 3600 * 1000;
 let server: AgentUpdateRow[];
 let posts: [string, unknown][];
 
-function Harness() {
+function Harness({ chat = false }: { chat?: boolean }) {
   const updates = useAgentUpdates(true);
+  const [corner, setCorner] = useState<HTMLElement | null>(null);
   return (
     <>
-      <AgentUpdateCard updates={updates} />
+      {chat && <div ref={setCorner} data-testid="slot" />}
+      <AgentUpdateCard updates={updates} corner={corner} />
       <ConnectionLine connectionState="connected" trailing={<AgentUpdateCount updates={updates} />} />
     </>
   );
@@ -91,6 +94,16 @@ describe('the offer', () => {
     expect(card()).toHaveTextContent(/^2 agent updatesUpdate$/);
     await press('agent-update-title');
     expect(screen.getByTestId('agent-update-row-claude-code')).toHaveTextContent('Claude Code2.1.3542.1.358');
+  });
+
+  it('stands in the open chat’s slot, and on the page itself once the chat has gone', async () => {
+    server = [claude];
+    const { rerender } = render(<LocaleProvider><Harness chat /></LocaleProvider>);
+    await flush();
+    expect(screen.getByTestId('slot')).toContainElement(card());
+    rerender(<LocaleProvider><Harness /></LocaleProvider>);
+    expect(card()).toHaveTextContent('1 agent update');
+    expect(screen.getAllByTestId('agent-update-card')).toHaveLength(1);
   });
 
   it('closed, stays away for seven days, also after a reload', async () => {

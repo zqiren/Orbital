@@ -122,6 +122,8 @@ interface ChatTabProps {
    * `project.is_scratch`; callers rendering normal projects may omit it.
    */
   projects?: Project[];
+  /** Where the agent update card stands in this chat (ChatView). */
+  updateCorner?: (el: HTMLElement | null) => void;
 }
 
 /**
@@ -166,6 +168,7 @@ export default function ChatTab({
   setRoute,
   onRefreshProject,
   projects,
+  updateCorner,
 }: ChatTabProps) {
   const projectId = project.project_id;
   const t = useT();
@@ -826,6 +829,7 @@ export default function ChatTab({
             onUndoTurn={setUndoTurn}
             onOpenWorker={openWorker}
             openWorker={workerTarget}
+            updateCorner={updateCorner}
             {...(landing ? {
               landing: (
                 <ProjectContextPage

@@ -2,17 +2,42 @@
  * Copyright (C) 2026 Orbital Contributors
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
- * The agent update card (spec 232), from its approved prototype: 256px wide
- * in the 280px sidebar, folded a full pill of the app's own pill's height
+ * The agent update card (spec 232), from its approved prototype: 256px wide,
+ * folded a full pill of the app's own pill's height
  * (32px + borders), rows of a conversation's height (28px). Everything in it
  * sits on 12px side margins and one 16px mark column. */
 .auc {
-  /* The corner: bottom left, above the footer (whose 8px margin makes it
-     16px from the window). */
-  position: absolute; z-index: 50; bottom: calc(100% + 8px); left: 8px; width: 256px;
+  /* The corner: bottom right, the owner's choice (2026-12-28). 16px inside
+     the page's sheet; under a file opened over the page (25), a drawer
+     and its scrim (40, 30). */
+  --auc-inset: calc(var(--sheet-inset) + 16px);
+  position: absolute; z-index: 20; right: var(--auc-inset); bottom: var(--auc-inset); width: 256px;
   border: 1px solid var(--color-border); border-radius: var(--radius-2xl);
   background: var(--color-card); color: var(--color-primary); box-shadow: var(--float-shadow-pop);
   font-size: 12px; line-height: 18px; animation: auc-in .18s ease-out;
+}
+/* In a chat: on whatever stands over the composer, whose own top padding is
+   the 8px gap. Over the messages' own buttons (4), and under a menu that
+   opens from the composer: older WebKit makes the composer box (a size
+   container) a layer at 0, so the slot steps down to that and comes first. */
+.auc-slot { position: relative; z-index: 5; flex: none; container-type: inline-size; }
+.auc-slot:has(~ [data-tour="composer"] .surface-float-pop) { z-index: 0; }
+.auc-slot.is-foot { position: absolute; left: 0; right: 0; bottom: 16px; }
+.auc-slot > .auc { right: 16px; bottom: 0; }
+.auc-slot:has(~ * > [data-testid="agent-error-notice"]) > .auc { bottom: 8px; }
+/* Above the project page's bottom line (40px: Goals, Artifacts), and out of
+   the way of the list that rises from it. */
+[data-testid="landing-scroll"]:has(.cx-nav) ~ .auc-slot:not(.is-foot) > .auc { bottom: 48px; }
+[data-testid="landing-scroll"]:has(.cx-sheet[data-open="true"]) ~ .auc-slot > .auc { display: none; }
+/* A narrow chat brings the round jump-to-latest button (36px, 96px from the
+   chat's foot) under the card: 8px above it. */
+@container (max-width: 600px) {
+  .auc-slot:has(~ [data-testid="jump-to-latest"]) > .auc { bottom: 36px; }
+}
+/* Left of the pane docked on a page (.wb-pane: 500px, at most 46% of the
+   sheet, which is <main> less its inset). */
+main:has(.wb-page > .wb-pane) > .auc {
+  right: calc(var(--auc-inset) + min(500px, (100% - var(--sheet-inset)) * .46));
 }
 .auc.is-leaving { opacity: 0; transform: translateY(4px); transition: opacity .3s, transform .3s; }
 @keyframes auc-in { from { opacity: 0; transform: translateY(4px); } }
@@ -51,7 +76,7 @@ button.auc-mark:hover::before { background: color-mix(in srgb, currentColor 12%,
 .auc-bad { color: var(--color-warning-text); }
 
 .auc-pop {
-  position: absolute; left: -1px; right: -1px; bottom: calc(100% + 8px); max-height: 240px; overflow-y: auto;
+  position: absolute; left: -1px; right: -1px; bottom: calc(100% + 9px); max-height: 240px; overflow-y: auto;
   padding: 8px 12px; border-radius: 8px; background: var(--color-elevated);
   box-shadow: var(--float-shadow-pop), 0 0 0 .5px var(--color-border);
   font: 11px/16px var(--font-mono); overflow-wrap: anywhere; white-space: pre-line; user-select: text; -webkit-user-select: text;
@@ -68,11 +93,6 @@ button.auc-mark:hover::before { background: color-mix(in srgb, currentColor 12%,
 .invisible > .auc-count { margin-right: -12px; padding-left: 0; }
 .invisible > .auc-count .session-spin { display: none; }
 .auc-count:hover { background: var(--color-chrome-hover); }
-
-/* The end of the project list stays reachable under a folded card. */
-.side-col:has(.auc) .side-scroll { padding-bottom: 52px; }
-/* Choosing conversations puts its bar where the card is. */
-.side-col:has(.session-selbar) .auc { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .auc { animation: none; }

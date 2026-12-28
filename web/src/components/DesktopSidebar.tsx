@@ -47,7 +47,7 @@ import ProjectReorder, { SortableProjectRow } from './sidebar/ProjectReorder';
 import ProjectConversations from './sidebar/ProjectConversations';
 import SideMenu, { type SideMenuItem } from './sidebar/SideMenu';
 import { ConnectionLine, SidebarNotices, type SidebarConnection } from './sidebar/SidebarParts';
-import AgentUpdateCard, { AgentUpdateCount } from './AgentUpdateCard';
+import { AgentUpdateCount } from './AgentUpdateCard';
 import type { AgentUpdates } from '../hooks/useAgentUpdates';
 import './newsession/newsession.css';
 import './sidebar/sidebar.css';
@@ -437,7 +437,6 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
       </div>
 
       <div className="side-foot">
-        <AgentUpdateCard updates={props.agentUpdates} />
         <NavRow
           icon={Settings} label={t('sidebar.settings')} testId="sidebar-settings"
           current={route.name === 'settings'} onClick={props.onSettings}

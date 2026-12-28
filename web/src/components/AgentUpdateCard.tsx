@@ -4,12 +4,13 @@
 
 /**
  * One quiet card for newer versions of the agents the user works with (spec
- * 232): the offer, the run, its end. It sits in the desktop sidebar's footer,
- * above Settings, so it follows the footer's height and goes with a folded
- * sidebar. Closed during a run, it leaves `AgentUpdateCount` in the
- * connection line, which brings it back. State: `useAgentUpdates`.
+ * 232): the offer, the run, its end. It floats at the bottom right of the
+ * window (the owner's choice, 2026-12-28), mounted once, by App. Closed during
+ * a run, it leaves `AgentUpdateCount` in the sidebar's connection line, which
+ * brings it back. State: `useAgentUpdates`.
  */
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertCircle, ArrowRight, Check, ChevronDown, X } from './icons';
 import { runProgress, type AgentUpdateRow, type AgentUpdates } from '../hooks/useAgentUpdates';
 import { getAgentIcon } from '../utils/agentIcons';
@@ -101,7 +102,16 @@ function errorText(row: AgentUpdateRow, t: T): string {
   return row.command ? `${words}\n\n${row.command}` : words;
 }
 
-export default function AgentUpdateCard({ updates }: { updates: AgentUpdates }) {
+/** `corner`: the open chat's place for it, on top of its composer (ChatView).
+ *  A page without one has it at its own bottom right. */
+export default function AgentUpdateCard({ updates, corner }: {
+  updates: AgentUpdates; corner: HTMLElement | null;
+}) {
+  const card = <Card updates={updates} />;
+  return corner ? createPortal(card, corner) : card;
+}
+
+function Card({ updates }: { updates: AgentUpdates }) {
   const t = useT();
   const { view, rows, open, close } = updates;
   const [errorOf, setErrorOf] = useState<string | null>(null);
