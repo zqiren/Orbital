@@ -14,6 +14,7 @@
 #   --out <dir>                       evidence root (default ./fresh-install-evidence)
 #   --keep                            leave the clone running on failure (debugging)
 #   --scenario-args "<args>"          extra args for scenario.mjs
+#   --memory-seed <dir>               old-layout memory files to upgrade (with --mode upgrade)
 #
 # Steps: download installer(s) on the host (gh) -> clone the golden VM -> boot
 # -> copy installer + tests/fresh_install in -> run scenario.mjs inside (key on
@@ -25,7 +26,7 @@ FI_DIR=$(cd "$HERE/.." && pwd)
 source "$HERE/common.sh"
 
 : "${FRESH_REPO:=zqiren/Orbital}"
-TAG="" RUN_ID="" MODE=fresh OLD_TAG="" OUT="$PWD/fresh-install-evidence" KEEP=0 EXTRA=""
+TAG="" RUN_ID="" MODE=fresh OLD_TAG="" OUT="$PWD/fresh-install-evidence" KEEP=0 EXTRA="" MEMORY_SEED=""
 while [[ $# -gt 0 ]]; do
   case $1 in
     --tag) TAG=$2; shift 2 ;;
@@ -35,12 +36,15 @@ while [[ $# -gt 0 ]]; do
     --out) OUT=$2; shift 2 ;;
     --keep) KEEP=1; shift ;;
     --scenario-args) EXTRA=$2; shift 2 ;;
+    --memory-seed) MEMORY_SEED=$2; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
 [[ -n "$TAG$RUN_ID" ]] || { echo "need --tag or --run-id" >&2; exit 2; }
 [[ -n "${ORBITAL_TEST_OPENCODE_KEY:-}" ]] || { echo "ORBITAL_TEST_OPENCODE_KEY is not set" >&2; exit 2; }
 tart list --quiet | grep -qx "$FRESH_GOLDEN" || { echo "no golden VM $FRESH_GOLDEN: run prepare-golden.sh" >&2; exit 2; }
+
+[[ -z "$MEMORY_SEED" || ( -d "$MEMORY_SEED" && $MODE == upgrade ) ]] || { echo "--memory-seed needs a directory and --mode upgrade" >&2; exit 2; }
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 LABEL="${TAG:-run$RUN_ID}-$MODE-$STAMP"
@@ -83,6 +87,7 @@ if [[ $MODE == upgrade ]]; then
   OLD_DMG=$(fetch_release_dmg "$OLD_TAG")
   SCEN_ARGS+=(--mode upgrade --old-installer "/Users/$FRESH_VM_USER/in/old-$(basename "$OLD_DMG")")
 fi
+[[ -z "$MEMORY_SEED" ]] || SCEN_ARGS+=(--memory-seed "/Users/$FRESH_VM_USER/in/memory-seed")
 
 # ---- throwaway clone
 # shellcheck disable=SC2329  # invoked by the EXIT trap
@@ -107,6 +112,9 @@ wait_ssh "$IP"
 vm_ssh "$IP" "mkdir -p ~/in ~/fresh_install"
 vm_scp_to "$IP" "$NEW_DMG" "in/$(basename "$NEW_DMG")"   # relative = remote home
 [[ $MODE == upgrade ]] && vm_scp_to "$IP" "$OLD_DMG" "in/old-$(basename "$OLD_DMG")"
+if [[ -n "$MEMORY_SEED" ]]; then
+  tar -C "$MEMORY_SEED" -cf - . | vm_ssh "$IP" "mkdir -p ~/in/memory-seed && tar -xf - -C ~/in/memory-seed"
+fi
 (cd "$FI_DIR" && tar --exclude node_modules -cf - .) | vm_ssh "$IP" "tar -xf - -C ~/fresh_install"
 
 log "running the scenario inside $VM (this takes a while)"

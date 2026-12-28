@@ -238,6 +238,14 @@ export function nativeWindowFacts() {
   return { windows: r.out.trim() ? r.out.trim().split(/\r?\n/) : [] };
 }
 
+/** The daemon log's lines, oldest first, rotated files included. */
+export function daemonLogLines() {
+  const file = path.join(orbitalPaths().dataDir, 'logs', 'daemon.log');
+  return [`${file}.3`, `${file}.2`, `${file}.1`, file]
+    .filter((f) => fs.existsSync(f))
+    .flatMap((f) => fs.readFileSync(f, 'utf8').split(/\r?\n/));
+}
+
 /** Copy daemon/app logs into evidence (scrubbed later with everything else). */
 export function collectLogs(evidenceDir) {
   const p = orbitalPaths();
