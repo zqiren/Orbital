@@ -179,6 +179,8 @@ export function useAgent() {
       // Supervisor mode: the composer toggle, only when the user moved it;
       // omitted, the daemon keeps what the session has stored.
       supervisor?: boolean,
+      // Spec 230: the latest message sent again; stored, not drawn.
+      retry?: boolean,
     ) => {
       const answers: readonly AskReply[] =
         answering === undefined ? [] : 'id' in answering ? [answering] : answering;
@@ -204,6 +206,7 @@ export function useAgent() {
             ...(worktree && { worktree }),
             ...(todoId && { todo_id: todoId }),
             ...(supervisor !== undefined && { supervisor }),
+            ...(retry && { retry: true }),
           }),
         },
       );

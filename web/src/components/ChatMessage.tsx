@@ -6,7 +6,7 @@ import {
   formatAskAnswers, parseAskAnswer, parseAskAnswers, plainAnswers, stripTurnNote, type AskAnswer,
 } from '../utils/askAnswer';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Clock, Pencil, RotateCw } from './icons';
+import { Clock, GitFork, Pencil, RotateCw, type LucideIcon } from './icons';
 import HintSign from './HintSign';
 import type { DisplayItem } from '../utils/chatTransform';
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
@@ -72,6 +72,9 @@ interface ChatMessageProps {
   onEditSend?: (message: MessageItem, body: string) => void;
   /** Resolves when the resend's request has answered (the button waits). */
   onRetry?: (message: MessageItem) => Promise<unknown> | void;
+  /** 分叉 (spec 230): the last reply of a turn, while the session is idle. */
+  canFork?: boolean;
+  onFork?: (message: MessageItem) => Promise<unknown> | void;
   /** Spec 195: this message waits in a worker's queue behind another task —
    *  a small clock by the time, this reason on hover (tap on a phone). */
   queuedHint?: string;
@@ -108,18 +111,23 @@ const ACTION_BTN =
 // CopyButton's own colour is text-secondary; the row is muted.
 const COPY_BTN = `${ACTION_BTN} !text-muted hover:!text-primary`;
 
-function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
-  const t = useT();
-  // 164 §2.3: a local waiting flag while the send is answered. The ref makes
-  // a double click send once even before the disabled state has rendered.
+/** 重试 and 分叉: a button that waits for its request to answer. */
+function AsyncButton({ testId, label, icon: Icon, onAct }: {
+  testId: string;
+  label: string;
+  icon: LucideIcon;
+  onAct: () => Promise<unknown> | void;
+}) {
+  // 164 §2.3: a local waiting flag while the request is answered. The ref
+  // makes a double click act once even before the disabled state has rendered.
   const [waiting, setWaiting] = useState(false);
   const inFlight = useRef(false);
   return (
     <button
       type="button"
-      data-testid="message-retry"
-      aria-label={t('chat.message.retry')}
-      data-tip={t('chat.message.retry')}
+      data-testid={testId}
+      aria-label={label}
+      data-tip={label}
       disabled={waiting}
       onClick={(e) => {
         e.stopPropagation();
@@ -127,7 +135,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
         inFlight.current = true;
         setWaiting(true);
         void Promise.resolve()
-          .then(() => onRetry())
+          .then(() => onAct())
           .catch(() => undefined)
           .finally(() => {
             inFlight.current = false;
@@ -136,7 +144,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
       }}
       className={ACTION_BTN}
     >
-      <RotateCw size={12} aria-hidden="true" />
+      <Icon size={12} aria-hidden="true" />
     </button>
   );
 }
@@ -410,6 +418,8 @@ export default function ChatMessage({
   onEditCancel,
   onEditSend,
   onRetry,
+  canFork = false,
+  onFork,
   queuedHint,
   canUndoSince = false,
   onUndoSince,
@@ -582,7 +592,9 @@ export default function ChatMessage({
                 className={COPY_BTN}
               />
             )}
-            {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
+            {showRetry && (
+              <AsyncButton testId="message-retry" label={t('chat.message.retry')} icon={RotateCw} onAct={() => onRetry(message)} />
+            )}
             {showEdit && (
               <button
                 type="button"
@@ -638,6 +650,7 @@ export default function ChatMessage({
   const bodyText = displayAgentText(message.content);
   const hasBody = !isHeaderOnly && bodyText.length > 0;
   const showRetry = !isHeaderOnly && canRetry && onRetry !== undefined;
+  const showFork = !isHeaderOnly && canFork && onFork !== undefined;
 
   return (
     <div
@@ -669,7 +682,7 @@ export default function ChatMessage({
         )}
         {/* Header-only rows are an anchor for the capsule that follows and
             carry no body: no row (a copy there would copy nothing). */}
-        {(hasBody || showRetry) && (
+        {(hasBody || showRetry || showFork) && (
           <ActionRow side="left">
             {hasBody && (
               <CopyButton
@@ -679,7 +692,12 @@ export default function ChatMessage({
                 className={COPY_BTN}
               />
             )}
-            {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
+            {showRetry && (
+              <AsyncButton testId="message-retry" label={t('chat.message.retry')} icon={RotateCw} onAct={() => onRetry(message)} />
+            )}
+            {showFork && (
+              <AsyncButton testId="message-fork" label={t('chat.message.fork')} icon={GitFork} onAct={() => onFork(message)} />
+            )}
           </ActionRow>
         )}
       </div>

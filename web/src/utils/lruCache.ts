@@ -55,6 +55,13 @@ export class LruCache<V> {
     this.evict(key);
   }
 
+  delete(key: string): void {
+    const old = this.entries.get(key);
+    if (old === undefined) return;
+    this.bytes -= this.sizeOf(old);
+    this.entries.delete(key);
+  }
+
   /** Keep `key` (present now or set later) until the returned release. */
   retain(key: string): () => void {
     this.retained.set(key, (this.retained.get(key) ?? 0) + 1);

@@ -91,6 +91,7 @@ export const FolderPlus = line(L.FolderPlus);
 export const FolderSearch = line(L.FolderSearch);
 export const GitBranch = line(L.GitBranch);
 export const GitBranchPlus = line(L.GitBranchPlus);
+export const GitFork = line(L.GitFork);
 export const Globe = line(L.Globe);
 export const GripVertical = line(L.GripVertical);
 export const Home = line(L.Home);

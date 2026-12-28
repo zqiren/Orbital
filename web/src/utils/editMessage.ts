@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Spec 156 §5.2 / §5.8 — editing a sent message.
+ * Spec 156 §5.2 — editing a sent message, and the name of a fork (spec 230).
  *
  * A user row's `content` is the raw wire string: the machine blocks the
  * composer (and the daemon) put around the words the user typed. The bubble
@@ -99,13 +99,16 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** A trailing `· 改自 14:32` / `· edited 14:32`, in either locale. */
+/** A trailing `· 分叉 14:32` / `· fork 14:32`, in either locale, or the
+ *  `· 改自` / `· edited` an edit used to leave when it forked (before spec
+ *  230; existing chats carry them). */
 const FORK_SUFFIX_RE = (() => {
-  const alts = (['zh', 'en'] as const).map((loc) => {
-    const tpl = translate(loc, 'chat.edit.forkName', { name: '\u0000', time: '\u0001' });
-    const tail = tpl.slice(tpl.indexOf('\u0000') + 1);
-    return escapeRe(tail).replace('\u0001', '\\d{1,2}:\\d{2}');
+  const tails = (['zh', 'en'] as const).map((loc) => {
+    const tpl = translate(loc, 'chat.fork.name', { name: '\u0000', time: '\u0001' });
+    return tpl.slice(tpl.indexOf('\u0000') + 1);
   });
+  const alts = [...tails, ' · 改自 \u0001', ' · edited \u0001'].map((tail) =>
+    escapeRe(tail).replace('\u0001', '\\d{1,2}:\\d{2}'));
   return new RegExp(`(?:${alts.join('|')})$`);
 })();
 
@@ -117,48 +120,12 @@ function clock(iso: string): string {
 }
 
 /**
- * §5.8: `{原名} · 改自 HH:MM`, HH:MM being the edited message's time. A fork of
- * a fork keeps one suffix: any trailing fork suffix, in either language, is
- * cut first.
+ * `{原名} · 分叉 HH:MM`, HH:MM being the time of the reply it was forked at. A
+ * fork of a fork keeps one suffix: any trailing fork suffix, in either
+ * language, is cut first.
  */
-export function forkSessionName(parentName: string, editedAt: string, t: Translator = EN): string {
+export function forkSessionName(parentName: string, replyAt: string, t: Translator = EN): string {
   let name = parentName.trim();
   while (FORK_SUFFIX_RE.test(name)) name = name.replace(FORK_SUFFIX_RE, '').trimEnd();
-  return t('chat.edit.forkName', { name, time: clock(editedAt) });
-}
-
-// ── the edited message waiting for its fork to open ─────────────────────────
-// §5.7: after the fork route answers, the app opens the new session and the
-// edited message is sent there once its history has loaded. The opening can
-// remount the chat (the Workbench pane keys it by session), so the message
-// waits in this module, keyed by project + session, not in component state.
-// In memory only: a reload in that instant loses the send, never the text of
-// the parent (the parent is untouched, and the fork shows its kept history).
-
-export interface ForkSend {
-  /** The rebuilt wire content (`rebuildEditedContent`). */
-  content: string;
-  /** The fork's pin (the edited row's target); null = Orbital. */
-  target: string | null;
-  /** The edited body, put back in the composer when the send fails. */
-  body: string;
-}
-
-const pendingForkSends = new Map<string, ForkSend>();
-const forkKey = (projectId: string, sessionId: string) => `${projectId}\u0000${sessionId}`;
-
-export function stashForkSend(projectId: string, sessionId: string, send: ForkSend): void {
-  pendingForkSends.set(forkKey(projectId, sessionId), send);
-}
-
-/** The waiting send for this session, removed as it is read. */
-export function takeForkSend(projectId: string, sessionId: string): ForkSend | null {
-  const key = forkKey(projectId, sessionId);
-  const send = pendingForkSends.get(key) ?? null;
-  pendingForkSends.delete(key);
-  return send;
-}
-
-export function __resetForkSendsForTests(): void {
-  pendingForkSends.clear();
+  return t('chat.fork.name', { name, time: clock(replyAt) });
 }

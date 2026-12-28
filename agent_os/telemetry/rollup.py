@@ -122,8 +122,7 @@ def build_ping(
         "app_starts": 0,
         "projects_created": 0,
         "sessions": 0,
-        # Spec 156: sent messages edited (each one forks the conversation into
-        # a new session, which ``sessions`` also counts).
+        # Sent messages edited (spec 230: in place, so no session is added).
         "messages_edited": 0,
         "turns": 0,
         "errors": {},

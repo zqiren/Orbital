@@ -456,6 +456,31 @@ describe('ChatMessage — action row (spec 156 §5.1, 164)', () => {
     expect(ids).toEqual(['user-message-copy', 'message-retry', 'message-edit']);
   });
 
+  it('an agent reply: copy · 重试 · 分叉; a second click while the fork is made does nothing', async () => {
+    let answer: () => void = () => {};
+    const onFork = vi.fn(() => new Promise<void>((resolve) => { answer = resolve; }));
+    const msg = agentMsg('a');
+    const { rerender } = render(<ChatMessage message={msg} canRetry onRetry={() => {}} canFork onFork={onFork} />);
+    const ids = Array.from(screen.getByTestId('message-actions').querySelectorAll('button')).map((b) =>
+      b.getAttribute('data-testid'),
+    );
+    expect(ids).toEqual(['agent-message-copy', 'message-retry', 'message-fork']);
+    const btn = screen.getByTestId('message-fork');
+    expect(btn).toHaveAttribute('data-tip', 'Fork');
+    expect(btn).toHaveAttribute('aria-label', 'Fork');
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    await Promise.resolve();
+    expect(onFork).toHaveBeenCalledTimes(1);
+    expect(onFork).toHaveBeenCalledWith(msg);
+    answer();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(btn).not.toBeDisabled();
+    // Never on the user's own bubble.
+    rerender(<ChatMessage message={userMsg('q')} canFork onFork={onFork} />);
+    expect(screen.queryByTestId('message-fork')).toBeNull();
+  });
+
   it('spec 196 D1: the undo-since glyph only on the user row, last, when ChatView allows it', () => {
     const onUndoSince = vi.fn();
     const msg = userMsg('q');
