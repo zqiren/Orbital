@@ -90,8 +90,9 @@ brand-new project this file may be the only one present.
 - **`orbital/topics/`** — what the project learned, one folder per topic:
   decisions with their reasons, lessons, facts, one file per note. When a
   topic's line in INDEX.md matches what you are about to do, open its
-  `_list.md`, then the notes in it that bear on the work. `history/` holds
-  notes that were replaced.
+  `_list.md`, then the notes in it that bear on the work. When a list names
+  further lists, open the one whose line matches too. `history/` holds notes
+  that were replaced.
 - **`orbital/instructions/`** — standing goals, scope, and the user's own
   directives for whoever operates this workspace. Read these to understand
   *why* the conventions here exist.

@@ -393,6 +393,21 @@ class TestSpawn:
         assert _dead(spawn["pid"])
 
 
+    async def test_a_one_off_question_keeps_no_session_and_has_no_tools(self, tmp_path):
+        t = await _started(tmp_path, ephemeral=True, env={"FAKE_PI_SCENARIO": _scenario(tmp_path, [
+            {"type": "response", "command": "prompt", "success": True},
+            {"type": "agent_start"},
+            {"type": "message_end", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": '{"notes": []}'}]}},
+            {"type": "agent_settled"}])})
+        try:
+            [spawn] = _spawns(tmp_path)
+            assert spawn["argv"] == [*MODEL_ARGS, "--no-session", "--no-tools"]
+            assert await asyncio.wait_for(t.send("sort this"), 20) == '{"notes": []}'
+        finally:
+            await t.stop()
+
+
 class TestResume:
     async def test_matching_session_is_resumed(self, tmp_path):
         t = await _started(tmp_path, resume={"session_id": "S-known"},

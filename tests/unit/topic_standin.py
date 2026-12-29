@@ -6,8 +6,35 @@ splits at sentence ends. Tests use it to move many notes and then check that
 none is lost; it says nothing about how well a real model files.
 """
 import json
+import os
 import random
 import re
+from collections import Counter
+
+from agent_os.agent import topic_move, topic_tidy, topics
+
+
+def inventory(ws):
+    """Every note of the project as ``(id, words)``, and how often it stands,
+    read from all files."""
+    notes = Counter()
+    for path in (*(os.path.join(topics.orbital_dir(ws), f) for f in (*topic_move.LIVE, *topic_move.ARCHIVES)),
+                 *topics.note_files(ws)):
+        notes += topic_tidy._notes_of(path, topics._read_bytes(path) or b"")
+    return notes
+
+
+def compared(ws, ids):
+    """These notes were compared with the others of their topic."""
+    waiting = topics.read_state(ws).get("fresh") or {}
+    left = {n: kept for n, had in waiting.items() if (kept := [i for i in had if i not in ids])}
+    topics.update_state(ws, fresh=left or None)
+
+
+def restart(ws):
+    """Orbital was started again."""
+    topics._tables.pop(os.path.realpath(ws), None)
+    topic_move._used.discard(os.path.realpath(ws))
 
 
 class StandIn:
@@ -51,6 +78,13 @@ class StandIn:
             new = [{"name": "from tray", "title": "From the tray", "when": "Before tray things"}]
             return {"new_topics": new, "notes": {
                 i: {"topic": "from tray" if n < 4 else r.choice([*known, "tray"])} for n, i in enumerate(ids)}}
+        if '"new_parts"' in prompt:
+            ids = list(notes)
+            r.shuffle(ids)
+            names = [*known, "Early things", "late"]
+            return {"new_parts": [{"name": "Early things", "when": "Before the first"}, {"name": "late", "when": "Before the last"},
+                                  {"name": "no when"}, 7],
+                    "notes": {"no-such-id": "late", **{i: r.choice(names) for i in ids if r.random() < 0.9}}}
         if '"notes"' in prompt:
             out = {"no-such-id": {"topic": "t1"}}
             for i, text in notes.items():
@@ -73,18 +107,13 @@ class StandIn:
                     out[i].update(leave_out=r.choice(["empty", "repeat", "passing", "odd", 3]),
                                   same_as=r.choice([*notes, "nope", None]), before="", also=[])
             return {"notes": out}
-        if '"stays"' in prompt:
-            ids = list(notes)
-            r.shuffle(ids)
-            return {"stays": {"title": "First half", "when": "Before the first"},
-                    "new": {"name": "half", "title": "Second half", "when": "Before the second"},
-                    "move": ids[: max(1, len(ids) // 2)]}
         if '"replaced"' in prompt:
             ids = list(notes)
             r.shuffle(ids)
             ids += re.findall(r"^\[([^\]\s]+)\] ", data[-2], re.M) + ["nope"] * 5
             return {"replaced": [{"id": ids[0], "by": ids[1]}], "repeated": [{"id": ids[2], "same_as": ids[0]},
-                    {"id": ids[3], "same_as": ids[1]}], "disagree": [[ids[1], ids[4]]], "when": "Before all of it"}
+                    {"id": ids[3], "same_as": ids[1]}], "disagree": [[ids[1], ids[4]]], "when": "Before all of it",
+                    "parts": {i: r.choice([*re.findall(r"^([\w-]+): ", data[0], re.M), "nope"]) for i in ids}}
         if '"move": {' in prompt:
             return {"move": {"1": known[0], "99": known[0]}}
         if '"join"' in prompt:

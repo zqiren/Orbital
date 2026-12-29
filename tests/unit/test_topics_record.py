@@ -40,7 +40,7 @@ def ws(tmp_path, monkeypatch):
     topics.add_notes(ws, "buying", [topics.make_note("The shop closes at six.", id="shop", created="2026-01-01")],
                      when="Before buying parts")
     topics.update_state(ws, adopted="x")
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     return ws
 
 
@@ -76,20 +76,259 @@ def test_no_form_of_the_request_carries_the_topics_or_their_notes(ws):
             assert held not in t, (form, held)
 
 
-def test_the_request_says_what_a_note_is_and_where_it_goes(ws):
-    forms = requests(ws)
-    for form, t in forms.items():
+def section(ws, form):
+    return topic_record.recording(ws, reply=form == "reply")
+
+
+def test_the_rules_say_what_a_note_is_and_where_it_goes_and_the_request_names_them(ws):
+    for form in ("reply", "tools"):
+        t = section(ws, form)
+        assert t.startswith("## Recording\n"), form
         assert "Usually not; then write nothing." in t and "One fact per note, with its reason." in t, form
-        assert "If no topic fits, make a new one" in t, form
+        assert "If no topic fits, make a new one" in t and "Never a line for a name" in t or form == "tools", form
         assert "DECISIONS" not in t and "LESSONS" not in t and "\x00" not in t and "{" not in t, form
-    assert "- Building the kite." in forms["reply"] and "- Building the kite." in forms["own"]
-    assert '<add path="orbital/topics/<a new topic>/" when="Before ' in forms["reply"]
-    assert "_topic.md" in forms["tools"] and "Never edit a _list.md" in forms["tools"]
-    assert "_list.md" not in forms["reply"]                      # its tools are closed
-    for form, t in requests(ws, boundary="the last turn", memory_dir="/p/orbital").items():
-        if form != "own":
-            assert "the last turn\n" in t and "/p/orbital/topics/<" in t
-            assert " orbital/" not in t.replace("\n", " ") and '"orbital/' not in t
+        assert f"{ws}/orbital/topics/<" in t                     # absolute: a worktree has no orbital/
+        assert " orbital/" not in t.replace("\n", " ") and '"orbital/' not in t, form
+    assert f'<add path="{ws}/orbital/topics/<a new topic>/" when="Before ' in section(ws, "reply")
+    assert ("Status: add the lines that are true now. To take out or replace an entry, name it by its `id:` when "
+            "this message shows one, else quote the whole entry with its indented lines. Give again the lines that "
+            "still hold.") in section(ws, "reply").replace("\n", " ")
+    assert "_topic.md" in section(ws, "tools") and "Never edit a _list.md" in section(ws, "tools")
+    assert "<orbit-record>" not in section(ws, "tools") and "_list.md" not in section(ws, "reply")
+    for form, t in requests(ws).items():
+        assert 'by the "Recording" rules' in t and t.endswith("or reply exactly: nothing to record"), form
+        assert "One fact per note" not in t and "Building the kite" not in t, form
+
+
+FILES = [f"src/part{i}/module_{i}.py" for i in range(10)]
+LINE = 'This turn began with the user\'s message that starts: "please fix the kite". Everything before it is already recorded.'
+
+
+def tokens(t):
+    return len(t) / 4
+
+
+def test_the_request_in_full(ws):
+    from agent_os.agent.record_files import RecordFiles
+    files = RecordFiles(entries=[("src/a.py", "modified"), ("tests/test_a.py", "created")])
+    head = ("[Orbital memory] Your last turn is ending. Files this turn changed: src/a.py (modified), "
+            f"tests/test_a.py (created).\n{LINE}\nRecord what lasts by the \"Recording\" rules. ")
+    assert record_reply.build_text(ws, [], record_files=files, boundary=LINE) == head + (
+        "Tools are closed: answer in the <orbit-record> form, or reply exactly: nothing to record")
+    assert loop.build_worker_memory_record_text([], record_files=files, boundary=LINE, workspace=ws) == head + (
+        "Edit the files, or reply exactly: nothing to record")
+
+
+def test_the_request_keeps_its_size_however_much_the_project_holds(ws):
+    before = {k: len(t) for k, t in requests(ws).items()}
+    for size in (200, 20_000):
+        put(ws, "PROJECT_STATE.md", "## Work\n" + "- A line of about ten tokens in all, or so.\n" * (size // 11))
+        assert {k: len(t) for k, t in requests(ws).items()} == before
+    for form in ("reply", "tools"):
+        build = record_reply.build_text if form == "reply" else (
+            lambda ws, f, **kw: loop.build_worker_memory_record_text(f, workspace=ws, **kw))
+        plain = build(ws, FILES, boundary=LINE)
+        assert tokens(plain) < 250, form
+        from types import SimpleNamespace
+        notes = SimpleNamespace(dead=[("- `old/` — gone", ["old/"])], places=["src/part1/"], fill_from=1)
+        full = build(ws, FILES, boundary=LINE, goals_missing=True, index_notes=notes)
+        assert "the Recording rules" in full and "INDEX rule" not in full
+        print(form, "ten files", tokens(plain), "with goals and index notes", tokens(full))
+
+
+# --- the chat's own status entries, and taking one out -----------------------
+
+def state(body):
+    return f'<add path="orbital/PROJECT_STATE.md">\n## Work\n{body}\n</add>'
+
+
+def gone(body):
+    return f'<remove path="orbital/PROJECT_STATE.md">\n{body}\n</remove>'
+
+
+def test_the_next_request_of_a_chat_shows_the_two_newest_entries_it_wrote(ws):
+    put(ws, "instructions/project_goals.md", "# Goals\nFly.\n")
+    do(ws, state("- Tail is sewn.\n- Frame is glued.\n- Spec 235 is being written\n  next: review\n    by Ann"))
+    ids = {b.text: b.id for b in topics._notes_in(text(ws, "PROJECT_STATE.md"))[2]}
+    shown = record_reply.build_text(ws, ["a.py"], session_id="s9")
+    assert (f"Status entries this chat wrote:\n- id:{ids['Frame is glued.']} Frame is glued.\n"
+            f"- id:{ids['Spec 235 is being written next: review by Ann']} Spec 235 is being written\n"
+            "  next: review\n    by Ann\nRecord what lasts") in shown
+    assert "Tail is sewn" not in shown and "Building the kite" not in shown
+    assert shown.replace("Your last turn is ending.", loop._MEMORY_RECORD_OPENING["run_end"][9:]).replace(
+        "[Orbital memory]", "[MEMORY]") == loop.build_topic_record_text(ws, ["a.py"], [], session_id="s9")
+    for other in (record_reply.build_text(ws, ["a.py"], session_id="s1"),
+                  loop.build_worker_memory_record_text(["a.py"], workspace=ws)):
+        assert "Status entries" not in other
+
+
+def test_the_label_leaves_with_the_entry_and_stays_through_other_writes(ws):
+    do(ws, state("- Mine.\n  detail"))
+    record_reply.apply(ws, record_reply.parse(ws, f"<orbit-record>{state('- Theirs.')}</orbit-record>"),
+                       session_id="s2", agent="pi")
+    mine = record_reply.build_text(ws, [], session_id="s9")
+    assert "Mine.\n  detail\n" in mine and "Theirs." not in mine
+    ident = mine.split("- id:")[1].split(" ")[0]
+    assert do(ws, gone(f"- id:{ident}")).removed == 1
+    # The kite line stood there without an id: this chat did not write it.
+    assert "Status entries" not in record_reply.build_text(ws, [], session_id="s9")
+    assert "- Building the kite." in text(ws, "PROJECT_STATE.md")
+    assert "- Theirs." in text(ws, "PROJECT_STATE.md") and "Mine." not in text(ws, "PROJECT_STATE.md")
+
+
+ENTRY = "# State\n\n## Work\n- Building the kite.\n  <!--mem id:abc123 created:2026-01-01-->\n  next: paint\n" \
+        "    in red\n  then: fly\n- Buying string.\n  <!--mem id:def456 created:2026-01-01-->\n"
+
+
+@pytest.mark.parametrize("said", [
+    "- id:abc123", "id:abc123", "- `id:abc123`", "- id:abc123 Building the kite.",
+    "- id:abc123 Building the kite.\n  next: paint", "- Building the kite.\n  next: paint\n    in red\n  then: fly"])
+def test_an_entry_leaves_by_its_id_or_quoted_whole(ws, said):
+    put(ws, "PROJECT_STATE.md", ENTRY)
+    done = do(ws, gone(said))
+    left = text(ws, "PROJECT_STATE.md")
+    assert done.removed == 1 and done.notes == [] and "- Buying string." in left
+    assert not any(x in left for x in ("abc123", "Building", "paint", "in red", "then"))
+
+
+@pytest.mark.parametrize("said", [
+    "- Building the kite.", "- Building the kite.\n  next: paint", "- Building the kite", "- Building the…",
+    "- id:abc", "- id:nope Building the kite.", "- next: paint", "- Buying string.\n  a detail it does not have"])
+def test_a_part_of_an_entry_takes_nothing_out_and_is_said(ws, said):
+    put(ws, "PROJECT_STATE.md", ENTRY)
+    done = do(ws, gone(said))
+    assert done.removed == 0 and len(done.notes) == 1 and text(ws, "PROJECT_STATE.md") == ENTRY
+
+
+def test_an_entry_without_details_and_one_detail_line_leave_by_their_words(ws):
+    put(ws, "PROJECT_STATE.md", ENTRY)
+    assert do(ws, gone("- Buying string.\n- then: fly")).removed == 2
+    left = text(ws, "PROJECT_STATE.md")
+    assert "Buying" not in left and "then: fly" not in left
+    assert "- Building the kite." in left and "  next: paint\n    in red" in left
+    assert do(ws, gone("  next: paint\n    in red")).removed == 1
+    assert "paint" not in text(ws, "PROJECT_STATE.md") and "- Building the kite." in text(ws, "PROJECT_STATE.md")
+
+
+def test_an_automation_sees_its_earlier_entries_whole_so_it_can_replace_them(ws):
+    put(ws, "PROJECT_STATE.md", ENTRY.replace("id:abc123", "id:abc123 trigger:t1 session:s9"))
+    shown = loop.build_topic_record_text(ws, [], [], trigger_id="t1", session_id="s9")
+    assert shown.count("- id:abc123 Building the kite.\n  next: paint\n    in red\n  then: fly") == 1
+    assert "Status entries" not in shown and "Buying string" not in shown
+
+
+# --- who holds the rules -----------------------------------------------------
+
+def test_a_useless_first_reply_is_answered_with_the_rules(ws):
+    again = record_reply.ask_again(ws)
+    asked = again("I did it.")
+    assert asked.startswith("[Orbital memory] ") and section(ws, "reply") in asked
+    assert again("nothing to record") is None
+
+
+from tests.unit import test_record_fork_224 as forks  # noqa: E402
+
+
+async def _rounds(mgr, session, tmp_path, *turns):
+    """Each turn: ``(what the user wrote, the reply, the tools)``."""
+    import asyncio
+    path = tmp_path / "t.jsonl"
+    for i, (said, reply, tools) in enumerate(turns, 1):
+        forks._write_transcript(str(path) + ".new", [(f"d{i}", tools)])
+        with open(str(path) + ".new", encoding="utf-8") as f:
+            rows = [ln.replace('"content": "done"', f'"content": "{reply}"') for ln in f
+                    if reply or '"response"' not in ln]
+        with open(path, "a", encoding="utf-8") as f:
+            f.writelines(rows if reply or tools else [])          # its boundary comes later
+        session.append({"role": "user", "content": said, "source": "user", "target": forks.HANDLE})
+        session.append(forks._marker(f"d{i}", said))
+        await mgr.inject_system_message(
+            forks.PROJECT, "[Sub-agent] claude-code completed.", session_id=forks.SID,
+            meta={"event": "sub_agent_terminal", "kind": "completed", "handle": forks.HANDLE,
+                  "display_content": "[Sub-agent] claude-code completed.", "reply": reply or "(no output)",
+                  "suppress_wake": True})
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if not mgr._background_tasks:
+                break
+
+
+@pytest.fixture
+def chat(tmp_path, monkeypatch):
+    """A pinned worker's chat in a project with topics, recorded on a fork."""
+    from unittest.mock import MagicMock
+    from agent_os.agent import topic_views
+    monkeypatch.setattr(topics, "ENABLED", True)
+    mgr, sub, session, folder, store = forks._rig(tmp_path)
+    topics.update_state(str(folder), adopted="x")
+    views = topic_views.SentViews(str(tmp_path / "data"))
+    sub._sent_views = MagicMock(return_value=views)
+    mgr.topic_upkeep = MagicMock()
+    sub.run_record_fork.return_value.reply = "nothing to record"
+    return mgr, sub, session, str(folder), store, views
+
+
+def _hold(views, ws, reply):
+    from agent_os.agent.sub_agent_prompt import render_sub_agent_prompt
+    views.put((forks.PROJECT, forks.SID, forks.HANDLE), {"working": render_sub_agent_prompt(
+        ws, None, forks.HANDLE, [forks.HANDLE], pinned=True, background_record=reply)})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds", [True, False])
+@pytest.mark.parametrize("fork", [True, False])
+async def test_the_rules_go_with_the_request_only_when_the_thread_was_not_sent_that_form(
+        chat, tmp_path, holds, fork):
+    mgr, sub, session, ws, store, views = chat
+    if holds:
+        _hold(views, ws, reply=True)
+    if not fork:
+        store.set_fork_off(forks.record_fork.session_key(forks.PROJECT, forks.SID, forks.HANDLE), "x")
+    await _rounds(mgr, session, tmp_path, ("ok", "Done.", []))
+    asked = (sub.run_record_fork.call_args.args[3] if fork else sub.send.call_args.args[2])
+    assert asked.startswith("[Orbital memory] ")
+    # After a failed fork the thread holds the reply form and needs the other one.
+    assert (section(ws, "reply" if fork else "tools") in asked) is not (holds and fork)
+    assert ("## Recording" in asked) is not (holds and fork)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn,asked", [
+    (("/compact", "", []), False), (("", "(no response)", []), False),
+    (("ok", "", []), True), (("never deploy on a Friday", "Got it", []), True),
+    (("/compact keep the kite", "", []), True), (("/compact", "Compacted.", []), True),
+    (("", "", [{"tool_name": "Bash", "arguments": {"command": "ls"}}]), True)])
+async def test_an_empty_round_is_not_asked_about(chat, tmp_path, turn, asked):
+    mgr, sub, session, ws, store, views = chat
+    await _rounds(mgr, session, tmp_path, ("fix it", "Done.", []), turn)
+    assert sub.run_record_fork.await_count == 1 + asked
+    if not asked:
+        mgr.topic_upkeep.assert_called()
+        key = forks.record_fork.session_key(forks.PROJECT, forks.SID, forks.HANDLE)
+        assert store.session_state(key)["recorded_through"] == "d1"
+
+
+@pytest.mark.asyncio
+async def test_an_empty_round_is_asked_about_without_goals_or_when_its_turns_cannot_be_read(chat, tmp_path):
+    mgr, sub, session, ws, store, views = chat
+    sub._transcripts = {}
+    await _rounds(mgr, session, tmp_path, ("/compact", "", []))
+    assert sub.run_record_fork.await_count == 1
+    os.remove(os.path.join(ws, "orbital", "instructions", "project_goals.md"))
+    await _rounds(mgr, session, tmp_path, ("/compact", "", []))
+    assert sub.run_record_fork.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_waited_behind_the_last_record_counts_as_words(chat, tmp_path):
+    mgr, sub, session, ws, store, views = chat
+    session.append({"role": "user", "content": "never deploy on a Friday", "source": "user",
+                    "target": forks.HANDLE})
+    session.append(forks._marker("r0", "[Orbital memory] …", record=True))
+    real = session.append
+    session.append = lambda row: None if row.get("role") == "user" else real(row)   # it stands above
+    await _rounds(mgr, session, tmp_path, ("never deploy on a Friday", "", []))
+    assert sub.run_record_fork.await_count == 1
 
 
 def test_note_is_filed_with_its_labels_and_shows_in_the_lists(ws):
@@ -460,10 +699,13 @@ async def test_own_agent_records_in_its_reply(ws):
         + "<rule>do the thing</rule><rule>made up</rule>"
         + '<add path="orbital/PROJECT_STATE.md">\n## Work\n- Kite built.\n</add>'
         + '<remove path="orbital/PROJECT_STATE.md">\n- Building the kite.\n</remove></orbit-record>'))
+    agent_loop.history_session_id = "own-1"
     await agent_loop.run()
     assert llm.calls == 2
     row, = _memory_rows(session)
-    assert row["content"].startswith("[MEMORY] This run is ending.")
+    assert row["content"].startswith("[MEMORY] This run is ending.") and len(row["content"]) < 1000
+    entry = next(b for b in topics._notes_in(text(ws, "PROJECT_STATE.md"))[2] if b.text == "Kite built.")
+    assert entry.fields["session"] == "own-1" and "id:" + entry.id in loop.build_topic_record_text(ws, [], [], session_id="own-1")
     assert "Kites need wind." in [b.text for b in notes(ws, "flying")]
     assert "- Kite built." in text(ws, "PROJECT_STATE.md") and "Building" not in text(ws, "PROJECT_STATE.md")
     assert "do the thing" in text(ws, "instructions/user_directives.md")
@@ -787,3 +1029,16 @@ async def test_before_in_a_persons_old_note_stays_text_when_an_agent_drops_its_h
     said = {topics.words(b): b for b in notes(ws, "flying")}
     assert said["Meet Ann before: lunch"].id == was.id
     assert said["Kites need wind."].fields["before"] == "launching"
+
+
+def test_a_note_is_not_left_out_for_one_that_was_deleted_a_moment_ago(ws):
+    """Also when nobody has looked at the files since."""
+    from agent_os.agent import topic_move
+    topic_move.first_use(ws)
+    os.remove(os.path.join(ws, "orbital", "topics", "flying", "wind.md"))
+    path = os.path.join(ws, "orbital", "topics", "buying", "wind.md")
+    WriteTool(ws).execute(path=path, content="- Wind over 20 breaks the frame.\n")
+    assert [b.text for b in notes(ws, "buying") if "Wind" in b.text] == ["Wind over 20 breaks the frame."]
+    os.remove(path)
+    do(ws, add("buying", "- Wind over 20 breaks the frame.\n  kind: fact"))
+    assert [b.text for b in notes(ws, "buying") if "Wind" in b.text] == ["Wind over 20 breaks the frame."]

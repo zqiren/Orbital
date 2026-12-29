@@ -21,6 +21,11 @@ only the user's own make a rule.
 ``sources`` also holds the notebooks: ``orbital/sub_agents/<agent>/MEMORY.md``,
 one per agent, which Orbital gave out before all agents shared one memory. They
 are merged like the rest and never written again.
+
+A store one agent keeps for all projects (``agent_notes.Known.shared``) is in
+neither ``agent_notes.find`` nor ``sources``, which run before every message.
+Only its files about this project are taken, by ``_shared_files``, for the card
+and while the merge runs; once that is done the store is not opened again.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ COPY_TOKENS = 1200        # a longer file is read for its facts, not copied
 CHUNK_TOKENS = 6000       # of one long file in one question
 NOTEBOOK = "MEMORY.md"
 _LEFT_OUT = ("secret", "too_large")
+_SHARED = "shared:"       # and the owner: a shared store's key in ``merged``
 MAX_ASKS = 2              # then a short file goes to the tray, a long one is left
 
 _LINK_LINE_RE = re.compile(r"\]\(([^)\s]+\.md)\)")
@@ -92,16 +98,23 @@ class File:
         return about, "\n".join(lines).strip("\n")
 
 
+def _file(path: str, st: os.stat_result, owner: str, index: str) -> File:
+    name = os.path.basename(path)
+    return File(path, name, owner, f"{st.st_mtime_ns}-{st.st_size}",
+                agent_notes._day(name, st.st_mtime), name == index)
+
+
 def _files(folder: str, owner: str) -> list[File]:
     out = []
     notebook = _is_notebook(folder)
+    ending, index = agent_notes.layout(owner)
     try:
         entries = sorted(os.scandir(folder), key=lambda e: e.name)
     except OSError:
         return out
     for e in entries:
         try:
-            if not e.name.lower().endswith(".md") or not e.is_file():
+            if not e.name.lower().endswith(ending) or not e.is_file():
                 continue
             if notebook and (e.name != NOTEBOOK or not _notebook_text(
                     (read_text_lenient(e.path) or "").replace("\r\n", "\n"))):
@@ -110,10 +123,28 @@ def _files(folder: str, owner: str) -> list[File]:
         except OSError:
             continue
         if st.st_size:
-            out.append(File(e.path, e.name, owner, f"{st.st_mtime_ns}-{st.st_size}",
-                            agent_notes._day(e.name, st.st_mtime),
-                            owner == "claude" and e.name == "MEMORY.md"))
+            out.append(_file(e.path, st, owner, index))
     return out
+
+
+def _shared_files(workspace: str, owner: str) -> list[File]:
+    out = []
+    for known in agent_notes.KNOWN:
+        if known.shared and known.owner == owner:
+            for path in known.files(workspace):
+                try:
+                    out.append(_file(path, os.stat(path), owner, known.index))
+                except OSError:
+                    continue
+    return out
+
+
+def _merge_files(workspace: str, folder: str, m: dict) -> list[File]:
+    """The files of a merge, as they are now; of a shared store only until it
+    is done."""
+    if folder.startswith(_SHARED):
+        return [] if m.get("done") else _shared_files(workspace, m["owner"])
+    return _files(_full(workspace, folder), m["owner"])
 
 
 def _full(workspace: str, path: str) -> str:
@@ -126,15 +157,16 @@ def _todo(files: list[File], known: dict) -> list[File]:
 
 def sources(workspace: str) -> list[agent_notes.Folder]:
     """Every folder with notes an agent keeps for this project: its own, and
-    the notebook Orbital gave it. Also a folder of Claude Code that holds
-    nothing but text written straight into its index file."""
+    the notebook Orbital gave it. Also a folder outside the project that holds
+    nothing but text written straight into the agent's index file."""
     out = list(agent_notes.find(workspace).folders)
     if not workspace:
         return out
     seen = {os.path.realpath(_full(workspace, f.path)) for f in out}
-    for full in agent_notes.claude_folders(workspace):
-        if os.path.realpath(full) not in seen and any(f.read()[1] for f in _files(full, "claude")):
-            out.append(agent_notes.Folder(full.replace("\\", "/").rstrip("/"), "claude"))
+    for known in agent_notes.KNOWN:
+        for full in () if known.shared else agent_notes.folders_of(known, workspace):
+            if os.path.realpath(full) not in seen and any(f.read()[1] for f in _files(full, known.owner)):
+                out.append(agent_notes.Folder(full.replace("\\", "/").rstrip("/"), known.owner))
     base = os.path.join(topics.orbital_dir(workspace), "sub_agents")
     try:
         slugs = sorted(e.name for e in os.scandir(base) if e.is_dir(follow_symlinks=False))
@@ -146,15 +178,22 @@ def sources(workspace: str) -> list[agent_notes.Folder]:
     return out
 
 
-def folders(workspace: str) -> list[dict]:
+def folders(workspace: str, owner: str = "") -> list[dict]:
     """Every folder of notes another agent keeps for this project: whose, how
     many notes and how many of them are not merged, how large, and how far its
     merge is. An agent's own index file is no note and is not counted, but it
-    is read too (``unread``: files not read yet, that one included)."""
+    is read too (``unread``: files not read yet, that one included). A shared
+    store is listed until its merge is done. ``owner``: only that agent's."""
     merged = topics.read_state(workspace).get("merged") or {}
+    found = [(f, _files(_full(workspace, f.path), f.owner)) for f in sources(workspace)
+             if owner in ("", f.owner)]
+    for known in agent_notes.KNOWN:
+        key = _SHARED + known.owner
+        if known.shared and owner in ("", known.owner) and not (merged.get(key) or {}).get("done") \
+                and (files := _shared_files(workspace, known.owner)):
+            found.append((agent_notes.Folder(key, known.owner), files))
     out = []
-    for f in sources(workspace):
-        files = _files(_full(workspace, f.path), f.owner)
+    for f, files in found:
         state = merged.get(f.path)
         unread = _todo(files, (state or {}).get("files") or {})
         notes = [x for x in files if not x.index] or files
@@ -214,8 +253,7 @@ def own_memory_replaced(workspace: str, owner: str) -> bool:
         return False
     try:
         pick_up(workspace)
-        mine = [f for f in folders(workspace) if f["owner"] == owner]
-        return all(f["state"] == "merged" and not f["unread"] for f in mine)
+        return all(f["state"] == "merged" and not f["unread"] for f in folders(workspace, owner))
     except OSError:
         return False
 
@@ -244,7 +282,7 @@ def copy_note(f: File, **labels: str) -> list[str] | None:
 def _handled(workspace: str, folder: str, f: File, how: str, **more) -> None:
     merged = topics.read_state(workspace).get("merged") or {}
     merged[folder]["files"][f.name] = {"stamp": f.stamp, "how": how, **more}
-    if not _todo(_files(_full(workspace, folder), f.owner), merged[folder]["files"]):
+    if not _todo(_merge_files(workspace, folder, merged[folder]), merged[folder]["files"]):
         merged[folder]["done"] = True
     topics.update_state(workspace, merged=merged)
 
@@ -252,8 +290,10 @@ def _handled(workspace: str, folder: str, f: File, how: str, **more) -> None:
 def _earlier(workspace: str, f: File) -> list[str]:
     """The notes made of an earlier state of this file."""
     source = topics.clean_label(_source(f.path))
-    return [b.id for n in (*topics.topic_names(workspace), topics.TRAY)
-            for b in topics.read_page(workspace, n).notes if b.fields.get("source") == source]
+    with topics.lock(workspace):
+        t = topics.table(workspace)
+        return [k.id for s in (*t.topics(), *filter(None, [t.shelves.get(topics.TRAY)]))
+                for k in s.notes if k.id and k.labels.get("source") == source]
 
 
 def _short(f: File) -> bool:
@@ -282,7 +322,7 @@ def pick_up(workspace: str) -> None:
     with topics.lock(workspace):
         merged = topics.read_state(workspace).get("merged") or {}
         for folder, m in merged.items():
-            files = _files(_full(workspace, folder), m["owner"])
+            files = _merge_files(workspace, folder, m)
             for f in _todo(files, m["files"]):
                 if os.path.getsize(f.path) > agent_notes.MAX_NOTE_BYTES:
                     _handled(workspace, folder, f, "too_large")
@@ -304,9 +344,7 @@ def pick_up(workspace: str) -> None:
 
 
 def _already(workspace: str, note: list[str]) -> bool:
-    said = topics.words(note)
-    return any(topics.words(b) == said for n in (*topics.topic_names(workspace), topics.TRAY)
-               for b in topics.read_page(workspace, n).notes)
+    return bool(topics.standing(workspace, topics.words(note)))
 
 
 # --- the jobs -----------------------------------------------------------------
@@ -316,7 +354,7 @@ def jobs(workspace: str):
     pick_up(workspace)
     merged = topics.read_state(workspace).get("merged") or {}
     todo = [(folder, f) for folder, m in merged.items()
-            for f in _todo(_files(_full(workspace, folder), m["owner"]), m["files"])]
+            for f in _todo(_merge_files(workspace, folder, m), m["files"])]
     if not todo:
         return
     plan = _plan_job(workspace, [x for x in todo if not merged[x[0]].get("done")])
@@ -418,16 +456,13 @@ def _copy_job(workspace: str, todo: list[tuple[str, File]]):
         with tidy.guarded(workspace):
             before = {i: _earlier(workspace, batch[i][1]) for i in settled}
             by_topic = {n: [x for x in notes if not _already(workspace, x)] for n, notes in by_topic.items()}
-            tidy._mark_compared(workspace, tidy._write_filed(
-                workspace, {n: x for n, x in by_topic.items() if x}, known))
-            here = {topics.words(b): b.id for n in (*topics.topic_names(workspace), topics.TRAY)
-                    for b in topics.read_page(workspace, n).notes}
+            tidy._write_filed(workspace, {n: x for n, x in by_topic.items() if x}, known, fresh=False)
             for i, olds in before.items():
-                new = here[topics.words(blocks[i][0])]
+                new = topics.table(workspace).live(said=topics.words(blocks[i][0]))[-1].id
                 for old in olds:
                     if old != new:
                         topics.retire(workspace, old, replaced_by=new)
-            topics.reconcile(workspace)
+            topics.refresh(workspace, by_topic)
             topics.update_state(workspace, import_tries=tries or None)
             for i in settled | out | empty:
                 folder, f, _n = batch[i]
@@ -487,9 +522,8 @@ def _read_job(workspace: str, folder: str, f: File):
             for name, notes in (got or {topics.TRAY: [note]}).items():
                 by_topic.setdefault(name, []).extend(n for n in notes if not _already(workspace, n))
         with tidy.guarded(workspace):
-            tidy._mark_compared(workspace, tidy._write_filed(
-                workspace, {n: x for n, x in by_topic.items() if x}, known))
-            topics.reconcile(workspace)
+            tidy._write_filed(workspace, {n: x for n, x in by_topic.items() if x}, known, fresh=False)
+            topics.refresh(workspace, by_topic)
             all_keys = set(_line_keys(text))
             kept = [k for k in dict.fromkeys([*(was.get("lines") or ()), *keys]) if k in all_keys]
             if more:

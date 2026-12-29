@@ -6,7 +6,8 @@
 in it.
 
 Agents keep notes where no other agent looks (``.workbuddy/memory/``, Claude
-Code's folder under ``~/.claude/projects``). An agent is shown each folder of
+Code's folder under ``~/.claude/projects``; ``KNOWN`` lists the places outside
+the project's own ``memory/`` folders). An agent is shown each folder of
 notes: whose it is, how many files from when to when, what the newest ones
 say first, and that it can be searched (:func:`section`). That text has a
 hard cap, however many notes there are.
@@ -38,8 +39,9 @@ import logging
 import os
 import re
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 
 from agent_os.agent import memory_entries
 from agent_os.agent.project_paths import ProjectPaths
@@ -188,18 +190,19 @@ def _inside(root_real: str, path: str) -> str | None:
 
 
 def _folder(full: str, shown: str, owner: str, *, keep=None) -> Folder | None:
-    """The ``*.md`` files directly in ``full``. ``keep(path)`` refuses one."""
+    """The notes directly in ``full``. ``keep(path)`` refuses one."""
     folder = Folder(shown, owner)
+    ending, index = layout(owner)
     try:
-        entries = [e for e in os.scandir(full) if e.name.lower().endswith(".md")]
+        entries = [e for e in os.scandir(full) if e.name.lower().endswith(ending)]
     except OSError:
         return None
     for e in entries:
         try:
             if not e.is_file() or (keep is not None and not keep(e.path)):
                 continue
-            if owner == "claude" and e.name == "MEMORY.md":
-                folder.index = f"{shown}/{e.name}"    # Claude Code's index
+            if e.name == index:
+                folder.index = f"{shown}/{e.name}"
                 continue
             st = e.stat()
         except OSError:
@@ -257,11 +260,92 @@ def claude_folders(workspace: str) -> list[str]:
     return out
 
 
+def _md_files(folder: str) -> list[str]:
+    try:
+        return sorted(e.path for e in os.scandir(folder) if e.is_file() and e.name.lower().endswith(".md"))
+    except OSError:
+        return []
+
+
+def _claude_files(workspace: str) -> list[str]:
+    return [path for folder in claude_folders(workspace) for path in _md_files(folder)]
+
+
+def _codex_header(path: str) -> dict[str, str]:
+    """The ``key: value`` lines Codex's own code puts on top of a summary, up
+    to the first empty line. What follows is text a model wrote."""
+    out: dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    break
+                key, _colon, value = line.partition(":")
+                out.setdefault(key.strip(), value.strip())
+    except OSError:
+        return {}
+    return out
+
+
+def _codex_files(workspace: str) -> list[str]:
+    """Codex's summaries of the chats in this project's folder. It keeps those
+    of all projects together, and one chat can be in both of its stores: the
+    newer summary counts."""
+    from agent_os.onboarding.history_paths import codex_dir
+    from agent_os.onboarding.import_scanner import path_key
+    newest: dict[str, tuple[float, str, str]] = {}
+    for store in ("memories", "memories_v2"):
+        for path in _md_files(os.path.join(codex_dir(), store, "rollout_summaries")):
+            head = _codex_header(path)
+            thread, cwd = head.get("thread_id"), head.get("cwd", "")
+            try:
+                updated = datetime.fromisoformat(head.get("updated_at", "")).timestamp()
+            except (ValueError, OverflowError, OSError):
+                continue
+            if thread and os.path.isabs(cwd) and (thread not in newest or updated > newest[thread][0]):
+                newest[thread] = (updated, cwd, path)
+    here = path_key(workspace)
+    return [path for _updated, cwd, path in newest.values() if path_key(cwd) == here]
+
+
+@dataclass(frozen=True)
+class Known:
+    """Where one agent keeps its memory, in plain files Orbital can find by
+    path. What an agent remembers about all projects is never read."""
+    owner: str
+    files: Callable[[str], list[str]]   # workspace -> its notes on that project
+    ending: str = ".md"
+    index: str = ""                     # the agent's own index file
+    #: The folder holds other projects' notes too. It is read for the merge
+    #: card and the merge only (``topic_import``), never by ``find``, so no
+    #: agent is shown it and no message opens it.
+    shared: bool = False
+
+
+#: An agent gets a row, and is named to users, only together with a fixture
+#: made from real files of it.
+KNOWN = (Known("claude", _claude_files, index="MEMORY.md"),)
+
+#: Not in ``KNOWN`` yet: no real summary has confirmed this layout, which is
+#: from Codex's docs and source.
+CODEX = Known("codex", _codex_files, shared=True)
+
+
+def layout(owner: str) -> tuple[str, str]:
+    """The ending of ``owner``'s notes, and the name of its index file or ""."""
+    return next(((k.ending, k.index) for k in KNOWN if k.owner == owner), (".md", ""))
+
+
+def folders_of(known: Known, workspace: str) -> list[str]:
+    return list(dict.fromkeys(os.path.dirname(path) for path in known.files(workspace)))
+
+
 def find(workspace: str) -> Found:
     """The notes of a project: ``memory/*.md`` at its root or directly in one
-    of its root dot-folders, Claude Code's memory folder for it, and other
-    agents' instruction files at the root. Nothing under ``orbital/``, nothing
-    a link takes out of the project. Reads names and sizes only."""
+    of its root dot-folders, the folders agents keep for it elsewhere
+    (``KNOWN``, without the shared ones), and other agents' instruction files
+    at the root. Nothing under ``orbital/``, nothing a link takes out of the
+    project. Reads names and sizes only."""
     found = Found()
     if not workspace or not os.path.isdir(workspace):
         return found
@@ -282,16 +366,19 @@ def find(workspace: str) -> Found:
                          keep=lambda p: _inside(root_real, p) is not None)
         if folder is not None:
             found.folders.append(folder)
-    try:
-        for full in claude_folders(workspace):
-            if os.path.realpath(full) in seen:
-                continue
-            folder = _folder(full, full.replace("\\", "/").rstrip("/"), "claude")
-            if folder is not None:
-                found.folders.append(folder)
-    except Exception:  # noqa: BLE001 — the project's own notes still count
-        logger.warning("agent notes: Claude Code's folder not read for %s", workspace,
-                       exc_info=True)
+    for known in KNOWN:
+        if known.shared:
+            continue
+        try:
+            for full in folders_of(known, workspace):
+                if os.path.realpath(full) in seen:
+                    continue
+                folder = _folder(full, full.replace("\\", "/").rstrip("/"), known.owner)
+                if folder is not None:
+                    found.folders.append(folder)
+        except Exception:  # noqa: BLE001 — the other notes still count
+            logger.warning("agent notes: the folder of %s not read for %s", known.owner, workspace,
+                           exc_info=True)
     found.instructions = _instructions(workspace, root_real)
     return found
 

@@ -550,7 +550,9 @@ def test_a_worker_that_is_never_asked_to_record_is_promised_nothing(
         topic_ws, monkeypatch, topic, background):  # noqa: F811
     monkeypatch.setattr(topics, "ENABLED", topic)
     today = _pinned_text(topic_ws, background_record=background)
-    assert (BACKGROUND if background else ASKED) in today
+    asked = ASKED.replace(', with the rules for an entry. Write them then, or',
+                          '. Write them then, by the "Recording" rules below, or') if topic else ASKED
+    assert (BACKGROUND if background else asked) in today
     assert ("the change is recorded after your turn" if background
             else "record the change when your turn ends") in today
     assert today == _pinned_text(topic_ws, background_record=background, record_request=True)
@@ -565,6 +567,23 @@ def test_a_worker_that_is_never_asked_to_record_is_promised_nothing(
                  "- Never move notes between topics, or edit a _list.md or the part of " if topic
                  else "- NEVER reorganize, dedupe, trim, or rewrite these files or "):
         assert kept in text and kept in today
+
+
+@pytest.mark.parametrize("background", [True, False])
+def test_the_recording_rules_are_in_the_working_rules_of_a_worker_that_is_asked(topic_ws, background):  # noqa: F811
+    from agent_os.agent import topic_record
+    text = _pinned_text(topic_ws, background_record=background)
+    assert text.endswith("\n\n" + topic_record.recording(topic_ws, reply=background))
+    assert ("<orbit-record>" in text) is background and text.count("## Recording") == 1
+    keep, _rules = topic_views.working_lead(text)
+    assert keep == f"{topic_views.KEEP} {topic_views.KEEP_RECORDING}"
+    # An open chat gets the new text once, with its next message.
+    assert topic_views.working_lead(text, "older rules") and not topic_views.working_lead(text, text)
+    for other in (_pinned_text(topic_ws, background_record=background, record_request=False),
+                  sub_agent_prompt.render_sub_agent_prompt(topic_ws, None, "pi", ["pi"], background_record=background)):
+        assert "Recording" not in other and topic_views.working_lead(other)[0] == topic_views.KEEP
+    topics.update_state(topic_ws, adopted=None)
+    assert "## Recording" not in _pinned_text(topic_ws, background_record=background)
 
 
 def test_a_dispatched_workers_text_does_not_depend_on_the_record_request(topic_ws):  # noqa: F811

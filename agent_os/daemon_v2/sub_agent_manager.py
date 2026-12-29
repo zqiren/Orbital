@@ -1007,6 +1007,18 @@ class SubAgentManager:
             persistence_root=os.path.join(out_dir, f"{manifest.slug}-sessions"),
         )
 
+    def _with_composition(self, manifest, handle: str, workspace: str,
+                          args: list[str] | None) -> tuple[list[str], str | None]:
+        """``args`` plus the flag naming this spawn's rendered settings file,
+        and the file's path; ``args`` and None for a manifest that declares no
+        ``runtime.config_template`` (it is configured through argv)."""
+        args = list(args or [])
+        if not manifest.runtime.config_template:
+            return args, None
+        rendered = self._render_spawn_composition(manifest, handle, workspace)
+        return [*args, getattr(manifest.runtime, "config_flag", None) or "--config",
+                rendered], rendered
+
     @staticmethod
     def _attach_commands_sink(transport, slug: str, workspace: str) -> None:
         if hasattr(transport, "set_commands_sink"):
@@ -1175,23 +1187,28 @@ class SubAgentManager:
         from agent_os.agent.transports import codex_models
         return await codex_models.fetch_codex_skills(command, workspace, env=env)
 
-    # Transports that can answer ONE question and leave nothing in the user's
-    # tool (2026-11-23): Claude Code's SDK with --no-session-persistence and
-    # Codex's app-server with an ephemeral thread. ACP's session/new writes a
-    # session in the agent's own history; PTY/pipe are terminals.
-    _ASK_ONCE_TRANSPORTS = ("sdk", "codex-appserver")
+    # Transports that return the answer to ONE question (spec 236). A
+    # terminal (PTY, pipe) marks no end of an answer.
+    _ASK_ONCE_TRANSPORTS = ("sdk", "codex-appserver", "acp-sdk", "pi-rpc")
+    # The Workbench asks with every message sent, so it keeps to the two that
+    # leave nothing in the user's tool (2026-11-23): Claude Code with
+    # --no-session-persistence and Codex with an ephemeral thread. An ACP
+    # agent may keep a session per question.
+    _WORKBENCH_ASK_TRANSPORTS = ("sdk", "codex-appserver")
 
-    def _ask_once_kind(self, slug: str) -> str | None:
+    def _transport_kind(self, slug: str) -> str | None:
         manifest = self._registry.get(slug) if self._registry else None
-        kind = getattr(getattr(manifest, "runtime", None), "transport", None)
-        return kind if kind in self._ASK_ONCE_TRANSPORTS else None
+        return getattr(getattr(manifest, "runtime", None), "transport", None)
 
-    def can_ask_once(self, slug: str) -> bool:
-        """Whether ``slug`` can answer a one-off question (``ask_once``)
-        without leaving a session behind: its transport allows it and its
-        login did not just fail on a dispatch (``auth_expired``). Readiness
-        (installed, signed in) is the caller's test; nothing is spawned."""
-        if (self._ask_once_kind(slug) is None or self._setup_engine is None
+    def can_ask_once(self, slug: str, *, memory: bool = False) -> bool:
+        """Whether ``slug`` can answer a one-off question (``ask_once``):
+        its transport returns answers and its login did not just fail on a
+        dispatch (``auth_expired``). ``memory``: the question is about a
+        project's memory, which every such agent is asked; without it only
+        the Workbench's two. Readiness (installed, signed in) is the
+        caller's test; nothing is spawned."""
+        kinds = self._ASK_ONCE_TRANSPORTS if memory else self._WORKBENCH_ASK_TRANSPORTS
+        if (self._transport_kind(slug) not in kinds or self._setup_engine is None
                 or self.is_updating(slug)):
             return False
         try:
@@ -1202,24 +1219,33 @@ class SubAgentManager:
             logger.debug("can_ask_once(%s): no cached status", slug, exc_info=True)
         return True
 
-    async def ask_once(self, slug: str, prompt: str, *, cwd: str) -> str:
+    async def ask_once(self, slug: str, prompt: str, *, cwd: str,
+                       model: str | None = None,
+                       ledger_workspace: str | None = None) -> str:
         """Ask ``slug`` one question in ``cwd`` (a neutral folder, never a
         project) and return its reply text. Rides the worker's own transport
-        in its ``ephemeral`` mode: same binary, env and model setting as a
-        dispatch, but no session or history is written, no tools run, and the
-        process is stopped before returning. Raises ``ValueError`` for an
-        agent that cannot answer that way (nothing is spawned) and
-        ``RuntimeError`` when the turn fails or the agent is being updated.
-        The caller bounds the time."""
-        kind = self._ask_once_kind(slug)
-        if kind is None or self._setup_engine is None:
+        in its ``ephemeral`` mode: same binary, env, settings and default
+        permission mode as a dispatch, but nobody is there to click, so
+        nothing waits for a person, what the agent can switch off (session,
+        tools, servers) is off, and the process is stopped before returning.
+        ``model`` wins over the model in Orbital's settings;
+        ``ledger_workspace`` is the project whose cost view counts the
+        tokens (none: not counted). Raises ``ValueError`` for an agent that
+        returns no answers (nothing is spawned) and ``RuntimeError`` when the
+        turn fails or the agent is being updated. The caller bounds the
+        time."""
+        if (self._transport_kind(slug) not in self._ASK_ONCE_TRANSPORTS
+                or self._setup_engine is None):
             raise ValueError(f"{slug} cannot answer a one-off question")
         if self.is_updating(slug):
             raise RuntimeError(f"{slug} is being updated")
         with self._gate.use(slug):
-            return await self._ask_once(slug, kind, prompt, cwd=cwd)
+            return await self._ask_once(slug, prompt, cwd=cwd, model=model,
+                                        ledger_workspace=ledger_workspace)
 
-    async def _ask_once(self, slug: str, kind: str, prompt: str, *, cwd: str) -> str:
+    async def _ask_once(self, slug: str, prompt: str, *, cwd: str,
+                        model: str | None, ledger_workspace: str | None) -> str:
+        manifest = self._registry.get(slug)
         # Off the loop: resolving the binary can probe it by subprocess, and
         # the env reads keys from the Keychain (spec 171 A3).
         config = await asyncio.to_thread(
@@ -1227,20 +1253,26 @@ class SubAgentManager:
         command = config.get("command")
         if not command:
             raise RuntimeError(f"{slug} has no command to run")
-        args = list(config.get("args") or [])
-        env = {**os.environ, **(config.get("env") or {})}
+        if model:
+            config = self._layer_session_params(manifest, slug, config, {"model": model})
+        # As for a chat: only what the spawn adds. Each transport merges it
+        # over the daemon's own env (Pi redacts these values as secrets).
+        env = dict(config.get("env") or {})
         env.pop("CLAUDECODE", None)
         # Spec 212 §7.11: the router's one-off question uses the default
         # account (Orbital's own pick, rule 4).
         env.update(await asyncio.to_thread(self._orbital_pick_env, slug))
-        if kind == "sdk":
-            from agent_os.agent.transports import sdk_transport
-            transport = sdk_transport.SDKTransport(
-                ephemeral=True, model=self._argv_value(args, "--model"),
-                effort=self._argv_value(args, "--effort"))
-        else:
-            from agent_os.agent.transports import codex_transport
-            transport = codex_transport.CodexTransport(ephemeral=True)
+        transport = self._resolve_transport(
+            manifest, config, permission_mode=self._agent_mode_default(slug),
+            ephemeral=True)
+        if ledger_workspace:
+            transport.ledger_workspace = ledger_workspace
+        if model and manifest.runtime.transport == "codex-appserver":
+            # Orbital's pick, not the user's: a Codex that does not know the
+            # model gets the transport's second try on its own default.
+            transport._model_auto = True
+        args, _rendered = self._with_composition(
+            manifest, slug, cwd, config.get("args"))
         try:
             await transport.start(command, args, cwd, env)
             reply = await transport.send(prompt)
@@ -1272,8 +1304,12 @@ class SubAgentManager:
     def _resolve_transport(self, manifest, config_dict, permission_mode: str | None = None,
                            resume_record: dict | None = None,
                            dispatch_mcp: dict | None = None,
-                           project_workspace: str | None = None):
+                           project_workspace: str | None = None,
+                           ephemeral: bool = False):
         """Resolve the appropriate transport for a manifest.
+
+        ``ephemeral``: for a one-off question (``ask_once``). Nothing waits
+        for a person, and there is no pipe fallback.
 
         ``project_workspace`` is the project folder when the worker launches
         in a session worktree (``config_dict["workspace"]`` is then the
@@ -1336,9 +1372,14 @@ class SubAgentManager:
                         effort=self._argv_value(
                             (config_dict or {}).get("args"), "--effort"),
                         dispatch_mcp=dispatch_mcp,
+                        ephemeral=ephemeral,
                     )
             except ImportError:
                 pass
+            if ephemeral:
+                # ``claude -p`` would run the question with tools and keep a
+                # session.
+                raise RuntimeError("the Claude Agent SDK is not available")
             # Fallback to pipe if SDK not available
             from agent_os.agent.transports.pipe_transport import PipeTransport
             return PipeTransport(config=self._get_pipe_config(manifest.slug))
@@ -1370,6 +1411,7 @@ class SubAgentManager:
                 refusal_patterns=(refusal_patterns
                                   if isinstance(refusal_patterns, list) else None),
                 agent_name=agent_name if isinstance(agent_name, str) else None,
+                ephemeral=ephemeral,
             )
         elif transport_type == "codex-appserver":
             from agent_os.agent.transports.codex_transport import CodexTransport
@@ -1387,6 +1429,7 @@ class SubAgentManager:
                 dispatch_url=(dispatch_mcp or {}).get("url"),
                 serves_dispatch=(dispatch_mcp or {}).get("dispatch", True),
                 long_tool_calls=bool((dispatch_mcp or {}).get("connectors")),
+                ephemeral=ephemeral,
                 **extra,
             )
         elif transport_type == "pi-rpc":
@@ -1402,6 +1445,7 @@ class SubAgentManager:
                 resume_record=resume_record,
                 session_dir=session_dir,
                 dispatch_mcp=dispatch_mcp,
+                ephemeral=ephemeral,
             )
         else:
             # Fallback: no transport, use legacy CLIAdapter path
@@ -2733,21 +2777,16 @@ class SubAgentManager:
         # Composition rendering: a manifest declaring runtime.config_template
         # configures itself through a file, not argv. Rendered last so no
         # earlier bail-out leaks a file.
-        rendered_config: str | None = None
-        if manifest.runtime.config_template:
-            try:
-                rendered_config = self._render_spawn_composition(
-                    manifest, handle, workspace)
-            except Exception as e:
-                logger.exception(
-                    "composition rendering failed for project=%s handle=%s",
-                    project_id, handle,
-                )
-                self._dispatch_tokens.pop(dispatch_token, None)
-                return f"Error: composition rendering failed: {e}"
-            config.args = list(config.args or []) + [
-                getattr(manifest.runtime, "config_flag", None) or "--config",
-                rendered_config]
+        try:
+            config.args, rendered_config = self._with_composition(
+                manifest, handle, workspace, config.args)
+        except Exception as e:
+            logger.exception(
+                "composition rendering failed for project=%s handle=%s",
+                project_id, handle,
+            )
+            self._dispatch_tokens.pop(dispatch_token, None)
+            return f"Error: composition rendering failed: {e}"
 
         adapter = CLIAdapter(
             handle=handle,

@@ -45,7 +45,8 @@ HEADER = "Project memory (from Orbital), as of now. The files on disk are the cu
 ONE_MEMORY = ("It is the one memory of this project, shared by every agent that works in it. Do not keep "
               "notes about the project anywhere else: no other agent would see them.")
 HOW = ("Open a topic's list before you act when its line matches what you are about to do, then open "
-       "the notes in that list that bear on the work. Each note is one file in the topic's folder. "
+       "the notes in that list that bear on the work. When a list names further lists, open the one "
+       "whose line matches too. Each note is one file in the topic's folder. "
        "Check the lines again whenever the work changes direction, not only now. Rules the user set "
        "for one kind of work stand first in a topic's list, uncut.")
 #: Behind rules that left the list: a clean-up may have moved them.
@@ -60,17 +61,11 @@ MOVED_HEADER = (
 
 KEEP = ("If this conversation is summarized, keep the file paths named in this block's headings, "
         "so the rules and the index can be opened again.")
+#: Behind ``KEEP`` when the working rules hold that section (``topic_record``).
+KEEP_RECORDING = 'Keep the "Recording" rules too.'
 WORKING_RULES = "Working rules"
 
 PROJECT_RULES = "The user's rules for this project"
-_ORBITAL_PATH_RE = re.compile(r"(?<![\w/\\.\-])orbital/")
-
-
-def absolute(text: str, workspace: str) -> str:
-    """``orbital/…`` in ``text`` as a full path: a session that works in a git
-    worktree has no ``orbital/`` folder of its own."""
-    root = topics.shown_path(os.path.join(workspace, "orbital"))
-    return _ORBITAL_PATH_RE.sub(lambda _m: root + "/", text)
 
 
 def rule_text(path: str) -> str:
@@ -129,7 +124,8 @@ def _other_agents(workspace: str, handle: str) -> list[str]:
 
 
 def index_lines(workspace: str, handle: str = "") -> list[str]:
-    """The index as shown: the key files, every topic line, never cut. A file
+    """The index as shown: the key files and the topic lines, which are cut only
+    past their limit (``topics._within_limit``). A file
     that is not valid text is not rewritten, so its topic lines are built here
     and of the rest only what can be read is shown."""
     path = topics.index_path(workspace)
@@ -137,13 +133,14 @@ def index_lines(workspace: str, handle: str = "") -> list[str]:
     key, region = topics.split_index(memory_entries.strip_format_header(page.text))
     key_lines = [ln.rstrip() for ln in key.split("\n") if ln.strip() and ln.strip() != "# INDEX"]
     if not page.writable:
-        region = topics.build_region(workspace, topics.pages(workspace), region)
+        with topics.lock(workspace):
+            region = topics.build_region(workspace, region)
         key_lines = [ln for ln in key_lines if "\ufffd" not in ln and "\0" not in ln]
     others = _other_agents(workspace, handle)
     lines = [*key_lines, *(ln for ln in region if ln.strip())]
     if others:
         lines += ["### Kept elsewhere", *others]
-    return [absolute(ln, workspace) for ln in lines]
+    return [topics.absolute(ln, workspace) for ln in lines]
 
 
 def collect(workspace: str, handle: str = "", *, preferences_path: str = "",
@@ -167,7 +164,7 @@ def collect(workspace: str, handle: str = "", *, preferences_path: str = "",
         topics.shown_path(paths.project_state))
     return {
         "rules": rules(workspace, preferences_path, user_memory_path) if with_rules else {},
-        "now": absolute(now, workspace) if now else "",
+        "now": topics.absolute(now, workspace) if now else "",
         "index": index_lines(workspace, handle),
         "old": old,
     }
@@ -181,7 +178,8 @@ def working_lead(text: str, known: str = "") -> list[str]:
         return []
     if known:
         return [f"[{WORKING_RULES}] now read, in full:\n{text}"]
-    return [KEEP, f"[{WORKING_RULES}]\n{text}"]
+    keep = f"{KEEP} {KEEP_RECORDING}" if "\n## Recording\n" in text else KEEP
+    return [keep, f"[{WORKING_RULES}]\n{text}"]
 
 
 def with_notes(block: str, notes: list[str]) -> str:
@@ -194,7 +192,11 @@ def with_notes(block: str, notes: list[str]) -> str:
 
 
 def start_text(workspace: str, parts: dict, header: str = HEADER) -> str:
+    """``parts["recording"]``: the "Recording" section for Orbital's own
+    agent; a worker has it in its working rules."""
     out = [f"{header} {ONE_MEMORY}", *working_lead(parts.get("working", ""))]
+    if parts.get("recording"):
+        out.append(parts["recording"])
     for label, text in parts["rules"].items():
         out.append(f"[{label}]\n{text}")
     if parts["index"]:

@@ -13,7 +13,8 @@ second, so a stop at any point leaves at most a second copy with the same id,
 which ``settle`` takes away.
 
 A chat that was already open, or an older Orbital, may still write the old
-files: ``settle`` moves anything new there to the tray.
+files: ``settle`` moves anything new there to the tray. It runs at the first use
+after a start and when one of those files was written by someone else.
 """
 
 from __future__ import annotations
@@ -348,6 +349,7 @@ def adopt(workspace: str) -> bool:
             topics.update_state(workspace, format=topics.FORMAT, adopted=memory_entries._today(),
                                 backup=backup, pending={f: ids for f, ids in pending.items() if ids})
             settle(workspace)
+            _used.add(os.path.realpath(workspace))
         logger.info("project memory of %s now uses topic files; %d old notes to sort, backup %s",
                     workspace, sum(map(len, pending.values())), backup)
         return True
@@ -360,23 +362,25 @@ def adopt(workspace: str) -> bool:
 _used: set[str] = set()
 
 
+def start(workspace: str) -> None:
+    """The project is used for the first time since Orbital started: ``settle``."""
+    key = os.path.realpath(workspace)
+    if key not in _used:
+        settle(workspace)
+        _used.add(key)
+
+
 def first_use(workspace: str | None) -> None:
     """Called when an agent is about to work in the project: change it to
-    topics if it is not yet, once per run of Orbital take in what an older
-    version or an open chat put in the old files, and build the lists and the
-    index from the files as they are now. Never raises."""
+    topics if it is not yet, once per run of Orbital bring all of it in order,
+    and take in what others wrote since then. Never raises."""
     if not topics.ENABLED or not workspace:
         return
     try:
-        key = os.path.realpath(workspace)
-        if topics.active(workspace):
-            if key not in _used:
-                settle(workspace)
-                _used.add(key)
-            else:                      # what someone edited since then counts now
-                topics.refresh_index(workspace)
-        elif adopt(workspace):
-            _used.add(key)
+        if topics.active(workspace) or adopt(workspace):
+            from agent_os.agent import topic_record
+            start(workspace)
+            topic_record.absorb(workspace)
     except Exception:  # noqa: BLE001 — the round goes on with the files as they are
         logger.warning("topic files of %s not brought in order", workspace, exc_info=True)
 
@@ -468,17 +472,6 @@ def moved_note(page: topics.Page, b: state_blocks.Block, where: dict[int, dict[s
     return topics.set_labels(lines, labels)
 
 
-def places(workspace: str) -> dict[str, str]:
-    """``id -> topic`` for every note in a topic or its history."""
-    out: dict[str, str] = {}
-    names = topics.topic_names(workspace)
-    for n in names:
-        out.update({b.id: n for b in topics.read_history(workspace, n).notes if b.id})
-    for n in names:
-        out.update({b.id: n for b in topics.read_page(workspace, n).notes if b.id})
-    return out
-
-
 def _parts_whole(parts: list[state_blocks.Block], original: state_blocks.Block) -> bool:
     """Do the pieces of a split note hold all its words, in order? Another
     piece may be left over: a stopped try cut the note elsewhere."""
@@ -501,6 +494,10 @@ def settle(workspace: str) -> None:
     from agent_os.agent import topic_pages
     with topics.lock(workspace):
         topic_pages.convert(workspace)
+        t = topics.table(workspace)
+        for p in t.places():
+            t.read(p)
+        t.by_others -= {p for p in t.by_others if p.startswith(topics._OLD)}      # taken in below
         state = topics.read_state(workspace)
         known = {f: list(ids) for f, ids in (state.get("pending") or {}).items()}
         had = {f: list(ids) for f, ids in known.items()}
@@ -564,36 +561,55 @@ def settle(workspace: str) -> None:
                 topics.add_notes(workspace, topics.TRAY, fresh)
             if done:
                 remove_old(workspace, f, done)
-        _file_replaced(workspace, known)
-        left = {f: {b.id for b in old_notes(workspace, f)} for f in known}      # read each file once
-        known = {f: [i for i in ids if i in left[f]] for f, ids in known.items()}
-        known = {f: ids for f, ids in known.items() if ids}
-        if known != had:
-            topics.update_state(workspace, pending=known or None)
-        _drop_index_archive_lines(workspace)
+        after_filing(workspace, known, had)
         topics.reconcile(workspace)
+
+
+def after_filing(workspace: str, known: dict[str, list[str]], had: dict[str, list[str]], filed=()) -> None:
+    """Old notes were moved: what follows without a model. ``known``: the ones
+    still to sort, by file, some of which may have left; ``had``: what the
+    bookkeeping says. ``filed``: notes that stand in a topic or the tray now.
+    An old note that says the same and is no better protected goes, too."""
+    said: dict[str, list[state_blocks.Block]] = {}
+    for b in filed:
+        said.setdefault(topics.words(b), []).append(b)
+    for f in known if said else ():
+        remove_old(workspace, f, [b for b in old_notes(workspace, f) if b.id in known[f] and any(
+            topics.protection(b) <= topics.protection(x) for x in said.get(topics.words(b), ()))])
+    _file_replaced(workspace, known)
+    left = {f: {b.id for b in old_notes(workspace, f)} for f in known}      # read each file once
+    known = {f: ids for f in known if (ids := [i for i in known[f] if i in left[f]])}
+    if known != had:
+        topics.update_state(workspace, pending=known or None)
+    _drop_index_archive_lines(workspace)
 
 
 def _file_replaced(workspace: str, known: dict[str, list[str]]) -> None:
     """An archived note whose replacement already has a topic belongs to that
     topic's history; no model is needed to say so."""
+    t = topics.table(workspace)
+
+    def topic_of(eid: str) -> str | None:
+        """Where the note is, else where it was before it was replaced itself."""
+        held = sorted((k.place for k in t.ids.get(eid, ()) if k.place != topics.TRAY),
+                      key=lambda p: (p.startswith(topics._HISTORY), p))
+        return next((n for p in held if (n := p.removeprefix(topics._HISTORY)) in t.shelves), None)
     for f in ARCHIVES:
-        moved = True
+        moved = bool(known.get(f))
         while moved:
             moved = False
             page = _page(workspace, f)
             if not page.writable:
                 break
-            at, where = places(workspace), context_of(page)
+            where = context_of(page)
             by_topic: dict[str, list[state_blocks.Block]] = {}
             for b in _entries(page):
-                topic = at.get(where.get(b.start, {}).get("replaced_by", "") or
-                               b.fields.get("replaced_by", ""))
+                topic = topic_of(where.get(b.start, {}).get("replaced_by", "") or b.fields.get("replaced_by", ""))
                 if topic and b.id in known.get(f, ()):
                     by_topic.setdefault(topic, []).append(b)
             for topic, blocks in by_topic.items():
                 topics.add_history(workspace, topic, [moved_note(page, b, where, f) for b in blocks],
-                                   title=topics.read_page(workspace, topic).title)
+                                   title=t.shelves[topic].title)
                 moved = True
             if by_topic:
                 remove_old(workspace, f, [b for bs in by_topic.values() for b in bs])

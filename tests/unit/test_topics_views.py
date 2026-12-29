@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_os.agent import sub_agent_prompt, topic_tidy, topic_views, topics
+from agent_os.agent import sub_agent_prompt, topic_record, topic_tidy, topic_views, topics
 from agent_os.agent.context import ContextManager
 from agent_os.agent.prompt_builder import Autonomy, PromptBuilder, PromptContext
 from agent_os.agent.session import Session
@@ -38,7 +38,7 @@ def topic_ws(env, monkeypatch):  # noqa: F811
     put(ws, "instructions/user_directives.md", "- Always say please.\n")
     page(ws, "flying", "Flying a kite", '- Never fly in a storm.\n  <!--mem id:a before:"flying outdoors"-->')
     topics.update_state(ws, adopted="2026-12-26")
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     return ws
 
 
@@ -251,6 +251,19 @@ def test_own_agent_start_never_changes_and_changes_ride_the_next_message(topic_w
     assert "topics/strings/_list.md" in json.dumps(three[len(lead):-1])
 
 
+@pytest.mark.parametrize("asked", [True, False])
+def test_own_agent_holds_the_recording_rules_in_its_start_row_when_its_runs_are_recorded(topic_ws, asked):
+    from unittest.mock import MagicMock
+    from agent_os.agent.loop import AgentLoop
+    session, cm = _context(topic_ws)
+    AgentLoop(session=session, provider=MagicMock(), tool_registry=MagicMock(), context_manager=cm,
+              memory_record_enabled=asked)
+    row, = [m["content"] for m in _run(session, cm, "one") if topic_views.HEADER in str(m["content"])]
+    rules = topic_record.recording(topic_ws, reply=True)
+    assert row.count(rules) == asked and row.count("## Recording") == asked
+    assert "Recording" not in _run(session, cm, "two")[-1]["content"]
+
+
 def test_own_agent_starts_over_after_a_compaction(topic_ws):
     session, cm = _context(topic_ws)
     _run(session, cm, "one")
@@ -267,7 +280,7 @@ def test_own_agent_starts_over_after_a_compaction(topic_ws):
 def test_own_agents_rules_describe_topic_folders(topic_ws):
     session, cm = _context(topic_ws)
     text = "\n".join(m["content"] for m in _run(session, cm, "one") if m["role"] == "system")
-    assert "A topic is a folder" in text and "every _list.md; never edit those" in text
+    assert "A topic is a folder" in text and "every list (_list.md, _list-<part>.md); never edit those" in text
     assert "write it as a new\n    file in that topic's folder" in text
     assert "topic file" not in text and "one file per topic" not in text
 
@@ -292,7 +305,7 @@ def test_an_index_that_is_not_utf8_hides_no_topic_and_is_left_alone(topic_ws, ra
         assert f.read() == raw
     lines = topic_views.index_lines(topic_ws)
     for ln in want:
-        assert topic_views.absolute(ln, topic_ws) in lines
+        assert topics.absolute(ln, topic_ws) in lines
     assert not any("\ufffd" in ln or "\0" in ln for ln in lines)
     text = topic_views.start_text(topic_ws, topic_views.collect(topic_ws))
     assert "topics/" in text

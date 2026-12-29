@@ -3484,10 +3484,11 @@ class AgentManager:
         adapter = adapters.get(make_session_key(project_id, session_id), {}).get(handle)
         return worker_transport_records(getattr(adapter, "_transport", None))
 
-    def _worker_run_tool_rows(self, project_id: str, session_id: str | None,
-                              handle: str, session) -> list[dict] | None:
-        """Tool rows of every worker turn since the last record row (spec
-        129 §5D) — the turns a reminder has not yet covered.
+    def _worker_run_turns(self, project_id: str, session_id: str | None,
+                          handle: str, session) -> list[dict] | None:
+        """Every worker turn since the last record row (spec 129 §5D), as
+        ``read_sub_agent_summary`` gives them — the turns a reminder has not
+        yet covered. None when they cannot be read.
 
         The record row is the reminder's dispatch marker in the management
         session (``_kind == MEMORY_RECORD_KIND`` with a ``dispatch_id``); the
@@ -3563,10 +3564,33 @@ class AgentManager:
                 # session, and its files must not be reported as this run's.
                 return None
             start = len(completed) - 1
-        rows_out: list[dict] = []
-        for turn in completed[start:]:
-            rows_out.extend(turn.get("tool_rows") or [])
-        return rows_out
+        return completed[start:]
+
+    def _empty_worker_round(self, project_id: str, session_id: str | None, handle: str,
+                            session, turns: list[dict] | None, row: dict) -> bool:
+        """Spec 235: no words, no tool and no answer in the unrecorded turns
+        (``/compact``): there is nothing to ask about. A bare command is no
+        words. False when the turns cannot be read."""
+        from agent_os.daemon_v2 import record_fork
+        from agent_os.daemon_v2.recap import is_worker_command
+        if turns is None:
+            return False
+        # The newest turn may not be in the transcript yet; ``row`` ends it.
+        replies = [(row.get("_meta") or {}).get("reply"), *(t.get("response") for t in turns)]
+        if (any((r or "").strip() not in ("", "(no response)", "(no output)") for r in replies)
+                or any(t.get("tool_rows") for t in turns)):
+            return False
+        rows = session.get_messages()
+        recorded = self._recorded_through(project_id, session_id, handle)
+        markers = record_fork.dispatch_markers(rows, handle)
+        start = max((pos + 1 for pos, m in markers if m.get("_kind") == MEMORY_RECORD_KIND
+                     or m["_meta"]["dispatch_id"] == recorded), default=0)
+        # A message that waited behind a record stands before its marker; the
+        # marker of its own turn quotes it.
+        texts = [*user_texts(rows[start:]),
+                 *(record_fork._marker_preview(m) for pos, m in markers if pos >= start)]
+        return not any(t.strip() and not (is_worker_command(t.strip()) and len(t.split()) == 1)
+                       for t in texts)
 
     def _worker_quiescent(self, project_id: str, session_id: str | None,
                           handle: str) -> bool:
@@ -3674,8 +3698,9 @@ class AgentManager:
         worker the manager dispatched is not asked — the manager records on
         its wake run. Only on transports that report tool names and paths.
         Not for the reminder's own completion, not for error/stop terminals,
-        and not when the run itself already wrote a memory file (unless the
-        project has no goals yet: spec 167 asks it to draft them). Never
+        and not when the run itself already wrote a memory file or was empty
+        (``_empty_worker_round``), unless the project has no goals yet: spec
+        167 asks it to draft them. Never
         raises: the completion row is already persisted.
 
         Spec 129 §5D: the trigger is the first ``completed`` OR ``continued``
@@ -3712,11 +3737,12 @@ class AgentManager:
             if not self._worker_quiescent(project_id, session_id, handle):
                 return
             workspace = (project or {}).get("workspace", "") if isinstance(project, dict) else ""
-            tool_rows = self._worker_run_tool_rows(project_id, session_id, handle, session)
+            turns = self._worker_run_turns(project_id, session_id, handle, session)
+            tool_rows = [r for t in turns or [] for r in t.get("tool_rows") or []]
             cwd = self.session_working_dir(project_id, session_id) or workspace
             in_worktree = bool(workspace) and cwd != workspace
             changed, wrote_memory = worker_turn_changed_files(
-                tool_rows or [], workspace, cwd if in_worktree else None)
+                tool_rows, workspace, cwd if in_worktree else None)
             # Spec 224: the turn this record covers up to, and where a fork
             # of the agent's session is cut, both as of this terminal. The
             # version history's window (B1) ends now; where it starts (the
@@ -3731,6 +3757,10 @@ class AgentManager:
                 # The turn recorded itself: the next record starts after it.
                 self._set_recorded_through(project_id, session_id, handle, through)
                 self._schedule_topic_absorb(project_id, session_id, handle)
+                return
+            if not goals_missing and self._empty_worker_round(
+                    project_id, session_id, handle, session, turns, row):
+                self.topic_upkeep(project_id, session_id, handle)
                 return
             if goals_missing:
                 self._stamp_goals_pending(project_id, True)
@@ -3784,7 +3814,9 @@ class AgentManager:
             fork=False, workspace=workspace, files_root=files_root, until=until)
         text = build_worker_memory_record_text(
             changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes,
-            record_files=files, boundary=record_fork.boundary_line(span), workspace=workspace)
+            record_files=files, boundary=record_fork.boundary_line(span), workspace=workspace,
+            rules=await asyncio.to_thread(self._rules_not_sent, project_id, session_id, handle,
+                                          workspace, reply=False))
         key = (project_id, session_id, handle)
         before = memory_editor.read_index(workspace) if workspace else None
         if before is not None:
@@ -3796,6 +3828,19 @@ class AgentManager:
             self._worker_index_before.pop(key, None)
         elif notes is not None and notes.places:
             memory_editor.mark_offered(os.path.join(workspace, "orbital"), notes.places)
+
+    def _rules_not_sent(self, project_id: str, session_id: str | None, handle: str,
+                        workspace: str, *, reply: bool) -> str:
+        """The "Recording" section to put in front of a record request: ""
+        when this worker's thread was sent it, in this form, with its working
+        rules (a chat of commands only was not; one that records in the chat
+        after a failed fork holds the other form). Blocking."""
+        if not topics.active(workspace):
+            return ""
+        from agent_os.agent import topic_record
+        rules = topic_record.recording(workspace, reply=reply)
+        sent = self._sub_agent_manager._sent_views().get((project_id, session_id, handle)) or {}
+        return "" if rules in ((sent.get("parts") or {}).get("working") or "") else rules
 
     # ── Spec 224: the record on a throwaway fork ─────────────────────────
 
@@ -3959,7 +4004,11 @@ class AgentManager:
                     if outcome is None:
                         outcome = await self._sub_agent_manager.run_record_fork(
                             project_id, session_id, handle,
-                            build_worker_memory_record_text(changed, **asked, workspace=workspace),
+                            build_worker_memory_record_text(
+                                changed, **asked, workspace=workspace,
+                                rules=await asyncio.to_thread(
+                                    self._rules_not_sent, project_id, session_id, handle,
+                                    workspace, reply=False)),
                             workspace=workspace, store=store, cut=cut,
                             on_write=lambda args: self._note_worker_ask_call(
                                 project_id, session_id, args))
@@ -4005,7 +4054,11 @@ class AgentManager:
         offered = await asyncio.to_thread(agent_notes.offer, workspace)
         dead = record_reply.dead_index_lines(asked.get("index_notes"))
         text = await asyncio.to_thread(record_reply.build_text, workspace, changed,
-                                       notes=offered, **asked)
+                                       notes=offered, session_id=session_id,
+                                       rules=await asyncio.to_thread(
+                                           self._rules_not_sent, project_id, session_id,
+                                           handle, workspace, reply=True),
+                                       **asked)
         outcome = await self._sub_agent_manager.run_record_fork(
             project_id, session_id, handle, text, workspace=workspace, store=store, cut=cut,
             refuse_tools=True, again=record_reply.ask_again(

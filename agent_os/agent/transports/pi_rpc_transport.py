@@ -175,6 +175,7 @@ class PiRPCTransport(AgentTransport):
     def __init__(self, resume_record: dict | None = None,
                  session_dir: str | None = None, *,
                  dispatch_mcp: dict | None = None,
+                 ephemeral: bool = False,
                  command_timeout: float = 30.0,
                  abort_timeout: float = 5.0,
                  max_line_bytes: int = DEFAULT_MAX_LINE_BYTES,
@@ -189,6 +190,9 @@ class PiRPCTransport(AgentTransport):
         self._resume_file: str | None = record.get("session_file") or record.get("rollout_path")
         self._resume_outcome: tuple[str, str | None] = ("fresh", None)
         self._session_dir = session_dir
+        # A one-off question (``SubAgentManager.ask_once``): pi keeps no
+        # session and offers no tools. Workers never set it.
+        self._ephemeral = ephemeral
         self._command_timeout = command_timeout
         self._abort_timeout = abort_timeout
         self._max_line_bytes = max_line_bytes
@@ -577,7 +581,9 @@ class PiRPCTransport(AgentTransport):
         # The injected env holds the one provider key Orbital hands pi.
         self._secrets = _secrets_from_env(env)
         argv = [command, *args]
-        if self._session_dir:
+        if self._ephemeral:
+            argv += ["--no-session", "--no-tools"]
+        elif self._session_dir:
             argv += ["--session-dir", self._session_dir]
         argv += self._dispatch_args(merged_env)
         try:

@@ -923,11 +923,11 @@ class SDKTransport(AgentTransport):
         done = self._dispatch_done
         if done is None:
             return "(no response)"
-        try:
-            await done
-        except asyncio.CancelledError:
-            raise
+        cause = await done
         parts, self._dispatch_text = self._dispatch_text, []
+        if self._ephemeral and cause != "success":
+            # Half an answer of a failed turn is not an answer.
+            return f"Error: the turn did not complete ({cause})"
         if not parts:
             return "(no response)"
         return "\n".join(parts)
@@ -2147,9 +2147,11 @@ class SDKTransport(AgentTransport):
         process we did not see restart, counted from zero. No increase, or
         absent/zero (subscription auth) → tokens only, no reported_cost.
 
-        Ephemeral (a one-off question): no project, so no ledger is written.
+        A one-off question (``_ephemeral``) is counted only when it names the
+        project it is for (``ledger_workspace``): the folder it runs in is
+        thrown away.
         """
-        if self._ephemeral:
+        if self._ephemeral and not self.ledger_workspace:
             return
         try:
             usage = getattr(msg, "usage", None)

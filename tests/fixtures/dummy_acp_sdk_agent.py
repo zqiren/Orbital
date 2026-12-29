@@ -291,6 +291,22 @@ class DummyAgent:
                 ),
             )
             text = text[len("tool-then-say:"):]
+        elif text.startswith(("stop:", "say-then-raise:")):
+            # A turn that said something and then did not complete: cut off
+            # or refused ("stop:<stop reason>:<text>"), or an error.
+            kind, _, said = text.partition(":")
+            reason = None
+            if kind == "stop":
+                reason, _, said = said.partition(":")
+            await self.connection.session_update(
+                session_id=session_id,
+                update=AgentMessageChunk(
+                    session_update="agent_message_chunk",
+                    content=text_block(said), message_id="message-1"),
+            )
+            if reason is None:
+                raise RequestError(-32603, "the account is out of credit")
+            return PromptResponse(stop_reason=reason)
         elif text.startswith("raise:"):
             raise RequestError(-32603, text[len("raise:"):])
         else:

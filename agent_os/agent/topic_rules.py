@@ -46,9 +46,15 @@ def is_rule(b: state_blocks.Block) -> bool:
     return b.fields.get("kind") == "rule"
 
 
-def on_topics(workspace: str) -> dict[str, topics.Page]:
-    """The rules that stand in topics: ``their plain words -> the topic``."""
-    return {plain(topics.words(b)): p for p in topics.pages(workspace) for b in p.notes if is_rule(b)}
+def on_topics(workspace: str) -> dict[str, tuple[str, str]]:
+    """The rules that stand in topics: ``their plain words -> (the topic, the
+    words)``. Opens only the files the table says hold one."""
+    with topics.lock(workspace):
+        files = dict.fromkeys(k.path for s in topics.table(workspace).topics() for k in s.notes
+                              if k.labels.get("kind") == "rule")
+        return {plain(said): (place, said) for place, file in files
+                for b in topics._read_file(topics._note_file(workspace, place, file)).notes if is_rule(b)
+                for said in [topics.words(b)]}
 
 
 def whole(lines: list[str], b: state_blocks.Block) -> bool:
@@ -117,8 +123,9 @@ def _print_of(rules: list[Rule]) -> str:
     return hashlib.sha1("\n".join(topics.words(r.block) for r in rules).encode("utf-8")).hexdigest()
 
 
-def _known(workspace: str) -> list[topics.Page]:
-    return [p for p in topics.pages(workspace) if p.exists and p.writable]
+def _known(workspace: str) -> list[topics.Shelf]:
+    with topics.lock(workspace):
+        return [p for p in topics.table(workspace).topics() if p.exists and p.writable]
 
 
 def keep_always(workspace: str, notes: list[state_blocks.Block], attrib: dict | None = None) -> None:
@@ -284,13 +291,14 @@ def job(workspace: str):
             by_topic: dict[str, list[list[str]]] = {}
             for n in sorted(to):
                 r, name = rules[n - 1], to[n]
-                page = there.get(plain(topics.words(r.block)))
-                if page is None or not any(topics.words(b) == topics.words(r.block) for b in page.notes):
+                has, said = there.get(plain(topics.words(r.block)), ("", ""))
+                if said != topics.words(r.block):
                     by_topic.setdefault(name, []).append(_note(r))
                 else:
-                    name = page.name
+                    name = has
                 moved[names.get(name, name)] = moved.get(names.get(name, name), 0) + 1
-            ids = [i for name, notes in by_topic.items() for i in topics.add_notes(workspace, name, notes)]
+            for name, notes in by_topic.items():
+                topics.add_notes(workspace, name, notes, fresh=False)
             old = {topics.words(b) for b in topics.read_history(workspace, HISTORY).notes}
             taken, today = topics.project_ids(workspace), memory_entries._today()
             topics.add_history(workspace, HISTORY, [
@@ -299,8 +307,7 @@ def job(workspace: str):
                 for n in sorted(gone) if topics.words(rules[n - 1].block) not in old],
                 title="rules the user stated twice")
             _take_out(workspace, {rules[n - 1].key for n in (*gone, *to)})
-            tidy._mark_compared(workspace, ids)
-            topics.reconcile(workspace)
+            topics.refresh(workspace, by_topic)
             _done(workspace, left, moved, len(gone))
     return tidy.Job(KEY, _print_of(rules), prompt, apply)
 

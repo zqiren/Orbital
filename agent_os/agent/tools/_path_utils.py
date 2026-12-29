@@ -164,13 +164,15 @@ def _excluded_in_secondary(candidate_real: str, root_real: str) -> bool:
 
 def memory_file_paths(root_real: str) -> list[str]:
     """The allowlisted memory files' paths under the (real) project root; in a
-    project with topics, those too (its decisions are there): the tray, and of
-    every topic the list, ``_topic.md`` and the notes."""
+    project with topics, those too (its decisions are there): the tray, the
+    list of all topics, and of every topic the lists, ``_topic.md`` and the notes."""
     from agent_os.agent import topics
     out = [os.path.join(root_real, *rel.split("/")) for rel in SECONDARY_MEMORY_FILES]
     if topics.active(root_real):
         folders = [topics.topic_dir(root_real, n) for n in topics.topic_names(root_real)]
-        out += [os.path.join(d, n) for d in folders for n in ("_list.md", "_topic.md")]
+        out += [topics.all_path(root_real)] if os.path.isfile(topics.all_path(root_real)) else []
+        out += [os.path.join(d, n) for d in folders for n in sorted(os.listdir(d))
+                if n == "_topic.md" or topics.is_built(n)]
         out += [p for p in topics.note_files(root_real) if os.path.basename(os.path.dirname(p)) != "history"]
     return out
 
@@ -187,8 +189,10 @@ def is_memory_file(candidate_real: str, root_real: str) -> bool:
     if not candidate_real.startswith(topics.topics_dir(root_real) + os.sep):
         return candidate_real in (os.path.join(root_real, *rel.split("/")) for rel in SECONDARY_MEMORY_FILES)
     # By its place, not by listing every note: a search asks this once per file.
-    name = topics.page_name_for_path(candidate_real, root_real) if topics.active(root_real) else None
-    return bool(name) and candidate_real == os.path.join(topics.topics_dir(root_real), *f"{name}.md".split("/"))
+    if not topics.active(root_real):
+        return False
+    name = topics.page_name_for_path(candidate_real, root_real)
+    return candidate_real == topics.all_path(root_real) or bool(name) and candidate_real == os.path.join(topics.topics_dir(root_real), *f"{name}.md".split("/"))
 
 
 def hidden_in_secondary(candidate_real: str, root_real: str, *,

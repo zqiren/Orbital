@@ -51,7 +51,7 @@ def _missing(workspace: str, page: topics.Page) -> list[state_blocks.Block]:
 def _to_folder(workspace: str, path: str) -> None:
     page = topics._read_file(path)
     topics.add_notes(workspace, page.name, [b.lines for b in _missing(workspace, page)],
-                     title=page.title, when=page.when)
+                     title=page.title, when=page.when, fresh=False)      # they count as compared
     top = topics.read_page(workspace, page.name)
     if (text := _own_text(page)) not in top.body:
         topics._replace(top.path, top.raw, top.text.rstrip("\n") + "\n\n" + text)

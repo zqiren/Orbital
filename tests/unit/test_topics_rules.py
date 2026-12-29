@@ -335,8 +335,8 @@ def test_the_file_tools_form(ws):
 
 def test_every_form_asks_the_same_question(ws):
     from agent_os.agent.prompt_builder import PromptBuilder
-    reply = record_reply.build_text(ws, [], boundary="x")
-    tools = topic_record.tools_text(ws, [])
+    reply = topic_record.recording(ws, reply=True)
+    tools = topic_record.recording(ws, reply=False)
     context = type("C", (), dict(is_scratch=False, workspace=ws, tool_names=(), user_memory_path=""))()
     own = PromptBuilder._memory(PromptBuilder.__new__(PromptBuilder), context)
     for form in (reply, tools, own):
@@ -359,7 +359,7 @@ def test_an_agents_note_never_replaces_a_rule_and_a_newer_rule_does(ws):
 
 def test_comparing_a_page_never_retires_a_rule(ws):
     ids = topics.add_notes(ws, "videos", [topics.make_note("always 4K", kind="rule"),
-                                          *(topics.make_note(f"n{i}") for i in range(5))])
+                                          *(topics.make_note(f"n{i}") for i in range(9))])
     job = topic_tidy.next_job(ws)
     assert job.key == "compare:videos" and "a rule the user set" in job.prompt
     assert asyncio.run(topic_tidy.run_job(ws, job, answer({
