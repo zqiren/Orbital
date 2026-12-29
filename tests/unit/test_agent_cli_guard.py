@@ -160,3 +160,47 @@ def test_a_link_to_an_installed_agent_is_no_stand_in(rig):
 ])
 def test_ordinary_programs_and_stand_ins_are_let_through(rig, argv):
     assert guard.refused_program([a.replace("{s}", rig.stand_in.path) for a in argv]) is None
+
+
+@pytest.fixture
+def other_python(rig, monkeypatch):
+    """A Python outside this one's folder and outside every allowed folder:
+    CI's ``/usr/local/bin/python3``. A link to the running interpreter; the
+    temp folder stops being an allowed place for it."""
+    folder = rig.tmp / "usr-local" / "bin"
+    folder.mkdir(parents=True)
+    python = folder / "python3"
+    python.symlink_to(sys.executable)
+    monkeypatch.setattr(guard, "_temp_roots", {str(rig.tmp / "fake")})
+    monkeypatch.setattr(guard, "REPO", rig.tmp / "no-repo")
+    monkeypatch.setenv("PATH", f"{folder}:/usr/bin:/bin")
+    return str(python)
+
+
+@posix_only
+def test_a_python_outside_the_venv_runs_and_may_run_a_stand_in(rig, other_python):
+    script = rig.tmp / "fake" / "agent.py"
+    script.write_text("print('stand-in ran')\n", encoding="utf-8")
+    for command in ("python3 --version", 'python3 -u -c "print(1)"'):
+        assert subprocess.run(command, shell=True, capture_output=True).returncode == 0
+    out = subprocess.run([other_python, str(script)], capture_output=True, text=True)
+    assert out.stdout == "stand-in ran\n"
+
+
+@posix_only
+@pytest.mark.parametrize("args", [
+    ["{p}", "acp"], ["-u", "{p}"], ["-X", "utf8", "{p}"], ["-m", "someagent"], ["-Im", "someagent"],
+])
+def test_an_installed_agent_started_through_python_is_refused(rig, other_python, args):
+    args = [a.replace("{p}", rig.installed.path) for a in args]
+    with guard.expected() as refused, pytest.raises(guard.AgentCliBlocked):
+        subprocess.run([other_python, *args])
+    assert len(refused) == 1 and not rig.installed.ran()
+
+
+@posix_only
+@pytest.mark.parametrize("command", [
+    "python3 {p} acp", "bash {p}", "env python3 {p}", "node {p}", "node --no-warnings {p} acp",
+])
+def test_an_installed_agent_started_through_a_shell_is_refused(rig, other_python, command):
+    assert guard.refused_in_shell(command.replace("{p}", rig.installed.path)) == rig.installed.path
