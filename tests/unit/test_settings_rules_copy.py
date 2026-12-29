@@ -69,8 +69,8 @@ def homes(tmp_path, monkeypatch):
 @pytest.fixture
 def rules(homes):
     """Both rules files, checked to be unchanged when the test ends."""
-    homes.claude.write_text(CLAUDE_RULES, encoding="utf-8")
-    homes.codex.write_text(CODEX_RULES, encoding="utf-8")
+    homes.claude.write_bytes(CLAUDE_RULES.encode("utf-8"))
+    homes.codex.write_bytes(CODEX_RULES.encode("utf-8"))
     before = homes.claude.read_bytes(), homes.codex.read_bytes()
     yield homes
     assert (homes.claude.read_bytes(), homes.codex.read_bytes()) == before
@@ -94,7 +94,7 @@ def client(data_dir, monkeypatch):
 
 def _save_preferences(homes, text: str) -> None:
     homes.prefs.parent.mkdir(exist_ok=True)
-    homes.prefs.write_text(text, encoding="utf-8")
+    homes.prefs.write_bytes(text.encode("utf-8"))
 
 
 def _copy(client, agent: str) -> str:
@@ -145,6 +145,18 @@ def test_empty_preferences_get_the_whole_file(before, agent, text, rules, client
     assert client.get(URL).json()["user_preferences_content"] == text
 
 
+@pytest.mark.parametrize("raw", [
+    CLAUDE_RULES.replace("\n", "\r\n").encode("utf-8"), b"One.\nTwo.\r\n"], ids=["crlf", "mixed"])
+def test_the_copy_keeps_the_line_endings_of_the_rules_file(raw, homes, client):
+    """The page shows any line ending as ``\\n``; the file keeps its own."""
+    homes.claude.write_bytes(raw)
+    shown = raw.decode("utf-8").replace("\r\n", "\n")
+
+    assert _copy(client, "claude-code") == shown
+    assert homes.prefs.read_bytes() == homes.claude.read_bytes() == raw
+    assert client.get(URL).json()["user_preferences_content"] == shown
+
+
 @pytest.mark.parametrize("stored_path", [False, True], ids=["usual-place", "stored-path"])
 def test_existing_preferences_stay_and_are_answered(stored_path, rules, client, data_dir, tmp_path):
     """The old page: its box is empty, another device saved text since."""
@@ -152,7 +164,7 @@ def test_existing_preferences_stay_and_are_answered(stored_path, rules, client, 
     saved = rules.prefs
     if stored_path:
         saved = tmp_path / "own.md"
-        saved.write_text("Mine.\n", encoding="utf-8")
+        saved.write_bytes(b"Mine.\n")
         raw = json.loads((data_dir / "settings.json").read_text(encoding="utf-8"))
         (data_dir / "settings.json").write_text(
             json.dumps({**raw, "user_preferences_path": str(saved)}), encoding="utf-8")

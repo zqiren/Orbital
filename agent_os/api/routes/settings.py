@@ -690,11 +690,12 @@ async def update_settings(req: UpdateSettingsRequest):
 
 def _replace_user_file(path: str, content: str, refused: list[OSError]) -> None:
     """Write a user-owned file whole, unless it exists and cannot be read:
-    the user was not shown its text, so the save must not replace it."""
+    the user was not shown its text, so the save must not replace it. Line
+    endings are written as they are in ``content``, on Windows too."""
     try:
         read_user_file(path)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        with open(path, "w", encoding="utf-8", newline="") as f:
             f.write(content)
     except OSError as exc:
         refused.append(exc)

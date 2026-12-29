@@ -33,7 +33,7 @@ from agent_os.agent.token_utils import estimate_text_tokens
 from agent_os.daemon_v2.credential_store import ENV_CARD_ID, CardKeyStore
 from agent_os.onboarding import history_paths
 from agent_os.utils.atomic_write import atomic_write_text, read_bytes, sweep_stray_temps
-from agent_os.utils.text_io import read_text_lenient, read_user_file
+from agent_os.utils.text_io import decode_lenient, read_user_file
 
 logger = logging.getLogger(__name__)
 
@@ -405,11 +405,15 @@ _RULES_FILES = {
 
 
 def read_rules_file(agent: str) -> tuple[str, str]:
-    """Path and text of ``agent``'s rules file. The text is "" when the file
-    is missing or holds only spaces."""
+    """Path and text of ``agent``'s rules file, with the line endings it has.
+    The text is "" when the file is missing or holds only spaces."""
     _name, folder, filename = _RULES_FILES[agent]
     path = os.path.join(folder(), filename)
-    text = read_text_lenient(path) or ""
+    try:
+        with open(path, "rb") as f:
+            text = decode_lenient(f.read(), path)[0]
+    except OSError:
+        text = ""
     return path, text if text.strip() else ""
 
 

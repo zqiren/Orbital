@@ -81,15 +81,16 @@ def section(ws, form):
 
 
 def test_the_rules_say_what_a_note_is_and_where_it_goes_and_the_request_names_them(ws):
+    root = topics.shown_path(ws)                                 # with "/" on Windows too
     for form in ("reply", "tools"):
         t = section(ws, form)
         assert t.startswith("## Recording\n"), form
         assert "Usually not; then write nothing." in t and "One fact per note, with its reason." in t, form
         assert "If no topic fits, make a new one" in t and "Never a line for a name" in t or form == "tools", form
         assert "DECISIONS" not in t and "LESSONS" not in t and "\x00" not in t and "{" not in t, form
-        assert f"{ws}/orbital/topics/<" in t                     # absolute: a worktree has no orbital/
+        assert f"{root}/orbital/topics/<" in t                   # absolute: a worktree has no orbital/
         assert " orbital/" not in t.replace("\n", " ") and '"orbital/' not in t, form
-    assert f'<add path="{ws}/orbital/topics/<a new topic>/" when="Before ' in section(ws, "reply")
+    assert f'<add path="{root}/orbital/topics/<a new topic>/" when="Before ' in section(ws, "reply")
     assert ("Status: add the lines that are true now. To take out or replace an entry, name it by its `id:` when "
             "this message shows one, else quote the whole entry with its indented lines. Give again the lines that "
             "still hold.") in section(ws, "reply").replace("\n", " ")
@@ -366,7 +367,8 @@ def test_a_path_that_names_no_topic_is_skipped_and_said(ws, path):
 def test_windows_spellings_of_a_topic_folder(monkeypatch):
     monkeypatch.setattr(record_reply, "_PATH", ntpath)
     ws = "C:\\proj"
-    for path in ("orbital\\topics\\flying\\", "C:\\proj\\orbital\\topics\\flying\\_list.md", "/c/proj/orbital/topics/flying/"):
+    for path in ("orbital\\topics\\flying\\", "C:\\proj\\orbital\\topics\\flying\\_list.md",
+                 "C:/proj/orbital/topics/flying/", "/c/proj/orbital/topics/flying/"):
         assert record_reply._topic_target(ws, path) == "flying", path
 
 

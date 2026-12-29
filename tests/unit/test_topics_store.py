@@ -21,7 +21,7 @@ def ws(tmp_path):
 
 
 def put(ws, name, text, sub="topics"):
-    p = os.path.join(ws, ORBITAL, sub, name)
+    p = os.path.join(ws, ORBITAL, sub, *name.split("/"))        # spelled as the product spells it
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p, "wb") as f:
         f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
@@ -914,9 +914,14 @@ def test_what_is_remembered_is_what_the_files_say(many, seed):
 
 
 def test_a_file_that_could_not_be_opened_for_a_moment_is_read_the_next_time(many, monkeypatch):
-    real, path = topics._read_bytes, put(many, "t01/x.md", "- Held open elsewhere\n  <!--mem id:held-->\n")
+    path = put(many, "t01/x.md", "- Held open elsewhere\n  <!--mem id:held-->\n")
+
+    def held(p, *a, **k):
+        if p == path:
+            raise PermissionError(13, "Permission denied", p)       # as Windows answers
+        return open(p, *a, **k)
     with monkeypatch.context() as m:
-        m.setattr(topics, "_read_bytes", lambda p: None if p == path else real(p))
+        m.setattr(topics, "open", held, raising=False)
         topic_move.first_use(many)
         assert "held" not in topics.project_ids(many)
     topic_move.first_use(many)
