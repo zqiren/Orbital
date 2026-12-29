@@ -44,6 +44,9 @@ interface GlobalSettingsProps {
    * loaded, so the fields above it have their final height.
    */
   scrollToSection?: string;
+  /** Changes with every request for `scrollToSection`, so asking for the
+   *  same section a second time scrolls to it again. */
+  scrollRequest?: number;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -115,7 +118,7 @@ export function requestedSettingsSection(event: Event): string | undefined {
   return typeof section === 'string' && section ? section : undefined;
 }
 
-export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection }: GlobalSettingsProps) {
+export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection, scrollRequest }: GlobalSettingsProps) {
   // null: not loaded, or a file the daemon could not read. The box stays
   // disabled, because a save from an empty box would replace the text.
   const [userPreferences, setUserPreferences] = useState<string | null>(null);
@@ -161,7 +164,7 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
   useEffect(() => {
     if (loading || !scrollToSection || !scrollContainerRef.current) return;
     scrollToSettingsSection(scrollContainerRef.current, scrollToSection);
-  }, [loading, scrollToSection]);
+  }, [loading, scrollToSection, scrollRequest]);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/v2/providers`)

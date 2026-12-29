@@ -359,6 +359,38 @@ describe('GlobalSettings — section deep link', () => {
     }
   });
 
+  // The sidebar's phone button stays on screen while Settings is open: a
+  // second click names the same section and must scroll back to it.
+  it('scrolls again when the same section is asked for a second time', async () => {
+    const scrolled: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.getAttribute('data-settings-section') ?? '');
+    } as typeof Element.prototype.scrollIntoView;
+    try {
+      const view = render(
+        <GlobalSettings onBack={vi.fn()} scrollToSection="phone-pairing" scrollRequest={1} />,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(scrolled).toEqual(['phone-pairing']);
+
+      view.rerender(
+        <GlobalSettings onBack={vi.fn()} scrollToSection="phone-pairing" scrollRequest={2} />,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(scrolled).toEqual(['phone-pairing', 'phone-pairing']);
+
+      // A re-render with nothing new asked for leaves the page where it is.
+      view.rerender(
+        <GlobalSettings onBack={vi.fn()} scrollToSection="phone-pairing" scrollRequest={2} />,
+      );
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(scrolled).toEqual(['phone-pairing', 'phone-pairing']);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
   it('scrolls nowhere without a section', async () => {
     const spy = vi.fn();
     const original = Element.prototype.scrollIntoView;

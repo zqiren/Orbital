@@ -82,16 +82,12 @@ button.auc-mark:hover::before { background: color-mix(in srgb, currentColor 12%,
   font: 11px/16px var(--font-mono); overflow-wrap: anywhere; white-space: pre-line; user-select: text; -webkit-user-select: text;
 }
 
-/* In the connection line, which hides itself (`invisible`) while Orbital's
-   own update pill lies over it: the count stays, beside the pill. */
+/* In the sidebar's footer line (sidebar.css places it): the run in words, cut
+   short with an ellipsis where the line is shared. */
 .auc-count {
-  visibility: visible; display: flex; align-items: center; gap: 6px; height: 24px; margin: -4px -6px -4px auto; padding: 0 6px;
+  display: flex; align-items: center; min-width: 0; height: 24px; margin: 0 -6px; padding: 0 6px;
   border-radius: var(--r-small); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; color: var(--color-secondary);
 }
-/* Beside that pill only the number fits: with Retry and Download it reaches
-   240px into a 280px sidebar. */
-.invisible > .auc-count { margin-right: -12px; padding-left: 0; }
-.invisible > .auc-count .session-spin { display: none; }
 .auc-count:hover { background: var(--color-chrome-hover); }
 
 @media (prefers-reduced-motion: reduce) {

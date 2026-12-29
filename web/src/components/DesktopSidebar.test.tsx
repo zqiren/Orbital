@@ -83,6 +83,81 @@ beforeEach(() => {
   };
 });
 
+describe('DesktopSidebar — the footer', () => {
+  const line = () => id('sidebar-connection');
+  const run = (view: 'waiting' | 'updating', states: Array<'running' | 'waiting' | 'done'>): DesktopSidebarProps['agentUpdates'] => ({
+    ...NO_UPDATES, hidden: true, view,
+    rows: states.map((state, i) => ({ slug: `a${i}`, name: `A${i}`, from: '1', to: '2', state, kind: 'auto' as const })),
+  });
+
+  it('says nothing while connected, and its box is gone', () => {
+    render(<Harness />);
+    expect(line()).toHaveClass('is-empty');
+    expect(line()).toHaveTextContent('');
+    expect(id('app-sidebar')).not.toHaveTextContent('Connected');
+  });
+
+  it('warns at once when the link drops, and clears when it is back', () => {
+    const { rerender } = render(<Harness />);
+    rerender(<Harness connectionState="disconnected" />);
+    expect(line()).not.toHaveClass('is-empty');
+    expect(line()).toHaveClass('is-bad');
+    expect(line()).toHaveTextContent('Disconnected');
+    rerender(<Harness connectionState="reconnecting" />);
+    expect(line()).toHaveTextContent('Reconnecting…');
+    rerender(<Harness connectionState="connected" />);
+    expect(line()).toHaveClass('is-empty');
+  });
+
+  it('shows nothing during the first connect; a first attempt that fails does show', () => {
+    const { rerender, unmount } = render(<Harness connectionState="reconnecting" />);
+    expect(line()).toHaveClass('is-empty');
+    expect(line()).toHaveTextContent('');
+    rerender(<Harness connectionState="connected" />);
+    expect(line()).toHaveClass('is-empty');
+    rerender(<Harness connectionState="reconnecting" />); // a later drop
+    expect(line()).toHaveTextContent('Reconnecting…');
+    unmount();
+    const again = render(<Harness connectionState="reconnecting" />);
+    again.rerender(<Harness connectionState="disconnected" />);
+    expect(line()).toHaveTextContent('Disconnected');
+  });
+
+  it('the phone button sits after Settings, outside it, and opens Settings at Phone Pairing', () => {
+    render(<Harness />);
+    const settings = id('sidebar-settings');
+    const phone = id('sidebar-phone');
+    expect(settings).not.toContainElement(phone);
+    expect(settings.compareDocumentPosition(phone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(phone).toHaveAccessibleName('Phone Pairing');
+    expect(phone).toHaveAttribute('data-tip', 'Phone Pairing');
+    const heard = vi.fn();
+    window.addEventListener('open-global-settings', heard);
+    fireEvent.click(phone);
+    window.removeEventListener('open-global-settings', heard);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect((heard.mock.calls[0][0] as CustomEvent).detail).toEqual({ section: 'phone-pairing' });
+  });
+
+  it('a closed agent update run is said in words, its spinner in the mark column', () => {
+    const { rerender } = render(<Harness agentUpdates={run('waiting', ['waiting'])} />);
+    expect(line()).not.toHaveClass('is-empty');
+    expect(id('agent-update-count')).toHaveTextContent('1 agent update waiting');
+    expect(id('agent-update-count')).not.toHaveAttribute('data-tip');
+    expect(line().querySelector('.session-spin')).toBeNull();
+    rerender(<Harness agentUpdates={run('updating', ['running', 'waiting'])} />);
+    expect(id('agent-update-count')).toHaveTextContent('Updating agents 1/2');
+    expect(line().querySelector('.side-line-mark .session-spin')).not.toBeNull();
+    expect(id('agent-update-count').querySelector('.session-spin')).toBeNull();
+    // Beside a warning the words stay, and are the tip too.
+    rerender(<Harness agentUpdates={run('waiting', ['waiting', 'waiting'])} connectionState="disconnected" />);
+    expect(line()).toHaveTextContent('Disconnected');
+    expect(id('agent-update-count')).toHaveTextContent('2 agent updates waiting');
+    expect(id('agent-update-count')).toHaveAttribute('data-tip', '2 agent updates waiting');
+    expect(line().querySelector('.session-spin')).toBeNull();
+  });
+});
+
 describe('DesktopSidebar — the line under the Projects row', () => {
   it('is off at rest, on while the projects are scrolled, and off again at the top', () => {
     render(<Harness />);

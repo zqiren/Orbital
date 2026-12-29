@@ -142,6 +142,9 @@ export default function App() {
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
   const [globalSettingsSection, setGlobalSettingsSection] = useState<string | undefined>(undefined);
+  // Counts the events, so one that names the section already asked for (the
+  // sidebar's phone button, pressed again after scrolling away) scrolls again.
+  const [globalSettingsScrollRequest, setGlobalSettingsScrollRequest] = useState(0);
   // The desktop sidebar (2026-12-24) is on every route and never folds by
   // itself. ⌘B / Ctrl+B folds it to a 20px rail and back, per device; the
   // attribute tells a maximized document where the sidebar ends (index.css).
@@ -534,11 +537,13 @@ export default function App() {
 
   // The event stream came back after a drop (a phone whose computer was
   // away, a restarted daemon): the project list may have moved meanwhile.
+  // 'connecting' counts as not connected too: a first handshake that hangs is
+  // tried again without the state ever reading 'disconnected'.
   const wasDisconnectedRef = useRef(false);
   useEffect(() => {
-    if (ws.connectionState === 'disconnected') {
+    if (ws.connectionState !== 'connected') {
       wasDisconnectedRef.current = true;
-    } else if (ws.connectionState === 'connected' && wasDisconnectedRef.current) {
+    } else if (wasDisconnectedRef.current) {
       wasDisconnectedRef.current = false;
       void listProjects();
     }
@@ -596,6 +601,7 @@ export default function App() {
   useEffect(() => {
     function onOpenGlobalSettings(e: Event) {
       setGlobalSettingsSection(requestedSettingsSection(e));
+      setGlobalSettingsScrollRequest((n) => n + 1);
       setRoute({ name: 'settings' });
       setMobileView('content');
     }
@@ -1028,6 +1034,7 @@ export default function App() {
         {route.name === 'settings' && (
           <GlobalSettings
             scrollToSection={globalSettingsSection}
+            scrollRequest={globalSettingsScrollRequest}
             onBack={() => { setRoute({ name: 'list' }); setMobileView('sidebar'); }}
             onTakeTour={handleTakeTour}
             canTakeTour={wizardLandingProjectId(projects) !== null}

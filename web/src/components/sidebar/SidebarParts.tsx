@@ -11,7 +11,7 @@ import { useState, type ReactNode } from 'react';
 import { X } from '../icons';
 import type { Project } from '../../types';
 import { useT } from '../../i18n/useT';
-import { useUpdatePillShown } from '../UpdatePill';
+import { useUpdatePillShown, useUpdatePillSlot } from '../UpdatePill';
 
 export type SidebarConnection = 'connected' | 'reconnecting' | 'disconnected' | 'daemon_offline';
 
@@ -136,11 +136,7 @@ export function SidebarNotices({ projects, importFailed = false, importLeft, imp
   );
 }
 
-export function ConnectionLine({ connectionState, trailing }: {
-  connectionState: SidebarConnection;
-  /** At the line's right end (the desktop's agent update count). */
-  trailing?: ReactNode;
-}) {
+export function ConnectionLine({ connectionState }: { connectionState: SidebarConnection }) {
   const t = useT();
   const updatePillShown = useUpdatePillShown();
   return (
@@ -172,6 +168,64 @@ export function ConnectionLine({ connectionState, trailing }: {
               ? t('sidebar.conn.daemonOffline')
               : t('sidebar.conn.disconnected')}
       </span>
+    </div>
+  );
+}
+
+/** The owner's call, one line to flip: `true` keeps the desktop line's 24px box
+ *  while it has nothing to show, so the footer never changes height. */
+const KEEP_EMPTY_LINE = false;
+
+/**
+ * The desktop sidebar's footer line (spec 240 Part 2). It says nothing while
+ * the link is up: a warning at once when it drops, the app's update pill in
+ * its own room, and an agent update run in words (`trailing`, with its spinner
+ * as `mark`). With none of those its box is not drawn.
+ */
+export function DesktopFootLine({ connectionState, mark, trailing }: {
+  connectionState: SidebarConnection;
+  /** In the mark column while the line is otherwise quiet. */
+  mark?: ReactNode;
+  trailing?: ReactNode;
+}) {
+  const t = useT();
+  const pillShown = useUpdatePillShown();
+  const pillSlot = useUpdatePillSlot();
+  // Nothing during the first connect: the link starts as `connecting` (here
+  // `reconnecting`), and the line waits until it has seen another state.
+  const [settled, setSettled] = useState(connectionState !== 'reconnecting');
+  if (!settled && connectionState !== 'reconnecting') setSettled(true);
+  // The pill shows only while connected or while its own restart is the outage.
+  const warn = settled && connectionState !== 'connected' && !pillShown;
+  const bad = connectionState === 'disconnected' || connectionState === 'daemon_offline';
+  const empty = !warn && !pillShown && !trailing;
+  return (
+    <div
+      data-testid="sidebar-connection"
+      data-state={warn ? connectionState : pillShown ? 'update' : 'quiet'}
+      className={`side-line${warn ? ' is-warn' : ''}${warn && bad ? ' is-bad' : ''}${pillShown ? ' has-pill' : ''}${
+        empty && !KEEP_EMPTY_LINE ? ' is-empty' : ''}`}
+    >
+      <span ref={pillSlot} className="side-line-pill" />
+      <span className="side-line-mark">
+        {warn ? (
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              connectionState === 'reconnecting' ? 'bg-warning animate-pulse'
+                : connectionState === 'daemon_offline' ? 'bg-warning' : 'bg-error'
+            }`}
+          />
+        ) : mark}
+      </span>
+      {warn && (
+        <span className={`shrink-0 text-micro ${bad ? 'text-error' : 'text-secondary'}`} data-testid="sidebar-connection-word">
+          {connectionState === 'reconnecting'
+            ? t('sidebar.conn.reconnecting')
+            : connectionState === 'daemon_offline'
+              ? t('sidebar.conn.daemonOffline')
+              : t('sidebar.conn.disconnected')}
+        </span>
+      )}
       {trailing}
     </div>
   );
