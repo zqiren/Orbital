@@ -21,8 +21,17 @@
 .side-ib.is-small { width: 24px; height: 24px; }
 .side-ib.is-filtering { color: var(--color-accent); }
 
-.side-body { position: relative; flex: 1; min-height: 0; }
-.side-scroll { height: 100%; overflow-y: auto; overflow-x: hidden; padding: 0 12px 10px; scrollbar-width: none; }
+.side-body { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Workbench, To-do, Artifacts and the Projects row: above the scroller, on its 12px inset. */
+.side-pinned { position: relative; flex: none; padding: 0 12px; }
+/* The footer's line, under the Projects row, only while projects are scrolled under it. */
+.side-pinned::after {
+  content: ''; position: absolute; left: 8px; right: 8px; top: 100%; height: 1px;
+  background: var(--color-chrome-line); opacity: 0; transition: opacity 120ms ease; pointer-events: none;
+}
+.side-pinned.is-scrolled::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .side-pinned::after { transition: none; } }
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 0 12px 10px; scrollbar-width: none; }
 .side-scroll::-webkit-scrollbar { display: none; }
 .side-body:has(.session-selbar) .side-scroll { padding-bottom: 52px; }
 .side-foot-slot { position: absolute; left: 6px; right: 6px; bottom: 0; }

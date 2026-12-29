@@ -83,6 +83,19 @@ beforeEach(() => {
   };
 });
 
+describe('DesktopSidebar — the line under the Projects row', () => {
+  it('is off at rest, on while the projects are scrolled, and off again at the top', () => {
+    render(<Harness />);
+    const scroll = id('sidebar-scroll');
+    const to = (top: number) => { scroll.scrollTop = top; fireEvent.scroll(scroll); };
+    expect(id('sidebar-pinned')).not.toHaveClass('is-scrolled');
+    to(40);
+    expect(id('sidebar-pinned')).toHaveClass('is-scrolled');
+    to(0);
+    expect(id('sidebar-pinned')).not.toHaveClass('is-scrolled');
+  });
+});
+
 describe('DesktopSidebar — projects open in place', () => {
   it('nothing remembered: the first project is open, the rest folded', () => {
     render(<Harness />);
@@ -187,6 +200,25 @@ describe('DesktopSidebar — projects open in place', () => {
 });
 
 describe('DesktopSidebar — rows and marks', () => {
+  it('Workbench, To-do, Artifacts and the Projects row sit above the scroller; only the projects scroll', () => {
+    render(<Harness importing />);
+    const scroll = id('sidebar-scroll');
+    const order = ['sidebar-workbench', 'sidebar-todo', 'sidebar-artifacts', 'sidebar-import-spinner', 'sidebar-filter', 'sidebar-add'];
+    const pinned = order.map(id);
+    for (const el of pinned) {
+      expect(id('sidebar-pinned')).toContainElement(el);
+      expect(scroll).not.toContainElement(el);
+      expect(el.closest('nav')).toBe(scroll.closest('nav'));
+    }
+    for (const x of ['sidebar-project-p1', 'sidebar-project-p3', 'session-list-item-a1']) {
+      expect(scroll).toContainElement(id(x));
+    }
+    // Tab order: the three rows, filter, add, then the projects.
+    const following = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    pinned.slice(1).forEach((el, i) => expect(following(pinned[i], el)).toBe(true));
+    expect(following(id('sidebar-add'), scroll)).toBe(true);
+  });
+
   it('Show more reveals the rest and goes when nothing is left; refolding starts over', () => {
     render(<Harness />);
     fireEvent.click(id('sidebar-show-more-p1'));

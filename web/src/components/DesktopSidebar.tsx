@@ -197,6 +197,8 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
   const [activeOnly, setActiveOnly] = useState(readActiveOnly);
   const [kind, setKind] = useState<SessionFilter>(readKind);
   const [menu, setMenu] = useState<Menu | null>(null);
+  // Whether the projects are scrolled under the fixed rows: draws the line there.
+  const [scrolled, setScrolled] = useState(false);
   const closeMenu = useCallback(() => setMenu(null), []);
 
   // One selection on the screen: ticking in another project starts over.
@@ -350,8 +352,9 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
         </button>
       </div>
 
-      <div className="side-body">
-        <nav className="side-scroll" data-testid="sidebar-scroll">
+      <nav className="side-body">
+        {/* Workbench, To-do, Artifacts and the Projects row stay put; the projects scroll under them. */}
+        <div className={`side-pinned${scrolled ? ' is-scrolled' : ''}`} data-testid="sidebar-pinned">
           <NavRow
             icon={LayoutGrid} label={t('workbench.title')} testId="sidebar-workbench"
             current={route.name === 'workbench'} dot={props.waiting && route.name !== 'workbench'}
@@ -412,7 +415,13 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
               <Plus size={14} aria-hidden="true" />
             </button>
           </div>
+        </div>
 
+        <div
+          className="side-scroll"
+          data-testid="sidebar-scroll"
+          onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+        >
           <SidebarNotices
             projects={projects}
             importFailed={props.importFailed}
@@ -434,10 +443,10 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
               );
             })}
           </ProjectReorder>
-        </nav>
+        </div>
         {/* The selection bar and its notices, over the list's foot. */}
         <div ref={setFoot} className="side-foot-slot session-select-scope" />
-      </div>
+      </nav>
 
       <div className="side-foot">
         <NavRow
