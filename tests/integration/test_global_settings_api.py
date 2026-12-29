@@ -9,7 +9,19 @@ from agent_os.api.app import create_app
 
 
 @pytest.fixture
-def client(tmp_path):
+def home(tmp_path, monkeypatch):
+    """The default preferences file is ``~/orbital/user_preferences.md``.
+    Without its own home this file overwrote the developer's real one."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert os.path.expanduser("~") == str(home)  # stop before any write
+    return home
+
+
+@pytest.fixture
+def client(tmp_path, home):
     app = create_app(data_dir=str(tmp_path / "data"))
     return TestClient(app)
 
@@ -36,7 +48,7 @@ class TestGlobalSettingsJourney:
         resp = client.get("/api/v2/settings")
         assert resp.json().get("scratch_workspace") == scratch_dir
 
-    def test_preferences_default_path(self, client, tmp_path):
+    def test_preferences_default_path(self, client, home):
         """User preferences are saved even without explicit path."""
         resp = client.put("/api/v2/settings", json={
             "user_preferences_content": "Test preference",
@@ -44,3 +56,5 @@ class TestGlobalSettingsJourney:
         assert resp.status_code == 200
         resp = client.get("/api/v2/settings")
         assert "Test preference" in resp.json().get("user_preferences_content", "")
+        assert resp.json()["user_preferences_path"] == str(home / "orbital" / "user_preferences.md")
+        assert (home / "orbital" / "user_preferences.md").read_text(encoding="utf-8") == "Test preference"

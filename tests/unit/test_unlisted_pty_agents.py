@@ -63,6 +63,7 @@ def test_check_all_skips_unlisted_but_check_agent_still_answers(tmp_path):
         return SimpleNamespace(slug=slug, name=slug, installed=True)
 
     engine.check_agent = check_agent
+    engine._start_handshakes = lambda: None  # it starts every installed ACP agent
     slugs = {s.slug for s in engine.check_all()}
     assert slugs.isdisjoint(PTY_AGENTS)
     assert {"claude-code", "codex", "copilot-cli", "opencode"} <= slugs

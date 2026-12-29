@@ -21,6 +21,9 @@ from agent_os.platform.types import (
     SetupResult,
 )
 
+# setup() creates its workspace folder under the user's data folder.
+pytestmark = pytest.mark.usefixtures("own_home")
+
 
 @pytest_asyncio.fixture
 async def provider():

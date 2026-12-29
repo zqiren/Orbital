@@ -19,7 +19,6 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import pytest
 
@@ -50,16 +49,6 @@ def _no_quota_store_between_tests():
     quota_store.install(None)
     yield
     quota_store.install(None)
-
-
-@pytest.fixture(autouse=True)
-def _no_sub_agent_warm_up():
-    """Spec 136: ``create_app()``'s lifespan starts a background sweep of
-    every agent CLI. Unit tests that enter it must not probe the developer's
-    real CLIs (or race a test's own ``subprocess.run`` patch);
-    ``test_settings_sub_agents_136.py`` calls the route-level hook directly."""
-    with patch("agent_os.api.app.start_sub_agent_status"):
-        yield
 
 
 @pytest.fixture(autouse=True)
