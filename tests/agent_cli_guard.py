@@ -16,6 +16,8 @@ The rule is where the program lives, not what it is called, so an agent added
 next year is covered: a program runs only if it is a stand-in (temp folder or
 this repo), part of the operating system, a Python, or a tool in ``TOOLS``.
 Python and node are no agents; the script or module they are given is judged.
+site-packages is not allowed (claude_agent_sdk ships a ``claude`` there), only
+the one driver folder in ``_drivers``.
 Everything else raises ``AgentCliBlocked``. Orbital's checks catch most
 exceptions, so each refusal is also remembered and fails the test at teardown.
 
@@ -35,6 +37,7 @@ import os
 import re
 import shutil
 import sys
+import sysconfig
 import tempfile
 import threading
 from pathlib import Path
@@ -117,6 +120,10 @@ def _agent_commands() -> set[str]:
 _temp_roots = _both(tempfile.gettempdir())
 _pythons = set().union(*(_both(p) for p in (
     sys.executable, getattr(sys, "_base_executable", None)) if p))
+#: The browser driver of patchright, a dependency Orbital declares, in this
+#: Python's own environment: its bundled node runs its ``package/cli.js``.
+_drivers = set().union(*(_both(os.path.join(sysconfig.get_path(kind), "patchright", "driver"))
+                         for kind in ("purelib", "platlib")))
 _system = _system_roots()
 _agents = _agent_commands()
 
@@ -129,7 +136,7 @@ def allow_temp_root(path) -> None:
 def _place_ok(path: str) -> bool:
     if _under(path, treat_as_installed):
         return False
-    if _under(path, _temp_roots) or path in _pythons:
+    if _under(path, _temp_roots) or _under(path, _drivers) or path in _pythons:
         return True
     if _under(path, [REPO]):
         parts = Path(path).parts
