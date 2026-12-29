@@ -258,7 +258,8 @@ jobs:
   # are a new VM per job). `fresh` = install, keyless Codex reply, OpenCode Go
   # card through Settings, manager reply, dispatch to Codex + dsh, browser
   # tool. `upgrade` = previous published release first, a chat turn, then this
-  # build installed over it; the project and its history must survive.
+  # build installed over it; the project, its history and a made-up old-layout
+  # project memory (memory-check.mjs, no model involved) must survive.
   #
   # v* tags and manual dispatch ONLY: it spends a real (capped) OpenCode Go key
   # (repo secret OPENCODE_GO_TEST_KEY) and ~15 min of runner time, and secrets
@@ -334,7 +335,7 @@ jobs:
           ARGS=(--installer "${NEW[0]}" --evidence "$EVIDENCE" --require-key)
           if [ "${{ matrix.scenario }}" = upgrade ]; then
             OLD=("$RUNNER_TEMP"/old/Orbital-*-macOS.dmg)
-            ARGS+=(--mode upgrade --old-installer "${OLD[0]}")
+            ARGS+=(--mode upgrade --old-installer "${OLD[0]}" --memory-check)
           fi
           /opt/homebrew/bin/node scenario.mjs "${ARGS[@]}"
       - name: Scrub check (fails the job if the key is in the evidence)
@@ -420,7 +421,7 @@ jobs:
           $scenarioArgs = @('--installer', $new, '--evidence', $env:EVIDENCE, '--require-key')
           if ('${{ matrix.scenario }}' -eq 'upgrade') {
             $old = (Get-ChildItem "$env:RUNNER_TEMP\old\Orbital-Setup-*.exe" | Select-Object -First 1).FullName
-            $scenarioArgs += @('--mode', 'upgrade', '--old-installer', $old)
+            $scenarioArgs += @('--mode', 'upgrade', '--old-installer', $old, '--memory-check')
           }
           node scenario.mjs @scenarioArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

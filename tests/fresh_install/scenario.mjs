@@ -10,6 +10,7 @@
 //                     [--require-key] [--codex-model gpt-6-luna]
 //                     [--manager-model deepseek-v4-pro] [--acp dsh]
 //                     [--workspace-root <dir>]
+//                     [--memory-check]                               (upgrade only)
 //                     [--memory-seed <dir>] [--memory-wait-min 25]   (upgrade only)
 //
 // The OpenCode Go test key comes from ORBITAL_TEST_OPENCODE_KEY (or
@@ -24,6 +25,7 @@ import * as plat from './lib/platform.mjs';
 import { Api, waitFor, text, rowsAfterUser } from './lib/orbital.mjs';
 import * as ui from './lib/ui.mjs';
 import * as mem from './lib/memory.mjs';
+import * as memCheck from './memory-check.mjs';
 import { scrubAndVerify, secretsFromEnv } from './lib/scrub.mjs';
 import { cliVersions, configureCodex, configureDsh, configureDshUploads, startGoProxy } from './rig/configure-workers.mjs';
 
@@ -49,6 +51,8 @@ const opts = {
   acp: arg('acp', 'dsh'),
   workspaceRoot: path.resolve(arg('workspace-root', path.join(os.homedir(), 'orbital-fresh-ws'))),
   browser: arg('browser', plat.IS_MAC ? 'webkit' : 'chromium'),
+  // A made-up old memory must survive the upgrade; no model, no key (memory-check.mjs).
+  memoryCheck: flag('memory-check'),
   // Old-layout memory files the upgraded project must still have afterwards.
   memorySeed: arg('memory-seed'),
   memoryWaitMin: Number(arg('memory-wait-min', '25')),
@@ -59,6 +63,11 @@ if (!opts.installer || (opts.mode === 'upgrade' && !opts.oldInstaller)) {
 }
 if (flag('memory-seed') && (opts.mode !== 'upgrade' || !opts.memorySeed || !fs.existsSync(opts.memorySeed) || !(opts.memoryWaitMin > 0))) {
   console.error('--memory-seed needs --mode upgrade and an existing directory; --memory-wait-min a number of minutes');
+  process.exit(2);
+}
+
+if (opts.memoryCheck && (opts.mode !== 'upgrade' || opts.memorySeed)) {
+  console.error('--memory-check needs --mode upgrade and does not go with --memory-seed');
   process.exit(2);
 }
 
@@ -501,6 +510,7 @@ async function stepUpgrade() {
     { needs: ['7c-old-history'] },
   );
   if (opts.memorySeed) await stepMemoryAtQuit();
+  if (opts.memoryCheck) await stepPlantMemory(U);
   await run.step(
     '7e-install-new',
     `Install ${path.basename(opts.installer)} over it`,
@@ -542,6 +552,84 @@ async function stepUpgrade() {
     { needs: ['7f-relaunch'] },
   );
   if (opts.memorySeed) await stepsMemoryAfter(U);
+  if (opts.memoryCheck) await stepsMemoryCheck(U);
+}
+
+// ------------------------------- upgrade with a made-up memory, no model
+/** After the old build quit, so that only the new build can have touched it. */
+async function stepPlantMemory(U) {
+  await run.step(
+    'memory-check-plant',
+    'Put a made-up old-layout memory in the project (old build has quit)',
+    async (note) => {
+      U.workspace = S.projects.find((p) => p.project_id === U.pid).workspace;
+      // From the first release with topic folders on, the old build has changed
+      // this throwaway project already: take that away, or it is no old layout.
+      const orbital = path.join(U.workspace, 'orbital');
+      const backups = fs.existsSync(path.join(orbital, 'backups')) ? fs.readdirSync(path.join(orbital, 'backups')) : [];
+      for (const rel of ['.topics.json', 'topics', ...backups.filter((n) => n.startsWith('before-topics-')).map((n) => path.join('backups', n))]) {
+        if (!fs.existsSync(path.join(orbital, rel))) continue;
+        fs.rmSync(path.join(orbital, rel), { recursive: true });
+        note(`the old build already uses topics; removed its ${rel}`);
+      }
+      note(`planted ${memCheck.plant(U.workspace).join(', ')}`);
+    },
+    { needs: ['7d-record'] },
+  );
+}
+
+/**
+ * The new build's first use of the project, without a model: a start of
+ * Orbital's own agent in an app that has no key. start_agent changes the
+ * memory first and looks for a key second, so the app answers
+ * missing_api_key and no model can have been called.
+ */
+async function firstUseWithoutKey(U, note) {
+  if ((await S.api.settings())?.llm?.api_key_set) throw new Error('the app has a key; this check must run without one');
+  const r = await fetch(`${S.api.base}/agents/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: U.pid }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  const body = await r.text();
+  if (r.status !== 400 || !body.includes('missing_api_key')) throw new Error(`start without a key: HTTP ${r.status} ${body.slice(0, 300)}, expected 400 missing_api_key`);
+  note('agent start refused with missing_api_key, as expected: no model was called');
+  const { problems, summary } = memCheck.check(U.workspace);
+  mem.copyMemory(path.join(U.workspace, 'orbital'), path.join(run.dir, 'memory-check'));
+  note(summary);
+  if (problems.length) throw new Error(`${problems.length} problems: ${problems.slice(0, 10).join('; ')}`);
+}
+
+async function stepsMemoryCheck(U) {
+  await run.step(
+    'memory-check-first-use',
+    'New build, first use without a model: backup identical, every old note there once',
+    (note) => firstUseWithoutKey(U, note),
+    { needs: ['memory-check-plant', '7g-intact'] },
+  );
+  await run.step(
+    'memory-check-quit',
+    'Quit the new build',
+    async (note) => {
+      await closeBrowser();
+      await plat.quit({ note });
+    },
+    { needs: ['memory-check-first-use'] },
+  );
+  await stepLaunch('memory-check-relaunch', ['memory-check-quit']);
+  await run.step(
+    'memory-check-second-use',
+    'After a restart: the project opens, and still every old note is there once',
+    async (note) => {
+      await ui.openProject(S.page, 'Upgrade Check');
+      await ui.openSession(S.page, U.sid);
+      await S.page.getByTestId('user-message').filter({ hasText: 'PONG' }).first().waitFor({ timeout: 60_000 });
+      note('the project and its old session open');
+      await firstUseWithoutKey(U, note);
+    },
+    { needs: ['memory-check-relaunch'] },
+  );
 }
 
 // ------------------------------------------- upgrade with a seeded memory

@@ -1,0 +1,3 @@
+# The upgrade check compares bytes, and LESSONS.md has CRLF line endings on
+# purpose: git must not convert any of these files, on any system.
+* -text
