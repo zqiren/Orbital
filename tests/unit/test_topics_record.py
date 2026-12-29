@@ -482,6 +482,76 @@ def test_a_cut_line_that_fits_no_note_or_two_replaces_nothing(ws, said):
     assert any("nothing was replaced" in n for n in done.notes) and topics._history_names(ws) == []
 
 
+def take_out(line, name="flying"):
+    return f'<remove path="orbital/topics/{name}/">\n{line}\n</remove>'
+
+
+def test_the_reply_form_can_take_out_a_wrong_note_and_the_tools_form_cannot(ws):
+    root = topics.shown_path(ws)
+    assert f'<remove path="{root}/orbital/topics/<topic>/">' in section(ws, "reply")
+    assert "take it out with a remove block" in section(ws, "reply")
+    assert "remove" not in section(ws, "tools")
+
+
+@pytest.mark.parametrize("line", ["- Wind over 20 breaks the frame.", "Wind over 20 breaks the frame.",
+                                  "- Wind over 20 breaks the frame. → `wind.md`", "- id:wind"])
+@pytest.mark.parametrize("name", ["flying", "buying"])
+def test_a_note_found_wrong_goes_to_its_topics_history_as_it_was(ws, line, name):
+    before = notes(ws, "flying")[0]
+    done = do(ws, take_out(line, name))
+    old, = topics.read_history(ws, "flying").notes
+    assert old.id == "wind" and old.content_lines == before.content_lines
+    assert old.fields["retired"] and "replaced_by" not in old.fields
+    assert notes(ws, "flying") == [] and [b.id for b in notes(ws, "buying")] == ["shop"]
+    assert topics.topic_names(ws) == ["buying"]                 # it was the topic's only note
+    assert done.removed == 1 and done.notes == [] and done.files == ["orbital/topics/flying/_list.md"]
+    held = files(ws)
+    assert do(ws, take_out(line, name)).removed == 0 and files(ws) == held
+
+
+def test_a_note_with_details_keeps_every_word_in_history(ws):
+    note = ["Fly  **low** — 低飞.", "  Because of the wind:", "    - `gusts`  at noon"]
+    topics.add_notes(ws, "flying", [topics.make_note(note[0], note[1:], id="low")])
+    before = next(b for b in notes(ws, "flying") if b.id == "low").content_lines
+    assert do(ws, take_out("- Fly **low** — 低飞.\n  Because of the wind:")).removed == 1
+    assert "\n".join(topics.read_history(ws, "flying").notes[0].content_lines).encode() == "\n".join(before).encode()
+
+
+@pytest.mark.parametrize("line", ["- Something never written.", "- Never tag it on…"])
+def test_a_line_that_fits_no_note_or_two_takes_nothing_out(ws, line):
+    topics.add_notes(ws, "flying", [topics.make_note("Never tag it on Friday."), topics.make_note("Never tag it on Sunday.")])
+    before = files(ws)
+    done = do(ws, take_out(line))
+    assert files(ws) == before and (done.removed, done.files) == (0, [])
+    assert any("nothing was taken out" in n for n in done.notes)
+
+
+def test_a_rule_of_the_user_is_not_taken_out(ws):
+    topics.add_notes(ws, "flying", [topics.make_note("Never fly on Sundays", id="sun", kind="rule")])
+    before = files(ws)
+    done = do(ws, take_out("- Never fly on Sundays"))
+    assert files(ws) == before and done.removed == 0
+    assert any("rule of the user" in n for n in done.notes)
+
+
+def test_a_note_still_in_an_old_file_stays_there(ws):
+    put(ws, "LESSONS.md", "# Lessons\n\n- Dry the kite first.\n  <!--mem id:dry created:2026-01-01-->\n")
+    assert topic_record._find_replaced(ws, "- Dry the kite first.", set()) == ("LESSONS.md", "dry")
+    assert topic_record.take_out(ws, "- Dry the kite first.") == ("", "id:dry is not in a topic yet; nothing was taken out")
+    assert "Dry the kite first." in text(ws, "LESSONS.md")
+
+
+def test_a_topic_whose_only_note_is_taken_out_stays_for_the_new_one_in_the_same_record(ws):
+    done = do(ws, take_out("- Wind over 20 breaks the frame.") + add("flying", "- Pack the bag.\n  kind: fact"))
+    assert (done.added, done.removed) == (1, 1)
+    assert [b.text for b in notes(ws, "flying")] == ["Pack the bag."]
+    assert topics.read_page(ws, "flying").when == "Before flying a kite"
+
+
+def test_a_long_note_quoted_to_take_it_out_is_not_sent_back(ws):
+    assert record_reply.ask_again(ws)("<orbit-record>" + take_out("- " + "word " * 500) + "</orbit-record>") is None
+
+
 def test_a_rule_needs_the_users_own_words(ws):
     form = '<rule covers="flying">Never fly on\nSundays</rule><rule>Always deploy</rule>'
     done = do(ws, form, users=["ok. never fly on  Sundays, please"])

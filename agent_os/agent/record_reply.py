@@ -27,8 +27,9 @@ The form is the one the Orbit plugin uses (``core/record_reply.py`` there)::
   added twice, so applying a record again changes nothing.
 - ``remove`` takes out the entry whose first line has these words, with its
   detail and hidden lines; else the detail line with these words, alone. In a
-  project with topics: the entry named by its ``id:``, or quoted whole.
-  PROJECT_STATE.md only, plus the INDEX.md lines the
+  project with topics: the entry named by its ``id:``, or quoted whole; and a
+  topic's note by its first line, which goes to the topic's history.
+  Otherwise PROJECT_STATE.md only, plus the INDEX.md lines the
   message itself named as pointing at a missing path. A decision or lesson is
   replaced with ``supersedes:``.
 - The goals file takes ``add`` only while it is missing or blank.
@@ -454,9 +455,7 @@ def parse(workspace: str, reply: str | None, *, dead_lines=(), notes=()) -> Reco
                 record.blocks.append(Block(verb, rel, ok))
             if len(ok) < len(lines):
                 record.skipped.append(f"{what}: a line the message did not name as dead")
-        elif verb == "remove" and rel == TOPICS:
-            record.skipped.append(f"{what}: a note leaves its topic only when another replaces it")
-        elif verb == "remove" and rel != STATE:
+        elif verb == "remove" and rel not in (STATE, TOPICS):
             record.skipped.append(f"{what}: only PROJECT_STATE.md lines can be removed")
         else:
             record.blocks.append(Block(verb, rel, lines, topic or "", when))
@@ -487,7 +486,7 @@ def ask_again(workspace: str, *, dead_lines=(), notes=()):
             return (f"[Orbital memory] There was no record in your reply.\n\n"
                     f"{topic_record.recording(workspace, reply=True)}\n\n{topic_record._REPLY_END}")
         long = topic_record.too_long(
-            b.lines for b in record.blocks if b.rel == TOPICS)
+            b.lines for b in record.blocks if b.rel == TOPICS and b.verb == "add")
         return TOO_LONG.format("\n".join(long)) if long else None
     return again
 
@@ -885,7 +884,7 @@ def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: 
     rules = list(record.rules)
     coming = {topic_record.folder_for(b.topic) for b in record.blocks if b.rel == TOPICS and b.when}
     for b in record.blocks:
-        if b.rel != TOPICS:
+        if b.rel != TOPICS or b.verb != "add":
             continue
         name, n, said = topic_record.add_from_reply(
             workspace, b.topic, b.lines, agent=agent, session_id=session_id, attrib=attrib,
@@ -894,6 +893,19 @@ def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: 
         done.notes += said
         if n and topics.rel_page(name) not in done.files:
             done.files.append(topics.rel_page(name))
+    for b in record.blocks:                # after the adds: a topic goes with its last note
+        if b.rel != TOPICS or b.verb != "remove":
+            continue
+        for line in b.lines:
+            if not line.strip() or line[:1] == " ":
+                continue                   # a note is named by its first line
+            name, why = topic_record.take_out(workspace, line, attrib)
+            if why:
+                done.notes.append(why)
+                continue
+            done.removed += 1
+            if topics.rel_page(name) not in done.files:
+                done.files.append(topics.rel_page(name))
     if rules:
         n, said = topic_record.add_rules(workspace, rules, list(user_texts), attrib=attrib)
         done.added += n

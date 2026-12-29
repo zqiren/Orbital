@@ -69,7 +69,7 @@ _NOTE_RULES = (
     "  before: <only if doing an action does harm: that action, in a few words, as in\n"
     "    \"tagging a release\". It puts the note at the top of its topic's list. Most\n"
     "    notes, and decisions, have none>\n"
-    "  also: <the name of a second topic that needs it too>\n"
+    "  also: <a second topic, only if needed at a moment it names and this one does not; most have none>\n"
     "  replaces: <the first line of an older note that this one makes wrong, word for\n"
     "    word. Only a note you saw in this conversation>\n"
     "  unconfirmed: yes   <if you inferred it and nobody confirmed it>\n"
@@ -105,7 +105,10 @@ _REPLY_RULES = (
     "Status: add the lines that are true now. To take out or replace an entry, name it by\n"
     "its `id:` when this message shows one, else quote the whole entry with its indented\n"
     "lines. Give again the lines that still hold.\n"
-    + _NOTE_RULES
+    + _NOTE_RULES +
+    "If the work showed that a note you saw in this conversation is wrong (the code changed,\n"
+    "the user said otherwise) and no new note replaces it, take it out with a remove block.\n"
+    "Not because it is old or was not needed.\n"
     + "3. " + _RULE_RULES.replace("{always}", _ALWAYS_REPLY)
     + "A line in orbital/INDEX.md is only for a file or folder that many topics need:\n"
     + memory_entries.INDEX_LINE_RULE +
@@ -127,6 +130,9 @@ _REPLY_RULES = (
     "- <the note>\n"
     "  kind: fact\n"
     "</add>\n"
+    "<remove path=\"orbital/topics/<topic>/\">\n"
+    "- <the first line of a note that is no longer true, word for word>\n"
+    "</remove>\n"
     "<rule covers=\"<what it is about>\"><the user's words></rule>\n"
     "</orbit-record>"
 )
@@ -301,7 +307,7 @@ def _find_replaced(workspace: str, wanted: str, own: set[str]) -> tuple[str, str
     quote = memory_entries._quote_key
     line = quote(re.sub(r"\s*→\s*`?[^`→]*\.md`?\s*$", "", wanted))
     said = {quote(wanted), quote(re.sub(r"\s+\([\w-]+\)$", "", wanted)), line}
-    ident = wanted.strip().removeprefix("id:")
+    ident = re.sub(r"^[-*+]\s+", "", wanted.strip()).removeprefix("id:")
     hits = [(k.place, k.id, k.line) for k in topics.table(workspace).notes()
             if not k.place.startswith(topics._HISTORY)]
     for f in topics._OLD_FILES:
@@ -338,6 +344,25 @@ def replace_old(workspace: str, page: str, new_id: str, wanted: str, attrib: dic
             topics.change_note(workspace, page, b, topics.set_labels(b.lines, {"replaces": ",".join(ids)}),
                                attrib=attrib)
     return ""
+
+
+def take_out(workspace: str, wanted: str, attrib: dict | None = None) -> tuple[str, str]:
+    """Send the note ``wanted`` names, which an agent found wrong, to history
+    with nothing in its place: ``(the topic it left, "")``, else ``("", why
+    nothing moved)``."""
+    with topics.lock(workspace):
+        hit = _find_replaced(workspace, wanted, set())
+        if hit is None:
+            return "", f'no single note has the first line "{wanted[:120]}"; nothing was taken out'
+        where, old = hit
+        now = topics.locate(workspace, [old])
+        if old not in now:
+            return "", f"id:{old} is not in a topic yet; nothing was taken out"
+        if topic_rules.is_rule(now[old][1]):
+            return "", f"id:{old} is a rule of the user; only a newer rule of theirs replaces it"
+        if not topics.retire(workspace, old, attrib=attrib):
+            return "", f"the file of id:{old} is read-only; nothing was taken out"
+    return where, ""
 
 
 def _one_note(body: str) -> list[str] | None:
