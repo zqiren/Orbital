@@ -29,6 +29,13 @@ describe('activityLine', () => {
     ).toContain('a.md');
   });
 
+  it('a worker execute call with code shows the code line', () => {
+    const code = 'const r = await fetch("https://example.com/docs"); return await r.text()';
+    expect(
+      activityLine({ category: 'agent_output', worker_event: 'tool_call', description: 'Using execute', tool_name: 'execute', arguments: { code } }, zh),
+    ).toBe(code);
+  });
+
   it('an event with no arguments keeps the daemon text (old daemons)', () => {
     expect(activityLine({ category: 'tool_use', description: 'Thinking', tool_name: 'x' }, zh)).toBe('Thinking');
   });

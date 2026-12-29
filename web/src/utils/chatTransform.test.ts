@@ -2215,6 +2215,19 @@ describe('transformChatHistory — spec 100 enriched sub-agent capsule', () => {
     expect(cmd.result_totals).toEqual({ chars: 900, lines: 40 });
   });
 
+  it('a persisted execute row with code shows the code line', () => {
+    const code = 'const r = await fetch("https://example.com/docs"); return await r.text()';
+    const run = capsuleOf([
+      sub({
+        sub_agent_tool_rows: [
+          { name: 'execute', timestamp: TS, duration_seconds: 0, tool_call_id: 'e1', arguments: { code }, result_preview: 'ok' },
+        ],
+      }),
+    ]);
+    const row = run.items[0];
+    expect(row.type === 'tool_call_row' && row.target_description).toBe(code);
+  });
+
   it('legacy rows keep the duration-only detail', () => {
     const run = capsuleOf([
       sub({ sub_agent_tool_rows: [{ name: 'Write', timestamp: TS, duration_seconds: 1.2 }] }),
@@ -2547,6 +2560,24 @@ describe('describeWorkerTool', () => {
     expect(describeWorkerTool('Terminal', undefined, '/w', en)).toBe(
       translate('en', 'activity.usedTool', { name: 'Terminal' }),
     );
+  });
+
+  // OpenCode v2.7.0 fetches pages by running code through `execute`.
+  it('shows the code line of an execute call that carries code', () => {
+    const code = 'const r = await fetch("https://example.com/docs"); return await r.text()';
+    expect(describeWorkerTool('execute', { code }, '/w', en)).toBe(code);
+    expect(describeWorkerTool('Execute', { code, command: ' ' }, '/w', en)).toBe(code);
+  });
+
+  it('takes the first non-empty line of the code, cut at 120 characters', () => {
+    expect(describeWorkerTool('execute', { code: '\n  \n  const a = 1;  \nreturn a' }, '/w', en)).toBe('const a = 1;');
+    expect(describeWorkerTool('execute', { code: `\n${'x'.repeat(121)}\ny` }, '/w', en)).toBe(`${'x'.repeat(120)}…`);
+  });
+
+  it('keeps the shell row for an execute call that carries a command, or no code', () => {
+    for (const args of [{ command: 'npm test' }, { command: 'npm test', code: 'return 1' }, { code: ' ' }]) {
+      expect(describeWorkerTool('execute', args, '/w', en)).toBe(describeLiveActivity('shell', args, '/w', en, ''));
+    }
   });
 });
 

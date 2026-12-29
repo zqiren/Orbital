@@ -4627,6 +4627,20 @@ describe('Spec 100: live worker capsule', () => {
     expect(rows[0].textContent).toContain('ls -la');
   });
 
+  it('shows the code line of an execute call that carries code', async () => {
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    const code = 'const r = await fetch("https://example.com/docs"); return await r.text()';
+
+    await act(async () => {
+      emitWs('agent.activity', workerTool({ tool_name: 'execute', tool_call_id: 'x1', source: 'opencode', arguments: { code } }));
+    });
+
+    const row = container.querySelector('[data-testid="tool-call-row"]')!;
+    expect(row.textContent).toContain(code);
+    expect(row.textContent).not.toContain('Ran: shell');
+  });
+
   it('renders worker thinking from a worker stream delta, batched per frame', async () => {
     await renderChat({ sessionId: 's1' });
     await flushEffects();

@@ -567,6 +567,11 @@ const WORKER_TOOL_ALIASES: Record<string, string> = {
 // For any other tool: the first of these arguments that holds text.
 const WORKER_SUMMARY_ARGS = ['command', 'file_path', 'path', 'query', 'pattern', 'url', 'prompt', 'description', 'input'];
 
+function firstLine(text: string): string {
+  const line = text.trim().split('\n')[0].trim();
+  return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+}
+
 /** Spec 100: the row detail for a sub-agent's tool call, from its arguments.
  * Known tools render like the manager's own; codex's fileChange lists its
  * paths; any other tool shows its main argument, or "Used X" when it has
@@ -584,6 +589,12 @@ export function describeWorkerTool(
       .filter((p): p is string => typeof p === 'string' && p !== '');
     if (paths.length > 0) return tr('activity.edited', { path: paths.join(', ') });
   }
+  // OpenCode's `execute` runs code, not a command. One script can fetch, call
+  // other tools and more, so the row shows its first line without a verb.
+  const hasText = (v: unknown): v is string => typeof v === 'string' && v.trim() !== '';
+  if (key === 'execute' && hasText(args?.code) && !hasText(args.command)) {
+    return firstLine(args.code);
+  }
   const canonical = WORKER_TOOL_ALIASES[key];
   if (canonical && args) {
     return describeLiveActivity(canonical, args, workspace, tr, '');
@@ -592,8 +603,7 @@ export function describeWorkerTool(
     for (const k of WORKER_SUMMARY_ARGS) {
       const v = args[k];
       if (typeof v === 'string' && v.trim()) {
-        const line = v.trim().split('\n')[0];
-        return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+        return firstLine(v);
       }
     }
   }
