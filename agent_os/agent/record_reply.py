@@ -881,6 +881,11 @@ def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: 
     with topics.lock(workspace):
         if topic_record._strays(workspace):    # adding a note builds the lists anew
             topic_record.absorb(workspace)
+    # Which notes the remove blocks mean, before the adds bring others with the same line.
+    wrong = [(b.topic, line, topic_record.note_named(workspace, b.topic, line))
+             for b in record.blocks if b.rel == TOPICS and b.verb == "remove"
+             for line in b.lines if line.strip() and line[:1] != " "]      # a note is named by its first line
+    kept: set[str] = set()
     rules = list(record.rules)
     coming = {topic_record.folder_for(b.topic) for b in record.blocks if b.rel == TOPICS and b.when}
     for b in record.blocks:
@@ -888,24 +893,20 @@ def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: 
             continue
         name, n, said = topic_record.add_from_reply(
             workspace, b.topic, b.lines, agent=agent, session_id=session_id, attrib=attrib,
-            when=b.when, user_texts=user_texts, always=rules, coming=coming)
+            when=b.when, user_texts=user_texts, always=rules, coming=coming, kept=kept)
         done.added += n
         done.notes += said
         if n and topics.rel_page(name) not in done.files:
             done.files.append(topics.rel_page(name))
-    for b in record.blocks:                # after the adds: a topic goes with its last note
-        if b.rel != TOPICS or b.verb != "remove":
+    for said, line, eid in wrong:          # after the adds: a topic goes with its last note
+        name, why = topic_record.take_out(workspace, eid, kept, attrib) if eid else (
+            "", f'no single note of topic {said} has the first line "{line[:120]}"; nothing was taken out')
+        if why:
+            done.notes.append(why)
             continue
-        for line in b.lines:
-            if not line.strip() or line[:1] == " ":
-                continue                   # a note is named by its first line
-            name, why = topic_record.take_out(workspace, line, attrib)
-            if why:
-                done.notes.append(why)
-                continue
-            done.removed += 1
-            if topics.rel_page(name) not in done.files:
-                done.files.append(topics.rel_page(name))
+        done.removed += 1
+        if topics.rel_page(name) not in done.files:
+            done.files.append(topics.rel_page(name))
     if rules:
         n, said = topic_record.add_rules(workspace, rules, list(user_texts), attrib=attrib)
         done.added += n

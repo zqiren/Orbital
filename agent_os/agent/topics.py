@@ -195,9 +195,11 @@ def shown_path(path: str) -> str:
 
 def absolute(text: str, workspace: str) -> str:
     """``orbital/…`` in ``text`` as a full path: a session that works in a git
-    worktree has no ``orbital/`` folder of its own."""
+    worktree has no ``orbital/`` folder of its own. A full path of the project
+    stays, also when a folder in it is called ``my orbital``."""
     root = shown_path(orbital_dir(workspace))
-    return _ORBITAL_PATH_RE.sub(lambda _m: root + "/", text)
+    full = re.escape(shown_path(workspace).rstrip("/") + "/")
+    return re.sub(f"({full})|{_ORBITAL_PATH_RE.pattern}", lambda m: m.group(1) or root + "/", text)
 
 
 def as_shown(text: str, workspace: str) -> str:
@@ -1119,7 +1121,8 @@ def retire(workspace: str, eid: str, *, replaced_by: str = "", today: str | None
            attrib: dict | None = None) -> bool:
     """Move one note from its topic to that topic's history. The bookkeeping
     names it meanwhile, so that ``reconcile`` can finish a stopped move: the
-    files alone look the same when the user took the note back from history."""
+    files alone look the same when the user took the note back from history.
+    False when it is in no topic, or its file or the history cannot be written."""
     today = today or memory_entries._today()
     with lock(workspace):
         found = locate(workspace, [eid]).get(eid)
@@ -1128,7 +1131,7 @@ def retire(workspace: str, eid: str, *, replaced_by: str = "", today: str | None
         name, _b = found
         page = read_page(workspace, name)
         b = next((b for b in page.notes if b.id == eid), None)
-        if b is None or not page.writable or not page.file_of(b).writable:
+        if b is None or not (page.writable and page.file_of(b).writable and read_history(workspace, name).writable):
             return False
         note = set_labels(b.lines, {"retired": today, "replaced_by": replaced_by or None})
         update_state(workspace, retiring=eid)
@@ -1288,7 +1291,8 @@ class Shelf:
     lists: dict[str, list[str]] = field(default_factory=dict)     # the rows of its own notes, by list file
     loads: dict[str, float] = field(default_factory=dict)         # tokens of the rows that can be divided,
     #                                                               by part; "" are the ones without a part
-    points: list[tuple[str, str, str]] = field(default_factory=list)   # (another topic, the note's day, the row there)
+    points: list[tuple[str, int, str, str]] = field(default_factory=list)   # (another topic, the note's rank and day,
+    #                                                                          the row there)
     size: float = 0.0              # of its first list without the notes of other topics, in tokens
 
 
@@ -1410,7 +1414,7 @@ class Table:
     def _put(self, place: str, shelf: Shelf | None) -> None:
         old = self.shelves.pop(place, None)
         self.unlisted.add(place.removeprefix(_HISTORY))
-        self.unlisted.update(other for s in (old, shelf) if s for other, _day, _row in s.points)
+        self.unlisted.update(other for s in (old, shelf) if s for other, *_ in s.points)
         for k in old.notes if old else ():
             for by, name in ((self.ids, k.id), (self.said, k.said)):
                 if name:
@@ -1491,7 +1495,8 @@ def _shelf(workspace: str, place: str) -> Shelf | None:
         all(None not in x and len(set(x)) == len(x) for x in ids) and (place == TRAY or not _lacks(page)))
     for b, f in zip(page.notes, files):
         at = "" if place == TRAY else f"{place}/"
-        shelf.points += [(other, b.fields.get("touched") or b.created or "", list_line(b, f"../{at}{os.path.basename(f.path)}"))
+        shelf.points += [(other, _rank(b), b.fields.get("touched") or b.created or "",
+                          list_line(b, f"../{at}{os.path.basename(f.path)}"))
                          for other in split_ids(b.fields.get("also")) if other != place]
     if place != TRAY:
         shelf.plain = not page.body.strip() and all(f.writable and not _other_text(f) for f in page.files or ())
@@ -1542,16 +1547,18 @@ def _other_text(f: Page) -> bool:
 
 def _write_lists(workspace: str, shelf: Shelf) -> None:
     """Build the lists of a topic. The first one also has the notes of other
-    topics that name it in ``also``, the newest first and as many as fit, and
-    where its replaced notes are."""
+    topics that name it in ``also``: the user's rules, always, then as many as
+    fit, the ones that warn first and the newest first. And where its replaced
+    notes are."""
     t = table(workspace)
     if not shelf.readable or shelf.newer:
         return
     own, end = shelf.lists["_list.md"], []
     if os.path.isfile(history_path(workspace, shelf.name)):
         end.append(f"- Replaced notes of this topic → `../history/{shelf.name}.md`")
-    also = [row for _day, row in sorted(((day, row) for s in t.shelves.values() for other, day, row in s.points
-                                         if other == shelf.name), reverse=True)]
+    named = sorted(((-rank, day, row) for s in t.shelves.values() for other, rank, day, row in s.points
+                    if other == shelf.name), reverse=True)
+    also, rules = [row for _rank, _day, row in named], sum(not rank for rank, _day, _row in named)
 
     def size(rows: list[str]) -> float:
         return memory_entries.est_tokens("".join(row + "\n" for row in rows))
@@ -1563,8 +1570,8 @@ def _write_lists(workspace: str, shelf: Shelf) -> None:
     room = LIST_TOKENS - shelf.size
     if size(also) > room:
         room -= size([rest(len(also))])
-        fit = sum(used <= room for used in itertools.accumulate(size([row]) for row in also))
-        also, end = also[:fit], [*end, rest(len(also) - fit)]
+        fit = max(rules, sum(used <= room for used in itertools.accumulate(size([row]) for row in also)))
+        also, end = also[:fit], [*end, rest(len(also) - fit)] if fit < len(also) else end
     first = [*own, *also, *end]
     texts = {n: "\n".join(rows) for n, rows in {**shelf.lists, "_list.md": first or ["- No notes yet."]}.items()}
     marks, folder = t.marks[shelf.name], topic_dir(workspace, shelf.name)

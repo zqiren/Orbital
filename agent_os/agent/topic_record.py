@@ -299,18 +299,22 @@ def fold(workspace: str, note: list[str], coming=(), *, recorded: bool = False
     return [ln for i, ln in enumerate(note) if i not in gone], labels, replaces
 
 
-def _find_replaced(workspace: str, wanted: str, own: set[str]) -> tuple[str, str] | None:
+def _find_replaced(workspace: str, wanted: str, own: set[str], topic: str = "") -> tuple[str, str] | None:
     """``(where, id)`` of the one note whose first line or id is ``wanted``.
     It may be the note's line in a list: with ``→ `file.md` `` after it, and
-    cut with an ellipsis."""
+    cut with an ellipsis. ``topic``: only a note there, as it is on disk now,
+    and no word of the line is left out."""
     from agent_os.agent import topic_move
     quote = memory_entries._quote_key
     line = quote(re.sub(r"\s*→\s*`?[^`→]*\.md`?\s*$", "", wanted))
-    said = {quote(wanted), quote(re.sub(r"\s+\([\w-]+\)$", "", wanted)), line}
+    said = {quote(wanted), line} | ({quote(re.sub(r"\s+\([\w-]+\)$", "", wanted))} if not topic else set())
     ident = re.sub(r"^[-*+]\s+", "", wanted.strip()).removeprefix("id:")
-    hits = [(k.place, k.id, k.line) for k in topics.table(workspace).notes()
-            if not k.place.startswith(topics._HISTORY)]
-    for f in topics._OLD_FILES:
+    table = topics.table(workspace)
+    if topic:
+        table.read(topic)
+    hits = [(k.place, k.id, k.line) for k in table.notes()
+            if (k.place == topic if topic else not k.place.startswith(topics._HISTORY))]
+    for f in topics._OLD_FILES if not topic else ():
         hits += [(f, b.id, memory_entries._bullet_key(b)) for b in topic_move.old_notes(workspace, f)]
     hits = [h for h in hits if h[1] and h[1] not in own]
     found = [h for h in hits if h[1] == ident or h[2] in said]
@@ -336,7 +340,7 @@ def replace_old(workspace: str, page: str, new_id: str, wanted: str, attrib: dic
         if where in topics._OLD_FILES:
             topic_move.retire_old(workspace, where, old, page, new_id, attrib)
         elif not topics.retire(workspace, old, replaced_by=new_id, attrib=attrib):
-            return f"the file of id:{old} is read-only; nothing was replaced"
+            return f"the file of id:{old} or its topic's history cannot be written; nothing was replaced"
         now = topics.locate(workspace, [new_id])
         if new_id in now:
             b = now[new_id][1]
@@ -346,22 +350,29 @@ def replace_old(workspace: str, page: str, new_id: str, wanted: str, attrib: dic
     return ""
 
 
-def take_out(workspace: str, wanted: str, attrib: dict | None = None) -> tuple[str, str]:
-    """Send the note ``wanted`` names, which an agent found wrong, to history
-    with nothing in its place: ``(the topic it left, "")``, else ``("", why
-    nothing moved)``."""
+def note_named(workspace: str, said_topic: str, wanted: str) -> str | None:
+    """The id of the one note in the topic an agent calls ``said_topic`` whose
+    first line or id is ``wanted``."""
     with topics.lock(workspace):
-        hit = _find_replaced(workspace, wanted, set())
-        if hit is None:
-            return "", f'no single note has the first line "{wanted[:120]}"; nothing was taken out'
-        where, old = hit
-        now = topics.locate(workspace, [old])
-        if old not in now:
-            return "", f"id:{old} is not in a topic yet; nothing was taken out"
-        if topic_rules.is_rule(now[old][1]):
-            return "", f"id:{old} is a rule of the user; only a newer rule of theirs replaces it"
-        if not topics.retire(workspace, old, attrib=attrib):
-            return "", f"the file of id:{old} is read-only; nothing was taken out"
+        name = topic_named(workspace, said_topic)
+        hit = _find_replaced(workspace, wanted, set(), name) if name else None
+    return hit[1] if hit else None
+
+
+def take_out(workspace: str, eid: str, kept, attrib: dict | None = None) -> tuple[str, str]:
+    """Send note ``eid``, which an agent found wrong, to history with nothing
+    in its place: ``(the topic it left, "")``, else ``("", why nothing
+    moved)``. ``kept``: see ``add_from_reply``."""
+    with topics.lock(workspace):
+        where, b = topics.locate(workspace, [eid]).get(eid, ("", None))
+        if b is None:
+            return "", f"id:{eid} is in no topic any more; nothing was taken out"
+        if topics.words(b) in kept:
+            return "", f"id:{eid} says what this record adds; nothing was taken out"
+        if topic_rules.is_rule(b):
+            return "", f"id:{eid} is a rule of the user; only a newer rule of theirs replaces it"
+        if not topics.retire(workspace, eid, attrib=attrib):
+            return "", f"the file of id:{eid} or its topic's history cannot be written; nothing was taken out"
     return where, ""
 
 
@@ -667,7 +678,7 @@ def too_long(blocks) -> list[str]:
 def add_from_reply(workspace: str, said_name: str, lines: list[str], *, agent: str,
                    session_id: str | None, attrib: dict, when: str = "", today: str | None = None,
                    user_texts=(), always: list[tuple[str, str]] | None = None,
-                   coming=()) -> tuple[str, int, list[str]]:
+                   coming=(), kept: set[str] | None = None) -> tuple[str, int, list[str]]:
     """The notes of one add block into the topic the agent named: ``(the topic
     or the tray, how many, remarks)``. A topic that does not exist is made with
     its first note when the block says ``when`` to look there; without that the
@@ -675,7 +686,8 @@ def add_from_reply(workspace: str, said_name: str, lines: list[str], *, agent: s
     added again. A rule has to be in the user's words, else it is an ordinary
     note; one that has no topic to go to is added to ``always`` for
     ``add_rules``. ``coming``: the folder names of the topics the whole reply
-    makes, which an ``also:`` may name."""
+    makes, which an ``also:`` may name. ``kept`` gets the words of the notes
+    not added because the project has them."""
     heard = [topic_rules.plain(t) for t in user_texts]
     always = [] if always is None else always
     said: list[str] = []
@@ -703,6 +715,8 @@ def add_from_reply(workspace: str, said_name: str, lines: list[str], *, agent: s
                 elif len(note) == 1:
                     note = ["- " + words]
             if labels.get("kind") != "rule" and topics.standing(workspace, topics.words(note)):
+                if kept is not None:
+                    kept.add(topics.words(note))
                 continue
             stamp = topics.make_note(note[0][len(b.prefix):], note[1:], by=agent,
                                      session=session_id or "", **labels)

@@ -1091,7 +1091,7 @@ def busy_project(ws, kind, monkeypatch):
         monkeypatch.setattr(topics, "INDEX_LINES", 3)
         monkeypatch.setattr(topic_tidy, "JOIN_EVERY", 4)
         compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
-        topics.update_state(ws, files_done={"index:files": None, "index:join": [99, 9999]}[kind])
+        topics.update_state(ws, files_asked={"index:files": None, "index:join": [99, 9999]}[kind])
     topics.reconcile(ws)
     return StandIn(5)
 

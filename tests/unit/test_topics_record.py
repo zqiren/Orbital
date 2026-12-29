@@ -495,7 +495,7 @@ def test_the_reply_form_can_take_out_a_wrong_note_and_the_tools_form_cannot(ws):
 
 @pytest.mark.parametrize("line", ["- Wind over 20 breaks the frame.", "Wind over 20 breaks the frame.",
                                   "- Wind over 20 breaks the frame. → `wind.md`", "- id:wind"])
-@pytest.mark.parametrize("name", ["flying", "buying"])
+@pytest.mark.parametrize("name", ["flying", "Flying"])
 def test_a_note_found_wrong_goes_to_its_topics_history_as_it_was(ws, line, name):
     before = notes(ws, "flying")[0]
     done = do(ws, take_out(line, name))
@@ -537,7 +537,8 @@ def test_a_rule_of_the_user_is_not_taken_out(ws):
 def test_a_note_still_in_an_old_file_stays_there(ws):
     put(ws, "LESSONS.md", "# Lessons\n\n- Dry the kite first.\n  <!--mem id:dry created:2026-01-01-->\n")
     assert topic_record._find_replaced(ws, "- Dry the kite first.", set()) == ("LESSONS.md", "dry")
-    assert topic_record.take_out(ws, "- Dry the kite first.") == ("", "id:dry is not in a topic yet; nothing was taken out")
+    for name in ("flying", "_tray"):
+        assert topic_record.note_named(ws, name, "- Dry the kite first.") is None
     assert "Dry the kite first." in text(ws, "LESSONS.md")
 
 

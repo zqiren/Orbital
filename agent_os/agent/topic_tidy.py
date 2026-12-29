@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 TRAY_SORT_AT = 10               # new notes in the tray since the last sort
 TOPIC_NEEDS = 3                 # notes that share a moment before a topic is made
 JOIN_EVERY = 10                 # more topics than at the last question about joining them
+DIVIDE_SHARE = 0.1              # of a list's limit: fewer notes that can move do not start a division
 COMPARE_AT = 10                 # new notes in a topic since it was last compared
 BATCH_TOKENS = 8000             # note text in one question
 PLAN_TOKENS = 12000             # headlines in one question
@@ -745,11 +746,13 @@ def _list_row(b: state_blocks.Block) -> str:
 
 def _divide_jobs(workspace: str, name: str):
     """A list that is too long is divided into parts. Rules and warnings stay
-    in the first list, which may be too long because of them alone; the notes
-    of other topics only fill it up (``topics._write_lists``)."""
+    in the first list, which may be too long because of them alone: then the
+    few other notes are not asked about. The notes of other topics only fill
+    it up (``topics._write_lists``)."""
     shelf = topics.table(workspace).shelves[name]
     for part, size in sorted(shelf.loads.items()):
-        if shelf.writable and (size if part else shelf.size) > topics.LIST_TOKENS:
+        if shelf.writable and (size if part else shelf.size) > topics.LIST_TOKENS \
+                and size > topics.LIST_TOKENS * DIVIDE_SHARE:
             yield _divide_job(workspace, name, part)
 
 
@@ -821,7 +824,7 @@ def _divide_job(workspace: str, name: str, part: str) -> Job | None:
 
 def _naming(workspace: str, name: str) -> list[str]:
     """The topics, and the tray, with a note that names topic ``name`` in ``also``."""
-    return [s.name for s in topics.table(workspace).shelves.values() if any(other == name for other, _day, _row in s.points)]
+    return [s.name for s in topics.table(workspace).shelves.values() if any(other == name for other, *_ in s.points)]
 
 
 def _rename_also(workspace: str, was: str, now: str, only: set[str] | None = None) -> None:
@@ -982,10 +985,10 @@ def _index_jobs(workspace: str):
 
     def due() -> bool:
         """Is that too much, and was the step not tried at about this size?"""
-        now, done = size(), state.get("files_done")
+        now, done = size(), state.get("files_asked")
         if now[0] <= topics.INDEX_LINES and now[1] <= topics.INDEX_TOKENS:
             if done:
-                topics.update_state(workspace, files_done=None)
+                topics.update_state(workspace, files_asked=None)
             return False
         return not done or now[0] >= done[0] + 10 or now[1] >= done[1] + 300
     t = topics.table(workspace)
@@ -1011,13 +1014,17 @@ def _index_jobs(workspace: str):
                     topics.add_notes(workspace, name, [topics.make_note(line[2:], kind="file")])
                 _drop_key_lines(workspace, set(picked))
                 topics.refresh(workspace, picked.values())
-                topics.update_state(workspace, files_done=size())
+                topics.update_state(workspace, files_asked=size())
         yield Job("index:files", str(len(keys)), prompt, apply)
 
+    count, mark = len(t.topics()), state.get("joined_at") or 0
+    if count < mark:                           # topics left in another way: "more" is more than now
+        topics.update_state(workspace, joined_at=count)
+        mark = count
     # Other text in a topic's folder would stay behind.
     asked = {p.name: p for p in pages
              if p.plain and ((h := t.shelves.get(topics._HISTORY + p.name)) is None or h.writable)}
-    if len(asked) < 2 or len(t.topics()) < (state.get("joined_at") or 0) + JOIN_EVERY:
+    if len(asked) < 2 or count < mark + JOIN_EVERY:
         return
     prompt = (_HEAD + "\nSome of these topics are one subject of work under several names. Join those.\n" + _SUBJECT
               + "Join nothing only because it is small. \"into\" is the topic whose name fits the whole subject\n"
@@ -1034,6 +1041,7 @@ def _index_jobs(workspace: str):
         if not isinstance(joins, list):
             raise BadAnswer("no joins in the answer")
         used: set[str] = set()
+        gone: set[str] = set()
         with guarded(workspace):
             for j in joins:
                 info = _topic_fields({**j, "name": "x"}) if isinstance(j, dict) else None
@@ -1046,11 +1054,14 @@ def _index_jobs(workspace: str):
                     logger.info("memory tidy of %s: %s not joined, the when line is too long", workspace, sorted(group))
                     continue
                 used |= group
+                gone.update(others)
                 for n in dict.fromkeys(others):
                     _join(workspace, into, asked[n])
                 _set_header(workspace, into, asked[into], title=info["title"], when=info["when"])
             topics.refresh(workspace, used)
-            topics.update_state(workspace, joined_at=len(topics.table(workspace).topics()))
+            # A planned topic without a folder is offered for notes (``_known_topics``).
+            plan = [p for p in topics.read_state(workspace).get("plan") or [] if p["name"] not in gone]
+            topics.update_state(workspace, plan=plan or None, joined_at=len(topics.table(workspace).topics()))
     yield Job("index:join", ",".join(asked), prompt, join)
 
 
