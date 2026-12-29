@@ -83,6 +83,13 @@ def strip_supervisor(text: str) -> str:
     return _BLOCK_RE.sub("", text)
 
 
+def says_on(texts) -> bool:
+    """Whether the last line in ``texts`` (user messages as the model received
+    them, oldest first) is the on line."""
+    blocks = [b for t in texts if isinstance(t, str) for b in _BLOCK_RE.findall(t)]
+    return bool(blocks) and OFF_TEXT not in blocks[-1]
+
+
 def read_state(value) -> dict:
     """The stored state, tolerant of anything a log may hold."""
     if not isinstance(value, dict):

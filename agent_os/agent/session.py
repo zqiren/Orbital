@@ -1645,8 +1645,8 @@ def rewound_session_lines(text: str, cut: ForkCut,
     ``sub_agent_thread`` record per handle that had one (its native thread
     remembers the removed turns) and the new ``sub_agent_fork`` rows.
 
-    ``session_start`` takes one change, ``pinned_target`` = the edited row's
-    target."""
+    ``session_start`` is ``cut.start_meta`` with ``pinned_target`` = the
+    edited row's target."""
     edited = cut.edited
     target = edited.get("target")
     target = target if isinstance(target, str) and target else None
@@ -1669,8 +1669,9 @@ def rewound_session_lines(text: str, cut: ForkCut,
                 continue
             if row.get("event") == "session_start" and not saw_start:
                 saw_start = True
-                if row.get("pinned_target") != target:
-                    line = json.dumps({**row, "pinned_target": target}, ensure_ascii=False)
+                if row != cut.start_meta or row.get("pinned_target") != target:
+                    line = json.dumps({**cut.start_meta, "pinned_target": target},
+                                      ensure_ascii=False)
             lines.append(line + "\n")
             continue
         if row.get("role") == "user" and row.get("timestamp") == edited.get("timestamp"):

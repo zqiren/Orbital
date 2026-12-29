@@ -227,6 +227,91 @@ def test_a_workers_own_command_goes_out_alone(env):
     assert env.sub.sent[-1] == "next" + sup.off_block()
 
 
+# ── an edited message, a retry, a fork (spec 230) ───────────────────────
+
+
+def _cut(env, n, **body):
+    """Cut before the ``n``-th user message: in place, or into a new session
+    (``in_place=False``)."""
+    at = [r["timestamp"] for r in env.rows() if r.get("role") == "user"][n]
+    r = env.client.post(f"/api/v2/agents/{env.pid}/sessions/{SID}/fork",
+                        json={"at": at, "in_place": True, **body})
+    assert r.status_code == 200, r.text
+    return r.json()["session_id"]
+
+
+@pytest.mark.parametrize("in_place", [True, False])
+def test_editing_the_message_with_the_off_line_puts_it_back(env, in_place):
+    env.send("one", supervisor=True)
+    env.send("two", supervisor=False)
+    sid = _cut(env, 1, in_place=in_place)
+    env.send("two, edited", session_id=sid)
+    env.send("three", session_id=sid)
+    env.path = os.path.join(os.path.dirname(env.path), f"{sid}.jsonl")
+    assert env.users() == ["one" + sup.on_block(sup.MANAGER_SEAT),
+                           "two, edited" + sup.off_block(), "three"]
+
+
+def test_editing_the_only_message_with_the_on_line(env):
+    """Still on: the line comes back. Off since: nothing kept says on, so
+    there is nothing to take back."""
+    env.send("one", supervisor=True)
+    _cut(env, 0)
+    env.send("one, edited")
+    assert env.users() == ["one, edited" + sup.on_block(sup.MANAGER_SEAT)]
+    _cut(env, 0)
+    env.send("one, edited again", supervisor=False)
+    assert env.users() == ["one, edited again"]
+
+
+def test_a_retry_after_the_off_line_needs_no_second_one(env):
+    """A retry cuts nothing: the row with the off line stays before it."""
+    env.send("one", supervisor=True)
+    env.send("two", supervisor=False)
+    env.send(env.users()[1], retry=True)
+    assert env.users()[1:] == ["two" + sup.off_block(), "two"]
+
+
+@pytest.mark.parametrize("cut, want", [
+    (1, "edited" + sup.off_block()),    # its thread keeps the on line
+    (2, "edited"),                      # and the off line after it
+])
+def test_an_edit_reads_what_a_pinned_claude_code_was_told_from_its_own_log(
+        env, tmp_path, monkeypatch, cut, want):
+    from agent_os.agent.transports.sdk_transport import SDKTransport, prompt_uuid_for
+    env.send("one", target=SEAT, supervisor=True)
+    env.send("two", target=SEAT, supervisor=False)
+    env.send("three", target=SEAT)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    native = "11111111-aaaa-4bbb-8ccc-000000000001"
+    folder = tmp_path / "claude" / "projects" / SDKTransport.claude_project_slug(env.ws)
+    folder.mkdir(parents=True)
+    with open(folder / f"{native}.jsonl", "w", encoding="utf-8") as fh:
+        for i, text in enumerate(env.sub.sent):
+            fh.write(json.dumps({"type": "user", "uuid": prompt_uuid_for(f"d{i}"),
+                                 "parentUuid": f"a{i - 1}" if i else None,
+                                 "message": {"role": "user", "content": text}}) + "\n")
+            fh.write(json.dumps({"type": "assistant", "uuid": f"a{i}",
+                                 "message": {"role": "assistant", "content": []}}) + "\n")
+    # The dispatch marker each prompt gets, right after its row.
+    log = []
+    for row in env.rows():
+        log.append(row)
+        if row.get("role") == "user":
+            n = sum(r.get("role") == "user" for r in log) - 1
+            log.append({"role": "system", "content": "[Sub-agent] dispatched",
+                        "timestamp": row["timestamp"],
+                        "_meta": {"handle": SEAT, "dispatch_id": f"d{n}"}})
+    log.append({"role": "meta", "event": "sub_agent_thread", "handle": SEAT,
+                "thread": {"session_id": native}})
+    with open(env.path, "w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(r) + "\n" for r in log)
+    _cut(env, cut)
+    assert [r["at_uuid"] for r in env.rows() if r.get("event") == "sub_agent_fork"] == [f"a{cut - 1}"]
+    env.send("edited", target=SEAT)
+    assert env.sub.sent[-1] == want
+
+
 # ── who does the work ───────────────────────────────────────────────────
 
 

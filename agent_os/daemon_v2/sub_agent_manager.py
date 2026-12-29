@@ -30,7 +30,7 @@ from agent_os.agent import topic_move, topics
 from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
-from agent_os.agent.supervisor import strip_supervisor
+from agent_os.agent.supervisor import says_on, strip_supervisor
 from agent_os.agents.setup_engine import StaleOkView
 from agent_os.agents.setup_types import AgentSetupStatus, handshake_failed
 from agent_os.daemon_v2.job_launcher import ensure_launcher, worker_instructions
@@ -1640,6 +1640,17 @@ class SubAgentManager:
             any(t.startswith(BLOCK_START) or f"\n{BLOCK_START}" in t for t in texts)
             for texts in SDKTransport.prompts_around(native_path, row["at_uuid"]))
         return kept and not dropped
+
+    @staticmethod
+    def native_fork_says_on(workspace: str, row: dict) -> bool:
+        """Whether Delegate only's last line in the native fork ``row`` names
+        is the on line. Read from the native log: the chat's rows for a
+        worker do not hold the line. Blocking."""
+        from agent_os.agent.transports.sdk_transport import SDKTransport
+
+        kept, _dropped = SDKTransport.prompts_around(
+            SDKTransport.resume_source_path(workspace, row["from_session_id"]), row["at_uuid"])
+        return says_on(kept)
 
     def cut_sent_views(self, workspace: str, project_id: str, session_ids: set[str],
                        handles, fork_rows: list[dict]) -> None:

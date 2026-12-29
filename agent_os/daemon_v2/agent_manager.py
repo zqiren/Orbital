@@ -41,7 +41,8 @@ from agent_os.agent.prompt_builder import PromptBuilder, PromptContext
 from agent_os.agent.providers.openai_compat import LLMProvider
 from agent_os.agent.session import REWOUND_DIRNAME, Session, persist_user_row
 from agent_os.agent.supervisor import (
-    read_state as read_supervisor_state, seat_of, step as supervisor_step,
+    MANAGER_SEAT, read_state as read_supervisor_state, says_on, seat_of,
+    step as supervisor_step,
 )
 from agent_os.agent.tools.registry import ToolRegistry
 from agent_os.agent.project_paths import ProjectPaths
@@ -7061,22 +7062,35 @@ class AgentManager:
     def _read_and_cut(self, project_id: str, path: str, workspace: str,
                       at: str | None):
         """``(text, cut, claude fork rows)`` of a session log, for a fork and
-        an edit in place. The caller holds the file lock; off the loop."""
+        an edit in place. The caller holds the file lock; off the loop.
+
+        ``cut.start_meta`` gets the Delegate only ``told`` of the cut chat:
+        a cut can remove the off line and keep the on line before it."""
         from agent_os.agent.session import cut_for_fork
         # The same lenient decode Session.load uses (spec 141), so the cut
         # sees exactly the rows a reload would.
         text = read_text_lenient_raising(path)
         cut = cut_for_fork(text, at)
         fork_rows: list[dict] = []
+        supervisor = (cut.start_meta or {}).get("supervisor")
+        told = [MANAGER_SEAT] if says_on(
+            r.get("content") for r in cut.kept if r.get("role") == "user") else []
         sam = self._sub_agent_manager
         if workspace and cut.threads and sam is not None and hasattr(
                 sam, "claude_fork_rows"):
             try:
-                fork_rows = sam.claude_fork_rows(workspace, cut.threads, cut.after)
+                rows = sam.claude_fork_rows(workspace, cut.threads, cut.after)
+                if supervisor:
+                    told += [r["handle"] for r in rows
+                             if sam.native_fork_says_on(workspace, r)]
+                fork_rows = rows
             except Exception:
                 logger.warning("fork: native fork points of %s (%s) could not be "
                                "read — workers start fresh with the recap",
                                project_id, path, exc_info=True)
+        if supervisor:
+            cut.start_meta["supervisor"] = {
+                **read_supervisor_state(supervisor), "told": told}
         return text, cut, fork_rows
 
     # ------------------------------------------------------------------
