@@ -175,7 +175,7 @@ def _from_topics(workspace: str, files: list[dict]) -> list[dict]:
         for b in page.notes:
             key = "decisions" if b.fields.get("kind") == "decision" else "lessons"
             notes[key].append({**entry_of(page.lines, b), "section": page.title})
-    index = tokens("\n".join(topic_views.index_lines(workspace)))
+    index = tokens(topics.as_shown("\n".join(topic_views.index_lines(workspace)), workspace))
     out = []
     for f in files:
         if f["key"] in notes:

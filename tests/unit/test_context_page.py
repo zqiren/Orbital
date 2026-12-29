@@ -201,7 +201,7 @@ def test_a_project_with_topic_files_shows_the_same_four_names(tmp_path, monkeypa
 
 
 def test_the_paths_of_a_project_with_topics_are_its_note_files(tmp_path, monkeypatch):
-    from agent_os.agent import topics
+    from agent_os.agent import topic_views, topics
     monkeypatch.setattr(topics, "ENABLED", True)
     ws = str(tmp_path)
     at = os.path.join(ws, "orbital", "topics")
@@ -216,6 +216,10 @@ def test_the_paths_of_a_project_with_topics_are_its_note_files(tmp_path, monkeyp
     assert files["decisions"]["paths"] == ["orbital/DECISIONS.md", *notes]
     assert files["lessons"]["paths"] == ["orbital/LESSONS.md", *notes]
     assert len(files["decisions"]["entries"]) == 1 and len(files["lessons"]["entries"]) == 2
+    # What it loads is the index as a session is sent it: the address once.
+    sent = topic_views.for_worker(ws, "pi", None, new_thread=True)[0]
+    index = sent.split(topic_views.HOW + "\n")[1].split("\n\n")[0]
+    assert "→ `flying`" in index and files["lessons"]["loads"] == memory.tokens(index)
 
 
 # -------------------------------------------------------------- assembly

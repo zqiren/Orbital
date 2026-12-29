@@ -154,7 +154,7 @@ def test_the_index_and_the_brief_name_full_paths_for_a_worktree_session(topic_ws
         topic_ws, "pi", None, new_thread=True,
         working=_worker(topic_ws, working_dir="/wt/fix", base_branch="main")._orbital_working_rules())
     assert "started from `main`: /wt/fix" in text
-    assert f"`{topics.shown_path(topic_ws)}/orbital/topics/flying/_list.md`" in text
+    assert f"open `{topics.shown_path(topic_ws)}/orbital/topics/<name>/_list.md`" in text and "→ `flying`" in text
     assert "`orbital/" not in text
 
 
