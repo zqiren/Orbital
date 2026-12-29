@@ -708,11 +708,8 @@ def _apply_settings_fields(req: UpdateSettingsRequest, current) -> None:
 
     # Write user preferences content to file
     if req.user_preferences_content is not None:
-        prefs_path = current.user_preferences_path
-        if not prefs_path:
-            # Default path
-            prefs_path = os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
-            current.user_preferences_path = prefs_path
+        from agent_os.daemon_v2.settings_store import resolve_preferences_path
+        prefs_path = current.user_preferences_path = resolve_preferences_path(current)
         os.makedirs(os.path.dirname(prefs_path), exist_ok=True)
         with open(prefs_path, "w", encoding="utf-8") as f:
             f.write(req.user_preferences_content)

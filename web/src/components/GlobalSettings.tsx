@@ -127,7 +127,10 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
 
   useEffect(() => {
     fetch(`${API_BASE}/api/v2/settings`)
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then(data => {
         setUserPreferences(data.user_preferences_content || '');
         setUserMemory(data.user_memory_content || '');
@@ -136,7 +139,9 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
         setFallbackModels(data.llm?.fallback_models || []);
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      // Stay "loading": the fields are still empty, and a save from an
+      // editable empty field would replace the stored value.
+      .catch(() => {});
   }, []);
 
   // Deep link: same shared section-scroll as project settings' anchor.
@@ -325,15 +330,17 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
               </SettingsSection>
 
               <SettingsSection id="fallback-models">
-                <FallbackModelsEditor
-                  models={fallbackModels}
-                  onChange={(next) => {
-                    setFallbackModels(next);
-                    saveNow({ llm_fallback_models: next });
-                  }}
-                  cards={cards}
-                  defaultCardId={defaultCardId}
-                />
+                <fieldset disabled={loading} className="min-w-0 disabled:opacity-50">
+                  <FallbackModelsEditor
+                    models={fallbackModels}
+                    onChange={(next) => {
+                      setFallbackModels(next);
+                      saveNow({ llm_fallback_models: next });
+                    }}
+                    cards={cards}
+                    defaultCardId={defaultCardId}
+                  />
+                </fieldset>
               </SettingsSection>
             </SettingsGroup>
 

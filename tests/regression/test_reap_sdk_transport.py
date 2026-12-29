@@ -43,6 +43,9 @@ def _find_claude() -> str | None:
 
 CLAUDE = _find_claude()
 
+# Runs a real Claude Code turn: opt-in, like the other live tests.
+pytestmark = pytest.mark.live_daemon
+
 
 def _alive(pid: int) -> bool:
     try:
