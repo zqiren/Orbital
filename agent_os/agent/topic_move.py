@@ -294,7 +294,8 @@ def back_up(workspace: str) -> str | None:
     files = {rel: topics._read_bytes(os.path.join(root, rel)) for rel in _memory_files(workspace)}
     if any(raw is None for raw in files.values()):
         raise MoveFailed("a memory file cannot be read")
-    if not any(files.get(f) for f in (*LIVE, *ARCHIVES, *topics._STATUS_FILES, "INDEX.md")):
+    if not any(raw and (f in (*LIVE, *ARCHIVES, *topics._STATUS_FILES, "INDEX.md") or f.startswith("topics/"))
+               for f, raw in files.items()):
         return None
     home = os.path.join(root, "backups")
     for n in sorted(os.listdir(home), reverse=True) if os.path.isdir(home) else []:
@@ -495,8 +496,11 @@ def _parts_whole(parts: list[state_blocks.Block], original: state_blocks.Block) 
 def settle(workspace: str) -> None:
     """Bring old files and topics in step, without a model: take away what a
     stopped move left behind, send new notes in the old files to the tray and
-    replaced ones to the topic that replaced them, then the usual upkeep."""
+    replaced ones to the topic that replaced them, then the usual upkeep.
+    Before all that, the topics of a development build become folders."""
+    from agent_os.agent import topic_pages
     with topics.lock(workspace):
+        topic_pages.convert(workspace)
         state = topics.read_state(workspace)
         known = {f: list(ids) for f, ids in (state.get("pending") or {}).items()}
         had = {f: list(ids) for f, ids in known.items()}

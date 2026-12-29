@@ -564,8 +564,9 @@ _told: set[str] = set()
 
 
 def _tell_unconverted(workspace: str) -> None:
-    """A development build kept one file per topic, and an agent may put a
-    file beside the folders. Those are left alone."""
+    """An agent may put a file beside the folders, and a page of an earlier
+    build may be one that cannot be converted (``topic_pages``). Those are
+    left alone."""
     folder = topics_dir(workspace)
     try:
         loose = {os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".md") and n[0] not in "_."}

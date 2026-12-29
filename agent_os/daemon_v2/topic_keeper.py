@@ -111,6 +111,8 @@ class TopicKeeper:
                    handle: str) -> None:
         from agent_os.agent import memory_editor
         try:
+            if topics.read_state(workspace).get("told") is False:      # ``topic_pages`` has just changed it
+                await self._say_started(project_id, session_id, workspace)
             if topic_tidy.paused(workspace):
                 return
             job = await asyncio.to_thread(topic_tidy.next_job, workspace)
