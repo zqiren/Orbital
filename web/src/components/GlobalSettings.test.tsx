@@ -21,7 +21,11 @@ vi.mock('../hooks/useCredentialCards', () => ({
 vi.mock('./CredentialCards', () => ({ default: () => null }));
 vi.mock('./CredentialStore', () => ({ default: () => null }));
 vi.mock('./BrowserSignInCard', () => ({ default: () => null }));
-vi.mock('./PairPhone', () => ({ default: () => null }));
+vi.mock('./PairPhone', () => ({
+  default: ({ connectRequest }: { connectRequest?: number }) => (
+    <div data-testid="pair-phone-stub" data-connect-request={String(connectRequest ?? '')} />
+  ),
+}));
 vi.mock('./SubAgentSettings', () => ({ default: () => null }));
 vi.mock('./ConnectorSettings', () => ({ default: () => null }));
 vi.mock('./TelemetrySettings', () => ({ default: () => null }));
@@ -32,7 +36,7 @@ vi.mock('./SettingsRail', async (orig) => ({
   default: () => null,
 }));
 
-import GlobalSettings, { requestedSettingsSection } from './GlobalSettings';
+import GlobalSettings, { requestedPhoneConnect, requestedSettingsSection } from './GlobalSettings';
 import { translate } from '../i18n/useT';
 
 const SETTINGS = {
@@ -428,6 +432,29 @@ describe('GlobalSettings — user memory routing hint', () => {
     })));
     await renderLoaded();
     expect(screen.queryByTestId('user-memory-routing-hint')).not.toBeInTheDocument();
+  });
+});
+
+describe('requestedPhoneConnect — the open-global-settings event (spec 240)', () => {
+  it('is true only for detail.connectPhone === true', () => {
+    const ev = (detail?: unknown) => new CustomEvent('open-global-settings', { detail });
+    expect(requestedPhoneConnect(ev({ section: 'phone-pairing', connectPhone: true }))).toBe(true);
+    for (const detail of [undefined, null, 'x', {}, { section: 'phone-pairing' }, { connectPhone: 1 }, { connectPhone: 'true' }]) {
+      expect(requestedPhoneConnect(ev(detail))).toBe(false);
+    }
+    expect(requestedPhoneConnect(new Event('open-global-settings'))).toBe(false);
+  });
+});
+
+describe('GlobalSettings — the phone connect request (spec 240)', () => {
+  it('hands the request to Phone Pairing, and none when there is none', async () => {
+    const view = render(<GlobalSettings onBack={vi.fn()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('pair-phone-stub').getAttribute('data-connect-request')).toBe('');
+
+    view.rerender(<GlobalSettings onBack={vi.fn()} scrollToSection="phone-pairing" scrollRequest={1} phoneConnectRequest={1} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('pair-phone-stub').getAttribute('data-connect-request')).toBe('1');
   });
 });
 

@@ -25,7 +25,8 @@ import {
 
 /**
  * On a phone, once each (spec 211): move a Wi-Fi-paired phone to the
- * anywhere address (one tap, no second scan), "Add to Home Screen to get
+ * any-network address (one tap, no second scan; offered only while the
+ * computer has it on and its tunnel is connected), "Add to Home Screen to get
  * notifications" on an iPhone in Safari, then "turn on notifications" from a
  * tap. Each is dismissed for good with ×; Settings → Phone keeps the same
  * actions. Also starts the service worker and re-sends a granted

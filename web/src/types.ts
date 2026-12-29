@@ -1610,7 +1610,7 @@ export interface PairingChangedEvent {
   type: 'pairing.changed';
 }
 
-/** Spec 211: the "Reach this computer from anywhere" switch changed (global). */
+/** Spec 211/240: the state of any-network phone access changed (global). */
 export interface PhoneAnywhereChangedEvent {
   type: 'phone.anywhere.changed';
   state: import('./phone/anywhere').AnywhereState;

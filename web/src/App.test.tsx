@@ -193,4 +193,35 @@ describe('App — the open-global-settings event', () => {
 
     expect(lastSettingsProps().scrollToSection).toBeUndefined();
   });
+
+  // Spec 240: only the sidebar's phone button asks to connect a phone.
+  it('carries a connect request only for an event that asks for one', async () => {
+    await renderApp('connected');
+
+    await openSettings({ section: 'phone-pairing' });
+    expect(lastSettingsProps().phoneConnectRequest).toBe(0);
+    await openSettings();
+    expect(lastSettingsProps().phoneConnectRequest).toBe(0);
+
+    await openSettings({ section: 'phone-pairing', connectPhone: true });
+    const first = lastSettingsProps().phoneConnectRequest as number;
+    expect(first).toBeGreaterThan(0);
+
+    // A second click on the button is a new request.
+    await openSettings({ section: 'phone-pairing', connectPhone: true });
+    expect(lastSettingsProps().phoneConnectRequest).toBeGreaterThan(first);
+  });
+
+  it('a connect request does not wait for a later visit to Settings', async () => {
+    await renderApp('connected');
+    await openSettings({ section: 'phone-pairing', connectPhone: true });
+    expect(lastSettingsProps().phoneConnectRequest).toBeGreaterThan(0);
+
+    await act(async () => {
+      (lastSettingsProps().onBack as () => void)();
+    });
+    await openSettings({ section: 'llm' });
+
+    expect(lastSettingsProps().phoneConnectRequest).toBe(0);
+  });
 });

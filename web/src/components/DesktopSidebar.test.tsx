@@ -123,7 +123,7 @@ describe('DesktopSidebar — the footer', () => {
     expect(line()).toHaveTextContent('Disconnected');
   });
 
-  it('the phone button sits after Settings, outside it, and opens Settings at Phone Pairing', () => {
+  it('the phone button sits after Settings, outside it, and opens Settings at Phone Pairing with a connect request', () => {
     render(<Harness />);
     const settings = id('sidebar-settings');
     const phone = id('sidebar-phone');
@@ -136,7 +136,8 @@ describe('DesktopSidebar — the footer', () => {
     fireEvent.click(phone);
     window.removeEventListener('open-global-settings', heard);
     expect(heard).toHaveBeenCalledTimes(1);
-    expect((heard.mock.calls[0][0] as CustomEvent).detail).toEqual({ section: 'phone-pairing' });
+    // One click: the section, and the request to connect a phone there.
+    expect((heard.mock.calls[0][0] as CustomEvent).detail).toEqual({ section: 'phone-pairing', connectPhone: true });
   });
 
   it('a closed agent update run is said in words, its spinner in the mark column', () => {

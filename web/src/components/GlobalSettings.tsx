@@ -47,6 +47,10 @@ interface GlobalSettingsProps {
   /** Changes with every request for `scrollToSection`, so asking for the
    *  same section a second time scrolls to it again. */
   scrollRequest?: number;
+  /** Counts the `open-global-settings` events that asked to connect a phone
+   *  (the sidebar's phone button). 0: none. Each new value counts as pressing
+   *  Connect a phone in Phone Pairing. */
+  phoneConnectRequest?: number;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -118,7 +122,19 @@ export function requestedSettingsSection(event: Event): string | undefined {
   return typeof section === 'string' && section ? section : undefined;
 }
 
-export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection, scrollRequest }: GlobalSettingsProps) {
+/**
+ * Whether an `open-global-settings` window event also asks to connect a
+ * phone (`detail.connectPhone === true`, sent by the sidebar's phone button
+ * together with `section: 'phone-pairing'`). Only that exact value counts:
+ * every other way into Settings must not ask the daemon for a code.
+ */
+export function requestedPhoneConnect(event: Event): boolean {
+  const detail = (event as CustomEvent<unknown>).detail;
+  if (!detail || typeof detail !== 'object') return false;
+  return (detail as { connectPhone?: unknown }).connectPhone === true;
+}
+
+export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection, scrollRequest, phoneConnectRequest }: GlobalSettingsProps) {
   // null: not loaded, or a file the daemon could not read. The box stays
   // disabled, because a save from an empty box would replace the text.
   const [userPreferences, setUserPreferences] = useState<string | null>(null);
@@ -476,7 +492,7 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
               )}
 
               <SettingsSection id="phone-pairing" title={t('settingsRail.phone')}>
-                <PairPhone />
+                <PairPhone connectRequest={phoneConnectRequest} />
               </SettingsSection>
 
               {/* Telemetry toggle + verbatim payload viewer (spec 046 §6). */}

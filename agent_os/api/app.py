@@ -974,8 +974,10 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     # 7d. Spec 211: reach this machine from anywhere (Settings -> Phone).
     # Absent unless AGENT_OS_PHONE_RELAY + AGENT_OS_PHONE_DOMAIN are set (the
     # desktop shell sets them from its built-in values); the relay is only
-    # contacted while the user's switch is on. Requests through it end TLS on
-    # this machine and are always remote (agent_os/relay/endpoint.py).
+    # contacted while an any-network phone is paired or a code for one is
+    # outstanding (spec 240), which the manager reads from the phone store.
+    # Requests through it end TLS on this machine and are always remote
+    # (agent_os/relay/endpoint.py).
     from agent_os.relay.anywhere import AnywhereConfig, AnywhereManager
     from agent_os.api.routes import phone_anywhere as phone_anywhere_routes
     if os.environ.get("AGENT_OS_RELAY_URL"):
@@ -984,6 +986,7 @@ def _assemble_app(app: FastAPI, data_dir: str | None,
     anywhere = AnywhereManager(
         store_dir, app, AnywhereConfig.from_env(),
         notify=lambda snap: ws_manager.broadcast_global({"type": "phone.anywhere.changed", "state": snap}),
+        phones=paired_phones.get_store,
     )
     app.state.anywhere = anywhere
     phone_anywhere_routes.configure(anywhere)

@@ -459,7 +459,8 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
             icon={Settings} label={t('sidebar.settings')} testId="sidebar-settings"
             current={route.name === 'settings'} onClick={props.onSettings}
           />
-          {/* To Settings, at Phone Pairing (App listens for the event). */}
+          {/* To Settings, at Phone Pairing, and it counts as pressing Connect
+              a phone there (App listens for the event). */}
           <button
             type="button"
             data-testid="sidebar-phone"
@@ -467,7 +468,7 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
             data-tip={t('settingsRail.phone')}
             data-tip-side="top"
             onClick={() => window.dispatchEvent(
-              new CustomEvent('open-global-settings', { detail: { section: 'phone-pairing' } }))}
+              new CustomEvent('open-global-settings', { detail: { section: 'phone-pairing', connectPhone: true } }))}
             className="thin-ic side-ib is-small"
           >
             <Smartphone size={14} aria-hidden="true" />

@@ -2,23 +2,39 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Settings -> Phone, "Reach this Mac from anywhere" (spec 211).
+"""Phone access from any network (spec 211, amended by spec 240).
 
-Turning the switch on: make (once) this machine's key pair and address, connect
-to the relay, get a certificate for the address from a public certificate
-authority (DNS-01, answered through the relay's DNS for this name only), then
-serve the address: every phone connection the relay routes here ends TLS on
-this machine. If the certificate cannot be had, the switch says it could not
-be turned on; there is no readable fallback.
+Turning it on: make (once) this machine's key pair and address, connect to the
+relay, get a certificate for the address from a public certificate authority
+(DNS-01, answered through the relay's DNS for this name only), then serve the
+address: every phone connection the relay routes here ends TLS on this
+machine. If the certificate cannot be had it fails; there is no readable
+fallback.
+
+There is no switch. The rule (spec 240 section 5.1): access is wanted while
+
+1. an any-network phone is paired, or
+2. an unexpired any-network code exists (a QR on screen, a move in progress), or
+3. a request for a code is being served.
+
+Otherwise it is off: no relay connection, no certificate request. The key and
+the certificate stay on disk, so the next turn-on is fast. The only thing that
+turns it on is this computer asking for a code (:meth:`AnywhereManager.serve_code`)
+or, at launch, a paired any-network phone. The rule is checked
+(:meth:`AnywhereManager.check`) at launch, when a phone is paired or removed,
+when the earliest code expires, and when a turn-on attempt ends.
+
+A failed turn-on is retried by the daemon only while an any-network phone is
+paired, on the renewal schedule (``RENEW_RETRY_S``).
 
 With no relay and phone domain configured (``AGENT_OS_PHONE_RELAY`` and
 ``AGENT_OS_PHONE_DOMAIN``, which the desktop shell sets from its built-in
-values), the feature is absent: no switch, never an outbound connection.
-The relay is contacted only while the switch is on.
+values), the feature is absent: never an outbound connection.
 
 Everything lives in ``<data dir>/phone_anywhere/``: ``machine_key.pem``
 (the identity), ``acme_account.pem``, ``cert.pem`` + ``cert_key.pem`` (0600),
-``state.json`` (switch position, the serials this machine requested, a
+``state.json`` (``enabled``: an any-network phone is paired, which is what
+v0.29.0 and earlier read as the switch; the serials this machine requested, a
 certificate-log warning, consecutive failed renewals and when the last one
 failed, so the retry backoff survives a restart).
 """
@@ -52,7 +68,7 @@ OFF, TURNING_ON, ON, FAILED = "off", "turning_on", "on", "failed"
 RENEW_RETRY_S: tuple[float, ...] = (60.0, 600.0, 6000.0, 86400.0)
 _DEFAULT_RENEW_CHECK_S = 12 * 3600.0
 
-_sleep = asyncio.sleep      # the renew loop's sleep (tests run it on a fake clock)
+_sleep = asyncio.sleep      # the renew loop's and the timers' sleep (tests run it on a fake clock)
 
 
 def _env(name: str) -> str:
@@ -119,10 +135,13 @@ class AnywhereConfig:
 
 
 class AnywhereManager:
-    def __init__(self, data_dir, asgi_app, config: AnywhereConfig | None, notify=None):
+    def __init__(self, data_dir, asgi_app, config: AnywhereConfig | None, notify=None, phones=None):
+        """``phones`` returns the phone store (or None): the rule reads
+        "an any-network phone is paired" and the outstanding codes from it."""
         self.config = config
         self.folder = Path(data_dir) / FOLDER
         self._notify = notify or (lambda snapshot: None)
+        self._phones = phones or (lambda: None)
         self.state = OFF
         self.reason: str | None = None if config else "not_configured"
         self.detail: str | None = None
@@ -131,8 +150,12 @@ class AnywhereManager:
         self.pipe: RelayPipe | None = None
         self.cert: dict | None = None
         self._saved = self._read_state()
-        self._tasks: list[asyncio.Task] = []
+        self._tasks: list[asyncio.Task] = []       # the renewal loop and the certificate-log watcher
         self._bring_up_task: asyncio.Task | None = None
+        self._code_timer: asyncio.Task | None = None
+        self._retry_task: asyncio.Task | None = None
+        self._serving = 0                # code requests being served
+        self._failures = 0               # consecutive failures since it was last on
         self._lock = asyncio.Lock()
         try:
             self.identity = identity_mod.load(self.folder)
@@ -156,12 +179,22 @@ class AnywhereManager:
 
     @property
     def enabled(self) -> bool:
+        """On disk: an any-network phone is paired (never a code alone)."""
         return bool(self._saved.get("enabled"))
 
     def _set_enabled(self, value: bool) -> None:
-        if self.enabled != value:
-            self._saved["enabled"] = value
+        """Written when it changes. A failed write is logged, the value in
+        memory goes back to what the disk holds (so the next check writes it
+        again), and the rule carries on: the disk must not keep the tunnel up."""
+        old = self.enabled
+        if old == value:
+            return
+        self._saved["enabled"] = value
+        try:
             self._write_state()
+        except OSError as exc:
+            self._saved["enabled"] = old
+            logger.warning("anywhere: could not write %s: %s", STATE_FILE, exc)
 
     # -- what the UI sees ---------------------------------------------------
 
@@ -179,6 +212,10 @@ class AnywhereManager:
     def address(self) -> str | None:
         return f"https://{self.host}" if self.host else None
 
+    @property
+    def relay_connected(self) -> bool:
+        return bool(self.pipe and self.pipe.connected)
+
     def snapshot(self) -> dict:
         cert = None
         if self.cert:
@@ -192,7 +229,7 @@ class AnywhereManager:
             "detail": self.detail,
             "host": self.host,
             "address": self.address,
-            "relay_connected": bool(self.pipe and self.pipe.connected),
+            "relay_connected": self.relay_connected,
             "certificate": cert,
             "renew_error": self.renew_error,
             "unknown_certificate": self._saved.get("unknown_certificate"),
@@ -204,57 +241,148 @@ class AnywhereManager:
         except Exception:
             logger.debug("anywhere: change notification failed", exc_info=True)
 
-    # -- lifecycle ----------------------------------------------------------
+    # -- the rule -----------------------------------------------------------
+
+    def _paired(self) -> bool:
+        store = self._phones()
+        return store is not None and store.has_anywhere_phone()
+
+    def _code_wait(self) -> float | None:
+        """Seconds until the earliest any-network code expires; None: no code."""
+        store = self._phones()
+        return store.anywhere_code_wait() if store is not None else None
 
     async def startup(self) -> None:
-        if self.available and self.enabled:
-            self._bring_up_task = asyncio.ensure_future(self._bring_up(first=False))
+        if not self.available:
+            return
+        async with self._lock:
+            paired = self._paired()
+            self._set_enabled(paired)
+            if paired:
+                self._start_bring_up()
 
     async def shutdown(self) -> None:
-        await self._take_down()
+        for task in (self._bring_up_task, self._retry_task, self._code_timer):
+            await _cancel(task)
+        await self._stop_serving()
 
-    async def set_enabled(self, value: bool) -> dict:
+    async def check(self) -> None:
+        """Apply the rule now: write ``enabled``, take access down when
+        nothing wants it, keep one timer on the earliest code's expiry, and
+        retry a failure while a phone is paired."""
         if not self.available:
-            raise RuntimeError("not_configured")
+            return
         async with self._lock:
-            if value:
-                if self.state in (ON, TURNING_ON):
-                    return self.snapshot()
-                self._set_enabled(True)
-                self.state, self.reason, self.detail = TURNING_ON, None, None
-                self._bring_up_task = asyncio.ensure_future(self._bring_up(first=True))
-            else:
-                self._set_enabled(False)
-                await self._take_down()
-                self.state, self.reason, self.detail = OFF, None, None
-                self._saved.pop("unknown_certificate", None)
-                self._write_state()
-        self._changed()
-        return self.snapshot()
+            paired = self._paired()
+            self._set_enabled(paired)
+            if _running(self._bring_up_task):
+                return                   # the attempt checks again when it ends
+            wait = self._code_wait()
+            if not (paired or self._serving or wait is not None):
+                for task in (self._code_timer, self._retry_task):
+                    if _running(task):
+                        task.cancel()
+                self._code_timer = self._retry_task = None
+                if self.state != OFF:
+                    # Off before the tunnel has finished closing (a close can
+                    # take seconds): nothing reads it as on meanwhile, so the
+                    # move route hands out no code and the address serves nothing.
+                    self.state, self.reason, self.detail = OFF, None, None
+                    await self._stop_serving()
+                    if self._saved.pop("unknown_certificate", None) is not None:
+                        try:
+                            self._write_state()
+                        except OSError as exc:
+                            logger.warning("anywhere: could not write %s: %s", STATE_FILE, exc)
+                    logger.info("anywhere: off (no phone paired, no code outstanding)")
+                    self._changed()
+                return
+            if wait is not None and not _running(self._code_timer):
+                self._code_timer = asyncio.ensure_future(self._code_expiry(wait))
+            if paired and self.state == FAILED:
+                self._arm_retry()
 
-    async def _take_down(self) -> None:
-        task, self._bring_up_task = self._bring_up_task, None
+    async def _code_expiry(self, wait: float) -> None:
+        await _sleep(wait)
+        self._code_timer = None
+        await self.check()
+
+    async def serve_code(self, issue):
+        """This computer asks for an any-network code: turn access on (or
+        join the attempt that is running), wait until a phone could really
+        use a code (on, and the tunnel connected), then return ``issue()``.
+        Raises :class:`AnywhereFailed` with the reason otherwise."""
+        cfg = self.config
+        if cfg is None:
+            raise AnywhereFailed("not_configured", "no relay configured")
+        self._serving += 1
+        try:
+            async with self._lock:
+                task = self._start_bring_up() if self.state != ON else None
+            if task is not None:
+                # Shielded: a caller that goes away does not end the attempt
+                # another caller is waiting on.
+                await asyncio.shield(task)
+            if self.state != ON:
+                raise AnywhereFailed(self.reason or "internal", self.detail or "")
+            pipe = self.pipe
+            # A dropped tunnel reconnects by itself: wait for it, restart nothing.
+            if not await pipe.wait_connected(cfg.connect_timeout_s):
+                raise AnywhereFailed("relay_refused" if pipe.refused else "relay_unreachable",
+                                     pipe.last_error or "no answer from the relay")
+            return issue()
+        finally:
+            self._serving -= 1
+            await self.check()
+
+    # -- turning on ---------------------------------------------------------
+
+    def _start_bring_up(self) -> asyncio.Task:
+        """The one attempt: the running one, or a new one."""
+        if not _running(self._bring_up_task):
+            if _running(self._retry_task):
+                self._retry_task.cancel()
+            self._retry_task = None
+            self.state, self.reason, self.detail = TURNING_ON, None, None
+            self._bring_up_task = asyncio.ensure_future(self._attempt())
+        return self._bring_up_task
+
+    async def _attempt(self) -> None:
+        await self._stop_serving()       # what the last attempt left running
+        await self._bring_up()
+        self._bring_up_task = None
+        await self.check()
+
+    def _arm_retry(self) -> None:
+        if not _running(self._retry_task):
+            self._retry_task = asyncio.ensure_future(self._retry())
+
+    async def _retry(self) -> None:
+        sched = self.config.renew_retry_s
+        await _sleep(sched[min(self._failures, len(sched)) - 1])
+        self._retry_task = None
+        async with self._lock:
+            if self.state == FAILED and self._paired():
+                self._start_bring_up()
+
+    async def _stop_serving(self) -> None:
+        """Stop the renewal loop, the certificate-log watcher and the tunnel."""
+        tasks, self._tasks = self._tasks, []
         current = asyncio.current_task()
-        for t in [task, *self._tasks]:
-            if t is not None and t is not current and not t.done():
-                t.cancel()
-                try:
-                    await t
-                except BaseException:
-                    pass
-        self._tasks = []
+        for t in tasks:
+            if t is not current:
+                await _cancel(t)
         self.endpoint.clear_certificate()
         self.endpoint.close_all()
-        if self.pipe is not None:
-            await self.pipe.stop()
-            self.pipe = None
+        await self._stop_pipe()
 
     def _fail(self, reason: str, detail: str) -> None:
+        # Whether access is wanted does not change: that is the rule's.
         logger.warning("anywhere: could not turn on (%s): %s", reason, detail)
         self.state, self.reason, self.detail = FAILED, reason, detail[:500]
-        self._set_enabled(False)
+        self._failures += 1
 
-    async def _bring_up(self, first: bool) -> None:
+    async def _bring_up(self) -> None:
         cfg = self.config
         assert cfg is not None
         self.state, self.reason, self.detail = TURNING_ON, None, None
@@ -271,6 +399,7 @@ class AnywhereManager:
                 self._clear_renew_failures()     # a new certificate starts a new schedule
             self._serve_cert()
             self.state = ON
+            self._failures = 0
             logger.info("anywhere: on at %s", self.address)
             self._tasks.append(asyncio.ensure_future(self._renew_loop()))
             if cfg.ct_url:
@@ -280,7 +409,7 @@ class AnywhereManager:
         except acme_mod.AcmeError as exc:
             await self._stop_pipe()
             self._fail(exc.reason, exc.detail)
-        except _Unreachable as exc:
+        except AnywhereFailed as exc:
             await self._stop_pipe()
             self._fail(exc.reason, exc.detail)
         except Exception as exc:
@@ -299,7 +428,7 @@ class AnywhereManager:
         assert cfg is not None and self.pipe is not None
         if not await self.pipe.wait_connected(cfg.connect_timeout_s):
             reason = "relay_refused" if self.pipe.refused else "relay_unreachable"
-            raise _Unreachable(reason, self.pipe.last_error or "no answer from the relay")
+            raise AnywhereFailed(reason, self.pipe.last_error or "no answer from the relay")
         key = await asyncio.to_thread(acme_mod.load_or_create_account_key, self.folder)
         client = acme_mod.AcmeClient(cfg.acme_directory, key, verify=cfg.acme_verify)
         chain, key_pem = await client.issue(self.host, self.pipe.set_txt)
@@ -373,6 +502,8 @@ class AnywhereManager:
         self.endpoint.clear_certificate()
         await self._stop_pipe()
         self._fail(reason, "the certificate expired: " + (self.renew_error or "renewal kept failing"))
+        if self._paired():
+            self._arm_retry()
         self._changed()
 
     async def _renew_loop(self) -> None:
@@ -429,11 +560,26 @@ class AnywhereManager:
             await asyncio.sleep(cfg.ct_check_s)
 
 
-class _Unreachable(Exception):
+class AnywhereFailed(Exception):
+    """Access could not be turned on, or no phone could use a code now."""
+
     def __init__(self, reason: str, detail: str):
         super().__init__(detail)
         self.reason = reason
         self.detail = detail
+
+
+def _running(task: asyncio.Task | None) -> bool:
+    return task is not None and not task.done()
+
+
+async def _cancel(task: asyncio.Task | None) -> None:
+    if _running(task):
+        task.cancel()
+        try:
+            await task
+        except BaseException:
+            pass
 
 
 def _iso(epoch: float) -> str:

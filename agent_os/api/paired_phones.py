@@ -292,6 +292,16 @@ class PhoneStore:
                                    "replaces": replaces}
         return grant
 
+    def anywhere_code_wait(self) -> float | None:
+        """Seconds until the earliest unexpired any-network grant expires;
+        None when there is none (spec 240: such a grant keeps any-network
+        access on, exactly until then)."""
+        now = time.monotonic()
+        with self._lock:
+            left = [v["expires"] - now for v in self._grants.values()
+                    if v.get("kind") == KIND_ANYWHERE and v["expires"] > now]
+        return min(left) if left else None
+
     def take_grant(self, grant: str, kind: str | None = None):
         """Use up ``grant``: its record, or None when unknown, used or
         expired. With ``kind``, a grant for the other address raises
@@ -379,9 +389,16 @@ class PhoneStore:
     def get(self, phone_id: str):
         return self._phones.get(phone_id)
 
+    def has_anywhere_phone(self) -> bool:
+        """An any-network phone is paired (spec 240: the one saved reason
+        any-network access is on)."""
+        return any(r.get("kind") == KIND_ANYWHERE for r in list(self._phones.values()))
+
     def remove(self, phone_id: str):
-        """Forget the phone and close its open sockets: ``(record, closed)``,
-        or ``(None, 0)`` when there is no such phone."""
+        """Forget the phone, discard every outstanding grant (of both kinds:
+        a phone that had tapped the move cannot pair itself back) and close
+        the phone's open sockets: ``(record, closed)``, or ``(None, 0)`` when
+        there is no such phone."""
         with self._lock:
             record = self._phones.pop(phone_id, None)
             if record is None:
@@ -395,6 +412,7 @@ class PhoneStore:
                 self._phones[phone_id] = record
                 self._order = order
                 raise
+            self._grants.clear()
             closers = self._sockets.pop(phone_id, set())
             for close in closers:
                 self._heard.pop(close, None)

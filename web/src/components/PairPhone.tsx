@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef, type MutableRefObject, type ReactNode } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { api } from '../config';
 import { useT } from '../i18n/useT';
@@ -13,11 +13,10 @@ import HintSign from './HintSign';
 import {
   canMoveOver,
   moveToAnywhere,
-  qrKind,
-  switchChecked,
-  switchView,
+  requestAnywhereCode,
   useAnywhere,
   type AnywhereState,
+  type ConnectCard,
 } from '../phone/anywhere';
 import PhoneNotificationsRow from './PhoneNotificationsRow';
 import { Smartphone, RefreshCw, Trash2, Wifi, Globe, ICON_STROKE_STRONG } from './icons';
@@ -31,28 +30,40 @@ interface PairedDevice {
   open_connections?: number;
 }
 
+interface WifiGrant {
+  grant: string;
+  expires_in: number;
+  ip: string | null;
+}
+
+const DEFAULT_CODE_TTL_S = 300;
+
+interface PairPhoneProps {
+  /** Counts the presses of the sidebar's phone button (spec 240 §6): each new
+   *  value counts as pressing Connect a phone. 0 or absent: no request, so
+   *  opening Settings any other way never asks for a code. */
+  connectRequest?: number;
+}
+
 /**
- * Settings → Phone. On the computer: the "Reach this computer from anywhere"
- * switch (spec 211; hidden when no relay is configured), ONE QR — the Wi-Fi
- * grant (spec 210) while the switch is off, the anywhere grant while it is on
- * — and the paired phones with Remove. On a paired phone: a one-tap move to
- * the anywhere address (when paired on Wi-Fi and the switch is on), its
- * notifications, and the list without Remove (only the computer pairs and
- * removes phones).
+ * Settings → Phone. On the computer: one card and the paired phones with
+ * Remove. With a relay configured the card rests on **Connect a phone** and
+ * never asks for a code by itself (spec 240: opening Settings must not
+ * contact the relay); pressing it shows the any-network QR, or the Wi-Fi QR
+ * with the reason when any-network access cannot be turned on. With no relay
+ * configured the card is the Wi-Fi QR of spec 210, shown on mount. On a
+ * paired phone: a one-tap move to the any-network address (when paired on
+ * Wi-Fi and the computer has it on), its notifications, and the list without
+ * Remove (only the computer pairs and removes phones).
  */
-export default function PairPhone() {
+export default function PairPhone({ connectRequest = 0 }: PairPhoneProps) {
   const t = useT();
   const { on, off } = useWebSocket();
   const [who, setWho] = useState<'computer' | 'phone' | null>(null);
   const [via, setVia] = useState<string | null>(null);
   const [devices, setDevices] = useState<PairedDevice[]>([]);
   const [removingId, setRemovingId] = useState<string | null>(null);
-  const [qrUrl, setQrUrl] = useState<string | null>(null);
-  const [grantTtl, setGrantTtl] = useState(300);
-  const [qrLoading, setQrLoading] = useState(false);
-  const [qrError, setQrError] = useState<string | null>(null);
-  const { anywhere, loaded: anywhereLoaded, setEnabled, busy } = useAnywhere();
-  const kind = qrKind(anywhere);
+  const { anywhere, loaded: anywhereLoaded } = useAnywhere();
 
   useEffect(() => {
     api<{ caller: string; via?: string }>('/api/v2/pairing/me')
@@ -71,64 +82,34 @@ export default function PairPhone() {
     }
   }, []);
 
-  const fetchGrant = useCallback(async () => {
-    if (kind === 'wait') {
-      setQrUrl(null);
-      return;
-    }
-    setQrLoading(true);
-    setQrError(null);
-    try {
-      if (kind === 'anywhere') {
-        const r = await api<{ grant: string; expires_in: number; url: string }>(
-          '/api/v2/phone/anywhere/grant',
-          { method: 'POST' },
-        );
-        setQrUrl(r.url || null);
-        setGrantTtl(r.expires_in || 300);
-      } else {
-        const r = await api<{ grant: string; expires_in: number; ip: string | null }>(
-          '/api/v2/pairing/wifi-grant',
-          { method: 'POST' },
-        );
-        setQrUrl(r.ip ? pairingUrl(window.location, r.ip, r.grant) : null);
-        setGrantTtl(r.expires_in || 300);
-      }
-    } catch {
-      setQrError(kind === 'anywhere' ? null : t('pairPhone.lan.detectFailed'));
-      setQrUrl(null);
-    } finally {
-      setQrLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind]);
-
   useEffect(() => {
     loadDevices();
   }, [loadDevices]);
 
-  // The QR follows the switch: wait for the first answer about it, so a
-  // computer with the switch on never pairs a phone on Wi-Fi by accident.
+  // A phone paired or was removed.
   useEffect(() => {
-    if (who === 'computer' && anywhereLoaded) fetchGrant();
-  }, [who, anywhereLoaded, fetchGrant]);
+    on('pairing.changed', loadDevices);
+    return () => off('pairing.changed', loadDevices);
+  }, [on, off, loadDevices]);
 
-  // A fresh QR shortly before this one's grant expires.
+  // The sidebar's phone button counts as one press of Connect a phone. The
+  // request is taken here, once, when it is known who is looking and which
+  // card shows. It is handed to the card as a press that the card uses up,
+  // so a card that is mounted again later never connects by itself, and a
+  // request that found no card (a phone, no relay configured) is dropped.
+  const showConnectCard = who === 'computer' && anywhereLoaded && anywhere.available;
+  const takenRequest = useRef(0);
+  const pendingPress = useRef(false);
+  const [pressTick, setPressTick] = useState(0);
   useEffect(() => {
-    if (!qrUrl) return;
-    const id = setTimeout(fetchGrant, Math.max(5, grantTtl - 5) * 1000);
-    return () => clearTimeout(id);
-  }, [qrUrl, grantTtl, fetchGrant]);
-
-  // A phone paired (the grant is used up) or was removed.
-  useEffect(() => {
-    const fn = () => {
-      loadDevices();
-      if (who === 'computer' && anywhereLoaded) fetchGrant();
-    };
-    on('pairing.changed', fn);
-    return () => off('pairing.changed', fn);
-  }, [on, off, who, anywhereLoaded, loadDevices, fetchGrant]);
+    if (!showConnectCard) pendingPress.current = false;
+    if (who === null || !anywhereLoaded) return;
+    if (!connectRequest || connectRequest === takenRequest.current) return;
+    takenRequest.current = connectRequest;
+    if (!showConnectCard) return;
+    pendingPress.current = true;
+    setPressTick((n) => n + 1);
+  }, [connectRequest, who, anywhereLoaded, showConnectCard]);
 
   async function removeDevice(phoneId: string) {
     setRemovingId(phoneId);
@@ -144,124 +125,22 @@ export default function PairPhone() {
 
   return (
     <div>
-      {who === 'computer' && (
-        <AnywhereSwitch anywhere={anywhere} busy={busy} onChange={(v) => void setEnabled(v)} />
-      )}
-
       {who === 'phone' && <PhoneSide via={via} anywhere={anywhere} />}
 
-      {who === 'computer' && (
-        <div className="surface-float-static overflow-hidden" data-testid="pair-card" data-qr-kind={kind}>
-          {kind === 'wait' ? (
-            <div className="p-6 flex items-center justify-center gap-3" data-testid="anywhere-turning-on">
-              <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
-              <span className="text-body text-secondary">{t('pairPhone.anywhere.turningOn')}</span>
-            </div>
-          ) : qrLoading && !qrUrl ? (
-            <div className="p-6 flex items-center justify-center gap-3">
-              <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
-              <span className="text-body text-secondary">
-                {kind === 'anywhere' ? t('pairPhone.anywhere.preparing') : t('pairPhone.lan.detecting')}
-              </span>
-            </div>
-          ) : qrUrl ? (
-            <div className="flex max-md:flex-col">
-              {/* Left: instructions */}
-              <div className="flex-1 min-w-0 p-6 flex flex-col justify-center">
-                <h4 className="text-title font-semibold text-primary mb-4">
-                  {t('pairPhone.lan.scanTitle')}
-                </h4>
-                <ol className="space-y-3">
-                  {(kind === 'anywhere'
-                    ? [t('pairPhone.lan.step2'), t('pairPhone.lan.step3')]
-                    : [t('pairPhone.lan.step1'), t('pairPhone.lan.step2'), t('pairPhone.lan.step3')]
-                  ).map((step, i) => (
-                    <li key={i} className="flex items-start gap-3">
-                      <span className="flex-shrink-0 w-5 h-5 rounded-full bg-accent/15 text-accent text-caption font-semibold flex items-center justify-center mt-0.5">
-                        {i + 1}
-                      </span>
-                      <span className="text-body text-secondary ">
-                        {step}
-                      </span>
-                    </li>
-                  ))}
-                </ol>
-
-                <div className="flex items-center gap-3 mt-5 pt-4 border-t border-border">
-                  {kind === 'anywhere' ? (
-                    <Globe size={14} className="w-3.5 h-3.5 text-secondary" />
-                  ) : (
-                    <Wifi size={14} className="w-3.5 h-3.5 text-secondary" />
-                  )}
-                  <span className="text-caption text-secondary truncate">
-                    {kind === 'anywhere' ? t('pairPhone.anywhere.network') : t('pairPhone.lan.localNetwork')}
-                  </span>
-                  <button
-                    onClick={fetchGrant}
-                    className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-accent hover:text-accent/80 transition-colors"
-                  >
-                    <RefreshCw size={12} className="w-3 h-3" />
-                    {t('pairPhone.refresh')}
-                  </button>
-                </div>
-              </div>
-
-              {/* Right: QR code */}
-              <div className="flex-shrink-0 p-6 flex flex-col items-center justify-center border-l border-border bg-[var(--bg-primary,#111)] max-md:border-l-0 max-md:border-t">
-                <div className="bg-qr-surface p-3 rounded-[var(--r-card)] shadow-lg shadow-black/20 max-md:max-w-full">
-                  <QRCodeSVG
-                    value={qrUrl}
-                    size={176}
-                    level="M"
-                    bgColor="#ffffff"
-                    fgColor="#000000"
-                    className="max-md:w-full max-md:h-auto"
-                    data-testid="pair-qr"
-                    data-url={qrUrl}
-                  />
-                </div>
-              </div>
-            </div>
-          ) : kind === 'anywhere' ? (
-            <div className="p-6 flex items-center gap-3">
-              <span className="text-body text-secondary flex-1">{t('pairPhone.anywhere.qrFailed')}</span>
-              <button
-                onClick={fetchGrant}
-                className="inline-flex shrink-0 items-center gap-2 bg-accent text-white text-caption font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:min-h-[44px]"
-              >
-                <RefreshCw size={14} strokeWidth={ICON_STROKE_STRONG} className="w-3.5 h-3.5" />
-                {t('pairPhone.retry')}
-              </button>
-            </div>
-          ) : (
-            /* No LAN / error state */
-            <div className="p-6 flex items-center gap-5">
-              <div className="flex-shrink-0 w-24 h-24 rounded-[var(--r-card)] bg-accent/5 border border-accent/10 flex flex-col items-center justify-center gap-1.5">
-                <Wifi size={32} className="w-8 h-8 text-accent/40" />
-                <span className="type-label text-secondary">
-                  LAN
-                </span>
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <h4 className="text-body font-semibold text-primary mb-1">
-                  {t('pairPhone.lan.noNetworkTitle')}
-                </h4>
-                <p className="text-caption text-secondary mb-3">
-                  {qrError || t('pairPhone.lan.noNetworkBody')}
-                </p>
-
-                <button
-                  onClick={fetchGrant}
-                  className="inline-flex items-center gap-2 bg-accent text-white text-caption font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:w-full max-md:min-h-[44px] max-md:justify-center"
-                >
-                  <RefreshCw size={14} strokeWidth={ICON_STROKE_STRONG} className="w-3.5 h-3.5" />
-                  {t('pairPhone.retry')}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
+      {/* Which card: wait for the first real answer about any-network access
+          (a failed request is not an answer), so a computer that has it never
+          pairs a phone on Wi-Fi by accident. */}
+      {who === 'computer' && anywhereLoaded && (
+        anywhere.available ? (
+          <ConnectPhoneCard
+            anywhere={anywhere}
+            pendingPress={pendingPress}
+            pressTick={pressTick}
+            hasAnywherePhone={devices.some((d) => d.kind === 'anywhere')}
+          />
+        ) : (
+          <WifiCard />
+        )
       )}
 
       {/* ---- Paired phones ---- */}
@@ -331,72 +210,384 @@ const REASON_KEYS: Record<string, StringKey> = {
   rate_limited: 'pairPhone.anywhere.reason.rateLimited',
 };
 
-/** The switch row on the computer. Hidden with no relay configured. */
-function AnywhereSwitch({
+const PRIMARY_BUTTON =
+  'inline-flex shrink-0 items-center gap-2 bg-accent text-white text-caption font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:min-h-[44px]';
+
+/**
+ * The card with a relay configured (spec 240 §5.3). It rests on the button.
+ * The only request for an any-network code is `connect()`, from the button,
+ * Retry, or a press handed in from the sidebar's phone button. It returns to
+ * resting, with no request, when a phone is paired or removed, when the code
+ * expires, and when the link to the daemon comes back (the daemon keeps
+ * codes in memory only).
+ */
+function ConnectPhoneCard({
   anywhere,
-  busy,
-  onChange,
+  pendingPress,
+  pressTick,
+  hasAnywherePhone,
 }: {
   anywhere: AnywhereState;
-  busy: boolean;
-  onChange: (enabled: boolean) => void;
+  /** A press from outside the card (the sidebar's phone button) that has not
+   *  been used yet. The card uses it up; `pressTick` says when to look. */
+  pendingPress: MutableRefObject<boolean>;
+  pressTick: number;
+  hasAnywherePhone: boolean;
 }) {
   const t = useT();
-  const view = switchView(anywhere);
-  if (view === 'hidden') return null;
-  const checked = switchChecked(anywhere);
+  const { on, off, connectionState } = useWebSocket();
+  const [card, setCardState] = useState<ConnectCard>({ view: 'resting' });
+  const cardRef = useRef<ConnectCard>(card);
+  // Each connect() and each return to resting takes a new number, so an
+  // answer that arrives after the card moved on is dropped.
+  const seq = useRef(0);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const setCard = useCallback((next: ConnectCard) => {
+    cardRef.current = next;
+    setCardState(next);
+  }, []);
+
+  const rest = useCallback(() => {
+    seq.current += 1;
+    setCard({ view: 'resting' });
+  }, [setCard]);
+
+  const connect = useCallback(async () => {
+    const mine = ++seq.current;
+    const current = () => alive.current && seq.current === mine;
+    setCard({ view: 'working' });
+    const r = await requestAnywhereCode();
+    if (!current()) return;
+    if (r.ok) {
+      setCard({ view: 'code', url: r.url, expiresIn: r.expiresIn });
+      return;
+    }
+    if (r.why === 'daemon') {
+      setCard({ view: 'error' });
+      return;
+    }
+    // Any-network access can't be used now: the Wi-Fi code instead.
+    let url: string | null = null;
+    let expiresIn = DEFAULT_CODE_TTL_S;
+    try {
+      const w = await api<WifiGrant>('/api/v2/pairing/wifi-grant', { method: 'POST' });
+      url = w.ip ? pairingUrl(window.location, w.ip, w.grant) : null;
+      expiresIn = w.expires_in || DEFAULT_CODE_TTL_S;
+    } catch {
+      // no Wi-Fi code either: the reason and Retry still show
+    }
+    if (current()) setCard({ view: 'fallback', reason: r.reason, url, expiresIn });
+  }, [setCard]);
+
+  // The sidebar's phone button counts as pressing Connect a phone. A QR that
+  // is already showing (or a request already running) is kept: a second
+  // press must not use up another code.
+  useEffect(() => {
+    if (!pendingPress.current) return;
+    pendingPress.current = false;
+    const view = cardRef.current.view;
+    if (view === 'resting' || view === 'error') void connect();
+  }, [pressTick, pendingPress, connect]);
+
+  // A phone paired (the code is used up) or was removed (the daemon then
+  // discards every outstanding code).
+  useEffect(() => {
+    on('pairing.changed', rest);
+    return () => off('pairing.changed', rest);
+  }, [on, off, rest]);
+
+  // The code expired. No renewal: the button again.
+  const liveUrl = card.view === 'code' || card.view === 'fallback' ? card.url : null;
+  const liveTtl = card.view === 'code' || card.view === 'fallback' ? card.expiresIn : 0;
+  useEffect(() => {
+    if (!liveUrl) return;
+    const id = setTimeout(rest, liveTtl * 1000);
+    return () => clearTimeout(id);
+  }, [liveUrl, liveTtl, rest]);
+
+  // The link to the daemon came back after a drop: it may have restarted,
+  // and codes do not survive that.
+  const link = useRef({ wasConnected: false, dropped: false });
+  useEffect(() => {
+    if (connectionState === 'connected') {
+      if (link.current.dropped) rest();
+      link.current = { wasConnected: true, dropped: false };
+    } else if (link.current.wasConnected) {
+      link.current.dropped = true;
+    }
+  }, [connectionState, rest]);
+
+  const retry = (
+    <button type="button" data-testid="connect-retry" onClick={() => void connect()} className={PRIMARY_BUTTON}>
+      <RefreshCw size={14} strokeWidth={ICON_STROKE_STRONG} className="w-3.5 h-3.5" />
+      {t('pairPhone.retry')}
+    </button>
+  );
+
+  // Paired any-network phones that can't reach the computer right now. The
+  // fallback line already says the reason, so not both.
   const reasonKey = anywhere.reason ? REASON_KEYS[anywhere.reason] : undefined;
+  const cutOff =
+    !hasAnywherePhone || card.view === 'fallback'
+      ? undefined
+      : anywhere.state === 'failed'
+        ? reasonKey
+        : anywhere.state === 'on' && !anywhere.relay_connected
+          ? ('pairPhone.anywhere.reason.relayUnreachable' as StringKey)
+          : undefined;
 
   return (
-    <div className="surface-float-static px-4 py-3 mb-3" data-testid="anywhere-switch-row" data-view={view}>
-      <div className="flex items-center gap-3">
-        <Globe size={16} className="w-4 h-4 text-secondary shrink-0" />
-        <span className="text-body text-primary min-w-0">{t('pairPhone.anywhere.switch')}</span>
-        <HintSign label={t('pairPhone.anywhere.hintAria')} testId="anywhere-hint">
-          {t('pairPhone.anywhere.hint')}
-        </HintSign>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={checked}
-          aria-label={t('pairPhone.anywhere.switch')}
-          data-testid="anywhere-switch"
-          disabled={busy || view === 'turning-on'}
-          onClick={() => onChange(!checked)}
-          className={`ml-auto relative w-9 h-5 shrink-0 rounded-full transition-colors duration-150 disabled:opacity-60 ${
-            checked ? 'bg-accent' : 'bg-border'
-          }`}
-        >
-          <span
-            aria-hidden="true"
-            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-white transition-all duration-150 ${
-              checked ? 'translate-x-4' : ''
-            }`}
+    <>
+      <div className="surface-float-static overflow-hidden" data-testid="pair-card" data-view={card.view}>
+        {card.view === 'resting' && (
+          <div className="p-6 flex items-center gap-4 max-md:flex-wrap">
+            <div className="flex-shrink-0 w-10 h-10 rounded-[var(--r-card)] bg-accent/10 flex items-center justify-center">
+              <Smartphone size={20} className="w-5 h-5 text-accent" />
+            </div>
+            <div className="flex-1 min-w-0">
+              <h4 className="text-body font-semibold text-primary">{t('pairPhone.lan.scanTitle')}</h4>
+              <AnyNetworkLine className="mt-1" />
+            </div>
+            <button type="button" data-testid="connect-phone" onClick={() => void connect()} className={PRIMARY_BUTTON}>
+              {t('pairPhone.connect')}
+            </button>
+          </div>
+        )}
+
+        {card.view === 'working' && (
+          <div className="p-6 flex items-center justify-center gap-3" data-testid="connect-working">
+            <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
+            <span className="text-body text-secondary">{t('pairPhone.anywhere.preparing')}</span>
+          </div>
+        )}
+
+        {card.view === 'code' && (
+          <QrPanel
+            url={card.url}
+            steps={[t('pairPhone.lan.step2'), t('pairPhone.lan.step3')]}
+            footer={<AnyNetworkLine />}
           />
-        </button>
+        )}
+
+        {card.view === 'fallback' && (
+          <>
+            <div className="px-6 py-3 flex items-center gap-3 border-b border-border">
+              <p className="flex-1 min-w-0 text-caption text-secondary" data-testid="anywhere-fallback">
+                {card.reason && REASON_KEYS[card.reason]
+                  ? t('pairPhone.anywhere.fallback', { reason: t(REASON_KEYS[card.reason]) })
+                  : t('pairPhone.anywhere.fallbackPlain')}
+              </p>
+              {retry}
+            </div>
+            {card.url ? (
+              <QrPanel
+                url={card.url}
+                steps={[t('pairPhone.lan.step1'), t('pairPhone.lan.step2'), t('pairPhone.lan.step3')]}
+                footer={<LocalNetworkLine />}
+              />
+            ) : (
+              <NoLan />
+            )}
+          </>
+        )}
+
+        {card.view === 'error' && (
+          <div className="p-6 flex items-center gap-3" data-testid="connect-error">
+            <span className="text-body text-secondary flex-1">{t('pairPhone.anywhere.qrFailed')}</span>
+            {retry}
+          </div>
+        )}
       </div>
-      {view === 'failed' && (
-        <p className="mt-2 pl-7 text-caption text-error" data-testid="anywhere-failed">
-          {reasonKey
-            ? t('pairPhone.anywhere.failedBecause', { reason: t(reasonKey) })
-            : t('pairPhone.anywhere.failed')}
+
+      {cutOff && (
+        <p className="mt-2 text-caption text-secondary" data-testid="anywhere-offline">
+          {t(cutOff)}
         </p>
       )}
-      {view === 'on-offline' && (
-        <p className="mt-2 pl-7 text-caption text-secondary" data-testid="anywhere-offline">
-          {t('pairPhone.anywhere.reason.relayUnreachable')}
-        </p>
-      )}
-      {anywhere.unknown_certificate && checked && (
-        <p className="mt-2 pl-7 text-caption text-error" data-testid="anywhere-unknown-cert">
+      {anywhere.unknown_certificate && (
+        <p className="mt-2 text-caption text-error" data-testid="anywhere-unknown-cert">
           {t('pairPhone.anywhere.unknownCert')}
         </p>
+      )}
+    </>
+  );
+}
+
+/** "Any network", with the privacy hint behind a sign. */
+function AnyNetworkLine({ className = '' }: { className?: string }) {
+  const t = useT();
+  return (
+    <div className={`flex items-center gap-2 min-w-0 ${className}`}>
+      <Globe size={14} className="w-3.5 h-3.5 shrink-0 text-secondary" />
+      <span className="text-caption text-secondary truncate">{t('pairPhone.anywhere.network')}</span>
+      <HintSign label={t('pairPhone.anywhere.hintAria')} testId="anywhere-hint">
+        {t('pairPhone.anywhere.hint')}
+      </HintSign>
+    </div>
+  );
+}
+
+function LocalNetworkLine() {
+  const t = useT();
+  return (
+    <div className="flex items-center gap-2 min-w-0">
+      <Wifi size={14} className="w-3.5 h-3.5 shrink-0 text-secondary" />
+      <span className="text-caption text-secondary truncate">{t('pairPhone.lan.localNetwork')}</span>
+    </div>
+  );
+}
+
+/** Instructions on the left, the QR on the right. */
+function QrPanel({ url, steps, footer }: { url: string; steps: string[]; footer: ReactNode }) {
+  const t = useT();
+  return (
+    <div className="flex max-md:flex-col">
+      <div className="flex-1 min-w-0 p-6 flex flex-col justify-center">
+        <h4 className="text-title font-semibold text-primary mb-4">{t('pairPhone.lan.scanTitle')}</h4>
+        <ol className="space-y-3">
+          {steps.map((step, i) => (
+            <li key={i} className="flex items-start gap-3">
+              <span className="flex-shrink-0 w-5 h-5 rounded-full bg-accent/15 text-accent text-caption font-semibold flex items-center justify-center mt-0.5">
+                {i + 1}
+              </span>
+              <span className="text-body text-secondary ">{step}</span>
+            </li>
+          ))}
+        </ol>
+        <div className="flex items-center gap-3 mt-5 pt-4 border-t border-border">{footer}</div>
+      </div>
+
+      <div className="flex-shrink-0 p-6 flex flex-col items-center justify-center border-l border-border bg-[var(--bg-primary,#111)] max-md:border-l-0 max-md:border-t">
+        <div className="bg-qr-surface p-3 rounded-[var(--r-card)] shadow-lg shadow-black/20 max-md:max-w-full">
+          <QRCodeSVG
+            value={url}
+            size={176}
+            level="M"
+            bgColor="#ffffff"
+            fgColor="#000000"
+            className="max-md:w-full max-md:h-auto"
+            data-testid="pair-qr"
+            data-url={url}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** No LAN address: nothing to put in a Wi-Fi QR. */
+function NoLan({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
+  const t = useT();
+  return (
+    <div className="p-6 flex items-center gap-5">
+      <div className="flex-shrink-0 w-24 h-24 rounded-[var(--r-card)] bg-accent/5 border border-accent/10 flex flex-col items-center justify-center gap-1.5">
+        <Wifi size={32} className="w-8 h-8 text-accent/40" />
+        <span className="type-label text-secondary">LAN</span>
+      </div>
+      <div className="flex-1 min-w-0">
+        <h4 className="text-body font-semibold text-primary mb-1">{t('pairPhone.lan.noNetworkTitle')}</h4>
+        <p className={`text-caption text-secondary ${onRetry ? 'mb-3' : ''}`}>
+          {error || t('pairPhone.lan.noNetworkBody')}
+        </p>
+        {onRetry && (
+          <button
+            onClick={onRetry}
+            className={`${PRIMARY_BUTTON} max-md:w-full max-md:justify-center`}
+          >
+            <RefreshCw size={14} strokeWidth={ICON_STROKE_STRONG} className="w-3.5 h-3.5" />
+            {t('pairPhone.retry')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The card with no relay configured: the Wi-Fi QR of spec 210, as before
+ * spec 240. Asked for on mount, renewed shortly before it expires, and again
+ * after a pairing or a removal. None of it contacts a relay.
+ */
+function WifiCard() {
+  const t = useT();
+  const { on, off } = useWebSocket();
+  const [qrUrl, setQrUrl] = useState<string | null>(null);
+  const [grantTtl, setGrantTtl] = useState(DEFAULT_CODE_TTL_S);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+
+  const fetchGrant = useCallback(async () => {
+    setQrLoading(true);
+    setQrError(null);
+    try {
+      const r = await api<WifiGrant>('/api/v2/pairing/wifi-grant', { method: 'POST' });
+      setQrUrl(r.ip ? pairingUrl(window.location, r.ip, r.grant) : null);
+      setGrantTtl(r.expires_in || DEFAULT_CODE_TTL_S);
+    } catch {
+      setQrError(t('pairPhone.lan.detectFailed'));
+      setQrUrl(null);
+    } finally {
+      setQrLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    fetchGrant();
+  }, [fetchGrant]);
+
+  // A fresh QR shortly before this one's grant expires.
+  useEffect(() => {
+    if (!qrUrl) return;
+    const id = setTimeout(fetchGrant, Math.max(5, grantTtl - 5) * 1000);
+    return () => clearTimeout(id);
+  }, [qrUrl, grantTtl, fetchGrant]);
+
+  // A phone paired (the grant is used up) or was removed.
+  useEffect(() => {
+    on('pairing.changed', fetchGrant);
+    return () => off('pairing.changed', fetchGrant);
+  }, [on, off, fetchGrant]);
+
+  return (
+    <div className="surface-float-static overflow-hidden" data-testid="pair-card" data-view="wifi">
+      {qrLoading && !qrUrl ? (
+        <div className="p-6 flex items-center justify-center gap-3">
+          <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
+          <span className="text-body text-secondary">{t('pairPhone.lan.detecting')}</span>
+        </div>
+      ) : qrUrl ? (
+        <QrPanel
+          url={qrUrl}
+          steps={[t('pairPhone.lan.step1'), t('pairPhone.lan.step2'), t('pairPhone.lan.step3')]}
+          footer={
+            <>
+              <LocalNetworkLine />
+              <button
+                onClick={fetchGrant}
+                className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-accent hover:text-accent/80 transition-colors"
+              >
+                <RefreshCw size={12} className="w-3 h-3" />
+                {t('pairPhone.refresh')}
+              </button>
+            </>
+          }
+        />
+      ) : (
+        <NoLan error={qrError} onRetry={fetchGrant} />
       )}
     </div>
   );
 }
 
-/** On a paired phone: move over to the anywhere address, and notifications. */
+/** On a paired phone: move over to the any-network address, and notifications. */
 function PhoneSide({ via, anywhere }: { via: string | null; anywhere: AnywhereState }) {
   const t = useT();
   const [moving, setMoving] = useState(false);

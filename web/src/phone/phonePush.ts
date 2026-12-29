@@ -67,7 +67,8 @@ export interface OfferInput {
   standalone: boolean;
   pushCapable: boolean;
   permission: NotificationPermission | 'unsupported';
-  /** This phone is paired on Wi-Fi and the computer's switch is on. */
+  /** This phone is paired on Wi-Fi, and the computer has any-network access
+   *  on with its tunnel connected. */
   canMove: boolean;
   dismissed: ReadonlySet<string>;
 }
