@@ -74,7 +74,7 @@ describe('AgentNotesCard', () => {
     show('claude-code', true);
     expect((await screen.findByTestId('agent-notes-card')).textContent).toContain('Claude Code 对这个项目有 30 条笔记。');
     fireEvent.click(screen.getByLabelText('关于合并这些笔记'));
-    expect(screen.getByText('约 12,345 token，用量计入你的 Claude Code 套餐。')).toBeTruthy();
+    expect(screen.getByText('笔记约 12,345 token（估算），实际计费的输入会更多。用量计入你为 Claude Code 设置的账号。不包括：Agent 关于你所有项目的记忆，以及它保存在线上的记忆。')).toBeTruthy();
   });
 
   it.each([
