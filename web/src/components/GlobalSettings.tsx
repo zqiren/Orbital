@@ -57,6 +57,14 @@ interface GlobalSettingsPatch {
   llm_fallback_models: FallbackModelEntry[];
 }
 
+/** The file with one agent's own instructions for all projects (spec 237). */
+interface RulesFile {
+  agent: string;
+  name: string;
+  path: string;
+  tokens: number;
+}
+
 /**
  * Index-rail entries for the global settings document (spec 011 §0.8).
  *
@@ -109,6 +117,8 @@ export function requestedSettingsSection(event: Event): string | undefined {
 
 export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection }: GlobalSettingsProps) {
   const [userPreferences, setUserPreferences] = useState('');
+  const [rulesFiles, setRulesFiles] = useState<RulesFile[]>([]);
+  const [copyingRules, setCopyingRules] = useState(false);
   const [userMemory, setUserMemory] = useState('');
   const [userMemoryEnabled, setUserMemoryEnabled] = useState(true);
   const [scratchWorkspace, setScratchWorkspace] = useState('');
@@ -133,6 +143,7 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
       })
       .then(data => {
         setUserPreferences(data.user_preferences_content || '');
+        setRulesFiles(data.rules_files || []);
         setUserMemory(data.user_memory_content || '');
         setUserMemoryEnabled(data.user_memory_enabled !== false);
         setScratchWorkspace(data.scratch_workspace || '');
@@ -167,7 +178,26 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
   }, []);
   const autosave = useAutosave<GlobalSettingsPatch>(savePatch);
   const hairline = useScrollHairline();
-  const { saveNow, saveSoon } = autosave;
+  const { saveNow, saveSoon, flush } = autosave;
+
+  // The server copies only into empty preferences, so a box the user has just
+  // cleared is saved first; if that fails, the box stays and Retry sends it.
+  // The answer is what belongs in the box, also when preferences saved
+  // elsewhere were already there.
+  const copyRules = async (agent: string) => {
+    setCopyingRules(true);
+    try {
+      if (!(await flush())) return;
+      const settings = await api<{ user_preferences_content: string }>('/api/v2/settings', {
+        method: 'PUT', body: JSON.stringify({ copy_rules_from: agent }),
+      });
+      setUserPreferences(settings.user_preferences_content);
+    } catch {
+      // The box stays empty and the buttons stay.
+    } finally {
+      setCopyingRules(false);
+    }
+  };
 
   return (
     // A sheet (design pass D): the toolbar belongs to it — no band of its
@@ -231,9 +261,32 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
                     saveSoon({ user_preferences_content: e.target.value });
                   }}
                   placeholder={t('global.aboutYou.placeholder')}
-                  disabled={loading}
+                  disabled={loading || copyingRules}
                   className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
                 />
+                {!userPreferences.trim() && rulesFiles.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-5 gap-y-1">
+                    {rulesFiles.map(({ agent, name, path, tokens }) => (
+                      <span key={agent} className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={copyingRules}
+                          onClick={() => void copyRules(agent)}
+                          className="text-caption text-secondary hover:text-primary transition-colors duration-150 disabled:opacity-50 max-md:min-h-[44px]"
+                        >
+                          {t('global.aboutYou.copyRules', { agent: name })}
+                        </button>
+                        <HintSign label={t('global.aboutYou.copyRules.hintAria', { agent: name })} keepInside>
+                          <span className="break-words">
+                            {t('global.aboutYou.copyRules.hint', {
+                              path, agent: name, tokens: tokens.toLocaleString('en-US'),
+                            })}
+                          </span>
+                        </HintSign>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </SettingsSection>
 
               {/* Spec 073 — user-level memory: agent-filed facts about the

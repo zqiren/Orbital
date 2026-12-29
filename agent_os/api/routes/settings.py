@@ -16,6 +16,7 @@ import re
 import subprocess
 import threading
 import time
+from typing import Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException
@@ -39,6 +40,7 @@ from agent_os.agents.installer import (
     SubAgentInstaller,
 )
 from agent_os.utils.subprocess_flags import win_no_window_flags
+from agent_os.utils.text_io import read_text_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +156,8 @@ class UpdateSettingsRequest(BaseModel):
     llm_fallback_models: list[dict] | None = None
     user_preferences_content: str | None = None
     user_preferences_path: str | None = None
+    # Spec 237: fill EMPTY preferences with this agent's own rules file.
+    copy_rules_from: Literal["claude-code", "codex"] | None = None
     user_memory_content: str | None = None
     user_memory_path: str | None = None
     user_memory_enabled: bool | None = None
@@ -707,12 +711,18 @@ def _apply_settings_fields(req: UpdateSettingsRequest, current) -> None:
             {h.strip() for h in req.sub_agents_hidden if isinstance(h, str) and h.strip()})
 
     # Write user preferences content to file
-    if req.user_preferences_content is not None:
-        from agent_os.daemon_v2.settings_store import resolve_preferences_path
-        prefs_path = current.user_preferences_path = resolve_preferences_path(current)
+    from agent_os.daemon_v2.settings_store import (
+        read_rules_file, resolve_preferences_path,
+    )
+    prefs_path = resolve_preferences_path(current)
+    preferences = req.user_preferences_content
+    if req.copy_rules_from and not (read_text_lenient(prefs_path) or "").strip():
+        preferences = read_rules_file(req.copy_rules_from)[1] or None
+    if preferences is not None:
+        current.user_preferences_path = prefs_path
         os.makedirs(os.path.dirname(prefs_path), exist_ok=True)
         with open(prefs_path, "w", encoding="utf-8") as f:
-            f.write(req.user_preferences_content)
+            f.write(preferences)
 
     # Write user memory content to file (spec 073). Full overwrite — the
     # Settings textarea IS the edit/prune surface. This is a SEPARATE file

@@ -180,6 +180,143 @@ describe('GlobalSettings — settings not loaded', () => {
   });
 });
 
+// Spec 237: while About You is empty, one click fills it with the user's own
+// rules file for Claude Code or Codex. The server reads the file and answers
+// what now belongs in the box.
+describe('GlobalSettings — copy an agent\'s rules into About You', () => {
+  const RULES_FILES = [
+    { agent: 'claude-code', name: 'Claude Code', path: '/home/u/.claude/CLAUDE.md', tokens: 1576 },
+    { agent: 'codex', name: 'Codex', path: '/home/u/.codex/AGENTS.md', tokens: 40 },
+  ];
+
+  async function renderWith(settings: object) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: String(url).endsWith('/settings'),
+      json: async () => (String(url).endsWith('/settings') ? { ...SETTINGS, ...settings } : {}),
+    })));
+    await renderLoaded();
+  }
+  const box = () => screen.getByPlaceholderText<HTMLTextAreaElement>(
+    translate('en', 'global.aboutYou.placeholder'));
+  const buttons = () => screen.queryAllByRole('button', { name: /^Copy from / });
+  const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const click = (name: string) => act(async () => { screen.getByRole('button', { name }).click(); });
+
+  it('one click asks for the copy alone and shows the answered text', async () => {
+    await renderWith({ user_preferences_content: '', rules_files: RULES_FILES });
+    expect(buttons().map((b) => b.textContent)).toEqual(['Copy from Claude Code', 'Copy from Codex']);
+    let answer: (settings: unknown) => void = () => {};
+    api.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+
+    await click('Copy from Codex');
+    expect(puts()).toEqual([['/api/v2/settings', { copy_rules_from: 'codex' }]]);
+    expect(box()).toBeDisabled();
+    for (const button of buttons()) expect(button).toBeDisabled();
+
+    await act(async () => { answer({ user_preferences_content: 'Run the tests.\n' }); });
+    expect(box()).toHaveValue('Run the tests.\n');
+    expect(box()).toBeEnabled();
+    expect(buttons()).toEqual([]);
+    // Showing the text is not an edit: it is not sent back.
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(puts()).toHaveLength(1);
+  });
+
+  it('the hint names the file, its size and what the click means', async () => {
+    await renderWith({ user_preferences_content: '', rules_files: RULES_FILES });
+    await click('About copying from Claude Code');
+    expect(screen.getByRole('tooltip')).toHaveTextContent(
+      'Every agent in every project gets all of /home/u/.claude/CLAUDE.md as instructions, and it may reach other model providers. Check the file first for private details and for anything meant only for Claude Code. About 1,576 tokens, estimated. The file stays unchanged.',
+    );
+  });
+
+  it('text in the box hides the buttons; clearing it brings them back, and the clearing is saved before the copy', async () => {
+    await renderWith({ rules_files: RULES_FILES });
+    expect(buttons()).toEqual([]);
+
+    fireEvent.change(box(), { target: { value: '' } });
+    expect(buttons()).toHaveLength(2);
+    let cleared: (settings: unknown) => void = () => {};
+    api.mockReturnValueOnce(new Promise((resolve) => { cleared = resolve; }));
+    api.mockResolvedValueOnce({ user_preferences_content: 'Use metric units.' });
+    await click('Copy from Claude Code');
+    expect(puts()).toEqual([['/api/v2/settings', { user_preferences_content: '' }]]);
+
+    await act(async () => { cleared({}); });
+    expect(puts()).toEqual([
+      ['/api/v2/settings', { user_preferences_content: '' }],
+      ['/api/v2/settings', { copy_rules_from: 'claude-code' }],
+    ]);
+    expect(box()).toHaveValue('Use metric units.');
+  });
+
+  it('a failed request leaves the box empty and the buttons usable', async () => {
+    await renderWith({ user_preferences_content: '', rules_files: RULES_FILES });
+    api.mockRejectedValue(new Error('offline'));
+    await click('Copy from Claude Code');
+    await settle();
+    expect(puts()).toHaveLength(1);
+    expect(box()).toHaveValue('');
+    expect(box()).toBeEnabled();
+    expect(buttons()).toHaveLength(2);
+    for (const button of buttons()) expect(button).toBeEnabled();
+  });
+
+  // Retry may only resend what the box shows.
+  it('after a failed clearing no copy is asked for, and Retry sends the empty box', async () => {
+    await renderWith({ rules_files: RULES_FILES });
+    fireEvent.change(box(), { target: { value: '' } });
+    api.mockRejectedValueOnce(new Error('offline'));
+    // The server still holds the old text, so a copy would answer with it.
+    api.mockResolvedValue({ user_preferences_content: 'I like short answers' });
+    await click('Copy from Codex');
+    await settle();
+    const retry = screen.getByTestId('settings-autosave-retry');
+    await act(async () => { retry.click(); });
+    expect(puts()).toEqual([
+      ['/api/v2/settings', { user_preferences_content: '' }],
+      ['/api/v2/settings', { user_preferences_content: '' }],
+    ]);
+    expect(box()).toHaveValue('');
+
+    // Saved now: the same button works.
+    api.mockResolvedValue({ user_preferences_content: 'Run the tests.' });
+    await click('Copy from Codex');
+    expect(puts().at(-1)).toEqual(['/api/v2/settings', { copy_rules_from: 'codex' }]);
+    expect(box()).toHaveValue('Run the tests.');
+  });
+
+  it('text that failed to save before the box was cleared cannot come back over the copy', async () => {
+    await renderWith({ rules_files: RULES_FILES });
+    api.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.change(box(), { target: { value: 'half a tho' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(screen.getByTestId('settings-autosave-retry')).toBeInTheDocument();
+
+    api.mockResolvedValueOnce({});
+    api.mockResolvedValueOnce({ user_preferences_content: 'Run the tests.' });
+    fireEvent.change(box(), { target: { value: '' } });
+    await click('Copy from Codex');
+    await settle();
+    expect(box()).toHaveValue('Run the tests.');
+    expect(screen.queryByTestId('settings-autosave-retry')).not.toBeInTheDocument();
+  });
+
+  it('no rules file, no button', async () => {
+    await renderWith({ user_preferences_content: '', rules_files: [] });
+    expect(buttons()).toEqual([]);
+  });
+
+  it('settings that did not load offer no button', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false, status: 500, json: async () => ({ user_preferences_content: '', rules_files: RULES_FILES }),
+    })));
+    await renderLoaded();
+    expect(box()).toBeDisabled();
+    expect(buttons()).toEqual([]);
+  });
+});
+
 // Keyless onboarding (contract §4): the composer's "API key required" row
 // opens Global Settings at the LLM cards block via detail.section → App →
 // this prop.

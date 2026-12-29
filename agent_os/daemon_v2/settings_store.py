@@ -16,6 +16,7 @@ nothing left to pair wrongly.
 
 import json
 import logging
+import math
 import os
 import threading
 from contextlib import contextmanager
@@ -28,7 +29,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
+from agent_os.agent.token_utils import estimate_text_tokens
 from agent_os.daemon_v2.credential_store import ENV_CARD_ID, CardKeyStore
+from agent_os.onboarding import history_paths
 from agent_os.utils.atomic_write import atomic_write_text, read_bytes, sweep_stray_temps
 from agent_os.utils.text_io import read_text_lenient
 
@@ -379,6 +382,36 @@ def resolve_preferences_path(settings) -> str:
     if isinstance(path, str) and path:
         return path
     return os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
+
+
+# The file in which a user writes one agent's instructions for all projects:
+# agent slug -> (name shown, its folder, file name). For Codex the base file,
+# not the temporary AGENTS.override.md (spec 237).
+_RULES_FILES = {
+    "claude-code": ("Claude Code", history_paths.claude_dir, "CLAUDE.md"),
+    "codex": ("Codex", history_paths.codex_dir, "AGENTS.md"),
+}
+
+
+def read_rules_file(agent: str) -> tuple[str, str]:
+    """Path and text of ``agent``'s rules file. The text is "" when the file
+    is missing or holds only spaces."""
+    _name, folder, filename = _RULES_FILES[agent]
+    path = os.path.join(folder(), filename)
+    text = read_text_lenient(path) or ""
+    return path, text if text.strip() else ""
+
+
+def _rules_files() -> list[dict]:
+    """The rules files that hold text, for Settings: never the text itself,
+    because screens with no use for it fetch the same answer."""
+    found = []
+    for agent, (name, _folder, _filename) in _RULES_FILES.items():
+        path, text = read_rules_file(agent)
+        if text:
+            found.append({"agent": agent, "name": name, "path": path,
+                          "tokens": math.ceil(estimate_text_tokens(text))})
+    return found
 
 
 class SettingsStore:
@@ -973,6 +1006,7 @@ class SettingsStore:
         # 500 the settings page), never rewritten.
         data["user_preferences_content"] = (
             read_text_lenient(resolve_preferences_path(settings)) or "")
+        data["rules_files"] = _rules_files()
 
         # Read user memory file content (spec 073). The file is
         # agent-written and normally exists at the DEFAULT path before the

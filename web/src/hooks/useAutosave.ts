@@ -15,8 +15,10 @@ export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
  *   earlier on `flush()` (leaving the field) or unmount (leaving the page).
  * - Pending edits merge into one request, and requests run strictly one at a
  *   time, so an older value can never land after a newer one.
- * - A failed patch is kept until `retry()` sends it again under any newer edit
- *   of the same field; the status stays 'error' until then.
+ * - A failed patch is kept until `retry()` sends it again or a newer edit of
+ *   the same field takes its place, so Retry never brings back an older value;
+ *   the status stays 'error' while any is kept.
+ * - `flush()` and `retry()` answer whether everything is saved.
  *
  * `save` must be bound to the record being edited: the hook calls the latest
  * one it was rendered with, including from the unmount flush.
@@ -39,13 +41,14 @@ export function useAutosave<T extends object>(
   const [status, setStatus] = useState<AutosaveStatus>('idle');
   const [error, setError] = useState('');
 
-  const flush = useCallback((): Promise<void> => {
+  const flush = useCallback((): Promise<boolean> => {
+    const allSaved = () => failed.current === null;
     if (timer.current) {
       clearTimeout(timer.current);
       timer.current = null;
     }
     const patch = pending.current;
-    if (Object.keys(patch).length === 0) return chain.current;
+    if (Object.keys(patch).length === 0) return chain.current.then(allSaved);
     pending.current = {};
     const idle = inFlight.current === 0;
     inFlight.current += 1;
@@ -53,8 +56,12 @@ export function useAutosave<T extends object>(
     const run = async () => {
       try {
         await saveRef.current(patch);
+        if (failed.current) {
+          for (const field in patch) delete failed.current[field];
+          if (Object.keys(failed.current).length === 0) failed.current = null;
+        }
       } catch (err: unknown) {
-        failed.current = { ...patch, ...(failed.current ?? {}) };
+        failed.current = { ...failed.current, ...patch };
         if (mounted.current) {
           setError(
             err instanceof ApiError ? err.detail : err instanceof Error ? err.message : String(err),
@@ -70,7 +77,7 @@ export function useAutosave<T extends object>(
     // Nothing in flight: send now (the request leaves before this returns,
     // which also matters for the unmount flush). Otherwise queue behind it.
     chain.current = idle ? run() : chain.current.then(run);
-    return chain.current;
+    return chain.current.then(allSaved);
   }, []);
 
   const saveNow = useCallback(
@@ -90,7 +97,7 @@ export function useAutosave<T extends object>(
     [flush, delayMs],
   );
 
-  const retry = useCallback((): Promise<void> => {
+  const retry = useCallback((): Promise<boolean> => {
     if (failed.current) {
       pending.current = { ...failed.current, ...pending.current };
       failed.current = null;
