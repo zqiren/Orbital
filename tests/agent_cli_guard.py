@@ -14,7 +14,8 @@ hook. Python announces every process start there, whichever function asked:
 
 The rule is where the program lives, not what it is called, so an agent added
 next year is covered: a program runs only if it is a stand-in (temp folder or
-this repo), part of the operating system, this Python, or a tool in ``TOOLS``.
+this repo), part of the operating system, a Python, or a tool in ``TOOLS``.
+Python and node are no agents; the script or module they are given is judged.
 Everything else raises ``AgentCliBlocked``. Orbital's checks catch most
 exceptions, so each refusal is also remembered and fails the test at teardown.
 
@@ -45,6 +46,11 @@ REPO = Path(__file__).resolve().parent.parent
 #: Developer tools the suite really runs, wherever they are installed. npm,
 #: npx and brew are left out on purpose: they download, and npx runs agents.
 TOOLS = {"git", "node", "rg"}
+
+#: A Python interpreter, wherever it is installed: python, python3, python3.13.
+_PYTHON = re.compile(r"pythonw?[\d.]*")
+#: ``-c``/``-m``, alone or after other one-letter flags (``-Im``).
+_PYTHON_CODE = re.compile(r"-[bBdEiIOPqRsSuvx]*([cm])(.*)")
 
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 #: Programs that start the program named in their arguments, with the options
@@ -129,9 +135,7 @@ def _place_ok(path: str) -> bool:
         parts = Path(path).parts
         return ".venv" not in parts and "node_modules" not in parts
     stem = _stem(path)
-    if stem in TOOLS:
-        return True
-    if stem.startswith("python") and os.path.dirname(path) in map(os.path.dirname, _pythons):
+    if stem in TOOLS or _PYTHON.fullmatch(stem):
         return True
     return _under(path, _system) and stem not in _agents
 
@@ -198,17 +202,30 @@ def refused_program(argv: list[str], env=None, cwd=None, *, login=False) -> str 
             if word.lower() in ("/c", "/k"):
                 return refused_in_shell(" ".join(rest[i + 1:]), env, cwd)
         return None
-    if stem in _SHELLS or stem == "node" or stem.startswith("python"):
+    python = _PYTHON.fullmatch(stem)
+    if stem in _SHELLS or stem == "node" or python:
         for i, word in enumerate(rest):
             if stem in _SHELLS and re.fullmatch(r"-[a-z]*c[a-z]*", word):
                 flags = "".join(w for w in rest[:i + 1] if w.startswith("-"))
                 text = next((w for w in rest[i + 1:] if not w.startswith("-")), "")
                 return refused_in_shell(text, env, cwd,
                                         login=login or "l" in flags or "i" in flags)
-            if stem.startswith("python") and word in ("-c", "-m"):
+            code = _PYTHON_CODE.fullmatch(word) if python else None
+            if code:
+                module = (code[2] or "".join(rest[i + 1:i + 2])).split(".")[0]
+                # Another Python's own packages can be an agent
+                # (``~/.agent/venv/bin/python -m agent``).
+                foreign = found is not None and os.path.dirname(
+                    os.path.abspath(found)) not in map(os.path.dirname, _pythons)
+                if code[1] == "m" and foreign and module not in sys.stdlib_module_names:
+                    return f"{found} -m {module}"
                 return None
-            if not word.startswith("-"):
-                script = os.path.join(cwd or os.getcwd(), word)
+            if stem == "node" and word in ("-e", "--eval", "-p", "--print"):
+                return None
+            # The first word that is a file is the script; one that is not is
+            # an option's value (``-X utf8``).
+            script = os.path.join(cwd or os.getcwd(), word)
+            if not word.startswith("-") and _isfile(script):
                 return script if is_installed_program(script) else None
     return None
 
