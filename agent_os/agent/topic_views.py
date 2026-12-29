@@ -47,6 +47,8 @@ ONE_MEMORY = ("It is the one memory of this project, shared by every agent that 
 HOW = ("Open a topic's list before you act when its line matches what you are about to do, then open "
        "the notes in that list that bear on the work. When a list names further lists, open the one "
        "whose line matches too. Each note is one file in the topic's folder. "
+       "When no line fits what you are about to do, search the note files under the topics folder with "
+       "grep, leaving out `history/` and the files whose names start with `_`. "
        "Check the lines again whenever the work changes direction, not only now. Rules the user set "
        "for one kind of work stand first in a topic's list, uncut.")
 #: Behind rules that left the list: a clean-up may have moved them.
@@ -124,10 +126,11 @@ def _other_agents(workspace: str, handle: str) -> list[str]:
 
 
 def index_lines(workspace: str, handle: str = "") -> list[str]:
-    """The index as shown: the key files and the topic lines, which are cut only
-    past their limit (``topics._within_limit``). A file
-    that is not valid text is not rewritten, so its topic lines are built here
-    and of the rest only what can be read is shown."""
+    """The index with full paths (``start_text`` shortens the topic lines): the
+    key files and the topic lines, which are cut only past their limit
+    (``topics._within_limit``). A file that is not valid text is not rewritten,
+    so its topic lines are built here and of the rest only what can be read is
+    shown."""
     path = topics.index_path(workspace)
     page = topics.parse_page(topics._read_bytes(path), "INDEX", path)
     key, region = topics.split_index(memory_entries.strip_format_header(page.text))
@@ -200,7 +203,8 @@ def start_text(workspace: str, parts: dict, header: str = HEADER) -> str:
     for label, text in parts["rules"].items():
         out.append(f"[{label}]\n{text}")
     if parts["index"]:
-        out.append(f"[Index: {topics.shown_path(ProjectPaths(workspace).index)}]\n{HOW}\n" + "\n".join(parts["index"]))
+        out.append(f"[Index: {topics.shown_path(ProjectPaths(workspace).index)}]\n{HOW}\n"
+                   + topics.as_shown("\n".join(parts["index"]), workspace))
     for path, view in parts["old"].items():
         out.append(f"[{path}, being sorted into topics]\n{view}")
     if parts["now"]:

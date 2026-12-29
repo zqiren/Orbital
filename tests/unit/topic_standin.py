@@ -117,7 +117,7 @@ class StandIn:
         if '"move": {' in prompt:
             return {"move": {"1": known[0], "99": known[0]}}
         if '"join"' in prompt:
-            names = re.findall(r"^([\w-]+) \(list of", data[-1], re.M)
+            names = known
             return {"join": [{"into": names[i], "from": names[i + 1:i + 3], "title": f"Joined {i}", "when": f"Before {i}"}
                              for i in range(0, len(names) - 1, 3)]}
         return {}

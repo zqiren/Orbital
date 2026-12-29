@@ -206,11 +206,11 @@ def test_every_path_an_agent_is_shown_has_one_kind_of_separator(tmp_path, monkey
     monkeypatch.setattr(os, "sep", "\\")
     text = topic_views.start_text(ws, topic_views.collect(ws, preferences_path=os.path.join(ws, "AGENTS.md")))
     root = ws.replace("\\", "/")
-    for rel in ("orbital/INDEX.md", "orbital/topics/releasing/_list.md", "orbital/skills/x/SKILL.md",
+    for rel in ("orbital/INDEX.md", "orbital/topics/<name>/_list.md", "orbital/skills/x/SKILL.md",
                 "orbital/DECISIONS.md", "orbital/PROJECT_STATE.md", ".workbuddy/memory", "AGENTS.md",
                 "orbital/instructions/user_directives.md"):
         assert f"{root}/{rel}" in text, rel
-    assert "\\" not in text
+    assert "\\" not in text and "→ `releasing`\n" in text
 
 
 @pytest.mark.skipif(os.sep == "\\", reason="there a backslash is never part of a name")

@@ -111,6 +111,9 @@ MORE_TOPICS = "Look here when no line above fits →"
 #: The topic lines of the index hold at most this much, as an agent sees them.
 INDEX_LINES = 80
 INDEX_TOKENS = 3000
+#: The first list of a topic: over it the topic's own notes are divided over
+#: parts, and the notes of other topics that name it get only what is left.
+LIST_TOKENS = 4000              # about 80 notes
 
 _CLOSE_RE = re.compile(r"^\s*<!--\s*topics:end\b")
 # Also in the words of an earlier build ("the file", "no topic page").
@@ -195,6 +198,14 @@ def absolute(text: str, workspace: str) -> str:
     worktree has no ``orbital/`` folder of its own."""
     root = shown_path(orbital_dir(workspace))
     return _ORBITAL_PATH_RE.sub(lambda _m: root + "/", text)
+
+
+def as_shown(text: str, workspace: str) -> str:
+    """Index lines as an agent is sent them: the heading says once, in full,
+    where the topics are, and a topic's line only names its folder."""
+    root = shown_path(topics_dir(workspace))
+    text = re.sub(rf"→ `{re.escape(root)}/([^`/\n]+)/_list\.md`[ \t]*$", r"→ `\1`", absolute(text, workspace), flags=re.M)
+    return text.replace(TOPICS_HEADING, f"## Topics: before you start, open `{root}/<name>/_list.md` for the line that matches")
 
 
 def is_built(name: str) -> bool:
@@ -1277,8 +1288,8 @@ class Shelf:
     lists: dict[str, list[str]] = field(default_factory=dict)     # the rows of its own notes, by list file
     loads: dict[str, float] = field(default_factory=dict)         # tokens of the rows that can be divided,
     #                                                               by part; "" are the ones without a part
-    points: list[tuple[str, str]] = field(default_factory=list)   # (another topic, the row there)
-    size: float = 0.0              # of its first list, in tokens
+    points: list[tuple[str, str, str]] = field(default_factory=list)   # (another topic, the note's day, the row there)
+    size: float = 0.0              # of its first list without the notes of other topics, in tokens
 
 
 def _home(workspace: str, place: str) -> str:
@@ -1399,7 +1410,7 @@ class Table:
     def _put(self, place: str, shelf: Shelf | None) -> None:
         old = self.shelves.pop(place, None)
         self.unlisted.add(place.removeprefix(_HISTORY))
-        self.unlisted.update(other for s in (old, shelf) if s for other, _row in s.points)
+        self.unlisted.update(other for s in (old, shelf) if s for other, _day, _row in s.points)
         for k in old.notes if old else ():
             for by, name in ((self.ids, k.id), (self.said, k.said)):
                 if name:
@@ -1480,7 +1491,7 @@ def _shelf(workspace: str, place: str) -> Shelf | None:
         all(None not in x and len(set(x)) == len(x) for x in ids) and (place == TRAY or not _lacks(page)))
     for b, f in zip(page.notes, files):
         at = "" if place == TRAY else f"{place}/"
-        shelf.points += [(other, list_line(b, f"../{at}{os.path.basename(f.path)}"))
+        shelf.points += [(other, b.fields.get("touched") or b.created or "", list_line(b, f"../{at}{os.path.basename(f.path)}"))
                          for other in split_ids(b.fields.get("also")) if other != place]
     if place != TRAY:
         shelf.plain = not page.body.strip() and all(f.writable and not _other_text(f) for f in page.files or ())
@@ -1494,15 +1505,15 @@ def parts_of(page: Page) -> dict[str, str]:
 
 
 def _divide_rows(shelf: Shelf, page: Page, files: list[Page]) -> None:
-    """The rows of each list of a topic. The user's rules, the notes that warn
-    and the ones without a part stand in the first list."""
+    """The rows of each list of a topic. The user's rules, the notes that warn,
+    the parts and the notes without a part stand in the first list, in this order."""
     known = parts_of(page)
     rules, rest, by_part = [], [], {}
     for b, f in zip(page.notes, files):
         part = b.fields.get("part", "") if _rank(b) == 2 else ""
         part = part if part in known else ""
         row = list_line(b, os.path.basename(f.path))
-        (by_part.setdefault(part, []) if part else rest if _rank(b) else rules).append(row)
+        (by_part.setdefault(part, []) if part else rest if _rank(b) == 2 else rules).append(row)
         if _rank(b) == 2 and b.id and f.writable:
             shelf.loads[part] = shelf.loads.get(part, 0.0) + memory_entries.est_tokens(row + "\n")
     shelf.parts = {p: when for p, when in known.items() if p in by_part}
@@ -1531,16 +1542,31 @@ def _other_text(f: Page) -> bool:
 
 def _write_lists(workspace: str, shelf: Shelf) -> None:
     """Build the lists of a topic. The first one also has the notes of other
-    topics that name it in ``also``, and where its replaced notes are."""
+    topics that name it in ``also``, the newest first and as many as fit, and
+    where its replaced notes are."""
     t = table(workspace)
     if not shelf.readable or shelf.newer:
         return
-    first = [*shelf.lists["_list.md"],
-             *sorted(row for s in t.shelves.values() for other, row in s.points if other == shelf.name)]
+    own, end = shelf.lists["_list.md"], []
     if os.path.isfile(history_path(workspace, shelf.name)):
-        first.append(f"- Replaced notes of this topic → `../history/{shelf.name}.md`")
+        end.append(f"- Replaced notes of this topic → `../history/{shelf.name}.md`")
+    also = [row for _day, row in sorted(((day, row) for s in t.shelves.values() for other, day, row in s.points
+                                         if other == shelf.name), reverse=True)]
+
+    def size(rows: list[str]) -> float:
+        return memory_entries.est_tokens("".join(row + "\n" for row in rows))
+
+    def rest(n: int) -> str:
+        # No "- ": it would be taken for a note somebody put in the list.
+        return f'* Not shown here: {n} more from other topics; find them with grep "also:.*{shelf.name}" in the topics folder'
+    shelf.size = size([*own, *end])
+    room = LIST_TOKENS - shelf.size
+    if size(also) > room:
+        room -= size([rest(len(also))])
+        fit = sum(used <= room for used in itertools.accumulate(size([row]) for row in also))
+        also, end = also[:fit], [*end, rest(len(also) - fit)]
+    first = [*own, *also, *end]
     texts = {n: "\n".join(rows) for n, rows in {**shelf.lists, "_list.md": first or ["- No notes yet."]}.items()}
-    shelf.size = memory_entries.est_tokens(texts["_list.md"])
     marks, folder = t.marks[shelf.name], topic_dir(workspace, shelf.name)
     # The parts first: the first list never names one that is not there.
     for name in sorted({*texts, *(n for n in marks if "/" not in n and is_built(n))}, key=lambda n: (n == "_list.md", n)):
@@ -1643,8 +1669,8 @@ def _topic_line(page: Shelf) -> str:
 
 
 def index_tokens(workspace: str, lines: list[str]) -> float:
-    """The size of index lines as an agent sees them, with full paths."""
-    return memory_entries.est_tokens(absolute("\n".join(lines), workspace))
+    """The size of index lines as an agent sees them, under their heading."""
+    return memory_entries.est_tokens(as_shown("\n".join([TOPICS_HEADING, *lines]), workspace))
 
 
 def topic_lines(workspace: str, prev: list[str] = ()) -> dict[str, str]:
@@ -1668,7 +1694,7 @@ def _within_limit(workspace: str, full: dict[str, str]) -> list[str]:
     oldest = sorted(lines, key=lambda n: (shelves[n].day, n))
 
     def cost(line: str) -> float:
-        return index_tokens(workspace, [line + "\n"])
+        return memory_entries.est_tokens(as_shown(line + "\n", workspace))
     for n in oldest:
         if size <= INDEX_TOKENS:
             break

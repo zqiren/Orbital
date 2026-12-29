@@ -48,7 +48,7 @@ def test_start_holds_rules_index_with_full_paths_and_status(topic_ws, tmp_path):
     parts = topic_views.collect(topic_ws, "codex", preferences_path=str(prefs))
     text = topic_views.start_text(topic_ws, parts)
     assert "Always say please." in text and "x" * 30_000 in text       # whole, never cut
-    assert f"- Flying a kite. → `{topics.shown_path(topic_ws)}/orbital/topics/flying/_list.md`" in text
+    assert f"open `{topics.shown_path(topic_ws)}/orbital/topics/<name>/_list.md`" in text and "- Flying a kite. → `flying`\n" in text
     assert f"`{topics.shown_path(topic_ws)}/orbital/skills/x/SKILL.md`" in text and "`src/`" in text
     assert "Shipping the kite app." in text
     assert "Never fly in a storm" not in text                          # that is in the note
@@ -108,7 +108,7 @@ def test_the_block_has_one_line_per_topic_and_says_how_to_open_a_note(topic_ws):
     assert len(at) == 15 and all(ln.startswith("- ") and ln.endswith("/_list.md`") for ln in at)
     assert not any("_group" in ln or "Fact" in ln for ln in lines)
     text = topic_views.start_text(topic_ws, topic_views.collect(topic_ws))
-    assert topic_views.HOW in text and text.index(topic_views.HOW) < text.index(at[0])
+    assert topic_views.HOW in text and text.index(topic_views.HOW) < text.index("- Flying a kite. → `flying`")
     assert "kind:rule" not in text and "topic file" not in text
     # What the block promises of the list it points to.
     with open(topics.page_path(topic_ws, "flying"), encoding="utf-8") as f:
@@ -233,7 +233,7 @@ def test_own_agent_start_never_changes_and_changes_ride_the_next_message(topic_w
     session, cm = _context(topic_ws)
     one = _run(session, cm, "one")
     joined = json.dumps(one)
-    assert "topics/flying/" in joined and "Always say please" in joined
+    assert "`flying`" in joined and "Always say please" in joined
     session.append({"role": "assistant", "content": "ok"})
     put(topic_ws, "instructions/user_directives.md", "- Always say please.\n- Never on Sunday.\n")
     page(topic_ws, "strings", "Buying string", "- Forty metres.")
@@ -273,7 +273,7 @@ def test_own_agent_starts_over_after_a_compaction(topic_ws):
     cm.note_compacted()
     three = _run(session, cm, "three")
     lead = "\n".join(m["content"] for m in three if m["role"] == "system")
-    assert "topics/strings/_list.md" in lead
+    assert "→ `strings`" in lead
     assert topic_views.CHANGED_HEADER not in json.dumps(three)
 
 

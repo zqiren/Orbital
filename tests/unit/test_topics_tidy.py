@@ -392,8 +392,8 @@ def test_stopped_at_every_step_no_note_is_lost_and_the_next_start_finishes(tmp_p
 
 
 def test_stopped_at_every_step_of_dividing_and_joining(tmp_path, monkeypatch):
-    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 260)
-    monkeypatch.setattr(topics, "INDEX_LINES", 5)
+    monkeypatch.setattr(topics, "LIST_TOKENS", 260)
+    monkeypatch.setattr(topic_tidy, "JOIN_EVERY", 5)
     monkeypatch.setattr(topic_tidy, "TRAY_SORT_AT", 4)
     kinds, stops = set(), 0
     for n in range(0, 600, 3):
@@ -779,7 +779,7 @@ def test_the_tray_is_sorted_at_ten_new_notes_and_what_stays_does_not_start_it_ag
 
 def big_topic(ws, monkeypatch, n=20):
     """A topic whose list is too long, with nothing new to compare."""
-    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 600)
+    monkeypatch.setattr(topics, "LIST_TOKENS", 600)
     ids = topics.add_notes(ws, "big", [topics.make_note(f"Fact big {i} " + "word " * 220) for i in range(n)],
                            title="Big", when="Before big things")
     compared(ws, ids)
@@ -838,7 +838,7 @@ def test_a_project_of_the_build_before_parts_opens_as_it_is(tmp_path, monkeypatc
     new += topics.add_notes(ws, "one", [topics.make_note("New 9")])
     job = topic_tidy.next_job(ws)
     assert job.key == "compare:one" and [i for i in (*ids, *new) if f"[{i}]" in job.prompt.split("New notes:")[1]] == new
-    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 100)
+    monkeypatch.setattr(topics, "LIST_TOKENS", 100)
     assert run(ws, {"new_parts": [{"name": n, "when": f"Before {n}"} for n in "ab"],
                     "notes": {i: "ab"[k % 2] for k, i in enumerate([*ids, *new])}}) == ("divide:one", True)
     assert {p for p in was if not topics.is_built(os.path.basename(p))} <= tree(ws).keys() and notes.keys() <= inventory(ws).keys()
@@ -873,8 +873,8 @@ def test_a_full_topic_divides_its_list_and_moves_no_file(tmp_path, monkeypatch):
     assert {p for p in tree(ws) if not topics.is_built(os.path.basename(p))} == names
     first = get(ws, "topics/big/_list.md").split("\n")
     assert first[:5] == [f"- Ask me first → `{rule}.md`", "  in every case",
-                         "- Before signing a build (11 notes). → `_list-signing.md`", f"- 发布之前 (9 notes). → `_list-{zh}.md`",
-                         f"- Never by hand → `{warning}.md`"]
+                         f"- Never by hand → `{warning}.md`",
+                         "- Before signing a build (11 notes). → `_list-signing.md`", f"- 发布之前 (9 notes). → `_list-{zh}.md`"]
     assert first[5].endswith(f"→ `{ids[19]}.md`") and first[6:] == [f"- Goes along → `../small/{other[0]}.md`", ""]
     signing = rows(ws, "big", "_list-signing.md")
     assert len(signing) == 11 and "* Fact with a name → `Named by an agent.md`" in signing
@@ -924,8 +924,8 @@ def test_a_note_that_starts_to_warn_leaves_its_part_for_the_first_list(tmp_path,
     run(ws, divided(ids[:10]))
     b = next(b for b in topics.read_page(ws, "big").notes if b.id == ids[0])
     topics.change_note(ws, "big", b, topics.set_labels(b.lines, {"before": "tagging"}))
-    assert ids[0] in rows(ws, "big")[1] and not any(ids[0] in ln for ln in rows(ws, "big", "_list-two.md"))
-    assert "(9 notes)" in rows(ws, "big")[0]
+    assert ids[0] in rows(ws, "big")[0] and not any(ids[0] in ln for ln in rows(ws, "big", "_list-two.md"))
+    assert "(9 notes)" in rows(ws, "big")[1]
 
 
 def test_a_very_long_list_is_asked_about_in_pieces(tmp_path, monkeypatch):
@@ -1089,6 +1089,7 @@ def busy_project(ws, kind, monkeypatch):
         topics.add_notes(ws, "small1", [topics.make_note(f"Newer {k}", before="doing it" if k == 1 else "") for k in range(10)])
     elif kind.startswith("index"):
         monkeypatch.setattr(topics, "INDEX_LINES", 3)
+        monkeypatch.setattr(topic_tidy, "JOIN_EVERY", 4)
         compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
         topics.update_state(ws, files_done={"index:files": None, "index:join": [99, 9999]}[kind])
     topics.reconcile(ws)
@@ -1285,7 +1286,7 @@ def test_one_question_compares_ten_new_notes_and_places_them_in_parts(tmp_path, 
     topic_move.first_use(ws)
     assert topic_tidy.next_job(ws) is None                                    # nine are not asked about
     assert [ln.split(" →")[0] for ln in rows(ws, "big")] == [
-        "- Before one (10 notes).", "- Before two (10 notes).", "- New 0", "- Named by hand",
+        "- New 0", "- Before one (10 notes).", "- Before two (10 notes).", "- Named by hand",
         *(f"- New {i}" for i in range(1, 8)), "- Goes along"]
     new += topics.add_notes(ws, "big", [topics.make_note("New 8")])
     job = topic_tidy.next_job(ws)
@@ -1295,7 +1296,7 @@ def test_one_question_compares_ten_new_notes_and_places_them_in_parts(tmp_path, 
         new[0]: "one", new[1]: "one", new[2]: "two", new[3]: "three", new[4]: 5, ids[0]: "two", "named-by-hand": "two", new[8]: "one"}})[1]
     assert in_part(ws, "big", "one") == {*ids[::2], new[1]} and in_part(ws, "big", "two") == {*ids[1::2], new[2], "named-by-hand"}
     assert [ln.split(" →")[0] for ln in rows(ws, "big")] == [
-        "- Before one (11 notes).", "- Before two (12 notes).", "- New 0", *(f"- New {i}" for i in range(3, 8)),
+        "- New 0", "- Before one (11 notes).", "- Before two (12 notes).", *(f"- New {i}" for i in range(3, 8)),
         "- Goes along", "- Replaced notes of this topic"]
     assert "* Named by hand → `My own name.md`" in rows(ws, "big", "_list-two.md")
     assert topic_tidy.next_job(ws) is None and topics.read_state(ws)["fresh"].keys() == {"small"}
@@ -1328,69 +1329,26 @@ def test_a_long_index_is_shortened_in_two_steps(tmp_path):
     assert all(f"/{n}/_list.md" in index for n in topics.topic_names(ws))
 
 
-def test_topics_join_only_when_their_lists_fit_in_one(tmp_path, monkeypatch):
+def test_topics_join_and_one_with_other_text_stays(tmp_path, monkeypatch):
     ws = started(str(tmp_path))
-    for name, n in (("a", 1), ("b", 1), ("c", 6), ("d", 1), ("mine", 1)):       # long notes, short lists: that is what counts
+    for name, n in (("a", 1), ("b", 1), ("c", 6), ("d", 1), ("mine", 1)):
         topics.add_notes(ws, name, [topics.make_note(f"Fact {name} {i} " + "x" * 100, ["word " * 400]) for i in range(n)],
                          title=name.upper(), when=f"Before {name}")
     topics.add_notes(ws, "d", [topics.make_note("Points there", also="b,c")])
     put(ws, "topics/mine/by-me.md", "Text of my own, no note.\n")
     topics.reconcile(ws)
     compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
-    monkeypatch.setattr(topics, "INDEX_LINES", 3)
-    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 260)
+    monkeypatch.setattr(topic_tidy, "JOIN_EVERY", 5)
     before = inventory(ws)
     job = topic_tidy.next_job(ws)
-    assert job.key == "index:join" and "mine (list" not in job.prompt
+    assert job.key == "index:join" and "c: C. When: Before c" in job.prompt and "mine: " not in job.prompt
     assert asyncio.run(topic_tidy.run_job(ws, job, answer({"join": [
-        {"into": "c", "from": ["d"], "title": "Too long", "when": "Before both"},
-        {"into": "a", "from": ["b", "mine"], "title": "A and B", "when": "Before a or b"}]})))
+        {"into": "a", "from": ["b", "mine"], "title": "A and B", "when": "Before a or b"},
+        {"into": "c", "from": ["b"], "title": "Taken", "when": "Before both"}]})))
     assert topics.topic_names(ws) == ["a", "c", "d", "mine"] and inventory(ws) == before
     assert topics.read_page(ws, "a").when == "Before a or b"
     assert "Points there" in get(ws, "topics/a/_list.md")
     assert next(b for b in topics.read_page(ws, "d").notes if b.text == "Points there").fields["also"] == "a,c"
-
-
-def even_topics(ws, monkeypatch, share):
-    """Four topics, each with a list of about ``share`` of the limit, and an index that is too long."""
-    for i in range(4):
-        topics.add_notes(ws, f"t{i}", [topics.make_note(f"Fact {i}.{k} " + "x" * 100) for k in range(6)],
-                         title=f"T{i}", when=f"Before {i}")
-    compared(ws, [b.id for p in topics.pages(ws) for b in p.notes])
-    topics.reconcile(ws)
-    monkeypatch.setattr(topics, "INDEX_LINES", 3)
-    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", int(topic_tidy.list_tokens(ws, "t0") / share))
-
-
-def test_a_joined_topic_has_room_for_more_notes_before_it_is_divided(tmp_path, monkeypatch):
-    ws = started(str(tmp_path))
-    even_topics(ws, monkeypatch, 0.25)
-    job = topic_tidy.next_job(ws)
-    assert job.key == "index:join" and f"at most {int(topic_tidy.LIST_TOKENS * 0.6)} tokens" in job.prompt
-    assert asyncio.run(topic_tidy.run_job(ws, job, answer({"join": [
-        {"into": "t0", "from": ["t1", "t2"], "title": "Three", "when": "Before three"},       # 75% of the limit
-        {"into": "t3", "from": ["t1"], "title": "Two", "when": "Before two"}]})))
-    assert topics.topic_names(ws) == ["t0", "t2", "t3"]
-    ids = topics.add_notes(ws, "t3", [topics.make_note(f"Later {k} " + "x" * 100) for k in range(6)])
-    compared(ws, ids)
-    assert not list(topic_tidy._divide_jobs(ws, "t3"))
-
-
-def test_a_divided_topic_joins_nothing_though_its_first_list_is_short(tmp_path, monkeypatch):
-    ws = started(str(tmp_path))
-    ids = big_topic(ws, monkeypatch)
-    run(ws, {"new_parts": [{"name": n, "when": f"Before {n}"} for n in ("one", "two")],
-             "notes": {i: ("one", "two")[k % 2] for k, i in enumerate(ids)}})
-    for i in range(3):
-        topics.add_notes(ws, f"t{i}", [topics.make_note(f"Fact {i}")], title=f"T{i}", when=f"Before {i}")
-    topics.refresh(ws)
-    assert topic_tidy.list_tokens(ws, "big") < 60 and topic_tidy.next_job(ws) is None
-    monkeypatch.setattr(topics, "INDEX_LINES", 3)
-    job = topic_tidy.next_job(ws)
-    assert job.key == "index:join" and "t0 (list of" in job.prompt and "big" not in job.prompt
-    before = inventory(ws)
-    assert run(ws, {"join": [{"into": "t0", "from": ["t1", "big"], "title": "T", "when": "Before t"}]})[1]
-    assert topics.topic_names(ws) == ["big", "t0", "t2"] and inventory(ws) == before
 
 
 def test_a_topic_joined_into_another_keeps_no_part_of_its_own(tmp_path, monkeypatch):
@@ -1401,12 +1359,6 @@ def test_a_topic_joined_into_another_keeps_no_part_of_its_own(tmp_path, monkeypa
     assert [ln.split(" →")[0] for ln in rows(ws, "a")] == ["- Fact a"]
     topic_tidy._join(ws, "a", topics.read_page(ws, "b"))
     assert {ln.split(" →")[0] for ln in rows(ws, "a")} == {"- Fact a", "- Fact b"}
-
-
-def test_no_question_about_joining_when_no_two_topics_fit(tmp_path, monkeypatch):
-    ws = started(str(tmp_path))
-    even_topics(ws, monkeypatch, 0.4)                 # two make 80% of a list
-    assert topic_tidy.next_job(ws) is None
 
 
 # --- failures ----------------------------------------------------------------

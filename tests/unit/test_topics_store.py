@@ -175,7 +175,7 @@ def test_also_puts_a_line_in_the_list_of_the_other_topic(ws):
     topic(ws, "a", x="- A fact for both\n  <!--mem id:x also:b-->\n")
     topic(ws, "b", y="- B\n  <!--mem id:y-->\n")
     topics.add_notes(ws, topics.TRAY, [note("Loose", also="b")])
-    assert listing(ws, "b") == ["- B → `y.md`", "- A fact for both → `../a/x.md`", "- Loose → `../_tray.md`"]
+    assert listing(ws, "b") == ["- B → `y.md`", "- Loose → `../_tray.md`", "- A fact for both → `../a/x.md`"]      # the newest first
     assert texts(ws, "b") == ["B"]
     b = topics.read_page(ws, "a").notes[0]
     topics.change_note(ws, "a", b, topics.set_labels(b.lines, {"also": None}))
@@ -947,7 +947,7 @@ def topic_rows(ws):
 
 
 def test_the_index_holds_the_topics_changed_last_and_one_line_for_the_rest(ws, monkeypatch):
-    monkeypatch.setattr(topics, "absolute", lambda text, _ws: text)          # sizes that do not depend on this Mac
+    head = topics.index_tokens(ws, [])                                        # its path is not as long on every Mac
     long = "Before starting, changing or shipping anything in the area of number"
     for i in range(70):
         topic(ws, f"t{i:03}", HEAD.replace("Releasing a version", f"{long} {i}"), a=f"- Fact {i}\n  <!--mem id:a{i} created:2026-01-01 "
@@ -955,14 +955,14 @@ def test_the_index_holds_the_topics_changed_last_and_one_line_for_the_rest(ws, m
     topics.reconcile(ws)
     full = [f"- {long} {i}. → `orbital/topics/t{i:03}/_list.md`" for i in range(70)]
     assert topic_rows(ws) == full and not os.path.exists(topics.all_path(ws))
-    monkeypatch.setattr(topics, "INDEX_TOKENS", 1500)                         # over the tokens: the oldest keep a title
+    monkeypatch.setattr(topics, "INDEX_TOKENS", head + 1050)                       # over the tokens: the oldest keep a title
     topics.refresh(ws)
     got = topic_rows(ws)
     n = sum(ln.startswith("- Releasing. →") for ln in got)
     assert 0 < n < 70 and got[n:] == full[n:] and not os.path.exists(topics.all_path(ws))
     assert got[0] == "- Releasing. → `orbital/topics/t000/_list.md`"
     size = topics.index_tokens(ws, got)
-    assert size <= 1500 < size + topics.index_tokens(ws, [full[0]])           # no more than needed
+    assert size <= head + 1050 < size + topics.index_tokens(ws, [full[0]]) - head     # no more than needed
     b = topics.read_page(ws, "t000").notes[0]                                  # a note: its full line, another gives way
     topics.change_note(ws, "t000", b, topics.set_labels(b.lines, {"touched": "2026-12-01"}))
     topics.refresh(ws)
@@ -974,7 +974,7 @@ def test_the_index_holds_the_topics_changed_last_and_one_line_for_the_rest(ws, m
     assert len(got) == 40 and got[0] == full[0] and "t001/" not in "".join(got) and got[-2] == full[69]
     assert got[-1] == "- 31 more topics. Look here when no line above fits → `orbital/topics/_all.md`"
     assert get(topics.all_path(ws)).splitlines() == ["* " + ln[2:] for ln in full]
-    assert topics.index_tokens(ws, got) <= 1500
+    assert topics.index_tokens(ws, got) <= head + 1050
     was = index(ws)
     restart(ws)
     topic_move.settle(ws)
@@ -986,13 +986,13 @@ def test_the_index_holds_the_topics_changed_last_and_one_line_for_the_rest(ws, m
 
 
 def test_the_pointer_has_room_when_titles_alone_are_too_much(ws, monkeypatch):
-    monkeypatch.setattr(topics, "absolute", lambda text, _ws: text)
-    monkeypatch.setattr(topics, "INDEX_TOKENS", 300)
+    limit = topics.index_tokens(ws, []) + 200
+    monkeypatch.setattr(topics, "INDEX_TOKENS", limit)
     for i in range(60):
         topic(ws, f"t{i:03}", a=f"- Fact {i}\n  <!--mem id:a{i} created:2026-01-01-->\n")
     topics.reconcile(ws)
     got = topic_rows(ws)
-    assert "more topics" in got[-1] and 5 < len(got) < 60 and topics.index_tokens(ws, got) <= 300
+    assert "more topics" in got[-1] and 5 < len(got) < 60 and topics.index_tokens(ws, got) <= limit
     # An index that is not text still leads to all of them.
     put(ws, "INDEX.md", b"- caf\xe9 \xff\n", sub="")
     os.remove(topics.all_path(ws))
