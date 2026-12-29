@@ -204,3 +204,41 @@ def test_an_installed_agent_started_through_python_is_refused(rig, other_python,
 ])
 def test_an_installed_agent_started_through_a_shell_is_refused(rig, other_python, command):
     assert guard.refused_in_shell(command.replace("{p}", rig.installed.path)) == rig.installed.path
+
+
+@posix_only
+def test_only_the_browser_driver_is_allowed_in_site_packages(rig, monkeypatch):
+    site = rig.tmp / "site-packages"
+    driver = _agent(site / "patchright" / "driver" / "package", "cli.js").path
+    others = [_agent(site / "someagent" / "driver", "cli.js").path,
+              _agent(site / "patchright" / "elsewhere", "cli.js").path]
+    bundled = _agent(site / "claude_agent_sdk" / "_bundled", "claude").path
+    link = site / "patchright" / "driver" / "linked.js"
+    link.symlink_to(others[0])
+    monkeypatch.setattr(guard, "_temp_roots", set())
+    monkeypatch.setattr(guard, "_drivers", guard._both(site / "patchright" / "driver"))
+    assert guard.refused_program(["node", driver, "run-driver"]) is None
+    for script in [*others, str(link)]:
+        assert guard.refused_program(["node", script]) == script
+    assert guard.refused_program([bundled, "--version"]) == bundled
+
+
+def test_the_driver_folder_is_the_one_this_python_uses():
+    patchright = pytest.importorskip("patchright")
+    folder = os.path.join(os.path.dirname(os.path.realpath(patchright.__file__)), "driver")
+    assert folder in guard._drivers
+
+
+class TestSettingsRoutesForgetTheLastApp:
+    """In file order: the first test leaves an engine behind, the second must
+    not find it."""
+
+    left = object()
+
+    def test_a_test_configures_the_settings_routes(self):
+        from agent_os.api.routes import settings
+        settings._setup_engine = self.left
+
+    def test_the_next_test_does_not_see_it(self):
+        from agent_os.api.routes import settings
+        assert settings._setup_engine is not self.left

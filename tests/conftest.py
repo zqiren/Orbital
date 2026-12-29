@@ -113,6 +113,21 @@ def _no_installed_agent_clis(request, tmp_path_factory):
     agent_cli_guard.fail_on_refusals()
 
 
+@pytest.fixture(autouse=True)
+def _settings_routes_forget_the_last_app():
+    """``create_app()`` puts its engine and stores into the settings module and
+    nothing took them out, so a later test without an app (the feedback
+    preview) read a dead app's agents and started codex and claude for their
+    model lists. Each test leaves these as it found them."""
+    from agent_os.api.routes import settings as routes
+
+    names = ("_settings_store", "_credential_store", "_project_store", "_setup_engine",
+             "_sub_agent_config_store", "_ws_manager", "_installer", "_sub_agent_manager",
+             "_agent_updates")
+    with patch.multiple(routes, **{name: getattr(routes, name) for name in names}):
+        yield
+
+
 @pytest.fixture
 def own_home(tmp_path_factory, monkeypatch):
     """An empty user home under pytest's temp folder, for code that writes to
