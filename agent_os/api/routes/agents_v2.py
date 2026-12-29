@@ -53,7 +53,7 @@ from agent_os.utils.file_lock import (
     LOCK_RETRY_DELAYS as _LOCK_RETRY_DELAYS,
     retry_session_lock,
 )
-from agent_os.utils.text_io import read_text_lenient_raising
+from agent_os.utils.text_io import read_user_file
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.api.routes._attachment_formatter import (
     validate_attachments,
@@ -758,18 +758,6 @@ def _validate_pin_slug(slug: str | None) -> None:
         )
 
 
-def _read_file_or_empty(path: str) -> str:
-    """Read a file as agents do (spec 141), or empty string if missing.
-
-    A file that exists but cannot be read raises ``OSError``: shown as empty,
-    the next save from Settings would replace it.
-    """
-    try:
-        return read_text_lenient_raising(path)
-    except FileNotFoundError:
-        return ""
-
-
 def _enrich_with_disk_content(result: dict, workspace: str, *, saved: bool = False) -> dict:
     """Attach project_goals_content and user_directives_content from disk files.
 
@@ -781,7 +769,7 @@ def _enrich_with_disk_content(result: dict, workspace: str, *, saved: bool = Fal
     for field, path in (("project_goals_content", pp.project_goals),
                         ("user_directives_content", pp.user_directives)):
         try:
-            result[field] = _read_file_or_empty(path)
+            result[field] = read_user_file(path)
         except OSError:
             if not saved:
                 raise
@@ -800,7 +788,7 @@ def _write_workspace_file(workspace: str, filename: str, content: str) -> None:
         filepath = pp.user_directives
     else:
         filepath = os.path.join(pp.instructions_dir, filename)
-    _read_file_or_empty(filepath)  # raises: never replace a file nobody could be shown
+    read_user_file(filepath)  # raises: never replace a file nobody could be shown
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(content)
 

@@ -40,7 +40,7 @@ from agent_os.agents.installer import (
     SubAgentInstaller,
 )
 from agent_os.utils.subprocess_flags import win_no_window_flags
-from agent_os.utils.text_io import read_text_lenient
+from agent_os.utils.text_io import read_text_lenient, read_user_file
 
 logger = logging.getLogger(__name__)
 
@@ -665,9 +665,10 @@ def _settings_write():
 @router.put("/settings")
 async def update_settings(req: UpdateSettingsRequest):
     await _legacy_key_gate(req)
+    refused: list[OSError] = []
     with _settings_write():
         _apply_legacy_llm_fields(req)
-        _settings_store.mutate(lambda current: _apply_settings_fields(req, current))
+        _settings_store.mutate(lambda current: _apply_settings_fields(req, current, refused))
 
     # Most keys arrive here, not through PUT /settings/api-key — this is the
     # write the provider dropdown uses — and this path emitted nothing, so
@@ -682,12 +683,28 @@ async def update_settings(req: UpdateSettingsRequest):
         # Spec 138: the wizard's "Skip for now" on the Orbital-agent key step.
         telemetry.latch("key_skipped")
 
+    if refused:
+        raise refused[0]  # everything else in the request is stored
     return await asyncio.to_thread(_settings_store.get_masked)
 
 
-def _apply_settings_fields(req: UpdateSettingsRequest, current) -> None:
+def _replace_user_file(path: str, content: str, refused: list[OSError]) -> None:
+    """Write a user-owned file whole, unless it exists and cannot be read:
+    the user was not shown its text, so the save must not replace it."""
+    try:
+        read_user_file(path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(content)
+    except OSError as exc:
+        refused.append(exc)
+
+
+def _apply_settings_fields(req: UpdateSettingsRequest, current,
+                           refused: list[OSError]) -> None:
     """The plain-settings half of ``PUT /settings``, applied to ``current``
-    inside the store's read-modify-write (``SettingsStore.mutate``)."""
+    inside the store's read-modify-write (``SettingsStore.mutate``). A user
+    file that could not be saved adds its error to ``refused``."""
     if req.llm_fallback_models is not None:
         from agent_os.daemon_v2.settings_store import FallbackModelConfig
         current.llm.fallback_models = [
@@ -720,9 +737,7 @@ def _apply_settings_fields(req: UpdateSettingsRequest, current) -> None:
         preferences = read_rules_file(req.copy_rules_from)[1] or None
     if preferences is not None:
         current.user_preferences_path = prefs_path
-        os.makedirs(os.path.dirname(prefs_path), exist_ok=True)
-        with open(prefs_path, "w", encoding="utf-8") as f:
-            f.write(preferences)
+        _replace_user_file(prefs_path, preferences, refused)
 
     # Write user memory content to file (spec 073). Full overwrite — the
     # Settings textarea IS the edit/prune surface. This is a SEPARATE file
@@ -733,9 +748,7 @@ def _apply_settings_fields(req: UpdateSettingsRequest, current) -> None:
         if not memory_path:
             memory_path = os.path.join(os.path.expanduser("~"), "orbital", "user_memory.md")
             current.user_memory_path = memory_path
-        os.makedirs(os.path.dirname(memory_path), exist_ok=True)
-        with open(memory_path, "w", encoding="utf-8") as f:
-            f.write(req.user_memory_content)
+        _replace_user_file(memory_path, req.user_memory_content, refused)
 
 
 class UiLanguageRequest(BaseModel):

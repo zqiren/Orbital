@@ -160,6 +160,18 @@ def read_text_lenient_raising(path: str) -> str:
     return _universal_newlines(decode_lenient(data, path)[0])
 
 
+def read_user_file(path: str) -> str:
+    """A user-owned file as Settings shows it: "" when it is missing.
+
+    A file that exists but cannot be read raises ``OSError``: shown as empty,
+    the next save from Settings would replace it.
+    """
+    try:
+        return read_text_lenient_raising(path)
+    except FileNotFoundError:
+        return ""
+
+
 def _reset_warned_for_tests() -> None:
     with _warned_lock:
         _warned_paths.clear()

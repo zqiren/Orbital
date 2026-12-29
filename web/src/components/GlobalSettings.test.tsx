@@ -153,6 +153,28 @@ describe('GlobalSettings — settings not loaded', () => {
     expect(box).toBeDisabled();
   });
 
+  // The daemon answers null for a file that exists but cannot be read.
+  it('a field answered as null is not editable; the rest of the page is', async () => {
+    await renderWith(async () => ({
+      ok: true,
+      json: async () => ({
+        ...SETTINGS, user_preferences_content: null, user_memory_content: null,
+        rules_files: [{ agent: 'codex', name: 'Codex', path: '/c', tokens: 1 }],
+      }),
+    }));
+    const aboutYou = screen.getByPlaceholderText(translate('en', 'global.aboutYou.placeholder'));
+    const memory = screen.getByTestId('user-memory-textarea');
+    await type(aboutYou);
+    await type(memory);
+    expect(puts()).toEqual([]);
+    expect(aboutYou).toBeDisabled();
+    expect(memory).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /^Copy from / })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('user-memory-routing-hint')).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue('/tmp/scratch')).toBeEnabled();
+    expect(screen.getByTestId('user-memory-toggle')).toBeEnabled();
+  });
+
   // .click(), not fireEvent: like a browser, it does nothing on a disabled button.
   async function addFallback() {
     const heading = screen.getByRole('button', { name: translate('en', 'fallback.heading') });

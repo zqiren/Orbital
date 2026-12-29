@@ -116,10 +116,12 @@ export function requestedSettingsSection(event: Event): string | undefined {
 }
 
 export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection }: GlobalSettingsProps) {
-  const [userPreferences, setUserPreferences] = useState('');
+  // null: not loaded, or a file the daemon could not read. The box stays
+  // disabled, because a save from an empty box would replace the text.
+  const [userPreferences, setUserPreferences] = useState<string | null>(null);
   const [rulesFiles, setRulesFiles] = useState<RulesFile[]>([]);
   const [copyingRules, setCopyingRules] = useState(false);
-  const [userMemory, setUserMemory] = useState('');
+  const [userMemory, setUserMemory] = useState<string | null>(null);
   const [userMemoryEnabled, setUserMemoryEnabled] = useState(true);
   const [scratchWorkspace, setScratchWorkspace] = useState('');
   const [fallbackModels, setFallbackModels] = useState<FallbackModelEntry[]>([]);
@@ -142,9 +144,9 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
         return r.json();
       })
       .then(data => {
-        setUserPreferences(data.user_preferences_content || '');
+        setUserPreferences(data.user_preferences_content ?? null);
         setRulesFiles(data.rules_files || []);
-        setUserMemory(data.user_memory_content || '');
+        setUserMemory(data.user_memory_content ?? null);
         setUserMemoryEnabled(data.user_memory_enabled !== false);
         setScratchWorkspace(data.scratch_workspace || '');
         setFallbackModels(data.llm?.fallback_models || []);
@@ -188,7 +190,7 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
     setCopyingRules(true);
     try {
       if (!(await flush())) return;
-      const settings = await api<{ user_preferences_content: string }>('/api/v2/settings', {
+      const settings = await api<{ user_preferences_content: string | null }>('/api/v2/settings', {
         method: 'PUT', body: JSON.stringify({ copy_rules_from: agent }),
       });
       setUserPreferences(settings.user_preferences_content);
@@ -255,16 +257,16 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
               >
                 <textarea
                   rows={4}
-                  value={userPreferences}
+                  value={userPreferences ?? ''}
                   onChange={(e) => {
                     setUserPreferences(e.target.value);
                     saveSoon({ user_preferences_content: e.target.value });
                   }}
                   placeholder={t('global.aboutYou.placeholder')}
-                  disabled={loading || copyingRules}
+                  disabled={userPreferences === null || copyingRules}
                   className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
                 />
-                {!userPreferences.trim() && rulesFiles.length > 0 && (
+                {userPreferences?.trim() === '' && rulesFiles.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-5 gap-y-1">
                     {rulesFiles.map(({ agent, name, path, tokens }) => (
                       <span key={agent} className="inline-flex items-center gap-1.5">
@@ -329,19 +331,19 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
                 </div>
                 <textarea
                   rows={4}
-                  value={userMemory}
+                  value={userMemory ?? ''}
                   onChange={(e) => {
                     setUserMemory(e.target.value);
                     saveSoon({ user_memory_content: e.target.value });
                   }}
                   placeholder={t('global.userMemory.placeholder')}
-                  disabled={loading || !userMemoryEnabled}
+                  disabled={userMemory === null || !userMemoryEnabled}
                   data-testid="user-memory-textarea"
                   className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
                 />
                 {/* Every manager reads this when it delegates; an empty
                     memory shows what a who-does-what line looks like. */}
-                {!loading && !userMemory.trim() && (
+                {userMemory?.trim() === '' && (
                   <p className="mt-1.5 text-caption text-secondary" data-testid="user-memory-routing-hint">
                     {t('global.userMemory.routingHint')}
                   </p>
