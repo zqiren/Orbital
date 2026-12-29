@@ -797,7 +797,51 @@ def in_part(ws, name, part):
 
 
 def rows(ws, name, file="_list.md"):
-    return [ln for ln in get(ws, f"topics/{name}/{file}").split("\n") if ln.startswith("- ")]
+    return [ln for ln in get(ws, f"topics/{name}/{file}").split("\n") if ln.startswith(("- ", "* "))]
+
+
+def test_an_older_build_takes_no_line_of_a_part_for_a_note(tmp_path, monkeypatch):
+    """The build before parts looks for ``- `` notes in every file of a topic
+    it does not know and in the loose files, and moves them to the tray."""
+    ws = started(str(tmp_path))
+    ids = big_topic(ws, monkeypatch)
+    run(ws, divided(ids[:10]))
+    monkeypatch.setattr(topics, "INDEX_LINES", 1)
+    topics.add_notes(ws, "small", [topics.make_note("One")], title="Small", when="Before small things")
+    topics.refresh(ws)
+    for rel, n in (("big/_list-two.md", 10), ("_all.md", 2)):
+        text = get(ws, f"topics/{rel}")
+        assert text.count("→ `") == n and not [b for b in topics._notes_in(text)[2] if b.prefix.startswith("-")], rel
+
+
+def test_a_project_of_the_build_before_parts_opens_as_it_is(tmp_path, monkeypatch):
+    """Topic folders with ``compared`` ids and two topics an earlier divide
+    made: nothing is written, and no compared note is asked about again."""
+    ws = started(str(tmp_path))
+    put(ws, "INDEX.md", "# INDEX\n\n- `src/` — the code\n")
+    for name in ("one", "second-half", "small"):
+        topics.add_notes(ws, name, [topics.make_note(f"Fact {name} {i}", also="one" if i == 1 and name == "small" else "")
+                                    for i in range(12)], title=name.title(), when=f"Before {name}")
+    topics.add_notes(ws, "small", [topics.make_note("Ask first", kind="rule"), topics.make_note("Not twice", before="tagging")])
+    topics.retire(ws, topics.read_page(ws, "one").notes[-1].id)
+    tray(ws, 3)
+    topics.refresh(ws)
+    ids = [b.id for p in topics.pages(ws) for b in p.notes]
+    topics.update_state(ws, fresh=None, compared=ids, index_step=1, index_done=[90, 3500])
+    was, notes = tree(ws), inventory(ws)
+    restart(ws)
+    topic_move.first_use(ws)
+    assert tree(ws) == was and topics.topic_names(ws) == ["one", "second-half", "small"]
+    assert topic_tidy.next_job(ws) is None and topics.locate(ws, ids).keys() == set(ids)
+    new = topics.add_notes(ws, "one", [topics.make_note(f"New {i}") for i in range(9)])
+    assert topic_tidy.next_job(ws) is None and topics.read_state(ws)["compared"] == ids        # an older build still reads it
+    new += topics.add_notes(ws, "one", [topics.make_note("New 9")])
+    job = topic_tidy.next_job(ws)
+    assert job.key == "compare:one" and [i for i in (*ids, *new) if f"[{i}]" in job.prompt.split("New notes:")[1]] == new
+    monkeypatch.setattr(topic_tidy, "LIST_TOKENS", 100)
+    assert run(ws, {"new_parts": [{"name": n, "when": f"Before {n}"} for n in "ab"],
+                    "notes": {i: "ab"[k % 2] for k, i in enumerate([*ids, *new])}}) == ("divide:one", True)
+    assert {p for p in was if not topics.is_built(os.path.basename(p))} <= tree(ws).keys() and notes.keys() <= inventory(ws).keys()
 
 
 def test_a_full_topic_divides_its_list_and_moves_no_file(tmp_path, monkeypatch):
@@ -833,7 +877,7 @@ def test_a_full_topic_divides_its_list_and_moves_no_file(tmp_path, monkeypatch):
                          f"- Never by hand → `{warning}.md`"]
     assert first[5].endswith(f"→ `{ids[19]}.md`") and first[6:] == [f"- Goes along → `../small/{other[0]}.md`", ""]
     signing = rows(ws, "big", "_list-signing.md")
-    assert len(signing) == 11 and "- Fact with a name → `Named by an agent.md`" in signing
+    assert len(signing) == 11 and "* Fact with a name → `Named by an agent.md`" in signing
     assert len(rows(ws, "big", f"_list-{zh}.md")) == 9
     assert sum(len(rows(ws, "big", n)) for n in os.listdir(topics.topic_dir(ws, "big")) if topics.is_built(n)) == 2 + 24
     restart(ws)
@@ -1253,7 +1297,7 @@ def test_one_question_compares_ten_new_notes_and_places_them_in_parts(tmp_path, 
     assert [ln.split(" →")[0] for ln in rows(ws, "big")] == [
         "- Before one (11 notes).", "- Before two (12 notes).", "- New 0", *(f"- New {i}" for i in range(3, 8)),
         "- Goes along", "- Replaced notes of this topic"]
-    assert "- Named by hand → `My own name.md`" in rows(ws, "big", "_list-two.md")
+    assert "* Named by hand → `My own name.md`" in rows(ws, "big", "_list-two.md")
     assert topic_tidy.next_job(ws) is None and topics.read_state(ws)["fresh"].keys() == {"small"}
 
 

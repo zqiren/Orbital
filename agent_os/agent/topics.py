@@ -1510,7 +1510,13 @@ def _divide_rows(shelf: Shelf, page: Page, files: list[Page]) -> None:
         {"_list.md", *(f"_list-{p}.md" for p in known)})) if any(not f.readable for f in page.files or ()) else ""
     lines = [part_line(p, when, len(by_part[p])) for p, when in shelf.parts.items()]
     shelf.lists = {"_list.md": [*rules, *lines, *rest, *_other_rows(page, before)],
-                   **{f"_list-{p}.md": by_part[p] for p in shelf.parts}}
+                   **{f"_list-{p}.md": list(map(_star, by_part[p])) for p in shelf.parts}}
+
+
+def _star(row: str) -> str:
+    """A row of a list the build before parts does not know: it takes every
+    ``- `` line there for a note put in the wrong place, and moves it."""
+    return "* " + row.removeprefix("- ")
 
 
 def part_line(part: str, when: str, n: int) -> str:
@@ -1722,7 +1728,7 @@ def _write_index(workspace: str) -> bool:
         seen = _read_bytes(whole) if os.path.exists(whole) else b""
         cut = any(MORE_TOPICS in ln for ln in region)
         if cut and seen is not None:
-            _replace(whole, seen, "\n".join(topic_lines(workspace, prev).values()))
+            _replace(whole, seen, "\n".join(map(_star, topic_lines(workspace, prev).values())))
         if raw is None:
             return False
         if raw and not page.writable:

@@ -968,7 +968,7 @@ def test_the_index_holds_the_topics_changed_last_and_one_line_for_the_rest(ws, m
     got = topic_rows(ws)
     assert len(got) == 40 and got[0] == full[0] and "t001/" not in "".join(got) and got[-2] == full[69]
     assert got[-1] == "- 31 more topics. Look here when no line above fits → `orbital/topics/_all.md`"
-    assert get(topics.all_path(ws)).splitlines() == full
+    assert get(topics.all_path(ws)).splitlines() == ["* " + ln[2:] for ln in full]
     assert topics.index_tokens(ws, got) <= 1500
     was = index(ws)
     restart(ws)
@@ -1003,7 +1003,7 @@ def test_what_is_put_into_a_built_list_is_a_note_and_its_rows_never_are(many):
         topics.change_note(many, "t01", b, topics.set_labels(b.lines, {"part": "one"}))
     topic_move.first_use(many)
     part = os.path.join(topics.topic_dir(many, "t01"), "_list-one.md")
-    assert get(part).count("- Fact 1.") == 3 and "- Before one (3 notes). → `_list-one.md`" in listing(many, "t01")
+    assert get(part).count("* Fact 1.") == 3 and "- Before one (3 notes). → `_list-one.md`" in listing(many, "t01")
     assert not topics.read_page(many, topics.TRAY).notes
     with open(part, "a", encoding="utf-8") as f:
         f.write("- Put in a part by mistake\n")
