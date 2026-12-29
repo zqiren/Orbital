@@ -134,6 +134,7 @@ class GlobalSettings(BaseModel):
     credential_cards: list[CredentialCard] | None = None
     default_card_id: str | None = None
     scratch_workspace: str | None = None
+    # None (or "") resolves through ``resolve_preferences_path``.
     user_preferences_path: str | None = None
     # Spec 073 — user-level memory: agent-written facts about the user,
     # injected into every project's prompt. A SEPARATE file from
@@ -367,6 +368,17 @@ def _quarantine_name(path: str) -> str:
         name = f"{base}-{n}"
         n += 1
     return name
+
+
+def resolve_preferences_path(settings) -> str:
+    """Where the user's global preferences are. The one rule for the agents'
+    prompts, what Settings shows and what a save writes: a save replaces the
+    whole file, so it must be the file that was shown. The isinstance guard
+    is for duck-typed settings in tests (MagicMock)."""
+    path = getattr(settings, "user_preferences_path", None)
+    if isinstance(path, str) and path:
+        return path
+    return os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
 
 
 class SettingsStore:
@@ -957,16 +969,12 @@ class SettingsStore:
             "api_key_skipped": bool(data.pop("setup_api_key_skipped", False)),
         }
 
-        # Read user preferences file content
-        prefs_path = data.get("user_preferences_path")
         # User-owned files: read leniently (spec 141 — a GBK file must not
         # 500 the settings page), never rewritten.
-        if prefs_path and os.path.exists(prefs_path):
-            data["user_preferences_content"] = read_text_lenient(prefs_path) or ""
-        else:
-            data["user_preferences_content"] = ""
+        data["user_preferences_content"] = (
+            read_text_lenient(resolve_preferences_path(settings)) or "")
 
-        # Read user memory file content (spec 073). Unlike prefs, the file is
+        # Read user memory file content (spec 073). The file is
         # agent-written and normally exists at the DEFAULT path before the
         # user ever saves anything from Settings, so resolve the default here
         # rather than requiring user_memory_path to have been set.

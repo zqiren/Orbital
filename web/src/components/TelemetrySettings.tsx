@@ -34,9 +34,12 @@ export default function TelemetrySettings() {
 
   useEffect(() => {
     fetch(`${API_BASE}/api/v2/settings`)
-      .then((r) => r.json())
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((data) => setEnabled(data.telemetry_enabled !== false))
-      .catch(() => setEnabled(true));
+      .catch(() => {}); // stays null: the switch is disabled, not a guess
     fetch(`${API_BASE}/api/v2/settings/telemetry-payload`)
       .then((r) => r.json())
       .then((data: PayloadResponse) => setPayload(data))

@@ -13,8 +13,8 @@ runs. Mounted means Pi said so: the extension's ``orbital-dispatch`` status
 record reads ``mounted`` and no ``extension_error`` came from that file, both
 written while Pi binds extensions, before it answers ``get_state``.
 
-The fake-child tests pin the transport contract; the real-pi tests (skipped
-when ``pi`` is not installed) prove the extension against the released binary
+The fake-child tests pin the transport contract; the real-pi tests (opt-in,
+``ORBITAL_LIVE_DAEMON_TESTS=1``; skipped when ``pi`` is not installed) prove the extension against the released binary
 and the real ``/mcp`` endpoint, without a model.
 """
 
@@ -189,11 +189,16 @@ async def test_the_token_is_redacted_from_pi_output(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The released binary (no model needed): skipped where pi is not installed.
+# The released binary (no model needed): opt-in, no test runs a real CLI by default.
 # ---------------------------------------------------------------------------
 
 _PI = shutil.which("pi")
-real_pi = pytest.mark.skipif(_PI is None, reason="pi is not installed")
+_not_installed = pytest.mark.skipif(_PI is None, reason="pi is not installed")
+
+
+def real_pi(test):
+    """Runs the installed pi: opt-in, ORBITAL_LIVE_DAEMON_TESTS=1."""
+    return pytest.mark.live_daemon(_not_installed(test))
 
 
 def _free_port():

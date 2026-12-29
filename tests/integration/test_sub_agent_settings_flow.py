@@ -23,6 +23,18 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
     os.makedirs(str(tmp_path / "home"), exist_ok=True)
 
+    # The settings page asks the codex and claude binaries for their model
+    # lists; these tests are not about the lists.
+    from agent_os.agent.transports import claude_models, codex_models
+
+    async def unavailable(*_a, **_kw):
+        return None
+
+    monkeypatch.setattr(codex_models, "fetch_codex_models", unavailable)
+    monkeypatch.setattr(claude_models, "fetch_claude_models", unavailable)
+    codex_models.clear_codex_models_cache()
+    claude_models.clear_claude_models_cache()
+
     from agent_os.api.app import create_app
     app = create_app(data_dir=str(tmp_path / "data"))
     with TestClient(app) as c:

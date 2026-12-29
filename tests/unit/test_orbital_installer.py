@@ -725,19 +725,23 @@ class TestGates:
 # ---------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def _no_real_codex_probe(monkeypatch):
-    """The settings routes probe the codex binary for its live model list.
-    Never spawn the real one here — the route seam stays exercised, only the
-    subprocess layer is stubbed."""
+def _no_real_model_probes(monkeypatch):
+    """The settings routes ask the codex and claude binaries for their live
+    model lists. Never spawn the real ones here — the route seam stays
+    exercised, only the subprocess layer is stubbed."""
+    import agent_os.agent.transports.claude_models as clm
     import agent_os.agent.transports.codex_models as cm
 
-    async def _unavailable(binary="codex", **_kw):
+    async def _unavailable(binary=None, **_kw):
         return None
 
     monkeypatch.setattr(cm, "fetch_codex_models", _unavailable)
+    monkeypatch.setattr(clm, "fetch_claude_models", _unavailable)
     cm.clear_codex_models_cache()
+    clm.clear_claude_models_cache()
     yield
     cm.clear_codex_models_cache()
+    clm.clear_claude_models_cache()
 
 
 class DictStore:

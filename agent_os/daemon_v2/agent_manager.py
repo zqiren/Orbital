@@ -70,7 +70,7 @@ from agent_os.daemon_v2.provider_errors import (
     ProviderConfigError,
     classify_llm_error,
 )
-from agent_os.daemon_v2.settings_store import card_display_name
+from agent_os.daemon_v2.settings_store import card_display_name, resolve_preferences_path
 from agent_os.daemon_v2.topic_keeper import TopicKeeper
 from agent_os.daemon_v2.models import (
     AgentConfig,
@@ -268,9 +268,7 @@ def resolve_user_file_paths(global_settings) -> tuple[str, str]:
     memory path is "" when the toggle is off — the single gate for the
     remember_about_user tool and every prompt that names the file.
     """
-    prefs_path = getattr(global_settings, "user_preferences_path", None) if global_settings else None
-    if not isinstance(prefs_path, str) or not prefs_path:
-        prefs_path = os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
+    prefs_path = resolve_preferences_path(global_settings)
     memory_enabled = getattr(global_settings, "user_memory_enabled", True) if global_settings else True
     if memory_enabled is False:
         memory_path = ""

@@ -19,7 +19,6 @@ vi.mock('../hooks/useCredentialCards', () => ({
 }));
 // The self-saving sections are not under test; stub them out.
 vi.mock('./CredentialCards', () => ({ default: () => null }));
-vi.mock('./FallbackModelsEditor', () => ({ default: () => null }));
 vi.mock('./CredentialStore', () => ({ default: () => null }));
 vi.mock('./BrowserSignInCard', () => ({ default: () => null }));
 vi.mock('./PairPhone', () => ({ default: () => null }));
@@ -34,6 +33,7 @@ vi.mock('./SettingsRail', async (orig) => ({
 }));
 
 import GlobalSettings, { requestedSettingsSection } from './GlobalSettings';
+import { translate } from '../i18n/useT';
 
 const SETTINGS = {
   user_preferences_content: 'I like short answers',
@@ -59,6 +59,7 @@ beforeEach(() => {
   api.mockReset();
   api.mockResolvedValue({});
   vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    ok: String(url).endsWith('/settings'),
     json: async () => (String(url).endsWith('/settings') ? SETTINGS : {}),
   })));
 });
@@ -107,6 +108,75 @@ describe('GlobalSettings — autosave', () => {
     fireEvent.change(screen.getByDisplayValue('/tmp/scratch'), { target: { value: '' } });
     await act(async () => { await vi.advanceTimersByTimeAsync(900); });
     expect(puts()).toEqual([]);
+  });
+});
+
+// Every field starts empty and a save replaces the stored value, so a field the
+// user can edit before their settings arrived is a field that overwrites them.
+describe('GlobalSettings — settings not loaded', () => {
+  const NOT_LOADED: [string, () => Promise<unknown>][] = [
+    ['a network error', async () => { throw new TypeError('Failed to fetch'); }],
+    ['a non-OK response', async () => ({
+      ok: false, status: 500, json: async () => ({ detail: 'boom' }),
+    })],
+    ['a load still running', () => new Promise(() => {})],
+  ];
+
+  async function renderWith(settings: () => Promise<unknown>) {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => (
+      String(url).endsWith('/settings') ? settings() : { ok: false, json: async () => ({}) }
+    )));
+    await renderLoaded();
+  }
+
+  /** Type like a user: a disabled box takes no input (fireEvent would force it). */
+  async function type(box: HTMLElement) {
+    if (!(box as HTMLTextAreaElement).disabled) {
+      fireEvent.change(box, { target: { value: 'typed blind' } });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+  }
+
+  it.each(NOT_LOADED)('About You cannot overwrite the stored text after %s', async (_, settings) => {
+    await renderWith(settings);
+    const box = screen.getByPlaceholderText(translate('en', 'global.aboutYou.placeholder'));
+    await type(box);
+    expect(puts()).toEqual([]);
+    expect(box).toBeDisabled();
+  });
+
+  it.each(NOT_LOADED)('user memory cannot overwrite the stored text after %s', async (_, settings) => {
+    await renderWith(settings);
+    const box = screen.getByTestId('user-memory-textarea');
+    await type(box);
+    expect(puts()).toEqual([]);
+    expect(box).toBeDisabled();
+  });
+
+  // .click(), not fireEvent: like a browser, it does nothing on a disabled button.
+  async function addFallback() {
+    const heading = screen.getByRole('button', { name: translate('en', 'fallback.heading') });
+    await act(async () => { heading.click(); });
+    await act(async () => { screen.queryByTestId('fallback-add')?.click(); });
+  }
+
+  it.each(NOT_LOADED)('the fallback chain cannot be replaced after %s', async (_, settings) => {
+    await renderWith(settings);
+    await addFallback();
+    expect(puts()).toEqual([]);
+  });
+
+  it('a loaded fallback chain is extended, not replaced', async () => {
+    await renderWith(async () => ({
+      ok: true,
+      json: async () => ({ ...SETTINGS, llm: { fallback_models: [{ card_id: 'stored' }] } }),
+    }));
+    const heading = screen.getByRole('button', { name: /^Fallback/ });
+    await act(async () => { heading.click(); });
+    await act(async () => { screen.getByTestId('fallback-add').click(); });
+    expect(puts()).toEqual([
+      ['/api/v2/settings', { llm_fallback_models: [{ card_id: 'stored' }, { card_id: null }] }],
+    ]);
   });
 });
 
@@ -161,6 +231,7 @@ describe('GlobalSettings — user memory routing hint', () => {
 
   it('is absent when the memory already has text on load', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+      ok: String(url).endsWith('/settings'),
       json: async () => (String(url).endsWith('/settings')
         ? { ...SETTINGS, user_memory_content: '- Works at Tencent' } : {}),
     })));

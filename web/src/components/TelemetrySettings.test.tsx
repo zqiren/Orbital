@@ -26,7 +26,7 @@ let payloadResponse: unknown = { last_sent: null, next_pending: PING };
 let settingsResponse: unknown = { telemetry_enabled: true };
 
 function jsonResponse(body: unknown) {
-  return Promise.resolve({ json: () => Promise.resolve(body) } as Response);
+  return Promise.resolve({ ok: true, json: () => Promise.resolve(body) } as Response);
 }
 
 beforeEach(() => {
@@ -80,5 +80,25 @@ describe('TelemetrySettings', () => {
     render(<TelemetrySettings />);
     const toggle = await screen.findByTestId('telemetry-toggle');
     await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
+  });
+
+  // Showing "on" for a value nobody read would let a click save over the stored one.
+  it.each<[string, () => Promise<unknown>]>([
+    ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a non-OK response', () => Promise.resolve({
+      ok: false, status: 500, json: () => Promise.resolve({ detail: 'boom' }),
+    })],
+  ])('shows and saves no value after %s', async (_, settings) => {
+    vi.stubGlobal('fetch', (url: string, init?: RequestInit) => {
+      fetchCalls.push({ url, init });
+      return url.includes('telemetry-payload') ? jsonResponse(payloadResponse) : settings();
+    });
+    render(<TelemetrySettings />);
+    await screen.findByTestId('telemetry-next-pending');
+    const toggle = screen.getByTestId('telemetry-toggle');
+    fireEvent.click(toggle);
+    expect(fetchCalls.filter((c) => c.init?.method === 'PUT')).toEqual([]);
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
   });
 });
