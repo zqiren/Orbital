@@ -1,12 +1,15 @@
 """Topics as folders of notes: format and store (agent_os/agent/topics.py)."""
 import logging
 import os
+import random
 import re
 import shutil
+import sys
 
 import pytest
 
-from agent_os.agent import state_blocks, topic_move, topics
+from agent_os.agent import record_reply, state_blocks, topic_move, topic_record, topic_tidy, topics
+from tests.unit.topic_standin import restart
 
 ORBITAL = "orbital"
 
@@ -503,7 +506,7 @@ def test_retire_moves_the_note_word_for_word(ws):
     assert old.text == "One - detail" and old.fields["replaced_by"] == "y"
     assert [b.id for b in topics.read_page(ws, "releasing").notes] == ["y"]
     assert not os.path.exists(os.path.join(folder, "a.md"))
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     assert "history" not in index(ws)
 
 
@@ -559,7 +562,7 @@ def test_index_lines_tray_and_key_part(ws):
     put(ws, "INDEX.md", "# INDEX\n\n## Key files\n- `CLAUDE.md` — how to build\n", sub="")
     topic(ws, "releasing", a="- A\n  <!--mem id:a before:\"tagging a release\"-->\n")
     topics.add_notes(ws, topics.TRAY, [note("Loose end", before="rebooting")])
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     text = index(ws)
     assert text.startswith("# INDEX\n\n## Key files\n- `CLAUDE.md` — how to build\n\n<!--topics:start")
     assert "- Releasing a version. → `orbital/topics/releasing/_list.md`" in text
@@ -567,7 +570,7 @@ def test_index_lines_tray_and_key_part(ws):
     assert "tagging a release" not in text.lower() and "rebooting" not in text   # warnings stay in the topic
     assert text.rstrip().endswith("<!--topics:end-->")
     before = os.stat(topics.index_path(ws)).st_mtime_ns
-    assert topics.refresh_index(ws) is False
+    assert topics.refresh(ws) is False
     assert os.stat(topics.index_path(ws)).st_mtime_ns == before
 
 
@@ -670,3 +673,362 @@ def test_a_long_old_file_is_read_once_not_once_per_note(ws, monkeypatch):
     monkeypatch.setattr(topic_move, "old_notes", lambda *a: read.append(a) or real(*a))
     topic_move.first_use(ws)
     assert len(topic_move.pending(ws)["DECISIONS.md"]) == 60 and len(read) < 10
+
+
+# --- a write touches only the topic that changed ----------------------------
+
+_seen = {"on": None}
+
+
+def _watch(event, args):
+    log = _seen["on"]
+    if log is not None and args and isinstance(args[0], str):
+        if event == "open":
+            log["opened"].append(args[0])
+        elif event in ("os.scandir", "os.listdir"):
+            log["listed"].append(args[0])
+
+
+sys.addaudithook(_watch)
+
+
+class Watched:
+    """Every file opened and folder listed under orbital/topics meanwhile, by topic."""
+    def __init__(self, ws):
+        self.root = os.path.join(topics.topics_dir(ws), "")
+
+    def __enter__(self):
+        self.log = _seen["on"] = {"opened": [], "listed": []}
+        return self
+
+    def __exit__(self, *_a):
+        _seen["on"] = None
+
+    def topics(self, what):
+        return {p[len(self.root):].split(os.sep)[0] for p in self.log[what] if p.startswith(self.root)
+                and p != self.root} - {"_tray.md", "history", ""}
+
+    def notes_of(self):
+        return {p[len(self.root):].split(os.sep)[0] for p in self.log["opened"] if p.startswith(self.root)
+                and p.endswith(".md") and os.path.basename(p)[0] != "_"} - {"history"}
+
+
+@pytest.fixture
+def many(ws, monkeypatch):
+    """Thirty topics in use, some of whose notes name the next topic too."""
+    monkeypatch.setattr(topics, "ENABLED", True)
+    for i in range(30):
+        topic(ws, f"t{i:02}", HEAD.replace("Releasing a version", f"Before thing {i}"), **{
+            f"n{i}-{k}": f"- Fact {i}.{k}\n  <!--mem id:n{i}-{k} created:2026-01-0{k + 1}"
+                         + (f" also:t{(i + 1) % 30:02}" if k == 0 else "") + "-->\n" for k in range(4)})
+    topics.update_state(ws, format=2, adopted="x")
+    topic_move.first_use(ws)
+    return ws
+
+
+def recorded(ws, name, body):
+    done = record_reply.apply(ws, record_reply.parse(
+        ws, f'<orbit-record>\n<add path="orbital/topics/{name}/">\n{body}\n</add>\n</orbit-record>'),
+        session_id="s", agent="codex")
+    return done.added
+
+
+def test_a_record_opens_no_note_of_another_topic(many):
+    with Watched(many) as w:
+        assert recorded(many, "t05", "- A new fact\n  kind: fact") == 1
+    assert w.notes_of() == {"t05"}
+    with Watched(many) as w:
+        topics.add_notes(many, "t05", [note("Another one", also="t09")])
+    assert w.topics("listed") == {"t05"}, "the write itself looks at no other folder"
+    assert w.topics("opened") == {"t05", "t06", "t09"} and w.notes_of() == {"t05"}      # of the two it names the list alone
+    assert "Another one" in get(topics.page_path(many, "t09")) and "Fact 9.1" in get(topics.page_path(many, "t09"))
+
+
+def test_a_message_in_a_quiet_project_opens_no_note(many):
+    with Watched(many) as w:
+        topic_move.first_use(many)
+    assert w.topics("opened") == set() and len(w.topics("listed")) == 30
+
+
+def test_a_tidy_job_opens_only_the_topics_it_is_about(many):
+    ids = topics.add_notes(many, topics.TRAY, [note(f"Loose {i}") for i in range(10)])
+    with Watched(many) as w:
+        job = topic_tidy.next_job(many)
+        assert job.key == "tray"
+        job.apply({"notes": {ids[0]: {"topic": "t03"}, ids[1]: {"topic": "t04"}}})
+    assert w.notes_of() == {"t03", "t04"}
+    put(many, "LESSONS.md", "- Old one\n  <!--mem id:o1 created:2026-01-01-->\n- Old two\n  <!--mem id:o2 created:2026-01-01-->\n", sub="")
+    topics.update_state(many, pending={"LESSONS.md": ["o1", "o2"]}, planned=["o1", "o2"])
+    topic_move.first_use(many)
+    with Watched(many) as w:
+        job = topic_tidy.next_job(many)
+        assert job.key == "old:LESSONS.md"
+        job.apply({"notes": {"o1": {"topic": "t07"}, "o2": {"topic": "t08"}}})
+    assert w.notes_of() == {"t07", "t08"} and "Old one" in get(topics.page_path(many, "t07"))
+
+
+def test_what_others_do_shows_in_the_lists_with_the_next_message(many):
+    folder = topics.topic_dir(many, "t01")
+    put(many, "t01/n1-1.md", "- Said better\n  <!--mem id:n1-1-->\n")
+    os.remove(os.path.join(folder, "n1-2.md"))
+    os.rename(os.path.join(folder, "n1-3.md"), os.path.join(topics.topic_dir(many, "t02"), "n1-3.md"))
+    put(many, "made-by-hand/_topic.md", "Before something new\n")
+    put(many, "made-by-hand/a.md", "- By hand\n")
+    shutil.rmtree(topics.topic_dir(many, "t20"))
+    topic_move.first_use(many)
+    assert {ln.split(" → ")[0] for ln in listing(many, "t01")} == {"- Fact 1.0", "- Said better", "- Fact 0.0"}
+    assert "- Fact 1.3 → `n1-3.md`" in listing(many, "t02")
+    assert listing(many, "made-by-hand") == ["- By hand → `a.md`"] and topics.read_page(many, "made-by-hand").notes[0].id
+    assert "- Before something new. → `orbital/topics/made-by-hand/_list.md`" in index(many) and "t20/" not in index(many)
+    assert not any("Fact 20.0" in ln for ln in listing(many, "t21"))
+    with Watched(many) as w:
+        topic_move.first_use(many)
+    assert w.topics("opened") == set()
+
+
+def test_the_other_list_follows_also_in_an_edit_by_hand(many):
+    def write(also):
+        put(many, "t01/n1-1.md", f"- Fact 1.1\n  <!--mem id:n1-1{also}-->\n")
+        topic_move.first_use(many)
+        return [n for n in topics.topic_names(many) if n != "t01" and "Fact 1.1" in get(topics.page_path(many, n))]
+    assert write(" also:t10") == ["t10"]
+    assert write(" also:t11,t12") == ["t11", "t12"]
+    assert write("") == []
+    assert "- Fact 10.1 → `n10-1.md`" in listing(many, "t10")
+
+
+def test_a_note_file_copied_by_hand(many):
+    text = get(os.path.join(topics.topic_dir(many, "t01"), "n1-1.md"))
+    put(many, "t05/copy.md", text)
+    put(many, "t06/other.md", text.replace("Fact 1.1", "Other words"))
+    topic_move.first_use(many)
+    held = [(n, b.text) for n in topics.topic_names(many) for b in topics.read_page(many, n).notes
+            if b.text in ("Fact 1.1", "Other words")]
+    assert held == [("t01", "Fact 1.1"), ("t06", "Other words")]
+    assert topics.read_page(many, "t06").notes[0].id != "n1-1" and len(topics.project_ids(many)) == 121
+
+
+@pytest.mark.parametrize("a,b", [("发布前检查", "发布前检查"), ("Same start of a rather long first line, one", "Same start of a rather long first line, two")])
+def test_notes_whose_ids_would_be_the_same_get_two(many, a, b):
+    one, = topics.add_notes(many, "t01", [topics.make_note(a, ["x"])])
+    two, = topics.add_notes(many, "t02", [topics.make_note(b, ["y"])])
+    assert one != two and two == one + "-2"
+
+
+def test_the_same_words_for_another_topic_and_an_unclear_replaces(many):
+    assert recorded(many, "t09", "- Fact 1.1\n  kind: fact") == 0
+    topics.add_notes(many, "t03", [topics.make_note("Twice", ["a"])])
+    topics.add_notes(many, "t04", [topics.make_note("Twice", ["b"])])
+    recorded(many, "t09", "- Newer\n  kind: fact\n  replaces: Twice")
+    assert "Twice" in texts(many, "t03")[0] + texts(many, "t04")[0] and not topics._history_names(many)
+    recorded(many, "t09", "- Newest\n  kind: fact\n  replaces: Fact 2.2")
+    assert "Fact 2.2" not in texts(many, "t02") and [b.id for b in topics.read_history(many, "t02").notes] == ["n2-2"]
+
+
+def test_an_open_chat_that_writes_an_old_file_is_heard_with_the_next_message(many):
+    put(many, "DECISIONS.md", "# DECISIONS\n\n- Chosen in an open chat\n", sub="")
+    topic_move.first_use(many)
+    assert texts(many, topics.TRAY) == ["Chosen in an open chat"]
+    assert topic_move.old_notes(many, "DECISIONS.md") == []
+    with Watched(many) as w:
+        topic_move.first_use(many)               # what Orbital wrote there itself is no news
+    assert w.topics("opened") == set()
+
+
+def test_a_note_an_agent_wrote_is_still_news_after_orbital_wrote_beside_it(many):
+    """Another chat's record lands in the topic before this one's is taken in."""
+    put(many, "t01/mine.md", "- By an agent's shell\n  kind: lesson\n  before: tagging\n")
+    topics.add_notes(many, "t01", [note("From another chat")])
+    topic_record.absorb(many)
+    b = next(b for b in topics.read_page(many, "t01").notes if b.text.startswith("By an agent"))
+    assert (b.fields["kind"], b.fields["before"], b.text) == ("lesson", "tagging", "By an agent's shell")
+
+
+def test_only_notes_still_to_be_compared_are_kept_in_the_bookkeeping(many):
+    assert not {"fresh", "compared"} & set(topics.read_state(many))
+    ids = topics.add_notes(many, "t01", [note("One"), note("Two")])
+    topics.add_notes(many, "t02", [note("Sorted old one")], fresh=False)
+    topics.add_notes(many, topics.TRAY, [note("Loose")])
+    put(many, "t03/x.md", "- By hand\n")
+    topic_move.first_use(many)
+    assert topics.read_state(many)["fresh"] == {"t01": ids, "t03": ["by-hand"]}
+    topics.retire(many, ids[0])
+    topics.add_notes(many, "t04", [b.lines for b in topics.read_page(many, "t01").notes if b.id in (ids[1], "n1-1")])
+    topics.drop_notes(many, "t01", [b for b in topics.read_page(many, "t01").notes if b.id in (ids[1], "n1-1")])
+    assert topics.read_state(many)["fresh"] == {"t03": ["by-hand"], "t04": [ids[1]]}      # one that moved stays as it was
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_what_is_remembered_is_what_the_files_say(many, seed):
+    """After any mix of writes by Orbital and by others: the table is the one a
+    new start builds, and a start finds nothing to change in lists and index."""
+    r = random.Random(seed)
+    root = topics.topics_dir(many)
+    for n in ("t01", "t02", "t03"):                                  # three with a divided list
+        put(many, f"{n}/_topic.md", HEAD.replace("title:", "list-one: Before one\nlist-two: Before two\ntitle:"))
+
+    def files():
+        return {p: get(p) for d, _s, names in os.walk(root) for n in names for p in [os.path.join(d, n)]} | {"": index(many)}
+    for step in range(40):
+        name = r.choice([*topics.topic_names(many), "t01", "t02", "t03"])
+        held = topics.read_page(many, name).notes
+        b = r.choice(held) if held else None
+        also = r.choice(topics.topic_names(many))
+        do = r.randrange(9)
+        if do == 0 or b is None:
+            topics.add_notes(many, r.choice([name, topics.TRAY]) if b else topics.TRAY, [note(f"New {seed}.{step}", also=r.choice(["", also]))])
+        elif do == 1:
+            topics.retire(many, b.id)
+        elif do == 2:
+            topics.change_note(many, name, b, topics.set_labels(b.lines, {
+                "also": r.choice([None, also]), "part": r.choice([None, "one", "two", "three"]), "before": r.choice([None, None, "it"])}))
+        elif do == 3 and b.id:
+            topics.add_notes(many, also, [b.lines])
+            topics.drop_notes(many, name, [b] if also != name else [])
+            topics.refresh(many, [name, also])               # as every job ends
+        elif do == 4:
+            put(many, f"{name}/by-hand-{step}.md", f"- By hand {step}\n" + r.choice(["", "  kind: fact\n", f"  also: {also}\n  kind: lesson\n"]))
+        elif do == 5:
+            put(many, f"{also}/copy-{step}.md", "\n".join(b.lines))
+        elif do == 6:
+            os.remove(topics.read_page(many, name).file_of(b).path)
+        elif do == 7:
+            recorded(many, name, f"- Recorded {step}\n  kind: fact\n  replaces: {topics._first_line(b)}")
+        elif do == 8:
+            put(many, f"{name}/_list.md", f"- Put in the list {step}\n")
+        if r.random() < 0.5:
+            topic_move.first_use(many)
+    topic_move.first_use(many)
+    now, was = topics.table(many), files()
+    new = topics.Table(many)
+    for p in new.places():
+        new.read(p)
+    assert (new.marks, new.shelves.keys(), now.by_others) == (now.marks, now.shelves.keys(), set())
+    for n, s in new.shelves.items():
+        assert {**vars(s), "size": 0} == {**vars(now.shelves[n]), "size": 0}
+    assert {i: sorted(k.path for k in v) for i, v in new.ids.items()} == {i: sorted(k.path for k in v) for i, v in now.ids.items()}
+    assert max(map(len, (new_live for i in new.ids if (new_live := new.live(i))))) == 1
+    restart(many)
+    topic_move.first_use(many)
+    assert files() == was
+
+
+def test_a_file_that_could_not_be_opened_for_a_moment_is_read_the_next_time(many, monkeypatch):
+    real, path = topics._read_bytes, put(many, "t01/x.md", "- Held open elsewhere\n  <!--mem id:held-->\n")
+    with monkeypatch.context() as m:
+        m.setattr(topics, "_read_bytes", lambda p: None if p == path else real(p))
+        topic_move.first_use(many)
+        assert "held" not in topics.project_ids(many)
+    topic_move.first_use(many)
+    assert "held" in topics.project_ids(many) and "- Held open elsewhere → `x.md`" in listing(many, "t01")
+    with Watched(many) as w:
+        topic_move.first_use(many)
+    assert w.topics("opened") == set()
+
+
+def test_notes_that_get_their_id_at_the_same_time_get_different_ones(many):
+    for n in "abc":
+        put(many, f"t01/{n}.md", f"- Same first line\n  other detail {n}\n")
+        put(many, f"t0{'234'['abc'.index(n)]}/copy.md", f"- Fact 1.1\n  <!--mem id:n1-1-->\n  other detail {n}\n")
+    topic_move.first_use(many)
+    ids = [b.id for n in topics.topic_names(many) for b in topics.read_page(many, n).notes]
+    assert len(ids) == len(set(ids)) == 126 and None not in ids
+
+
+# --- more topics than the index holds ----------------------------------------
+
+def topic_rows(ws):
+    return [ln for ln in topics.split_index(index(ws))[1] if ln.startswith("- ")]
+
+
+def test_the_index_holds_the_topics_changed_last_and_one_line_for_the_rest(ws, monkeypatch):
+    monkeypatch.setattr(topics, "absolute", lambda text, _ws: text)          # sizes that do not depend on this Mac
+    long = "Before starting, changing or shipping anything in the area of number"
+    for i in range(70):
+        topic(ws, f"t{i:03}", HEAD.replace("Releasing a version", f"{long} {i}"), a=f"- Fact {i}\n  <!--mem id:a{i} created:2026-01-01 "
+              f"touched:2026-{1 + i // 28:02}-{1 + i % 28:02}-->\n")
+    topics.reconcile(ws)
+    full = [f"- {long} {i}. → `orbital/topics/t{i:03}/_list.md`" for i in range(70)]
+    assert topic_rows(ws) == full and not os.path.exists(topics.all_path(ws))
+    monkeypatch.setattr(topics, "INDEX_TOKENS", 1500)                         # over the tokens: the oldest keep a title
+    topics.refresh(ws)
+    got = topic_rows(ws)
+    n = sum(ln.startswith("- Releasing. →") for ln in got)
+    assert 0 < n < 70 and got[n:] == full[n:] and not os.path.exists(topics.all_path(ws))
+    assert got[0] == "- Releasing. → `orbital/topics/t000/_list.md`"
+    size = topics.index_tokens(ws, got)
+    assert size <= 1500 < size + topics.index_tokens(ws, [full[0]])           # no more than needed
+    b = topics.read_page(ws, "t000").notes[0]                                  # a note: its full line, another gives way
+    topics.change_note(ws, "t000", b, topics.set_labels(b.lines, {"touched": "2026-12-01"}))
+    topics.refresh(ws)
+    now = topic_rows(ws)
+    assert now[0] == full[0] and sum(x != y for x, y in zip(got, now)) == 2
+    monkeypatch.setattr(topics, "INDEX_LINES", 40)                             # over the lines: the oldest leave
+    topics.refresh(ws)
+    got = topic_rows(ws)
+    assert len(got) == 40 and got[0] == full[0] and "t001/" not in "".join(got) and got[-2] == full[69]
+    assert got[-1] == "- 31 more topics. Look here when no line above fits → `orbital/topics/_all.md`"
+    assert get(topics.all_path(ws)).splitlines() == ["* " + ln[2:] for ln in full]
+    assert topics.index_tokens(ws, got) <= 1500
+    was = index(ws)
+    restart(ws)
+    topic_move.settle(ws)
+    assert index(ws) == was and topics.topic_names(ws)[0] == "t000" and not topics.read_page(ws, topics.TRAY).notes
+    for i in range(1, 35):
+        shutil.rmtree(topics.topic_dir(ws, f"t{i:03}"))
+    topics.reconcile(ws)
+    assert len(topic_rows(ws)) == 36 and "_all.md" not in index(ws) and not os.path.exists(topics.all_path(ws))
+
+
+def test_the_pointer_has_room_when_titles_alone_are_too_much(ws, monkeypatch):
+    monkeypatch.setattr(topics, "absolute", lambda text, _ws: text)
+    monkeypatch.setattr(topics, "INDEX_TOKENS", 300)
+    for i in range(60):
+        topic(ws, f"t{i:03}", a=f"- Fact {i}\n  <!--mem id:a{i} created:2026-01-01-->\n")
+    topics.reconcile(ws)
+    got = topic_rows(ws)
+    assert "more topics" in got[-1] and 5 < len(got) < 60 and topics.index_tokens(ws, got) <= 300
+    # An index that is not text still leads to all of them.
+    put(ws, "INDEX.md", b"- caf\xe9 \xff\n", sub="")
+    os.remove(topics.all_path(ws))
+    from agent_os.agent import topic_views
+    topics.refresh(ws)
+    assert "more topics" in topic_views.index_lines(ws)[-2] and os.path.exists(topics.all_path(ws))
+
+
+def test_what_is_put_into_a_built_list_is_a_note_and_its_rows_never_are(many):
+    put(many, "t01/_topic.md", HEAD.replace("title:", "list-one: Before one\ntitle:"))
+    for k in range(1, 4):
+        b = next(b for b in topics.read_page(many, "t01").notes if b.id == f"n1-{k}")
+        topics.change_note(many, "t01", b, topics.set_labels(b.lines, {"part": "one"}))
+    topic_move.first_use(many)
+    part = os.path.join(topics.topic_dir(many, "t01"), "_list-one.md")
+    assert get(part).count("* Fact 1.") == 3 and "- Before one (3 notes). → `_list-one.md`" in listing(many, "t01")
+    assert not topics.read_page(many, topics.TRAY).notes
+    with open(part, "a", encoding="utf-8") as f:
+        f.write("- Put in a part by mistake\n")
+    put(many, "t02/_list-odd.md", "- Put in a list nobody has\n")
+    put(many, "_all.md", "- Before thing 1. → `orbital/topics/t01/_list.md`\n- Put in the list of all\n")
+    topic_move.first_use(many)
+    want = {"Put in a part by mistake", "Put in a list nobody has", "Put in the list of all"}
+    assert set(texts(many, topics.TRAY)) == want
+    assert "mistake" not in get(part) and not os.path.exists(os.path.join(topics.topic_dir(many, "t02"), "_list-odd.md"))
+    restart(many)
+    topic_move.first_use(many)
+    assert set(texts(many, topics.TRAY)) == want and not os.path.exists(topics.all_path(many))
+
+
+def test_the_history_and_other_projects_know_which_files_are_built(ws, monkeypatch):
+    from agent_os.agent.tools import _path_utils
+    from agent_os.history import rules
+    monkeypatch.setattr(topics, "ENABLED", True)
+    topics.update_state(ws, adopted="x")
+    root = os.path.realpath(ws)
+    for rel in ("releasing/_list.md", "releasing/_list-one.md", "_all.md", "releasing/_topic.md", "releasing/a.md"):
+        put(ws, rel, "- One\n")
+    assert rules.list_topic_pages(ws) == ["orbital/topics/releasing/_topic.md", "orbital/topics/releasing/a.md"]
+    paths = _path_utils.memory_file_paths(root)
+    for rel in ("releasing/_list.md", "releasing/_list-one.md", "_all.md"):
+        path = os.path.join(topics.topics_dir(root), *rel.split("/"))
+        assert path in paths and _path_utils.is_memory_file(path, root) and _path_utils.topic_refusal(path, root)
+        assert rules.is_denied("orbital/topics/" + rel)

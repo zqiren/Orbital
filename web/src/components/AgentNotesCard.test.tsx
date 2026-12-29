@@ -77,6 +77,18 @@ describe('AgentNotesCard', () => {
     expect(screen.getByText('约 12,345 token，用量计入你的 Claude Code 套餐。')).toBeTruthy();
   });
 
+  it.each([
+    ['claude-code', 'the account Claude Code is set up with'],
+    ['', 'your Orbital model key'],
+  ])('says the number is an estimate, the bill is higher, and who pays (%s)', async (runs_on, payer) => {
+    get = answerWith({ runs_on });
+    show(runs_on || null);
+    fireEvent.click(await screen.findByLabelText('About merging these notes'));
+    expect(screen.getByText(
+      `About 12,345 tokens of notes, estimated. The billed input is higher. Uses ${payer}.`, { exact: false },
+    )).toBeTruthy();
+  });
+
   it('shows nothing when no agent here can merge, or when all is merged', async () => {
     get = answerWith({ runs_on: null });
     const { container, unmount } = show('gemini');

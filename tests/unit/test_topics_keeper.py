@@ -12,12 +12,15 @@ from agent_os.budget.ledger import ledger_path
 from agent_os.daemon_v2 import topic_keeper
 from agent_os.daemon_v2.topic_keeper import TopicKeeper
 from tests.unit.test_topics_tidy import all_words, assert_nothing_lost, big_topic, clock, get, old_project, put, started
-from tests.unit.topic_standin import StandIn
+from tests.unit.topic_standin import StandIn, restart
 
 
 @pytest.fixture(autouse=True)
 def switched_on(monkeypatch):
     monkeypatch.setattr(topics, "ENABLED", True)
+
+
+NAMES = {"claude-code": "Claude Code", "codex": "Codex", "pi": "Pi", "kimi-code": "Kimi Code"}
 
 
 class Manager:
@@ -28,13 +31,16 @@ class Manager:
         self._project_store = SimpleNamespace(get_project=lambda pid: self.project)
         self._background_tasks = set()
         self.keyed, self.model, self.limit = keyed, model, limit
-        self.rows, self.asked = [], []
+        self.rows, self.asked, self.passed = [], [], []
+        # Without ``memory`` only two agents answer: that is the Workbench's question.
         self._sub_agent_manager = SimpleNamespace(
-            can_ask_once=lambda slug: one_off, ask_once=self._ask_once,
-            _registry=SimpleNamespace(get=lambda slug: SimpleNamespace(name="Claude Code")))
+            can_ask_once=lambda slug, *, memory=False: one_off and (memory or slug in ("claude-code", "codex")),
+            ask_once=self._ask_once,
+            _registry=SimpleNamespace(get=lambda slug: SimpleNamespace(name=NAMES[slug])))
 
-    async def _ask_once(self, slug, prompt, *, cwd):
+    async def _ask_once(self, slug, prompt, *, cwd, model=None, ledger_workspace=None):
         self.asked.append((slug, cwd))
+        self.passed.append((model, ledger_workspace))
         return await self.model(prompt)
 
     def user_file_paths(self):
@@ -82,7 +88,9 @@ def test_with_a_key_the_old_notes_are_sorted_in_one_go_and_said_once(tmp_path):
     assert len(am.rows) == 1
     row = am.rows[0]
     assert row["_kind"] == "memory_tidy" and row["_meta"]["outcome"] == "topics_started"
-    assert row["_meta"]["backup"] in row["content"]
+    folder = row["_meta"]["backup"]
+    assert "agent" not in row["_meta"]
+    assert row["content"] == f"Organizing this project's memory by topic. A full copy is in {folder}."
     assert os.path.isfile(os.path.join(ws, row["_meta"]["backup"], "LESSONS.md"))
     with open(ledger_path(ws), encoding="utf-8") as f:
         assert len(f.readlines()) == len(am.model.asked)
@@ -104,14 +112,118 @@ def test_without_a_key_the_pinned_agent_does_one_job_per_round_away_from_the_pro
     assert topic_move.pending(ws)
 
 
-@pytest.mark.parametrize("handle,one_off", [("", True), ("gemini", False)])
-def test_without_a_key_nothing_runs_when_no_agent_can_answer_quietly(tmp_path, handle, one_off):
+@pytest.mark.parametrize("handle,one_off", [("", True), ("aider", False)])
+def test_without_a_key_nothing_runs_when_no_agent_can_answer(tmp_path, handle, one_off):
     ws = str(tmp_path)
     old_project(ws)
     topic_move.adopt(ws)
     am = Manager(ws, keyed=False, model=StandIn(1), one_off=one_off)
     rounds(am, 2, handle)
     assert am.asked == [] and am.rows == []
+
+
+@pytest.mark.parametrize("slug,model", [
+    ("claude-code", "sonnet"), ("codex", "gpt-6.2-sol"), ("pi", None), ("kimi-code", None)])
+def test_the_pinned_agent_gets_its_lesser_model_and_the_project_to_count_in(tmp_path, slug, model):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    am = Manager(ws, keyed=False, model=StandIn(1))
+    rounds(am, 3, slug + ":2")
+    assert [s for s, _cwd in am.asked] == [slug] * 3
+    assert am.passed == [(model, ws)] * 3
+    # The one line names whose account it is, once.
+    row, = am.rows
+    folder = row["_meta"]["backup"]
+    assert row["_meta"] == {"event": "memory_tidy", "outcome": "topics_started", "backup": folder, "agent": NAMES[slug]}
+    assert row["content"] == (f"Organizing this project's memory by topic, on the account {NAMES[slug]} is set up with. "
+                              f"A full copy is in {folder}.")
+
+
+@pytest.mark.parametrize("ending", ["answer", "error", "timeout"])
+def test_each_question_gets_an_empty_folder_that_is_gone_after_the_agent_stopped(tmp_path, monkeypatch, ending):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    good, folders, stopped = StandIn(1), [], []
+    if ending == "timeout":
+        monkeypatch.setattr(topic_keeper, "ANSWER_TIMEOUT_S", 0.05)
+
+    async def model(prompt):
+        folder = am.asked[-1][1]
+        folders.append(folder)
+        assert os.listdir(folder) == []
+        put_in = os.path.join(folder, "sessions")
+        os.makedirs(put_in)
+        try:
+            if ending == "error":
+                raise RuntimeError("Error: refused")
+            if ending == "timeout":
+                await asyncio.sleep(60)
+            return await good(prompt)
+        finally:
+            await asyncio.sleep(0)
+            stopped.append(os.path.isdir(put_in))              # the process is stopped before its folder goes
+    am = Manager(ws, keyed=False, model=model)
+    for _ in range(2):
+        rounds(am, 1, "claude-code")
+        topics.update_state(ws, pause_until=None)
+    assert len(set(folders)) == 2 and stopped == [True, True]
+    assert not any(os.path.exists(f) or f.startswith(ws) for f in folders)
+
+
+def test_nothing_of_one_project_reaches_the_next(tmp_path):
+    """The stand-in agent keeps what it was asked in the folder it runs in,
+    and finds there what an earlier question left."""
+    facts = {"kites": "Kites are launched from the north pier", "ovens": "Ovens are lit at five in the morning"}
+    found = {name: [] for name in facts}
+    for name, fact in facts.items():
+        ws = str(tmp_path / name)
+        os.makedirs(ws)
+        old_project(ws)
+        put(ws, "LESSONS.md", get(ws, "LESSONS.md") + f"\n- {fact}\n")
+        topic_move.adopt(ws)
+        good = StandIn(1)
+
+        async def model(prompt):
+            kept = os.path.join(am.asked[-1][1], "kept.md")
+            if os.path.exists(kept):
+                with open(kept, encoding="utf-8") as f:
+                    found[name].append(f.read())
+            found[name].append(prompt)
+            with open(kept, "a", encoding="utf-8") as f:
+                f.write(prompt)
+            return await good(prompt)
+        am = Manager(ws, keyed=False, model=model)
+        rounds(am, 60, "claude-code")
+        assert topic_move.pending(ws) == {}
+    for name, other in (("kites", "ovens"), ("ovens", "kites")):
+        assert any(facts[name] in seen for seen in found[name])
+        assert not any(facts[other] in seen for seen in found[name])
+        notes = " ".join(all_words(str(tmp_path / name)))
+        assert facts[name] in notes and facts[other] not in notes
+
+
+@pytest.mark.parametrize("slug", ["pi", "kimi-code"])
+def test_sort_on_any_pinned_agent_is_one_question_and_then_one_per_round(tmp_path, monkeypatch, slug):
+    ws = str(tmp_path)
+    old_project(ws)
+    topic_move.adopt(ws)
+    monkeypatch.setattr(topic_tidy, "ASK_FIRST_TOKENS", 100)
+    am = Manager(ws, keyed=False, model=StandIn(1))
+    api = wired(monkeypatch, am)
+    rounds(am, 2, slug)
+    assert am.asked == []                                      # asked first, not started
+
+    async def sort():
+        assert (await api.list_agent_notes("p", slug))["runs_on"] == slug
+        await api.sort_old_notes("p", api.MergeAgentNotesRequest(agent=slug))
+        await settled(am)
+    asyncio.run(sort())
+    assert len(am.asked) == 1
+    for n in (2, 3):
+        rounds(am, 1, slug)
+        assert len(am.asked) == n
 
 
 def test_nothing_runs_in_quick_tasks_or_a_project_that_did_not_change(tmp_path):
@@ -152,9 +264,9 @@ def test_one_job_that_never_gets_a_usable_answer_holds_up_no_other(tmp_path, mon
     divides, compares = [], []
 
     async def model(prompt):
-        if '"stays"' in prompt:
+        if '"new_parts"' in prompt:
             divides.append(now[0])
-            return '{"stays": {}, "move": []}'
+            return '{"new_parts": [], "notes": {}}'
         compares.append(prompt.split('The topic "')[1].split('"')[0])
         return '{"replaced": [], "repeated": [], "disagree": [], "when": ""}'
     am = Manager(ws, keyed=keyed, model=model)
@@ -166,13 +278,13 @@ def test_one_job_that_never_gets_a_usable_answer_holds_up_no_other(tmp_path, mon
         now[0] += 6 * 3600
     assert all(sum(t <= x < t + topic_tidy.GIVE_UP_S for x in divides) <= topic_tidy.GIVE_UP_AFTER for t in divides)
     assert len(divides) == topic_tidy.GIVE_UP_AFTER + 1              # and once more after a week
-    assert min(compares.count(name) for name in ("Big", "Ci", "Docs")) >= (6 if keyed else 5)       # 32 notes, 5 at a time
+    assert min(compares.count(name) for name in ("Big", "Ci", "Docs")) >= (3 if keyed else 2)       # 32 notes, 10 at a time
 
 
 def test_a_used_up_plan_pauses_the_project(tmp_path):
     """Both transports report the limit on the side and return this text."""
     ws = started(str(tmp_path))
-    topics.add_notes(ws, "ci", [topics.make_note(f"Fact {k}") for k in range(5)], title="CI", when="Before CI")
+    topics.add_notes(ws, "ci", [topics.make_note(f"Fact {k}") for k in range(10)], title="CI", when="Before CI")
 
     async def used_up(_prompt):
         return "(no response)"
@@ -185,7 +297,7 @@ def test_a_used_up_plan_pauses_the_project(tmp_path):
 def test_a_model_that_answers_nothing_usable_ends_the_run(tmp_path, monkeypatch):
     ws = started(str(tmp_path))
     for i in range(5):
-        topics.add_notes(ws, f"t{i}", [topics.make_note(f"Fact {i}.{k}") for k in range(5)], title=f"T{i}", when=f"Before {i}")
+        topics.add_notes(ws, f"t{i}", [topics.make_note(f"Fact {i}.{k}") for k in range(10)], title=f"T{i}", when=f"Before {i}")
 
     async def model(_prompt):
         asked.append(1)
@@ -206,7 +318,7 @@ def test_the_question_for_a_very_large_project_is_asked_once(tmp_path, monkeypat
     assert am.asked == [] and am.rows == []
     ask = [a for a in asks.read_asks(os.path.join(ws, "orbital")) if a.is_open][0]
     assert len([a for a in asks.read_asks(os.path.join(ws, "orbital"))]) == 1
-    assert "your Claude Code plan" in ask.text and ask.options == ("Sort them", "Leave them")
+    assert "this uses the account Claude Code is set up with. Sort them now?" in ask.text and ask.options == ("Sort them", "Leave them")
     assert not topic_keeper.answered(ws, "other", "Sort them")
     assert not topic_keeper.answered(ws, ask.id, "What does that mean?")
     assert topic_keeper.answered(ws, ask.id, "Leave them")
@@ -372,7 +484,7 @@ def test_a_clean_up_that_fails_says_so_and_waits_for_the_next_click(tmp_path, mo
         assert len(asked) == n
     assert get(ws, "instructions/user_directives.md") == was
     # Nobody who could do it: no click is taken.
-    am._sub_agent_manager.can_ask_once = lambda slug: False
+    am._sub_agent_manager.can_ask_once = lambda slug, *, memory=False: False
 
     async def nobody():
         assert (await api.list_agent_notes("p", "gemini"))["runs_on"] is None
@@ -434,7 +546,7 @@ def test_the_old_tidy_pass_leaves_a_topic_project_to_the_new_one(tmp_path):
     assert "- `f399/` — folder number 399 of many" in get(ws, "INDEX.md")
 
 
-def test_first_use_happens_once_and_later_starts_take_in_old_writes(tmp_path, monkeypatch):
+def test_an_old_file_written_later_is_taken_in_with_the_next_message_and_at_a_start(tmp_path, monkeypatch):
     ws = str(tmp_path)
     old_project(ws)
     monkeypatch.setattr(topics, "ENABLED", False)
@@ -445,11 +557,13 @@ def test_first_use_happens_once_and_later_starts_take_in_old_writes(tmp_path, mo
     assert topics.active(ws)
     asyncio.run(_drain(ws))
     put(ws, "LESSONS.md", "- From an older Orbital\n")
-    topic_move.first_use(ws)                             # same run: looked at after the round
-    assert topics.read_page(ws, topics.TRAY).notes == [] or "older Orbital" not in get(ws, "topics/_tray.md")
-    monkeypatch.setattr(topic_move, "_used", set())      # Orbital restarted
-    topic_move.first_use(ws)
+    topic_move.first_use(ws)                             # same run: with the next message
     assert "From an older Orbital" in get(ws, "topics/_tray.md")
+    put(ws, "LESSONS.md", "- Written while Orbital was closed\n")
+    restart(ws)
+    topic_move.first_use(ws)
+    tray = get(ws, "topics/_tray.md")
+    assert "Written while Orbital was closed" in tray and tray.count("From an older Orbital") == 1
 
 
 async def _drain(ws):

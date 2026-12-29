@@ -463,9 +463,11 @@ def build_topic_record_text(workspace: str, changed_files: list[str],
                             sub_agent_results: list[str], *, trigger: str = "run_end",
                             unrecorded_files: list[str] | None = None,
                             trigger_id: str | None = None,
-                            index_notes=None, record_files=None) -> str:
+                            index_notes=None, record_files=None,
+                            session_id: str | None = None) -> str:
     """``build_memory_record_text`` for a project with topic pages: the record
-    is written in the reply (``topic_record``)."""
+    is written in the reply (``topic_record``), by the rules in the start row.
+    ``session_id``: the chat, whose newest status entries are shown."""
     from agent_os.agent import memory_entries as _mem, topic_record
     extra = []
     if unrecorded_files is not None:
@@ -475,12 +477,12 @@ def build_topic_record_text(workspace: str, changed_files: list[str],
     earlier = _mem.trigger_entries(_read_memory_file(workspace, "PROJECT_STATE.md"), trigger_id) \
         if trigger_id else []
     if earlier:
-        extra += [_AUTOMATION_REPLACE_HEAD, *(b.content_lines[0] for b in earlier),
+        extra += [_AUTOMATION_REPLACE_HEAD, *topic_record.shown_entries(earlier),
                   "Replace them with what this run found: remove those lines and add the new ones."]
     return topic_record.reply_text(
         workspace, [*(unrecorded_files or []), *changed_files],
         goals_missing=project_goals_missing(workspace), index_notes=index_notes,
-        record_files=record_files, extra="\n".join(extra),
+        record_files=record_files, extra="\n".join(extra), session_id=session_id,
         opening=_MEMORY_RECORD_OPENING.get(trigger, _MEMORY_RECORD_OPENING["run_end"]))
 
 
@@ -506,7 +508,7 @@ def build_worker_memory_record_text(changed_files: list[str], *,
                                     memory_dir: str | None = None,
                                     index_notes=None, record_files=None,
                                     boundary: str | None = None,
-                                    workspace: str = "") -> str:
+                                    workspace: str = "", rules: str = "") -> str:
     """The pinned direct-chat worker's variant of the record row (spec 112
     A6): sent as the worker's next turn on its resumed session.
     ``goals_missing`` (spec 167): the project has no goals yet, so the turn
@@ -515,12 +517,13 @@ def build_worker_memory_record_text(changed_files: list[str], *,
     the version history; None = the line is built from ``changed_files``.
     ``boundary`` (spec 224 A2): the daemon's line naming where the
     unrecorded turns begin; None leaves the text as it was. ``workspace``:
-    where the memory is; a project with topic pages has its own text."""
+    where the memory is; a project with topic pages has its own text, which
+    ``rules`` (``topic_record.recording``) goes in front of."""
     from agent_os.agent import topic_record, topics
     if topics.active(workspace):
         return topic_record.tools_text(
-            workspace, changed_files, goals_missing=goals_missing, memory_dir=memory_dir,
-            index_notes=index_notes, record_files=record_files, boundary=boundary)
+            changed_files, goals_missing=goals_missing, memory_dir=memory_dir,
+            index_notes=index_notes, record_files=record_files, boundary=boundary, rules=rules)
     files = record_files or _record_files.RecordFiles.from_tools(changed_files)
     text = _WORKER_MEMORY_RECORD_TEXT.format(
         files=_record_files.files_line(files, "turn") or "Files this turn changed: none",
@@ -757,6 +760,8 @@ class AgentLoop:
         # The per-run fields are reset at every run() entry and after each
         # compaction (which begins a new snapshot segment).
         self._memory_record_enabled = memory_record_enabled
+        # Only an agent that is asked holds the "Recording" rules (start row).
+        context_manager.asked_to_record = memory_record_enabled
         self._run_changed_files: list[str] = []
         self._run_memory_written: bool = False
         # Spec 167: the goals file was missing or blank as this run started;
@@ -3205,6 +3210,7 @@ class AgentLoop:
                 trigger=trigger, unrecorded_files=carried,
                 trigger_id=getattr(self, "_run_trigger_id", None),
                 index_notes=index_notes, record_files=record_files,
+                **({"session_id": self.history_session_id} if in_reply else {}),
             )
             self._note_record_row_seen(workspace)
             self._session.row_kind = MEMORY_RECORD_KIND

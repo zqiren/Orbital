@@ -65,9 +65,10 @@ def is_layer1(rel: str) -> bool:
 def is_topic_page(rel: str) -> bool:
     """A note file or ``_topic.md`` of a topic, the tray or a topic's history:
     memory the user edits, so it is tracked by path like the Layer-1 files, and
-    restored like any other file. Not ``_list.md``: Orbital builds it."""
+    restored like any other file. Not a list: Orbital builds those."""
+    from agent_os.agent.topics import is_built
     return rel.startswith(TOPICS_PREFIX) and rel.endswith(".md") and rel.count("/") <= 3 \
-        and not rel.endswith("/_list.md")
+        and not is_built(rel.rpartition("/")[2])
 
 
 def list_topic_pages(workspace: str) -> list[str]:

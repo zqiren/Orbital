@@ -3105,6 +3105,16 @@ describe('transformChatHistory — the tidy pass row (_kind: memory_tidy)', () =
       "Organizing this project's memory by topic · full copy in orbital/backup-x");
   });
 
+  it('names the agent whose account the sorting runs on', () => {
+    const [row] = transformChatHistory([
+      tidyRow({ outcome: 'topics_started', backup: 'orbital/backup-x', agent: 'Kimi Code' }, 'Organizing', TS3),
+    ]);
+    expect(row.type === 'agent_run' && row.memory_tidy).toEqual(
+      { outcome: 'topics_started', archived: 0, restored: 0, backup: 'orbital/backup-x', agent: 'Kimi Code' });
+    expect(row.type === 'agent_run' && capsuleSummaryText(row)).toBe(
+      "Organizing this project's memory by topic, on the account Kimi Code is set up with · full copy in orbital/backup-x");
+  });
+
   it('never interrupts an open management capsule: the tidy row closes it first', () => {
     const items = transformChatHistory([
       user('go', TS),

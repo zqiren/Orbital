@@ -69,10 +69,10 @@ def only_crlf(raw):
 def test_an_index_that_is_current_is_not_written_again(ws, windows, encode):
     path = put(ws, "INDEX.md", encode(INDEX))
     topic(ws, encode=encode)
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     raw = raw_of(path)
     assert "releasing/_list.md" in raw.decode("utf-8")
-    assert topics.refresh_index(ws) is False
+    assert topics.refresh(ws) is False
     assert raw_of(path) == raw
 
 
@@ -93,7 +93,7 @@ def test_a_new_file_gets_lf_and_an_old_one_keeps_what_it_has(ws, windows):
     old = topic(ws, encode=lambda t: codecs.BOM_UTF8 + crlf(t))
     for name in ("releasing", topics.TRAY):
         topics.add_notes(ws, name, [topics.make_note(f"New on {name}")])
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     folder = topics.topic_dir(ws, "releasing")
     made = [os.path.join(folder, "new-on-releasing.md"), os.path.join(folder, "_list.md"),
             topics.page_path(ws, topics.TRAY), topics.index_path(ws)]
@@ -199,7 +199,7 @@ def test_every_path_an_agent_is_shown_has_one_kind_of_separator(tmp_path, monkey
         f.write("- The string is forty metres long.\n")
     with open(os.path.join(ws, "AGENTS.md"), "w", encoding="utf-8") as f:
         f.write("Be kind to kites.\n")
-    topics.refresh_index(ws)
+    topics.refresh(ws)
     found = agent_notes.find(ws)                     # its own checks need the real separator
     assert found.instructions and found.folders
     monkeypatch.setattr(agent_notes, "find", lambda _ws: found)
@@ -215,4 +215,4 @@ def test_every_path_an_agent_is_shown_has_one_kind_of_separator(tmp_path, monkey
 
 @pytest.mark.skipif(os.sep == "\\", reason="there a backslash is never part of a name")
 def test_a_backslash_in_a_folder_name_stays_on_other_systems():
-    assert topic_views.absolute("orbital/x.md", "/p/a\\b") == "/p/a\\b/orbital/x.md"
+    assert topics.absolute("orbital/x.md", "/p/a\\b") == "/p/a\\b/orbital/x.md"

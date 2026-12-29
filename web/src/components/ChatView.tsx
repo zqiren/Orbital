@@ -174,7 +174,10 @@ export function capsuleSummaryText(
   // the row is a one-line report, not a timed step.
   if (capsule.memory_tidy) {
     const t = capsule.memory_tidy;
-    if (t.outcome === 'topics_started') return tr('chat.capsule.memoryTopics', { folder: t.backup ?? 'orbital/' });
+    if (t.outcome === 'topics_started') {
+      const folder = t.backup ?? 'orbital/';
+      return t.agent ? tr('chat.capsule.memoryTopicsAccount', { agent: t.agent, folder }) : tr('chat.capsule.memoryTopics', { folder });
+    }
     if (t.outcome === 'failed') return tr('chat.capsule.memoryTidyFailed', { error: t.error ?? t.outcome });
     if (t.archived === 0 && t.restored === 0 && capsule.items.length === 0) {
       return tr('chat.capsule.memoryTidyNothing');

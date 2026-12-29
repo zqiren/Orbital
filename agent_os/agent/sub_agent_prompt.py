@@ -17,7 +17,7 @@ cache it across dispatches; freshness on layer-1 file paths matters.
 
 import os
 
-from agent_os.agent import agent_notes, memory_entries, topic_views, topics
+from agent_os.agent import agent_notes, memory_entries, topic_record, topic_views, topics
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.utils.text_io import read_text_lenient
 
@@ -188,7 +188,9 @@ def render_sub_agent_prompt(
             a fork of its session (Claude Code, Codex), so the pinned text
             says Orbital records in the background. Fixed per agent, never
             per session: a session that falls back to the in-session record
-            keeps the same prompt (that message explains itself).
+            keeps the same prompt (that message explains itself). With topics
+            it also picks the form of the "Recording" section: the reply for
+            these agents, the file tools for the others.
         record_request: Whether Orbital records after this worker's turns at
             all. False (no record turn for its transport, or a session with
             no project): the pinned text promises none, and the memory files
@@ -367,8 +369,11 @@ def render_sub_agent_prompt(
                 f"- {files} "
                 "are yours to keep current, but not while you work: when your "
                 "turn ends, Orbital sends an \"[Orbital memory]\" message asking "
-                "what to record, with the rules for an entry. Write them then, or "
-                "when the user asks you to record something."
+                "what to record"
+                + (". Write them then, by the \"Recording\" rules below, or "
+                   if topic_pages else
+                   ", with the rules for an entry. Write them then, or ")
+                + "when the user asks you to record something."
             )
         # Spec 221: the record turn keeps INDEX for pinned workers too, so
         # they may add or fix a line when the message asks — nothing more.
@@ -432,6 +437,9 @@ def render_sub_agent_prompt(
     if background_jobs:
         lines.append("")
         lines.append(background_jobs)
+    if topic_pages and pinned and record_request:
+        lines.append("")
+        lines.append(topic_record.recording(workspace, reply=background_record))
 
     # Suppress lint about unused arg without changing the public signature;
     # `namespace` is reserved for future per-namespace overrides.

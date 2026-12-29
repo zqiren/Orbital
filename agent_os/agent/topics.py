@@ -7,10 +7,17 @@
 Files, all under ``orbital/`` of the project:
 
 - ``topics/<topic>/_topic.md``  the topic's header: ``format``, ``title``,
-                                ``when`` (the moment to look there).
+                                ``when`` (the moment to look there), and
+                                ``list-<part>`` for each part of its list.
 - ``topics/<topic>/<note>.md``  one note.
 - ``topics/<topic>/_list.md``   one line per note, built by Orbital. What an
                                 agent opens first.
+- ``topics/<topic>/_list-<part>.md``  the lines of one part. A topic whose list
+                                is full divides the list, not the folder: a
+                                note names its part in its label ``part`` and
+                                stays where it is.
+- ``topics/_all.md``            every topic's line, only while the index cannot
+                                hold them all.
 - ``topics/_tray.md``           notes not sorted into a topic yet, in one file.
 - ``topics/history/<topic>.md`` notes of that topic that were replaced.
 - ``INDEX.md``                  key files first, then one line per topic, which
@@ -29,8 +36,8 @@ is two notes in one file: each has its own id and its own line in the list,
 and one can leave without the other. Nothing splits the file.
 
 The files belong to the user as much as to Orbital, so a write changes only
-the lines it is about; ``_list.md`` alone is Orbital's and is built from
-scratch. A topic with a higher ``format`` number, or a file that is not valid
+the lines it is about; the lists (``is_built``) alone are Orbital's and are
+built from scratch. A topic with a higher ``format`` number, or a file that is not valid
 UTF-8, is shown and indexed but never rewritten.
 
 Every write here compares the file with what was read just before replacing
@@ -39,13 +46,23 @@ lock. A file keeps the line endings and the byte order mark it has; a new one
 gets LF on every system, so a project synced between computers stays the same.
 Moves write the destination first and the source second: a stop in between
 leaves a duplicate, which ``reconcile`` removes by id.
+
+What Orbital remembers of all notes between two uses is one table per project
+in memory (``Table``): which topic and file holds an id, a hash of the note's
+words, its first line. It is built from the files at the first use after a
+start. A write passes the names of the topics it changed to ``refresh``;
+writes by others are found by the change times and sizes of the files
+(``Table.changed``). The table says where to look: no note is written from it,
+and none is taken away without reading the file that holds the other copy.
 """
 
 from __future__ import annotations
 
+import bisect
 import codecs
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -79,6 +96,7 @@ LABELS = (
     "unconfirmed",  # an agent inferred it, the user did not say it
     "section",      # the heading it stood under in the old file
     "split_from",   # the id of the old note it was cut out of
+    "part",         # the part of its topic's list it stands in
 )
 KINDS = ("lesson", "decision", "fact", "file", "rule")
 
@@ -89,11 +107,18 @@ TRAY_HEADING = "### Not sorted yet: details in `orbital/topics/_tray.md`"
 HISTORY_LINE = "- Replaced notes that no topic links to; only for searching →"
 
 _OPEN_RE = re.compile(r"^\s*<!--\s*topics:start\b")
+MORE_TOPICS = "Look here when no line above fits →"
+#: The topic lines of the index hold at most this much, as an agent sees them.
+INDEX_LINES = 80
+INDEX_TOKENS = 3000
+
 _CLOSE_RE = re.compile(r"^\s*<!--\s*topics:end\b")
 # Also in the words of an earlier build ("the file", "no topic page").
 _FIXED_LINE_RE = re.compile(r"^(?:\s*## Topics: open the (?:file|list) before you start\s*$"
-                            r"|- Replaced notes that no topic (?:page )?links to; only for searching →)")
+                            r"|- Replaced notes that no topic (?:page )?links to; only for searching →"
+                            r"|- \d+ more topics?\. Look here when no line above fits →)")
 _TOPIC_LINE_RE = re.compile(r"→ `orbital/topics/(?P<name>[^`/]+)/_list\.md`\s*$")
+_ORBITAL_PATH_RE = re.compile(r"(?<![\w/\\.\-])orbital/")
 _HEADER_KEY_RE = re.compile(r"^(?P<key>[A-Za-z_][\w-]*):[ \t]*(?P<value>.*)$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 _WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)),
@@ -163,6 +188,24 @@ def shown_path(path: str) -> str:
     opens in every tool and shell agents use there, Git Bash included, which
     takes a ``\\`` for an escape. Elsewhere a ``\\`` is part of a name and stays."""
     return path.replace(os.sep, "/")
+
+
+def absolute(text: str, workspace: str) -> str:
+    """``orbital/…`` in ``text`` as a full path: a session that works in a git
+    worktree has no ``orbital/`` folder of its own."""
+    root = shown_path(orbital_dir(workspace))
+    return _ORBITAL_PATH_RE.sub(lambda _m: root + "/", text)
+
+
+def is_built(name: str) -> bool:
+    """Is a file of this name in ``topics/`` or a topic's folder one that
+    Orbital builds from the notes? Nothing in it is a note."""
+    name = name.lower()
+    return name in ("_list.md", "_all.md") or name.startswith("_list-") and name.endswith(".md")
+
+
+def all_path(workspace: str) -> str:
+    return os.path.join(topics_dir(workspace), "_all.md")
 
 
 def page_name_for_path(resolved_path: str, workspace: str) -> str | None:
@@ -304,12 +347,11 @@ class Page:
 
     def file_of(self, b: state_blocks.Block) -> Page:
         """The file that holds ``b``, one of ``notes``."""
-        end = 0
-        for f in self.parts:
-            end += len(f.lines)
-            if b.start < end:
-                return f
-        raise ValueError(f"note {b.id} is not of {self.name}")
+        return self.files_of([b])[0]
+
+    def files_of(self, notes: list[state_blocks.Block]) -> list[Page]:
+        ends = list(itertools.accumulate(len(f.lines) for f in self.parts))
+        return [self.parts[bisect.bisect_right(ends, b.start)] for b in notes]
 
     @property
     def title(self) -> str:
@@ -470,6 +512,11 @@ def parse_page(raw: bytes | None, name: str, path: str) -> Page:
     return Page(name, path, raw, head, fields, body, writable, lines, notes)
 
 
+def _note_file(workspace: str, place: str, file: str) -> str:
+    """The path of a file of notes; ``place`` as in ``Table``."""
+    return os.path.join(_home(workspace, place), file)
+
+
 def _read_file(path: str) -> Page:
     return parse_page(_read_bytes(path), os.path.basename(path)[:-3], path)
 
@@ -545,8 +592,12 @@ def topic_names(workspace: str) -> list[str]:
             names = sorted(e.name for e in it if _is_topic_name(e.name) and e.is_dir())
     except OSError:
         return []
-    return [n for n in names if os.path.isfile(os.path.join(topic_dir(workspace, n), "_topic.md"))
-            or _note_names(workspace, n) != []]
+    return [n for n in names if _is_topic(workspace, n)]
+
+
+def _is_topic(workspace: str, name: str) -> bool:
+    return os.path.isfile(os.path.join(topic_dir(workspace, name), "_topic.md")) \
+        or _note_names(workspace, name) != []
 
 
 def note_files(workspace: str) -> list[str]:
@@ -726,11 +777,14 @@ def _write_bytes(path: str, seen: bytes | None, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
+        mark = _mark(os.stat(tmp))             # taken before anybody else can write to it
         for attempt in range(5):
+            before = _mark_of(path)
             if _read_bytes(path) != seen:      # saved by someone meanwhile
                 raise Changed(path)
             try:
                 os.replace(tmp, path)
+                _keep_mark(path, before, mark)
                 return
             except PermissionError:            # Windows: open in another program for a moment
                 if not memory_entries._IS_WINDOWS or attempt == 4:
@@ -764,9 +818,11 @@ def _remove(path: str, seen: bytes | None, attrib: dict | None = None) -> None:
     """Delete the file when it still holds ``seen``. Raises ``Changed``."""
     from agent_os import history
     with history.recording(path, attrib or history.ORBITAL_ATTRIB):
+        before = _mark_of(path)
         if seen is None or _read_bytes(path) != seen:
             raise Changed(path)
         os.remove(path)
+    _keep_mark(path, before, None)
     _noted(path, seen, b"")
     with contextlib.suppress(OSError):         # a topic's folder leaves with its last file
         os.rmdir(os.path.dirname(path))
@@ -806,11 +862,10 @@ _STATUS_FILES = ("PROJECT_STATE.md", "PROJECT_STATE_ARCHIVE.md")
 
 def project_ids(workspace: str) -> set[str]:
     """Every id used anywhere in the project's memory."""
-    paths = [os.path.join(orbital_dir(workspace), f) for f in (*_OLD_FILES, *_OLD_ARCHIVES, *_STATUS_FILES)]
-    paths += note_files(workspace)
-    out: set[str] = set()
-    for p in paths:
-        raw = _read_bytes(p)
+    with lock(workspace):
+        out = set(table(workspace).ids)
+    for f in (*_OLD_FILES, *_OLD_ARCHIVES, *_STATUS_FILES):
+        raw = _read_bytes(os.path.join(orbital_dir(workspace), f))
         if raw:
             out |= memory_entries.archive_ids(raw.decode("utf-8", errors="replace"))
     return out
@@ -876,20 +931,21 @@ def stamp_notes(body: str, taken: set[str], *, today: str, prev: str | None = No
 
 
 def add_notes(workspace: str, name: str, notes: list[list[str]], *, attrib: dict | None = None,
-              title: str = "", when: str = "", today: str | None = None) -> list[str]:
+              title: str = "", when: str = "", today: str | None = None, fresh: bool = True) -> list[str]:
     """Add notes to a topic, each as a file of its own, or to the tray. A
     topic that does not exist is made when ``title`` or ``when`` is given,
     under exactly ``name`` (``new_topic_name`` makes one). Returns the ids
     added, which differ from the ones given when an id is already used
-    elsewhere on other words. A note already there is not added twice."""
+    elsewhere on other words. A note already there is not added twice.
+    ``fresh``: they are still to be compared with the other notes of the topic."""
     today = today or memory_entries._today()
 
-    def fresh_in(page: Page) -> tuple[list[list[str]], list[str]]:
+    def new_in(page: Page) -> tuple[list[list[str]], list[str]]:
         if not page.writable:
             raise ReadOnly(page.path)
         here = {b.id: b for b in page.notes if b.id}
         taken = project_ids(workspace)
-        fresh, ids = [], []
+        new, ids = [], []
         for note in notes:
             b = state_blocks.parse("\n".join(note))[1][0]
             if b.id in here and words(here[b.id]) == words(b) and protection(b) <= protection(here[b.id]):
@@ -898,16 +954,16 @@ def add_notes(workspace: str, name: str, notes: list[list[str]], *, attrib: dict
             if b.id in here:
                 note = set_labels(note, {"id": None})
             done = stamp_notes("\n".join(note), taken, today=today).split("\n")
-            fresh.append(done)
+            new.append(done)
             ids.append(state_blocks.parse("\n".join(done))[1][0].id)
-        return fresh, ids
+        return new, ids
 
     def to_tray() -> list[str]:
         page = read_page(workspace, TRAY)
-        fresh, ids = fresh_in(page)
-        if fresh:
+        new, ids = new_in(page)
+        if new:
             head = page.head if page.raw else ["---", f"format: {FORMAT}", "title: Not sorted yet", "---"]
-            write_page(page, insert_notes(page.body, fresh), head, attrib)
+            write_page(page, insert_notes(page.body, new), head, attrib)
         return ids
 
     def to_file(note: list[str]) -> None:
@@ -926,10 +982,10 @@ def add_notes(workspace: str, name: str, notes: list[list[str]], *, attrib: dict
                 if not title and not when:
                     raise FileNotFoundError(page.path)
                 _replace(page.path, page.raw, "\n".join(header_lines(title or page.title, when)), attrib)
-            fresh, ids = fresh_in(page)
-            for note in fresh:
+            new, ids = new_in(page)
+            for note in new:
                 _retry(lambda: to_file(note))
-        refresh_lists(workspace, pages(workspace))
+        _rebuild(workspace, [name], fresh=fresh)
         return ids
 
 
@@ -950,6 +1006,7 @@ def add_history(workspace: str, name: str, notes: list[list[str]], *, title: str
             write_page(page, insert_notes(page.body, fresh), head, attrib)
     with lock(workspace):
         _retry(change)
+        _rebuild(workspace, [_HISTORY + name])
 
 
 def still_there(here: list[state_blocks.Block], keys: set[Key]) -> bool:
@@ -969,7 +1026,7 @@ def drop_notes(workspace: str, name: str, notes, *, attrib: dict | None = None) 
     with other text stays. A topic whose last note leaves is removed with its folder."""
     with lock(workspace):
         _drop(workspace, name, {key(b) for b in notes}, attrib)
-        refresh_lists(workspace, pages(workspace))
+        _rebuild(workspace, [name])
 
 
 def _drop(workspace: str, name: str, keys: set[Key], attrib: dict | None = None,
@@ -995,7 +1052,9 @@ def _drop(workspace: str, name: str, keys: set[Key], attrib: dict | None = None,
         page = read_page(workspace, name)
         if page.files or not page.readable or page.body.strip():
             return
-        for path in (page_path(workspace, name), page.path):
+        folder = topic_dir(workspace, name)
+        built = sorted(n for n in os.listdir(folder) if is_built(n)) if os.path.isdir(folder) else []
+        for path in (*(os.path.join(folder, n) for n in built), page.path):
             raw = _read_bytes(path)
             if raw:
                 _remove(path, raw, attrib)
@@ -1007,27 +1066,41 @@ def change_note(workspace: str, name: str, was: state_blocks.Block, new: list[st
                 attrib: dict | None = None) -> None:
     """Put ``new`` in the place of the note ``was``, in its file. Raises
     ``Changed`` when no file of the topic holds ``was`` with the same ``key``."""
+    change_notes(workspace, name, [(was, new)], attrib=attrib)
+
+
+def change_notes(workspace: str, name: str, changes, *, attrib: dict | None = None) -> None:
+    """``change_note`` for several ``(was, new)``, the topic read once."""
     def change():
         page = read_page(workspace, name)
-        f = next((f for f in page.parts if any(key(b) == key(was) for b in f.notes)), None)
-        if f is None:
-            raise Changed(f"note {was.id}")
         if not page.writable:
             raise ReadOnly(page.path)
-        write_page(f, replace_note(f.body, was, new), attrib=attrib)
+        holding: dict[Key, Page] = {}
+        for b, f in zip(page.notes, page.files_of(page.notes)):
+            holding.setdefault(key(b), f)
+        bodies: dict[str, tuple[Page, str]] = {}
+        for was, new in changes:
+            f = holding.get(key(was))
+            if f is None:
+                raise Changed(f"note {was.id}")
+            bodies[f.path] = f, replace_note(bodies.get(f.path, (f, f.body))[1], was, new)
+        for f, body in bodies.values():
+            write_page(f, body, attrib=attrib)
     with lock(workspace):
         _retry(change)
-        refresh_lists(workspace, pages(workspace))
+        _rebuild(workspace, [name])
 
 
 def locate(workspace: str, ids) -> dict[str, tuple[str, state_blocks.Block]]:
-    """``id -> (topic, note)`` for notes of topics and in the tray."""
-    want = set(ids)
+    """``id -> (topic, note)`` for notes of topics and in the tray, read from
+    the file that holds them."""
     out: dict[str, tuple[str, state_blocks.Block]] = {}
-    for name in (*topic_names(workspace), TRAY):
-        for b in read_page(workspace, name).notes:
-            if b.id in want:
-                out.setdefault(b.id, (name, b))
+    with lock(workspace):
+        for eid in ids:
+            for k in table(workspace).live(eid):
+                b = next((b for b in _read_file(_note_file(workspace, k.place, k.file)).notes if b.id == eid), None)
+                if b is not None:
+                    out.setdefault(eid, (k.place, b))
     return out
 
 
@@ -1041,9 +1114,10 @@ def retire(workspace: str, eid: str, *, replaced_by: str = "", today: str | None
         found = locate(workspace, [eid]).get(eid)
         if found is None:
             return False
-        name, b = found
+        name, _b = found
         page = read_page(workspace, name)
-        if not page.writable or not page.file_of(b).writable:
+        b = next((b for b in page.notes if b.id == eid), None)
+        if b is None or not page.writable or not page.file_of(b).writable:
             return False
         note = set_labels(b.lines, {"retired": today, "replaced_by": replaced_by or None})
         update_state(workspace, retiring=eid)
@@ -1081,6 +1155,7 @@ def drop_history(workspace: str, name: str, notes) -> None:
             _remove(page.path, page.raw)
     with lock(workspace):
         _retry(change)
+        _rebuild(workspace, [_HISTORY + name])
 
 
 def _one_history(workspace: str) -> None:
@@ -1097,28 +1172,25 @@ def _one_history(workspace: str) -> None:
 
 # --- the list of a topic ---------------------------------------------------
 
-def _headline(b: state_blocks.Block, tokens: float = _TRAY_HEADLINE_TOKENS) -> str:
-    return memory_entries._cut_line(_first_line(b), tokens)
-
-
 def _first_line(b: state_blocks.Block) -> str:
     return b.content_lines[0][len(b.prefix):].strip() if b.content_lines else ""
 
 
 def list_line(b: state_blocks.Block, target: str) -> str:
     """One note in a list. A rule of the user is never cut: its other lines
-    stand under the first."""
+    stand under the first. ``target`` "": without the link."""
     first = _first_line(b)
+    target = f" → `{target}`" if target else ""
     if _rank(b):
-        return f"- {clean_label(first, LIST_LINE_CHARS)} → `{target}`"
+        return f"- {clean_label(first, LIST_LINE_CHARS)}{target}"
     under = [ln.rstrip() if ln[:1].isspace() else "  " + ln.rstrip() for ln in b.content_lines[1:] if ln.strip()]
-    return "\n".join([f"- {clean_label(first, len(first))} → `{target}`", *under])
+    return "\n".join([f"- {clean_label(first, len(first))}{target}", *under])
 
 
-def _list_rows(page: Page, before: str) -> list[str]:
-    """A line per note, then one per file with text and no bullet: it would be
-    hidden otherwise. One that cannot be read keeps the line it had."""
-    rows = [list_line(b, os.path.basename(page.file_of(b).path)) for b in page.notes]
+def _other_rows(page: Page, before: str) -> list[str]:
+    """A line per note file with text and no bullet: it would be hidden
+    otherwise. One that cannot be read keeps the line it had."""
+    rows = []
     for f in page.files or ():
         if f.notes or (f.readable and not state_blocks._COMMENT_RE.sub("", f.text).strip()):
             continue
@@ -1130,29 +1202,422 @@ def _list_rows(page: Page, before: str) -> list[str]:
     return rows
 
 
-def refresh_lists(workspace: str, all_pages: list[Page]) -> None:
-    """Build every topic's ``_list.md``: its notes, the notes of other topics
-    that name it in ``also``, and where its replaced notes are."""
-    also: dict[str, list[str]] = {}
-    for p in [*all_pages, read_page(workspace, TRAY)]:
-        for b in p.notes:
-            for other in split_ids(b.fields.get("also")):
-                if other != p.name:
-                    at = "" if p.name == TRAY else f"{p.name}/"
-                    also.setdefault(other, []).append(
-                        list_line(b, f"../{at}{os.path.basename(p.file_of(b).path)}"))
-    for p in all_pages:
-        if not p.readable or _newer(p.fields):
-            continue
-        path = page_path(workspace, p.name)
-        raw = _read_bytes(path)
-        rows = [*_list_rows(p, plain_text(raw or b"")), *sorted(also.get(p.name, []))]
-        if os.path.isfile(history_path(workspace, p.name)):
-            rows.append(f"- Replaced notes of this topic → `../history/{p.name}.md`")
+# --- what Orbital remembers of all notes -----------------------------------
+
+_HISTORY = "history/"
+_OLD = "old/"
+_LOOSE = "."
+_KNOWN_LABELS = ("kind", "before", "also", "source", "split_from")
+
+Mark = tuple[int, int]             # a file's change time and size
+
+#: What Orbital itself wrote, by file: the mark it found there and the one it
+#: left, None for no file. Kept until the table has taken the write in.
+_wrote: dict[str, tuple[Mark | None, Mark | None]] = {}
+
+
+def _mark(st: os.stat_result) -> Mark:
+    return st.st_mtime_ns, st.st_size
+
+
+def _mark_of(path: str) -> Mark | None:
+    try:
+        return _mark(os.stat(path))
+    except OSError:
+        return None
+
+
+def _keep_mark(path: str, before: Mark | None, after: Mark | None) -> None:
+    was = _wrote.get(_real(path))
+    _wrote[_real(path)] = (was[0] if was and was[1] == before else before, after)
+
+
+def _real(path: str) -> str:
+    folder, name = os.path.split(path)
+    return os.path.join(os.path.realpath(folder), name)
+
+
+def said_hash(said: str) -> str:
+    """``words`` in a short form, for comparing."""
+    return hashlib.sha1(said.encode("utf-8", "surrogatepass")).hexdigest()[:20]
+
+
+@dataclass(frozen=True, slots=True)
+class Known:
+    """What is remembered of one note."""
+    id: str | None
+    place: str
+    file: str                      # its name
+    said: str                      # ``said_hash`` of its words
+    first: str                     # its first line
+    line: str                      # the same, as an agent's quote of it is compared
+    labels: dict[str, str]
+
+    @property
+    def path(self) -> tuple[str, str]:
+        return self.place, self.file
+
+
+@dataclass
+class Shelf:
+    """What is remembered of one topic, the tray or a history file."""
+    name: str
+    title: str
+    when: str
+    readable: bool
+    writable: bool
+    exists: bool
+    newer: bool                    # made by a later version
+    whole: bool                    # every file could be opened
+    notes: list[Known]
+    plain: bool = False            # holds notes only, in files that can be written
+    ordered: bool = True           # every note has an id of its own, the header is complete
+    day: str = ""                  # the newest day a note was made or changed
+    parts: dict[str, str] = field(default_factory=dict)           # the parts with notes: name -> when
+    lists: dict[str, list[str]] = field(default_factory=dict)     # the rows of its own notes, by list file
+    loads: dict[str, float] = field(default_factory=dict)         # tokens of the rows that can be divided,
+    #                                                               by part; "" are the ones without a part
+    points: list[tuple[str, str]] = field(default_factory=list)   # (another topic, the row there)
+    size: float = 0.0              # of its first list, in tokens
+
+
+def _home(workspace: str, place: str) -> str:
+    """The folder with the files of ``place``."""
+    if place.startswith(_OLD):
+        return orbital_dir(workspace)
+    if place.startswith(_HISTORY):
+        return os.path.join(topics_dir(workspace), "history")
+    return topics_dir(workspace) if place in (TRAY, _LOOSE) else topic_dir(workspace, place)
+
+
+def _marks(workspace: str, place: str) -> dict[str, Mark]:
+    """The fingerprint of a place: name, change time and size of its files. Of
+    a topic also those in folders inside it, where a note may be put by
+    mistake. Opens no file."""
+    home = _home(workspace, place)
+    if place == TRAY or "/" in place:
+        file = f"{place.rpartition('/')[2]}.md"
+        mark = _mark_of(os.path.join(home, file))
+        return {file: mark} if mark else {}
+    out: dict[str, Mark] = {}
+
+    def walk(folder: str, before: str) -> None:
+        with os.scandir(folder) as it:
+            for e in it:
+                with contextlib.suppress(OSError):
+                    if e.name.endswith(".md") and e.is_file():
+                        if place != _LOOSE or e.name != f"{TRAY}.md":
+                            out[before + e.name] = _mark(e.stat())
+                    elif place != _LOOSE and e.name[0] != "." and e.is_dir(follow_symlinks=False):
+                        walk(e.path, f"{before}{e.name}/")
+    try:
+        walk(home, "")
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:                                # it is there and cannot be listed
+        out[""] = (0, 0)
+    return out
+
+
+def place_of(workspace: str, path: str) -> str | None:
+    """The place a file of the memory belongs to."""
+    parts = os.path.relpath(path, topics_dir(workspace)).split(os.sep)
+    if parts[0] == "history" and len(parts) == 2:
+        return _HISTORY + parts[1].removesuffix(".md")
+    return TRAY if parts == [f"{TRAY}.md"] else parts[0] if len(parts) > 1 and _is_topic_name(parts[0]) else None
+
+
+class Table:
+    """All notes of one project, by where they stand: ``places`` are the
+    topics, the tray (``_tray``), a history file (``history/<topic>``), one of
+    the four old files (``old/<name>``) and the loose files beside the topics
+    (``.``). Used with ``lock`` held."""
+
+    def __init__(self, workspace: str):
+        self.workspace = workspace
+        self.marks: dict[str, dict[str, Mark]] = {}
+        self.shelves: dict[str, Shelf] = {}
+        self.ids: dict[str, list[Known]] = {}
+        self.said: dict[str, list[Known]] = {}
+        self.by_others: set[str] = set()       # written by someone else and not taken in by a record yet
+        self.unlisted: set[str] = set()        # topics whose list is not built yet from what was read
+        self.came: list[tuple[str, str, bool]] = []      # (topic, id new there, was it in another topic)
+
+    def places(self) -> list[str]:
+        root = topics_dir(self.workspace)
         try:
-            _replace(path, raw, "\n".join(rows or ["- No notes yet."]))
+            with os.scandir(root) as it:
+                names = [e.name for e in it if _is_topic_name(e.name) and e.is_dir()]
+        except OSError:
+            names = []
+        return [*sorted(names), TRAY, _LOOSE, *(_HISTORY + n for n in _history_names(self.workspace)),
+                *(_OLD + f[:-3] for f in (*_OLD_FILES, *_OLD_ARCHIVES))]
+
+    def changed(self) -> list[str]:
+        """The places with a file that is not as it was taken in. Lists the
+        folders and opens nothing."""
+        out = set(self.by_others)
+        for p in {*self.places(), *self.marks}:
+            now, was = _marks(self.workspace, p), self.marks.get(p, {})
+            if (p == _LOOSE or p.startswith(_OLD)) and now != was and self._ours(p, was, now):
+                self.marks[p] = now
+            elif now != was:
+                out.add(p)
+        return sorted(out)
+
+    def _ours(self, place: str, was: dict, now: dict) -> bool:
+        """Did Orbital itself make every difference between the two?"""
+        home = os.path.realpath(_home(self.workspace, place))
+        did = [_wrote.pop(os.path.join(home, *f.split("/")), None) == (was.get(f), now.get(f))
+               for f in {*was, *now} if was.get(f) != now.get(f)]
+        return all(did)
+
+    def accept(self, places) -> None:
+        """What others wrote there until now is being taken in."""
+        for p in places:
+            self.read(p)
+            self.by_others.discard(p)
+
+    def read(self, place: str) -> bool:
+        """Take in a place as it is on disk. False when no file there changed
+        since the last time, which is seen without opening one."""
+        was, now = self.marks.get(place, {}), _marks(self.workspace, place)
+        if now == was:
+            return False
+        if not self._ours(place, was, now):
+            self.by_others.add(place)
+        self.marks[place] = now
+        if not now:
+            del self.marks[place]
+        if place != _LOOSE and not place.startswith(_OLD):
+            shelf = _shelf(self.workspace, place) if now else None
+            if shelf and not shelf.whole:
+                now["?"] = (0, 0)              # a file could not be opened just now: looked at again
+            self._put(place, shelf)
+        return True
+
+    def _put(self, place: str, shelf: Shelf | None) -> None:
+        old = self.shelves.pop(place, None)
+        self.unlisted.add(place.removeprefix(_HISTORY))
+        self.unlisted.update(other for s in (old, shelf) if s for other, _row in s.points)
+        for k in old.notes if old else ():
+            for by, name in ((self.ids, k.id), (self.said, k.said)):
+                if name:
+                    by[name].remove(k)
+                    if not by[name]:
+                        del by[name]
+        if shelf is None:
+            return
+        had = {k.id for k in old.notes} if old else ()
+        self.shelves[place] = shelf
+        for k in shelf.notes:
+            others = self.ids.get(k.id, ())
+            if k.id and k.id not in had and place != TRAY and not place.startswith(_HISTORY):
+                self.came.append((place, k.id, any(o.place != TRAY for o in others)))
+        for k in shelf.notes:
+            if k.id:
+                self.ids.setdefault(k.id, []).append(k)
+            self.said.setdefault(k.said, []).append(k)
+
+    def topics(self) -> list[Shelf]:
+        return [self.shelves[n] for n in sorted(self.shelves) if n != TRAY and not n.startswith(_HISTORY)]
+
+    def live(self, eid: str | None = None, said: str | None = None) -> list[Known]:
+        """The notes of topics and the tray with this id, or these words, in
+        the order of the topics, the tray last."""
+        found = self.ids.get(eid, ()) if said is None else self.said.get(said_hash(said), ())
+        return sorted((k for k in found if not k.place.startswith(_HISTORY)), key=lambda k: (k.place == TRAY, k.path))
+
+    def notes(self):
+        """Every note of topics, the tray and history."""
+        for shelf in self.shelves.values():
+            yield from shelf.notes
+
+
+_tables: dict[str, Table] = {}
+
+
+def table(workspace: str) -> Table:
+    """The project's table; built from its files when there is none yet."""
+    key = os.path.realpath(workspace)
+    with lock(workspace):
+        if key not in _tables:
+            t = Table(workspace)
+            for p in t.places():
+                t.read(p)
+            t.came.clear()
+            _tables[key] = t
+        return _tables[key]
+
+
+def standing(workspace: str, said: str) -> list[Known]:
+    """The notes of topics and the tray that have these words, seen in their
+    files: a note may be left out because of one of them."""
+    with lock(workspace):
+        return [k for k in table(workspace).live(said=said)
+                if any(words(b) == said for b in _read_file(_note_file(workspace, *k.path)).notes)]
+
+
+def _shelf(workspace: str, place: str) -> Shelf | None:
+    """A place read from its files; None when it is no topic."""
+    if place.startswith(_HISTORY):
+        page = read_history(workspace, place[len(_HISTORY):])
+    elif place != TRAY and not _is_topic(workspace, place):
+        return None
+    else:
+        page = read_page(workspace, place)
+    files = page.files_of(page.notes)
+    known = [Known(b.id, place, os.path.basename(f.path), said_hash(words(b)), _first_line(b),
+                   memory_entries._bullet_key(b),
+                   {k: v for k in _KNOWN_LABELS if (v := b.fields.get(k))}) for b, f in zip(page.notes, files)]
+    shelf = Shelf(place, page.title, page.when, page.readable, page.writable, page.exists, _newer(page.fields),
+                  page.readable and all(f.readable for f in page.files or ()), known,
+                  day=max((b.fields.get("touched") or b.created or "" for b in page.notes), default=""))
+    if place.startswith(_HISTORY):
+        return shelf
+    ids = [[b.id for b in f.notes] for f in page.parts if f.writable]
+    shelf.ordered = not page.writable or (
+        all(None not in x and len(set(x)) == len(x) for x in ids) and (place == TRAY or not _lacks(page)))
+    for b, f in zip(page.notes, files):
+        at = "" if place == TRAY else f"{place}/"
+        shelf.points += [(other, list_line(b, f"../{at}{os.path.basename(f.path)}"))
+                         for other in split_ids(b.fields.get("also")) if other != place]
+    if place != TRAY:
+        shelf.plain = not page.body.strip() and all(f.writable and not _other_text(f) for f in page.files or ())
+        _divide_rows(shelf, page, files)
+    return shelf
+
+
+def parts_of(page: Page) -> dict[str, str]:
+    """The parts the header of a topic names: ``name -> when``."""
+    return {k[5:]: v for k, v in page.fields.items() if k.startswith("list-") and valid_name(k[5:]) and v}
+
+
+def _divide_rows(shelf: Shelf, page: Page, files: list[Page]) -> None:
+    """The rows of each list of a topic. The user's rules, the notes that warn
+    and the ones without a part stand in the first list."""
+    known = parts_of(page)
+    rules, rest, by_part = [], [], {}
+    for b, f in zip(page.notes, files):
+        part = b.fields.get("part", "") if _rank(b) == 2 else ""
+        part = part if part in known else ""
+        row = list_line(b, os.path.basename(f.path))
+        (by_part.setdefault(part, []) if part else rest if _rank(b) else rules).append(row)
+        if _rank(b) == 2 and b.id and f.writable:
+            shelf.loads[part] = shelf.loads.get(part, 0.0) + memory_entries.est_tokens(row + "\n")
+    shelf.parts = {p: when for p, when in known.items() if p in by_part}
+    before = "\n".join(plain_text(_read_bytes(os.path.join(os.path.dirname(page.path), n)) or b"") for n in sorted(
+        {"_list.md", *(f"_list-{p}.md" for p in known)})) if any(not f.readable for f in page.files or ()) else ""
+    lines = [part_line(p, when, len(by_part[p])) for p, when in shelf.parts.items()]
+    shelf.lists = {"_list.md": [*rules, *lines, *rest, *_other_rows(page, before)],
+                   **{f"_list-{p}.md": list(map(_star, by_part[p])) for p in shelf.parts}}
+
+
+def _star(row: str) -> str:
+    """A row of a list the build before parts does not know: it takes every
+    ``- `` line there for a note put in the wrong place, and moves it."""
+    return "* " + row.removeprefix("- ")
+
+
+def part_line(part: str, when: str, n: int) -> str:
+    return f"- {when.rstrip('.。;；')} ({n} note{'s' if n != 1 else ''}). → `_list-{part}.md`"
+
+
+def _other_text(f: Page) -> bool:
+    """Does the file hold text somebody wrote outside its notes?"""
+    body = remove_notes(f.body, set(map(key, f.notes)))
+    return any(ln.strip() and not state_blocks.heading_level(ln) for ln in body.split("\n"))
+
+
+def _write_lists(workspace: str, shelf: Shelf) -> None:
+    """Build the lists of a topic. The first one also has the notes of other
+    topics that name it in ``also``, and where its replaced notes are."""
+    t = table(workspace)
+    if not shelf.readable or shelf.newer:
+        return
+    first = [*shelf.lists["_list.md"],
+             *sorted(row for s in t.shelves.values() for other, row in s.points if other == shelf.name)]
+    if os.path.isfile(history_path(workspace, shelf.name)):
+        first.append(f"- Replaced notes of this topic → `../history/{shelf.name}.md`")
+    texts = {n: "\n".join(rows) for n, rows in {**shelf.lists, "_list.md": first or ["- No notes yet."]}.items()}
+    shelf.size = memory_entries.est_tokens(texts["_list.md"])
+    marks, folder = t.marks[shelf.name], topic_dir(workspace, shelf.name)
+    # The parts first: the first list never names one that is not there.
+    for name in sorted({*texts, *(n for n in marks if "/" not in n and is_built(n))}, key=lambda n: (n == "_list.md", n)):
+        path = os.path.join(folder, name)
+        try:
+            if name not in texts:
+                if _only_links(path):              # else somebody wrote there; ``absorb`` takes it in
+                    _remove(path, _read_bytes(path))
+                    del marks[name]
+                    _wrote.pop(_real(path), None)
+            elif _replace(path, _read_bytes(path), texts[name]):
+                marks[name] = _wrote.pop(_real(path))[1]
         except Changed:
-            continue                           # the next refresh builds it
+            continue                               # its mark differs, so the next look finds it
+
+
+def _only_links(path: str) -> bool:
+    """Does the file hold nothing but lines Orbital builds?"""
+    return all(re.search(r"→ `[^`]+\.md`\s*$", ln) for ln in plain_text(_read_bytes(path) or b"\0").split("\n") if ln.strip())
+
+
+def is_rebuilt(workspace: str, path: str) -> bool:
+    """Is the file at ``path`` a list that is written whole with every change?"""
+    folder, name = os.path.split(path)
+    if path == all_path(workspace):
+        return any(MORE_TOPICS in ln for ln in _within_limit(workspace, topic_lines(workspace)))
+    shelf = table(workspace).shelves.get(os.path.basename(folder)) if os.path.dirname(folder) == topics_dir(workspace) else None
+    return bool(shelf) and name in shelf.lists
+
+
+def _rebuild(workspace: str, places, *, fresh: bool = True) -> None:
+    """Take in the named places, and build the lists that changed with them.
+    A place that did not change is not opened. A note that is new in a topic
+    waits for the comparing job, unless ``fresh`` is False or another topic
+    had it and it was compared there."""
+    t = table(workspace)
+    for p in places:
+        t.read(p)
+    while t.unlisted:
+        name = min(t.unlisted)
+        if name != TRAY and name in t.shelves:
+            _write_lists(workspace, t.shelves[name])
+        t.unlisted.discard(name)
+    came, t.came = t.came, []
+    was_waiting = read_state(workspace).get("fresh") or {}
+    pool = {i for ids in was_waiting.values() for i in ids}
+    waiting = dict(was_waiting)
+    for p in dict.fromkeys([*places, *(p for p, _i, _known in came)]):
+        here = {k.id for k in t.shelves[p].notes} if p in t.shelves else ()
+        ids = [i for i in waiting.pop(p, ()) if i in here]
+        ids += [i for q, i, known in came if q == p and i in here and i not in ids and (i in pool if known else fresh)]
+        if ids:
+            waiting[p] = ids
+    if waiting != was_waiting:
+        update_state(workspace, fresh=waiting or None)
+
+
+def refresh(workspace: str, places=(), *, fresh: bool = True) -> bool:
+    """Bring the named topics in order after a write: ids for new notes,
+    complete headers, one id per note and one copy of it, the lists that
+    changed, the index. Opens the notes of no other topic, unless one of them
+    has the same id. ``fresh``: see ``_rebuild``. True when the index changed."""
+    with lock(workspace):
+        t = table(workspace)
+        places = list(dict.fromkeys(places))
+        if _LOOSE in places:
+            _tell_unconverted(workspace)
+        _rebuild(workspace, places, fresh=fresh)
+        lacking = [p for p in places if p in t.shelves and not t.shelves[p].ordered]
+        for p in lacking:
+            stamp_page(workspace, p)
+            if p != TRAY:
+                with contextlib.suppress(Changed):     # the next pass sees the new text
+                    _complete_header(workspace, p)
+        _rebuild(workspace, lacking, fresh=fresh)
+        _rebuild(workspace, _one_id_each(workspace, places), fresh=fresh)
+        return _write_index(workspace)
 
 
 # --- the index -------------------------------------------------------------
@@ -1172,9 +1637,58 @@ def split_index(text: str | None) -> tuple[str, list[str]]:
     return "\n".join(key).rstrip("\n"), region
 
 
-def _topic_line(page: Page) -> str:
+def _topic_line(page: Shelf) -> str:
     when = clean_label(page.when, 240).rstrip(".。;；")
     return f"- {when}. → `{rel_page(page.name)}`"
+
+
+def index_tokens(workspace: str, lines: list[str]) -> float:
+    """The size of index lines as an agent sees them, with full paths."""
+    return memory_entries.est_tokens(absolute("\n".join(lines), workspace))
+
+
+def topic_lines(workspace: str, prev: list[str] = ()) -> dict[str, str]:
+    """The full line of every topic. A topic that cannot be read keeps the one
+    it had in ``prev``. Every limit of the index is measured on these lines,
+    never on what is shown of them."""
+    kept = {m.group("name"): ln for ln in prev if (m := _TOPIC_LINE_RE.search(ln))}
+    with lock(workspace):
+        return {p.name: _topic_line(p) if p.readable else kept.get(p.name) or f"- {p.title}. → `{rel_page(p.name)}`"
+                for p in table(workspace).topics() if p.exists or not p.readable}
+
+
+def _within_limit(workspace: str, full: dict[str, str]) -> list[str]:
+    """The topic lines the index shows. Over the limit the topics unchanged
+    longest keep their title only; when that is not enough they leave, and the
+    last line says where all of them stand."""
+    lines, size = dict(full), index_tokens(workspace, list(full.values()))
+    if len(lines) <= INDEX_LINES and size <= INDEX_TOKENS:
+        return list(lines.values())
+    shelves = table(workspace).shelves
+    oldest = sorted(lines, key=lambda n: (shelves[n].day, n))
+
+    def cost(line: str) -> float:
+        return index_tokens(workspace, [line + "\n"])
+    for n in oldest:
+        if size <= INDEX_TOKENS:
+            break
+        short = f"- {clean_label(shelves[n].title).rstrip('.。;；')}. → `{rel_page(n)}`"
+        if cost(short) < cost(lines[n]):
+            size += cost(short) - cost(lines[n])
+            lines[n] = short
+    if len(lines) <= INDEX_LINES and size <= INDEX_TOKENS:
+        return list(lines.values())
+
+    def pointer(n: int) -> str:
+        return f"- {n} more topic{'s' if n != 1 else ''}. {MORE_TOPICS} `orbital/topics/_all.md`"
+    room = INDEX_TOKENS - cost(pointer(len(lines)))
+    gone = 0
+    for n in oldest:
+        if len(lines) < INDEX_LINES and size <= room:
+            break
+        size -= cost(lines.pop(n))
+        gone += 1
+    return [*lines.values(), pointer(gone)]
 
 
 def _history_names(workspace: str) -> list[str]:
@@ -1185,61 +1699,58 @@ def _history_names(workspace: str) -> list[str]:
         return []
 
 
-def build_region(workspace: str, all_pages: list[Page], prev: list[str]) -> list[str]:
+def build_region(workspace: str, prev: list[str]) -> list[str]:
     """The topic part of the index, markers included."""
-    kept = {m.group("name"): ln for ln in prev if (m := _TOPIC_LINE_RE.search(ln))}
-    rows: list[str] = []
-    for p in all_pages:
-        if not p.readable:                     # keep the last line we had
-            rows.append(kept.get(p.name) or f"- {p.title}. → `{rel_page(p.name)}`")
-        elif p.exists:
-            rows.append(_topic_line(p))
-    tray = read_page(workspace, TRAY)
-    if tray.notes:
+    t = table(workspace)
+    rows = _within_limit(workspace, topic_lines(workspace, prev))
+    if TRAY in t.shelves and t.shelves[TRAY].notes:
         rows += ["", TRAY_HEADING]
-        for b in tray.notes:
-            rows.append(f"- {_headline(b)}")
-    alone = [n for n in _history_names(workspace) if n not in {p.name for p in all_pages}]
+        rows += [f"- {memory_entries._cut_line(k.first, _TRAY_HEADLINE_TOKENS)}" for k in t.shelves[TRAY].notes]
+    alone = [n for n in _history_names(workspace) if n not in t.shelves]
     if alone:
         rows += ["", f"{HISTORY_LINE} " + ", ".join(f"`{rel_page('history/' + n)}`" for n in alone)]
     return [TOPICS_OPEN, TOPICS_HEADING, *(rows or ["- No topics yet."]), TOPICS_CLOSE]
 
 
-def refresh_index(workspace: str) -> bool:
-    """Rebuild every topic's list and the topic part of INDEX.md. A line a
-    person put between the markers moves to the part above."""
-    with lock(workspace):
-        all_pages = pages(workspace)
-        refresh_lists(workspace, all_pages)
-
-        def change():
-            path = index_path(workspace)
-            raw = _read_bytes(path)
-            if raw is None:
-                return False
-            page = parse_page(raw, "INDEX", path)
-            if raw and not page.writable:
-                logger.warning("%s is not valid text; the topic lines were not rebuilt", path)
-                return False
-            # The old header line says decisions and lessons have files of their own.
-            key, prev = split_index(memory_entries.strip_format_header(page.text))
-            state = read_state(workspace)
-            region = build_region(workspace, all_pages, prev)
-            ours = set(state.get("region") or [])
-            if ours:
-                foreign = [ln for ln in prev if ln.strip() and ln not in region
-                           and not any(o.startswith(ln) for o in ours)      # ours, or ours cut short
-                           and not _TOPIC_LINE_RE.search(ln) and not _FIXED_LINE_RE.match(ln)
-                           and not ln.startswith("[...")]
-                if foreign:
-                    key = key + "\n" + "\n".join(foreign)
-            if not key.strip():
-                key = "# INDEX"
-            done = _replace(path, raw, key.rstrip("\n") + "\n\n" + "\n".join(region))
-            if state.get("region") != region:
-                update_state(workspace, region=region)
-            return done
-        return _retry(change)
+def _write_index(workspace: str) -> bool:
+    """Rebuild the topic part of INDEX.md, and ``_all.md`` while it is needed.
+    A line a person put between the markers moves to the part above."""
+    def change():
+        path = index_path(workspace)
+        raw = _read_bytes(path)
+        page = parse_page(raw, "INDEX", path)
+        # The old header line says decisions and lessons have files of their own.
+        key, prev = split_index(memory_entries.strip_format_header(page.text))
+        state = read_state(workspace)
+        region = build_region(workspace, prev)
+        # The full list first: the index never names one that is not there.
+        whole = all_path(workspace)
+        seen = _read_bytes(whole) if os.path.exists(whole) else b""
+        cut = any(MORE_TOPICS in ln for ln in region)
+        if cut and seen is not None:
+            _replace(whole, seen, "\n".join(map(_star, topic_lines(workspace, prev).values())))
+        if raw is None:
+            return False
+        if raw and not page.writable:
+            logger.warning("%s is not valid text; the topic lines were not rebuilt", path)
+            return False
+        ours = set(state.get("region") or [])
+        if ours:
+            foreign = [ln for ln in prev if ln.strip() and ln not in region
+                       and not any(o.startswith(ln) for o in ours)      # ours, or ours cut short
+                       and not _TOPIC_LINE_RE.search(ln) and not _FIXED_LINE_RE.match(ln)
+                       and not ln.startswith("[...")]
+            if foreign:
+                key = key + "\n" + "\n".join(foreign)
+        if not key.strip():
+            key = "# INDEX"
+        done = _replace(path, raw, key.rstrip("\n") + "\n\n" + "\n".join(region))
+        if not cut and seen and _only_links(whole):
+            _remove(whole, seen)
+        if state.get("region") != region:
+            update_state(workspace, region=region)
+        return done
+    return _retry(change)
 
 
 # --- Orbital's own bookkeeping ---------------------------------------------
@@ -1293,13 +1804,17 @@ def on_write(workspace: str, name: str, content: str) -> str:
             raise ReadOnly(f"{page.path} was written by a newer Orbital or is not plain text; "
                            "it can be read, not changed")
         if file.startswith("_"):
-            return content                     # reconcile completes the header and builds the list
+            return content                     # refresh completes the header and builds the list
         head, _fields, body = _header(content)
         body = stamp_notes(body, project_ids(workspace), today=memory_entries._today(), prev=page.body)
         left = {b.id for b in _notes_in(body)[2]}
-        elsewhere = {b.id for n in (*topic_names(workspace), TRAY) for f in read_page(workspace, n).parts
-                     if f.path != page.path for b in f.notes}
-        gone = [b for b in page.notes if b.id and b.id not in left | elsewhere]
+        _rebuild(workspace, [topic])           # an agent's shell may just have copied the note
+        own = (topic, os.path.basename(page.path))
+
+        def elsewhere(eid: str) -> bool:
+            return any(eid in {b.id for b in _read_file(_note_file(workspace, *k.path)).notes}
+                       for k in table(workspace).live(eid) if k.path != own)
+        gone = [b for b in page.notes if b.id and b.id not in left and not elsewhere(b.id)]
         if gone:
             add_history(workspace, topic, [set_labels(b.lines, {"retired": memory_entries._today()})
                                            for b in gone], title=whole.title)
@@ -1314,10 +1829,10 @@ def after_write(workspace: str, resolved_path: str) -> None:
     if here.startswith(os.path.realpath(orbital_dir(workspace)) + os.sep) and here.endswith(".md"):
         from agent_os.agent import topic_record
         try:
-            if page_name_for_path(resolved_path, workspace):
-                topic_record.absorb(workspace)         # label lines, then the index
+            if name := page_name_for_path(resolved_path, workspace):
+                topic_record.absorb(workspace, [name.partition("/")[0]])         # label lines, then the index
             else:
-                reconcile(workspace)
+                refresh(workspace)
         except (OSError, Changed, ReadOnly):
             logger.warning("topic index not rebuilt after a write to %s", resolved_path, exc_info=True)
 
@@ -1331,11 +1846,16 @@ def stamp_page(workspace: str, name: str, attrib: dict | None = None) -> None:
         ids = [b.id for b in f.notes]
         if not f.writable or (None not in ids and len(set(ids)) == len(ids)):
             return
-        write_page(f, stamp_notes(f.body, project_ids(workspace), today=memory_entries._today()), attrib=attrib)
+        write_page(f, stamp_notes(f.body, taken, today=memory_entries._today()), attrib=attrib)
     with lock(workspace):
-        page = read_page(workspace, name)
+        page, taken = read_page(workspace, name), project_ids(workspace)
         for f in page.parts if page.writable else ():
             _retry(lambda: change(f.path))
+
+
+def _lacks(page: Page) -> list[str]:
+    have = {m.group("key") for ln in page.head if (m := _HEADER_KEY_RE.match(ln))}
+    return [k for k in ("format", "title", "when") if k not in have]
 
 
 def _complete_header(workspace: str, name: str) -> None:
@@ -1343,8 +1863,7 @@ def _complete_header(workspace: str, name: str) -> None:
     page = read_page(workspace, name)
     if not page.writable or not page.exists:
         return
-    have = {m.group("key") for ln in page.head if (m := _HEADER_KEY_RE.match(ln))}
-    lacks = [k for k in ("format", "title", "when") if k not in have]
+    lacks = _lacks(page)
     if not page.head:
         page.head = header_lines(page.title, page.fields.get("when", ""))
     for k in lacks:
@@ -1355,34 +1874,42 @@ def _complete_header(workspace: str, name: str) -> None:
 
 
 def reconcile(workspace: str) -> None:
-    """Bring the files in order after writes Orbital did not make: ids for new
-    notes, one copy of a note that a stopped move left in two places (the one
-    that is a rule, a decision or a warning, if only one is), one id per note,
-    complete topic headers, the lists and the index. Never adds or removes
-    words."""
+    """``refresh`` for the whole project, after a start or when an old file was
+    written: also finishes a stopped retirement, and leaves one copy of a note
+    that a stopped move left in two places (the one that is a rule, a decision
+    or a warning, if only one is). Never adds or removes words."""
     with lock(workspace):
-        _tell_unconverted(workspace)
+        t = table(workspace)
+        _rebuild(workspace, {*t.places(), *t.marks})
         _finish_retire(workspace)
         _one_history(workspace)
+        refresh(workspace, sorted({*t.places(), *t.marks}))
+
+
+def _one_id_each(workspace: str, places) -> list[str]:
+    """Look up every id of the named topics. One that stands somewhere else
+    too is settled by ``_one_copy_one_id``, with the files that hold it read
+    again. Returns the topics that were written."""
+    t = table(workspace)
+    twice = {k.id: holders for p in places if p in t.shelves and not p.startswith(_HISTORY)
+             for k in t.shelves[p].notes if k.id and len(holders := t.live(k.id)) > 1}
+    taken = project_ids(workspace) if twice else set()
+    for eid, holders in twice.items():
         seen: dict[str, tuple[str, Page, state_blocks.Block]] = {}
-        for name in (*topic_names(workspace), TRAY):
-            stamp_page(workspace, name)
-            page = read_page(workspace, name)
-            for f in page.parts:
-                if page.writable and f.writable:
-                    f = _one_copy_one_id(workspace, name, f, seen)
-                for b in f.notes:
-                    seen.setdefault(b.id or "", (name, f, b))
-            if name != TRAY:
-                with contextlib.suppress(Changed):     # the next pass sees the new text
-                    _complete_header(workspace, name)
-        refresh_index(workspace)
+        for place, file in dict.fromkeys(k.path for k in holders):
+            f = _read_file(_note_file(workspace, place, file))
+            if t.shelves[place].writable and f.writable:
+                f = _one_copy_one_id(workspace, place, f, seen, taken)
+            for b in f.notes:
+                if b.id == eid:
+                    seen.setdefault(eid, (place, f, b))
+    return list(dict.fromkeys(k.place for holders in twice.values() for k in holders))
 
 
 def _one_copy_one_id(workspace: str, name: str, f: Page,
-                     seen: dict[str, tuple[str, Page, state_blocks.Block]]) -> Page:
+                     seen: dict[str, tuple[str, Page, state_blocks.Block]], taken: set[str]) -> Page:
     """File ``f`` without the notes that were ``seen`` before, and with new
-    ids where another note has the same. Of two copies the protected one
+    ids, not of ``taken``, where another note has the same. Of two copies the protected one
     stays; two that are protected in different ways are two notes."""
     again, clash = [], []
     for b in f.notes:
@@ -1398,7 +1925,6 @@ def _one_copy_one_id(workspace: str, name: str, f: Page,
             _drop(workspace, where, {key(other)}, only=other_file.path)
             seen[b.id] = (name, f, b)
     if clash:
-        taken = project_ids(workspace)
         body = f.body
         for b in clash:
             fresh = memory_entries.new_entry_id(memory_entries._entry_title(b), taken)
