@@ -53,6 +53,7 @@ from agent_os.utils.file_lock import (
     LOCK_RETRY_DELAYS as _LOCK_RETRY_DELAYS,
     retry_session_lock,
 )
+from agent_os.utils.text_io import read_user_file
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.api.routes._attachment_formatter import (
     validate_attachments,
@@ -757,21 +758,22 @@ def _validate_pin_slug(slug: str | None) -> None:
         )
 
 
-def _read_file_or_empty(path: str) -> str:
-    """Read a file and return its content, or empty string if missing."""
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return f.read()
-    except (OSError, FileNotFoundError):
-        return ""
+def _enrich_with_disk_content(result: dict, workspace: str, *, saved: bool = False) -> dict:
+    """Attach project_goals_content and user_directives_content from disk files.
 
-
-def _enrich_with_disk_content(result: dict, workspace: str) -> dict:
-    """Attach project_goals_content and user_directives_content from disk files."""
+    An unreadable file fails the request, unless the request has already
+    ``saved`` something: then its field is left out.
+    """
     from agent_os.agent.project_paths import ProjectPaths
     pp = ProjectPaths(workspace)
-    result["project_goals_content"] = _read_file_or_empty(pp.project_goals)
-    result["user_directives_content"] = _read_file_or_empty(pp.user_directives)
+    for field, path in (("project_goals_content", pp.project_goals),
+                        ("user_directives_content", pp.user_directives)):
+        try:
+            result[field] = read_user_file(path)
+        except OSError:
+            if not saved:
+                raise
+            logger.warning("could not read %s", path, exc_info=True)
     return result
 
 
@@ -786,6 +788,7 @@ def _write_workspace_file(workspace: str, filename: str, content: str) -> None:
         filepath = pp.user_directives
     else:
         filepath = os.path.join(pp.instructions_dir, filename)
+    read_user_file(filepath)  # raises: never replace a file nobody could be shown
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(content)
 
@@ -1321,7 +1324,7 @@ async def update_project(project_id: str, body: ProjectUpdate):
     updated = _project_store.get_project(project_id)
     await _warm_agent_status()
     result = _redact_project(updated)
-    _enrich_with_disk_content(result, workspace)
+    _enrich_with_disk_content(result, workspace, saved=True)
     # P3-F coupled removal: no ``budget_spent_usd`` flatten in the PUT response.
     # P2-D: surface the reset outcome (codes only) so the frontend can read the
     # ``not_total_mode`` no-op code. None when no reset was requested this PUT.
@@ -1360,7 +1363,7 @@ async def resolve_unsandboxed_run(project_id: str, run_id: str,
         raise HTTPException(status_code=404, detail="No pending unsandboxed run with that id")
     run_output = updated.pop("run_output", None) if isinstance(updated, dict) else None
     result = _redact_project(_project_store.get_project(project_id) or updated)
-    _enrich_with_disk_content(result, project.get("workspace", ""))
+    _enrich_with_disk_content(result, project.get("workspace", ""), saved=True)
     if run_output is not None:
         result["run_output"] = run_output
     return result

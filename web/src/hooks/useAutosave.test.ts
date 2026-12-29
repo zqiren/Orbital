@@ -117,6 +117,45 @@ describe('useAutosave', () => {
     expect(result.current.status).toBe('error');
   });
 
+  it('a newer value that was saved replaces the failed one: nothing is left to retry', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
+    const { result } = renderHook(() => useAutosave<Patch>(save));
+    act(() => result.current.saveNow({ rules: 'old' }));
+    await act(async () => {});
+    act(() => result.current.saveNow({ rules: 'new' }));
+    await act(async () => {});
+    expect(result.current.status).toBe('saved');
+    await act(async () => { await result.current.retry(); });
+    expect(save.mock.calls).toEqual([[{ rules: 'old' }], [{ rules: 'new' }]]);
+  });
+
+  it('of two failed values of one field, Retry sends the newer', async () => {
+    const save = vi.fn()
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue(undefined);
+    const { result } = renderHook(() => useAutosave<Patch>(save));
+    act(() => result.current.saveNow({ name: 'Ada', rules: 'old' }));
+    await act(async () => {});
+    act(() => result.current.saveNow({ rules: 'new' }));
+    await act(async () => {});
+    await act(async () => { await result.current.retry(); });
+    expect(save).toHaveBeenLastCalledWith({ name: 'Ada', rules: 'new' });
+  });
+
+  it('flush says whether everything is saved', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValue(undefined);
+    const { result } = renderHook(() => useAutosave<Patch>(save));
+    let saved: unknown;
+    act(() => result.current.saveSoon({ rules: 'x' }));
+    await act(async () => { saved = await result.current.flush(); });
+    expect(saved).toBe(false);
+    await act(async () => { saved = await result.current.flush(); });
+    expect(saved).toBe(false);
+    await act(async () => { saved = await result.current.retry(); });
+    expect(saved).toBe(true);
+  });
+
   it('unmounting sends what is still pending, through the save it was given', () => {
     const save = vi.fn(() => Promise.resolve());
     const { result, unmount } = renderHook(() => useAutosave<Patch>(save));

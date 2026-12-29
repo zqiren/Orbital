@@ -153,8 +153,23 @@ export default function SettingsView({
   // field loses focus. There is no Save button — it made the card picker (and
   // everything else here) look applied when it was not (2026-09-19).
   const autosave = useAutosave<ProjectUpdateRequest>(onSave);
+  const { saveNow: sendNow, saveSoon: sendSoon } = autosave;
+  // What the user changed on this page. The project detail can arrive after an
+  // edit; it must not put the old value back in a box whose edit is still to be
+  // saved or retried.
+  const edits = useRef<ProjectUpdateRequest>({});
+  const saveNow = useCallback((patch: ProjectUpdateRequest) => {
+    Object.assign(edits.current, patch);
+    sendNow(patch);
+  }, [sendNow]);
+  const saveSoon = useCallback((patch: ProjectUpdateRequest) => {
+    Object.assign(edits.current, patch);
+    sendSoon(patch);
+  }, [sendSoon]);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [loadingDetail, setLoadingDetail] = useState(false);
+  // Goals and rules come only with the project detail, and a save replaces the
+  // file, so their boxes stay disabled unless it has actually loaded.
+  const [detailState, setDetailState] = useState<'loading' | 'loaded' | 'failed'>('loading');
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(
     project.notification_prefs || {},
   );
@@ -265,10 +280,10 @@ export default function SettingsView({
   // Fetch project detail (with disk content) on mount / project change
   useEffect(() => {
     let cancelled = false;
-    setLoadingDetail(true);
     api<Project>(`/api/v2/projects/${encodeURIComponent(pid)}`)
       .then((detail) => {
         if (cancelled) return;
+        Object.assign(detail, edits.current);
         setProjectGoals(detail.project_goals_content || '');
         setStandingRules(detail.user_directives_content || '');
         setBudgetLimit(detail.budget_limit_usd != null ? String(detail.budget_limit_usd) : '');
@@ -295,12 +310,10 @@ export default function SettingsView({
           setGrantedFolders(detail.granted_folders);
         }
         setSubAgentDeploymentInstructions(detail.sub_agent_deployment_instructions ?? '');
+        setDetailState('loaded');
       })
       .catch(() => {
-        // On error, leave textareas with current (likely empty) values
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingDetail(false);
+        if (!cancelled) setDetailState('failed');
       });
     return () => { cancelled = true; };
   }, [pid]);
@@ -376,8 +389,6 @@ export default function SettingsView({
   const installedSubAgents: InstalledSubAgent[] = memoryEntries.map((e) => ({
     slug: e.agent_slug, name: e.agent_name, ready: e.ready ?? true,
   }));
-
-  const { saveNow, saveSoon } = autosave;
 
   const handleToggleSubAgent = useCallback((slug: string, enabled: boolean) => {
     const next = enabled
@@ -560,8 +571,8 @@ export default function SettingsView({
                 setProjectGoals(e.target.value);
                 saveSoon({ project_goals_content: e.target.value });
               }}
-              disabled={loadingDetail}
-              placeholder={loadingDetail ? t('settings.loading') : t('settings.projectGoals.placeholder')}
+              disabled={detailState !== 'loaded'}
+              placeholder={detailState === 'loading' ? t('settings.loading') : t('settings.projectGoals.placeholder')}
               className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
             />
           </SettingsSection>
@@ -580,8 +591,8 @@ export default function SettingsView({
               setStandingRules(e.target.value);
               saveSoon({ user_directives_content: e.target.value });
             }}
-            disabled={loadingDetail}
-            placeholder={loadingDetail ? t('settings.loading') : t('settings.projectInstructions.placeholder')}
+            disabled={detailState !== 'loaded'}
+            placeholder={detailState === 'loading' ? t('settings.loading') : t('settings.projectInstructions.placeholder')}
             className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
           />
         </SettingsSection>
@@ -615,8 +626,8 @@ export default function SettingsView({
                 setSubAgentDeploymentInstructions(e.target.value);
                 saveSoon({ sub_agent_deployment_instructions: e.target.value });
               }}
-              disabled={loadingDetail}
-              placeholder={loadingDetail
+              disabled={detailState !== 'loaded'}
+              placeholder={detailState === 'loading'
                 ? t('settings.loading')
                 : t('settings.subAgents.deploymentInstructions.placeholder')}
               className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 mb-3 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
