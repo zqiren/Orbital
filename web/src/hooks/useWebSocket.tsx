@@ -62,7 +62,9 @@ export function WebSocketProvider({ children }: { children: ReactNode }) {
   const connectStartedAtRef = useRef(Date.now());
   // This device was refused as unpaired: nothing reconnects it.
   const haltedRef = useRef(false);
-  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
+  // `connecting` from the start: the mount effect connects at once, so a
+  // `disconnected` here would be a drop that never happened (spec 240).
+  const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
 
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {

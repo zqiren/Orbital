@@ -215,19 +215,24 @@ function Card({ updates }: { updates: AgentUpdates }) {
   );
 }
 
-/** The run of a closed card: "1/2" at the end of the connection line. */
-export function AgentUpdateCount({ updates }: { updates: AgentUpdates }) {
+/** The run of a closed card, in words in the sidebar's footer line: "Updating
+ *  agents 1/2", or "1 agent update waiting" (the agents that wait, not the
+ *  run's total). A click brings the card back. `tip`: it shares the line with
+ *  a warning or the app's update pill and may be cut short, so the words are
+ *  its tip too. */
+export function AgentUpdateCount({ updates, tip }: { updates: AgentUpdates; tip?: boolean }) {
   const t = useT();
   const { view, rows, hidden, reopen } = updates;
   if (!hidden || (view !== 'updating' && view !== 'waiting')) return null;
-  const { i, n } = runProgress(rows);
+  const waiting = rows.filter((r) => r.state === 'waiting').length;
+  const said = view === 'updating' ? t('agentUpdate.count.updating', runProgress(rows))
+    : t(waiting === 1 ? 'agentUpdate.count.waiting.one' : 'agentUpdate.count.waiting.other', { n: waiting });
   return (
     <button
       type="button" className="auc-count" onClick={reopen} data-testid="agent-update-count"
-      aria-label={title(updates, t)}
+      aria-label={said} data-tip={tip ? said : undefined} data-tip-side="top"
     >
-      {view === 'updating' && <i className="session-spin" />}
-      {`${i}/${n}`}
+      <span className="truncate">{said}</span>
     </button>
   );
 }

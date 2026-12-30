@@ -20,10 +20,10 @@ const ws = vi.hoisted(() => ({
 }));
 vi.mock('../config', () => ({ api: apiMock }));
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ws }));
-vi.mock('./UpdatePill', () => ({ useUpdatePillShown: () => true }));
+vi.mock('./UpdatePill', () => ({ useUpdatePillShown: () => true, useUpdatePillSlot: () => () => {} }));
 
 import AgentUpdateCard, { AgentUpdateCount } from './AgentUpdateCard';
-import { ConnectionLine } from './sidebar/SidebarParts';
+import { DesktopFootLine } from './sidebar/SidebarParts';
 import { HELD_KEY, QUIET_DAYS, useAgentUpdates, type AgentUpdateRow } from '../hooks/useAgentUpdates';
 import { LocaleProvider } from '../i18n/LocaleContext';
 
@@ -46,7 +46,7 @@ function Harness({ chat = false }: { chat?: boolean }) {
     <>
       {chat && <div ref={setCorner} data-testid="slot" />}
       <AgentUpdateCard updates={updates} corner={corner} />
-      <ConnectionLine connectionState="connected" trailing={<AgentUpdateCount updates={updates} />} />
+      <DesktopFootLine connectionState="connected" trailing={<AgentUpdateCount updates={updates} tip />} />
     </>
   );
 }
@@ -196,21 +196,35 @@ describe('a run', () => {
     expect(card()).toHaveTextContent('1 agent update');
   });
 
-  it('closed, leaves a count that stays visible beside Orbital’s own pill and brings it back', async () => {
+  it('closed, leaves the run in words beside Orbital’s own pill, and they bring it back', async () => {
     await started();
     await press('agent-update-close');
     expect(card()).toBeNull();
-    expect(screen.getByTestId('sidebar-connection').className).toContain('invisible');
+    expect(screen.getByTestId('sidebar-connection')).toHaveAttribute('data-state', 'update');
     const count = screen.getByTestId('agent-update-count');
-    expect(count).toHaveTextContent('1/2');
-    expect(count.className).toContain('auc-count');   // visibility: visible (agent-update.css)
-    expect(count.querySelector('.session-spin')).not.toBeNull();
+    expect(count).toHaveTextContent('Updating agents 1/2');
+    expect(count).toHaveAccessibleName('Updating agents 1/2');
+    expect(count).toHaveAttribute('data-tip', 'Updating agents 1/2'); // it may be cut short there
     await change([{ ...claude, state: 'waiting' }]);
-    expect(count).toHaveTextContent('0/1');
-    expect(count.querySelector('.session-spin')).toBeNull();
+    expect(count).toHaveTextContent('1 agent update waiting');
     await press('agent-update-count');
     expect(card()).toHaveTextContent('1 agent update');
     expect(screen.queryByTestId('agent-update-count')).toBeNull();
+  });
+
+  it('the waiting words count the agents that wait, not the run', () => {
+    const updates = {
+      rows: [{ ...claude, state: 'done' as const }, { ...codex, state: 'waiting' as const },
+        { ...codex, slug: 'pi', name: 'Pi', state: 'waiting' as const }],
+      heldUntil: 0, quiet: false, ran: true, hidden: true, open: false, view: 'waiting' as const,
+      start: vi.fn(), toggle: vi.fn(), close: vi.fn(), reopen: vi.fn(),
+    };
+    render(<LocaleProvider><AgentUpdateCount updates={updates} /></LocaleProvider>);
+    const count = screen.getByTestId('agent-update-count');
+    expect(count).toHaveTextContent('2 agent updates waiting');
+    expect(count).not.toHaveAttribute('data-tip');
+    fireEvent.click(count);
+    expect(updates.reopen).toHaveBeenCalledTimes(1);
   });
 
   it('closed, ends in silence when all went well', async () => {

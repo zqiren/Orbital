@@ -43,6 +43,9 @@ interface SettingsRailProps {
   containerRef: RefObject<HTMLElement | null>;
 }
 
+/** Ends the jump that is still following its section, if any. */
+let stopFollowing: (() => void) | null = null;
+
 /**
  * Scroll the section tagged `data-settings-section={id}` into view.
  *
@@ -50,11 +53,31 @@ interface SettingsRailProps {
  * scroll in SettingsView) — both the rail clicks and the `settingsAnchor`
  * route deep-link go through here. Best-effort: no-op when the section is
  * absent or in jsdom (no scrollIntoView).
+ *
+ * The browser fixes where a smooth scroll ends when it starts, and the lists
+ * above (skills, agents) load after that and push the section down. So the
+ * jump goes to the section again each time the content changes height, until
+ * the user does anything on the page or another jump replaces it.
  */
 export function scrollToSettingsSection(container: ParentNode, id: string): boolean {
   const el = container.querySelector<HTMLElement>(`[data-settings-section="${id}"]`);
   if (!el) return false;
-  el.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  const go = () => el.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+  stopFollowing?.();
+  go();
+  if (typeof ResizeObserver === 'undefined') return true; // jsdom
+  const input = new AbortController();
+  const observer = new ResizeObserver(() => (el.isConnected ? go() : stop()));
+  const stop = () => {
+    observer.disconnect();
+    input.abort();
+    stopFollowing = null;
+  };
+  stopFollowing = stop;
+  for (const child of container.children) observer.observe(child);
+  for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+    window.addEventListener(type, stop, { capture: true, passive: true, signal: input.signal });
+  }
   return true;
 }
 

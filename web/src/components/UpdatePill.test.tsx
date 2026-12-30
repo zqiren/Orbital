@@ -19,8 +19,11 @@ vi.mock('../hooks/useWebSocket', () => ({
   }),
 }));
 
-import UpdatePill, { useUpdatePillShown } from './UpdatePill';
+import UpdatePill, { useUpdatePillShown, useUpdatePillSlot } from './UpdatePill';
 
+function Slot() {
+  return <div data-testid="pill-slot" ref={useUpdatePillSlot()} />;
+}
 function ShownProbe() {
   return <span data-testid="shown-probe">{String(useUpdatePillShown())}</span>;
 }
@@ -106,6 +109,18 @@ describe('UpdatePill', () => {
     emitUpdate('0.9.0', 'https://site', null);
     const pill = await screen.findByTestId('update-pill');
     expect(pill.querySelector('a')!).toHaveAttribute('href', 'https://site');
+  });
+
+  it('is fixed to the corner by itself, and drawn in the sidebar footer’s slot when there is one', async () => {
+    const tree = (slot: boolean) => <>{slot && <Slot />}<UpdatePill /></>;
+    const { rerender } = render(tree(false));
+    emitUpdate();
+    expect((await screen.findByTestId('update-pill')).className).toContain('fixed');
+    rerender(tree(true));
+    expect(screen.getByTestId('pill-slot')).toContainElement(screen.getByTestId('update-pill'));
+    expect(screen.getByTestId('update-pill').className).not.toContain('fixed');
+    rerender(tree(false)); // the sidebar folds
+    expect(screen.getByTestId('update-pill').className).toContain('fixed');
   });
 
   it('dismiss hides the pill and persists per version', async () => {

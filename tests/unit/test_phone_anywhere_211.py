@@ -9,9 +9,12 @@
   cookie, never "this machine"), a foreign Host is a 421;
 - the byte pipe: framing, signed-challenge sign-in, per-stream credit;
 - the anywhere grants and the move-over from Wi-Fi;
-- the switch never falls back to anything readable;
+- a failed turn-on never falls back to anything readable;
 - live view frame cap and pause for callers through the relay;
 - gzip + long cache for the app's static files, and the page flags.
+
+The switch is gone (spec 240): asking for a code is what turns access on. The
+lifecycle of that rule is in ``test_phone_no_switch_240.py``.
 """
 
 from __future__ import annotations
@@ -126,21 +129,31 @@ def store(tmp_path, monkeypatch):
 
 
 class FakeManager:
-    """What the routes read from ``AnywhereManager``."""
+    """What the routes read from ``AnywhereManager``. Asking for a code turns
+    it on, unless ``fails`` names why it cannot."""
 
-    def __init__(self, state="on"):
+    def __init__(self, state="on", relay_connected=True, fails=None):
         self.state = state
         self.available = True
         self.host = HOST
         self.address = f"https://{HOST}"
-        self.toggles = []
+        self.relay_connected = relay_connected
+        self.fails = fails
+        self.checks = 0
 
     def snapshot(self):
-        return {"available": True, "state": self.state, "host": self.host, "address": self.address}
+        return {"available": True, "state": self.state, "host": self.host, "address": self.address,
+                "relay_connected": self.relay_connected}
 
-    async def set_enabled(self, value):
-        self.toggles.append(value)
-        return self.snapshot()
+    async def serve_code(self, issue):
+        from agent_os.relay.anywhere import AnywhereFailed
+        if self.fails:
+            raise AnywhereFailed(self.fails, "test")
+        self.state = "on"
+        return issue()
+
+    async def check(self):
+        self.checks += 1
 
 
 def _app():
@@ -245,7 +258,7 @@ class TestRemoteApp:
         assert c.get("/", headers={"host": "evil.test"}).status_code == 421
         assert c.get("/", headers={"host": f"{HOST}:443"}).status_code == 204
         assert seen["orbital.remote"] is True and seen["client"] == ("relay", 0)
-        # switch off: nothing is served
+        # off: nothing is served
         assert TestClient(RemoteApp(inner, lambda: None)).get("/", headers={"host": HOST}).status_code == 421
 
 
@@ -253,15 +266,44 @@ class TestRemoteApp:
 
 
 class TestAnywhereGrants:
-    def test_qr_grant_is_computer_only_and_needs_the_switch_on(self, store):
+    def test_asking_for_a_code_turns_it_on_and_is_computer_only(self, store):
         app = _app()
         computer = TestClient(app, client=COMPUTER)
-        assert computer.post("/api/v2/phone/anywhere/grant").status_code == 409
-        phone_anywhere.configure(FakeManager("off"))
-        assert computer.post("/api/v2/phone/anywhere/grant").json()["detail"]["code"] == "anywhere_off"
-        phone_anywhere.configure(FakeManager("on"))
+        # a build with no relay configured
+        r = computer.post("/api/v2/phone/anywhere/grant")
+        assert r.status_code == 409
+        assert r.json() == {"detail": {"code": "anywhere_failed", "reason": "not_configured"}}
+        mgr = FakeManager("off")
+        phone_anywhere.configure(mgr)
         r = computer.post("/api/v2/phone/anywhere/grant").json()
+        assert mgr.state == "on"
         assert r["url"] == f"https://{HOST}/#pair={r['grant']}" and r["expires_in"] == 300
+        assert store.take_grant(r["grant"], "anywhere") is not None
+        # it could not be turned on: the reason, and no code
+        phone_anywhere.configure(FakeManager("off", fails="relay_unreachable"))
+        r = computer.post("/api/v2/phone/anywhere/grant")
+        assert r.status_code == 409
+        assert r.json() == {"detail": {"code": "anywhere_failed", "reason": "relay_unreachable"}}
+        assert store.anywhere_code_wait() is None
+        # a paired phone, on Wi-Fi or through the relay, cannot ask for one
+        mgr = FakeManager("off")
+        phone_anywhere.configure(mgr)
+        _, value = store.redeem(store.issue_grant(), name="x")
+        phone = TestClient(app, client=PHONE, cookies={COOKIE_NAME: value})
+        r = phone.post("/api/v2/phone/anywhere/grant")
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "computer_only"
+        _, value = store.redeem(store.issue_grant(kind="anywhere"), name="y", kind="anywhere")
+        relayed = TestClient(RemoteFlag(app), client=PHONE, base_url=f"https://{HOST}",
+                             cookies={COOKIE_NAME: value})
+        assert relayed.get("/api/v2/pairing/me").json()["via"] == "anywhere"
+        r = relayed.post("/api/v2/phone/anywhere/grant")
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "computer_only"
+        # nor can a device on the Wi-Fi that is not paired, or anyone at the relay address
+        for stranger in (TestClient(app, client=PHONE),
+                         TestClient(RemoteFlag(app), client=COMPUTER, base_url=f"https://{HOST}")):
+            r = stranger.post("/api/v2/phone/anywhere/grant")
+            assert r.status_code == 401 and r.json()["detail"]["code"] == "not_paired"
+        assert mgr.state == "off" and store.anywhere_code_wait() is None
 
     def test_an_anywhere_grant_redeems_only_through_the_anywhere_address(self, store):
         app = _app()
@@ -292,8 +334,17 @@ class TestAnywhereGrants:
         assert wifi.post("/api/v2/pairing/redeem", json={"grant": grant}).status_code == 200
         old_id = store.list_public()[0]["phone_id"]
         assert computer.post("/api/v2/phone/anywhere/move").json()["detail"]["code"] == "phone_only"
+        # the move never turns access on, and needs the tunnel connected
+        phone_anywhere.configure(FakeManager("off"))
+        assert wifi.post("/api/v2/phone/anywhere/move").json() == {"detail": {"code": "anywhere_off"}}
+        phone_anywhere.configure(FakeManager("on", relay_connected=False))
         r = wifi.post("/api/v2/phone/anywhere/move")
-        assert r.status_code == 200
+        assert r.status_code == 409
+        assert r.json() == {"detail": {"code": "anywhere_failed", "reason": "relay_unreachable"}}
+        mgr = FakeManager("on")
+        phone_anywhere.configure(mgr)
+        r = wifi.post("/api/v2/phone/anywhere/move")
+        assert r.status_code == 200 and mgr.checks == 1
         url = r.json()["url"]
         assert url.startswith(f"https://{HOST}/#pair=")
         moved = TestClient(RemoteFlag(app), client=PHONE, base_url=f"https://{HOST}",
@@ -305,21 +356,60 @@ class TestAnywhereGrants:
         assert wifi.get("/api/v2/projects").status_code == 401      # the Wi-Fi login ended
         assert moved.post("/api/v2/phone/anywhere/move").json()["detail"]["code"] == "already_anywhere"
 
-    def test_switch_routes(self, store):
+    def test_the_switch_route_is_gone_and_the_state_stays_readable(self, store):
         app = _app()
         computer = TestClient(app, client=COMPUTER)
         snap = computer.get("/api/v2/phone/anywhere").json()
         assert (snap["available"], snap["state"], snap["reason"]) == (False, "off", "not_configured")
-        assert computer.post("/api/v2/phone/anywhere", json={"enabled": True}).status_code == 409
         mgr = FakeManager("off")
         phone_anywhere.configure(mgr)
-        assert computer.post("/api/v2/phone/anywhere", json={"enabled": True}).status_code == 200
-        assert mgr.toggles == [True]
+        assert computer.post("/api/v2/phone/anywhere", json={"enabled": True}).status_code == 405
+        assert mgr.state == "off"
         _, value = store.redeem(store.issue_grant(), name="x")
         phone = TestClient(app, client=PHONE, cookies={COOKIE_NAME: value})
         assert phone.get("/api/v2/phone/anywhere").status_code == 200
-        assert phone.post("/api/v2/phone/anywhere", json={"enabled": False}).status_code == 403
-        assert mgr.toggles == [True]
+        assert phone.post("/api/v2/phone/anywhere", json={"enabled": True}).status_code == 405
+
+    def test_the_phone_page_hears_of_a_change_even_when_the_rule_check_fails(self, store):
+        class Events:
+            sent = []
+
+            def broadcast_global(self, event):
+                self.sent.append(event["type"])
+
+        class Broken(FakeManager):
+            async def check(self):
+                raise RuntimeError("boom")
+
+        app = _app()
+        events = Events()
+        pairing.configure(ws_manager=events)
+        phone_anywhere.configure(Broken("on"))
+        computer = TestClient(app, client=COMPUTER, raise_server_exceptions=False)
+        grant = computer.post("/api/v2/phone/anywhere/grant").json()["grant"]
+        remote = TestClient(RemoteFlag(app), client=PHONE, base_url=f"https://{HOST}",
+                            raise_server_exceptions=False)
+        assert remote.post("/api/v2/pairing/redeem", json={"grant": grant}).status_code == 500
+        assert events.sent == ["pairing.changed"]
+        phone_id = store.list_public()[0]["phone_id"]
+        assert computer.delete(f"/api/v2/pairing/devices/{phone_id}").status_code == 500
+        assert events.sent == ["pairing.changed"] * 2 and store.list_public() == []
+        pairing.configure(ws_manager=None)
+
+    def test_pairing_and_removing_a_phone_have_the_rule_checked(self, store):
+        app = _app()
+        mgr = FakeManager("on")
+        phone_anywhere.configure(mgr)
+        computer = TestClient(app, client=COMPUTER)
+        grant = computer.post("/api/v2/phone/anywhere/grant").json()["grant"]
+        remote = TestClient(RemoteFlag(app), client=PHONE, base_url=f"https://{HOST}")
+        assert remote.post("/api/v2/pairing/redeem", json={"grant": grant}).status_code == 200
+        assert mgr.checks == 1
+        phone_id = store.list_public()[0]["phone_id"]
+        assert computer.delete(f"/api/v2/pairing/devices/{phone_id}").status_code == 200
+        assert mgr.checks == 2
+        assert computer.delete("/api/v2/pairing/devices/ph_nobody").status_code == 404
+        assert mgr.checks == 2
 
 
 # ── the pipe ────────────────────────────────────────────────────────────────
@@ -440,6 +530,91 @@ class TestPipe:
         await _until(lambda: _frames(ws, pipe_mod.END, 1))
 
 
+class TestGivingUpOnADeadRelay:
+    """Connect a phone waited the full 25 s on a relay that refused every
+    connection at once (seen by the owner, 2026-12-30)."""
+
+    @staticmethod
+    def _pipe(port):
+        return pipe_mod.RelayPipe("relay.phone.test", identity_mod.MachineIdentity.from_seed(SEED),
+                                  PairEndpoint(), relay_port=port, connect_addr=("127.0.0.1", port))
+
+    @staticmethod
+    def _dead_port():
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    @pytest.mark.asyncio
+    async def test_two_refused_connections_end_the_wait(self):
+        pipe = self._pipe(self._dead_port())
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            began = loop.time()
+            assert await pipe.wait_connected(25.0, give_up=True) is False
+            assert 0.5 < loop.time() - began < 5       # a second try, then no more waiting
+            assert pipe.last_error
+        finally:
+            await pipe.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_wait_during_a_long_backoff_tries_now(self):
+        # A paired phone keeps the tunnel retrying, up to 30 s apart.
+        pipe = self._pipe(self._dead_port())
+        pipe._backoff = 30.0
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            await _until(lambda: pipe.last_error is not None)
+            began = loop.time()
+            assert await pipe.wait_connected(25.0, give_up=True) is False
+            assert loop.time() - began < 5
+        finally:
+            await pipe.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_connection_that_hangs_gets_the_whole_timeout(self):
+        async def silent(reader, writer):
+            await asyncio.sleep(30)                    # accepts, never answers
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        pipe = self._pipe(server.sockets[0].getsockname()[1])
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            began = loop.time()
+            assert await pipe.wait_connected(2.0, give_up=True) is False
+            assert loop.time() - began >= 1.9
+        finally:
+            await pipe.stop()
+            server.close()
+
+    @pytest.mark.asyncio
+    async def test_one_failure_then_a_connection_is_a_connection(self, monkeypatch):
+        pipe = self._pipe(1)
+        async def runs():                              # what _run reports, without a network
+            pipe._attempt_failed()
+            await asyncio.sleep(0.01)
+            pipe._set_ready(True)
+        asyncio.ensure_future(runs())
+        assert await pipe.wait_connected(5.0, give_up=True) is True
+
+    @pytest.mark.asyncio
+    async def test_without_give_up_refused_connections_are_waited_out(self):
+        # A certificate request in progress and a renewal keep the long wait.
+        pipe = self._pipe(self._dead_port())
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            began = loop.time()
+            assert await pipe.wait_connected(3.0) is False
+            assert loop.time() - began >= 2.9
+        finally:
+            await pipe.stop()
+
+
 class TestPipeAgainstARealSocket:
     """Found in the merged integrated run (2026-12-13): every clean close of
     the tunnel logged ``AttributeError: 'ClientConnection' object has no
@@ -536,24 +711,29 @@ class TestPipeAgainstARealSocket:
 class TestNeverReadable:
     @pytest.mark.asyncio
     async def test_relay_unreachable_means_could_not_be_turned_on(self, tmp_path, monkeypatch):
-        from agent_os.relay.anywhere import AnywhereConfig, AnywhereManager
+        from agent_os.relay.anywhere import AnywhereConfig, AnywhereFailed, AnywhereManager
         import socket
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
         s.close()      # nothing listens there
         cfg = AnywhereConfig(relay_host="relay.phone.test", relay_port=port, zone=ZONE,
-                             connect_addr=("127.0.0.1", port), connect_timeout_s=1.0, ct_url=None)
+                             connect_addr=("127.0.0.1", port), ct_url=None)
         seen = []
         mgr = AnywhereManager(tmp_path, _app(), cfg, notify=seen.append)
-        snap = await mgr.set_enabled(True)
-        assert snap["state"] == "turning_on"
-        await _until(lambda: mgr.state == "failed", 10)
+        issued = []
+        began = asyncio.get_running_loop().time()
+        with pytest.raises(AnywhereFailed) as failure:
+            await mgr.serve_code(lambda: issued.append(1))
+        assert asyncio.get_running_loop().time() - began < 5       # refused outright: not the 25 s for one that hangs
+        assert failure.value.reason == "relay_unreachable"
+        assert issued == [] and not mgr.endpoint.ready     # nothing is ever served
         snap = mgr.snapshot()
-        assert snap["reason"] == "relay_unreachable" and snap["enabled"] is False
-        assert not mgr.endpoint.ready              # nothing is ever served
         assert snap["host"] and snap["host"].endswith("." + ZONE)
+        failed = next(x for x in seen if x["state"] == "failed")
+        assert failed["reason"] == "relay_unreachable"
         assert {"turning_on", "failed"} <= {x["state"] for x in seen}
+        assert snap["state"] == "off"              # nothing wants it: off, no retry
         await mgr.shutdown()
 
     def test_absent_without_configuration(self, monkeypatch):

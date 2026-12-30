@@ -27,7 +27,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronRight, Clock, Files, FolderInput, FolderOpen, FolderPlus, LayoutGrid, ListFilter,
-  ListTodo, Loader2, MoreHorizontal, Plus, Search, Settings, type LucideIcon,
+  ListTodo, Loader2, MoreHorizontal, Plus, Search, Settings, Smartphone, type LucideIcon,
 } from './icons';
 import type { AgentRunStatus, Project, SessionListEntry } from '../types';
 import type { Route } from '../route';
@@ -46,7 +46,8 @@ import { appShortcutAria } from '../hooks/usePanelShortcuts';
 import ProjectReorder, { SortableProjectRow } from './sidebar/ProjectReorder';
 import ProjectConversations from './sidebar/ProjectConversations';
 import SideMenu, { type SideMenuItem } from './sidebar/SideMenu';
-import { ConnectionLine, SidebarNotices, type SidebarConnection } from './sidebar/SidebarParts';
+import { DesktopFootLine, SidebarNotices, type SidebarConnection } from './sidebar/SidebarParts';
+import { useUpdatePillShown } from './UpdatePill';
 import { AgentUpdateCount } from './AgentUpdateCard';
 import type { AgentUpdates } from '../hooks/useAgentUpdates';
 import './newsession/newsession.css';
@@ -200,6 +201,10 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
   // Whether the projects are scrolled under the fixed rows: draws the line there.
   const [scrolled, setScrolled] = useState(false);
   const closeMenu = useCallback(() => setMenu(null), []);
+  // A closed agent update card leaves its run in the footer line.
+  const updateRun = props.agentUpdates.hidden
+    && (props.agentUpdates.view === 'updating' || props.agentUpdates.view === 'waiting');
+  const updatePillShown = useUpdatePillShown();
 
   // One selection on the screen: ticking in another project starts over.
   const [selectingIn, setSelectingIn] = useState<string | null>(null);
@@ -449,13 +454,32 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
       </nav>
 
       <div className="side-foot">
-        <NavRow
-          icon={Settings} label={t('sidebar.settings')} testId="sidebar-settings"
-          current={route.name === 'settings'} onClick={props.onSettings}
-        />
-        <ConnectionLine
+        <div className="side-foot-settings">
+          <NavRow
+            icon={Settings} label={t('sidebar.settings')} testId="sidebar-settings"
+            current={route.name === 'settings'} onClick={props.onSettings}
+          />
+          {/* To Settings, at Phone Pairing, and it counts as pressing Connect
+              a phone there (App listens for the event). */}
+          <button
+            type="button"
+            data-testid="sidebar-phone"
+            aria-label={t('settingsRail.phone')}
+            data-tip={t('settingsRail.phone')}
+            data-tip-side="top"
+            onClick={() => window.dispatchEvent(
+              new CustomEvent('open-global-settings', { detail: { section: 'phone-pairing', connectPhone: true } }))}
+            className="thin-ic side-ib is-small"
+          >
+            <Smartphone size={14} aria-hidden="true" />
+          </button>
+        </div>
+        <DesktopFootLine
           connectionState={props.connectionState}
-          trailing={<AgentUpdateCount updates={props.agentUpdates} />}
+          mark={updateRun && props.agentUpdates.view === 'updating' ? <i className="session-spin" /> : undefined}
+          trailing={updateRun
+            ? <AgentUpdateCount updates={props.agentUpdates} tip={props.connectionState !== 'connected' || updatePillShown} />
+            : undefined}
         />
       </div>
 

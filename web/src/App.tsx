@@ -53,7 +53,7 @@ import SettingsModalPage from './components/SettingsModalPage';
 import PricingEditorPage from './components/PricingEditorPage';
 import ChatTab from './components/ChatTab';
 import ErrorBoundary from './components/ErrorBoundary';
-import GlobalSettings, { requestedSettingsSection } from './components/GlobalSettings';
+import GlobalSettings, { requestedPhoneConnect, requestedSettingsSection } from './components/GlobalSettings';
 import NewSessionPage from './components/NewSessionPage';
 import WorkbenchPage from './components/WorkbenchPage';
 import TodoPage from './components/TodoPage';
@@ -142,6 +142,16 @@ export default function App() {
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
   const [globalSettingsSection, setGlobalSettingsSection] = useState<string | undefined>(undefined);
+  // Counts the events, so one that names the section already asked for (the
+  // sidebar's phone button, pressed again after scrolling away) scrolls again.
+  const [globalSettingsScrollRequest, setGlobalSettingsScrollRequest] = useState(0);
+  // Counts the events that also ask to connect a phone (the sidebar's phone
+  // button). Back to 0 on leaving Settings, so a later visit by any other
+  // way finds no request waiting.
+  const [phoneConnectRequest, setPhoneConnectRequest] = useState(0);
+  useEffect(() => {
+    if (route.name !== 'settings') setPhoneConnectRequest(0);
+  }, [route.name]);
   // The desktop sidebar (2026-12-24) is on every route and never folds by
   // itself. ⌘B / Ctrl+B folds it to a 20px rail and back, per device; the
   // attribute tells a maximized document where the sidebar ends (index.css).
@@ -534,11 +544,13 @@ export default function App() {
 
   // The event stream came back after a drop (a phone whose computer was
   // away, a restarted daemon): the project list may have moved meanwhile.
+  // 'connecting' counts as not connected too: a first handshake that hangs is
+  // tried again without the state ever reading 'disconnected'.
   const wasDisconnectedRef = useRef(false);
   useEffect(() => {
-    if (ws.connectionState === 'disconnected') {
+    if (ws.connectionState !== 'connected') {
       wasDisconnectedRef.current = true;
-    } else if (ws.connectionState === 'connected' && wasDisconnectedRef.current) {
+    } else if (wasDisconnectedRef.current) {
       wasDisconnectedRef.current = false;
       void listProjects();
     }
@@ -593,9 +605,13 @@ export default function App() {
   //
   // `detail.section` (optional) names a `data-settings-section` block to
   // scroll to — the composer pin's "API key required" row sends 'llm'.
+  // `detail.connectPhone` (the sidebar's phone button) also counts as
+  // pressing Connect a phone in Phone Pairing.
   useEffect(() => {
     function onOpenGlobalSettings(e: Event) {
       setGlobalSettingsSection(requestedSettingsSection(e));
+      setGlobalSettingsScrollRequest((n) => n + 1);
+      if (requestedPhoneConnect(e)) setPhoneConnectRequest((n) => n + 1);
       setRoute({ name: 'settings' });
       setMobileView('content');
     }
@@ -1028,6 +1044,8 @@ export default function App() {
         {route.name === 'settings' && (
           <GlobalSettings
             scrollToSection={globalSettingsSection}
+            scrollRequest={globalSettingsScrollRequest}
+            phoneConnectRequest={phoneConnectRequest}
             onBack={() => { setRoute({ name: 'list' }); setMobileView('sidebar'); }}
             onTakeTour={handleTakeTour}
             canTakeTour={wizardLandingProjectId(projects) !== null}

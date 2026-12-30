@@ -295,6 +295,67 @@ describe('scrollToSettingsSection helper', () => {
     expect(scrolledTo[0]).toBe(target);
   });
 
+  // The lists above a section load after the jump starts (Skills alone grows
+  // by thousands of pixels), and a smooth scroll keeps its first target.
+  describe('content that changes height after the jump', () => {
+    let resized: () => void;
+    let disconnected: number;
+    let host: HTMLElement;
+    let target: HTMLElement;
+
+    beforeEach(() => {
+      disconnected = 0;
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(cb: () => void) {
+            resized = cb;
+          }
+          observe() {}
+          disconnect() {
+            disconnected += 1;
+          }
+        },
+      );
+      host = document.createElement('div');
+      host.innerHTML = '<div><div data-settings-section="a"></div><div data-settings-section="b"></div></div>';
+      document.body.appendChild(host);
+      target = host.querySelector<HTMLElement>('[data-settings-section="b"]')!;
+    });
+    afterEach(() => {
+      window.dispatchEvent(new Event('keydown')); // ends the jump still following
+      host.remove();
+    });
+
+    it('goes to the section again', () => {
+      scrollToSettingsSection(host, 'b');
+      resized();
+      resized();
+      expect(scrolledTo).toEqual([target, target, target]);
+    });
+
+    it.each(['wheel', 'touchstart', 'pointerdown', 'keydown'])('stops at the first %s: the page is the user\'s', (type) => {
+      scrollToSettingsSection(host, 'b');
+      expect(disconnected).toBe(0);
+      host.dispatchEvent(new Event(type, { bubbles: true }));
+      expect(disconnected).toBe(1);
+    });
+
+    it('a new jump replaces the last one', () => {
+      scrollToSettingsSection(host, 'b');
+      scrollToSettingsSection(host, 'a');
+      expect(disconnected).toBe(1);
+    });
+
+    it('stops when the page is gone', () => {
+      scrollToSettingsSection(host, 'b');
+      host.remove();
+      resized();
+      expect(scrolledTo).toEqual([target]);
+      expect(disconnected).toBe(1);
+    });
+  });
+
   it('returns false and does not throw for an unknown id', () => {
     const host = document.createElement('div');
     expect(scrollToSettingsSection(host, 'nope')).toBe(false);
