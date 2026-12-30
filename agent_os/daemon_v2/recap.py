@@ -72,9 +72,10 @@ _LEGACY_COMPLETED_RE = re.compile(
 # Rows that are bookkeeping, not conversation: the memory record / tidy turns
 # (spec 112 A6), the ask card (spec 146), and the daemon's worker-result turn
 # (spec 161: the instruction to the worker that dispatched; the child's reply
-# is already in the block as its own completion row).
+# is already in the block as its own completion row), and the card of an agent
+# a worker started itself (spec 241).
 BOOKKEEPING_KINDS = frozenset(
-    {"memory_record", "memory_tidy", "ask_card", "worker_result"})
+    {"memory_record", "memory_tidy", "ask_card", "worker_result", "own_agent"})
 
 _HEADER = (
     "Conversation so far (earlier messages in this chat, provided as "

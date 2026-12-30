@@ -25,7 +25,8 @@ from agent_os.agent.providers.types import is_rejected_credential
 from agent_os.agent import asks as asks_mod
 from agent_os.agent import topic_move, topics
 from agent_os.agent.context import (
-    ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager,
+    ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, OWN_AGENT_KIND, WORKER_RESULT_KIND,
+    ContextManager,
     ask_card_row,
 )
 from agent_os.agent.loop import (
@@ -3230,7 +3231,8 @@ class AgentManager:
 
     async def inject_system_message(self, project_id: str, content: str,
                                     *, session_id: str | None = None,
-                                    meta: dict | None = None) -> str:
+                                    meta: dict | None = None,
+                                    kind: str | None = None) -> str:
         """Inject a system message into the management agent's session.
 
         Used by the lifecycle observer for sub-agent state notifications.
@@ -3251,6 +3253,8 @@ class AgentManager:
         the next management turn) but never starts/hot-resumes the management
         loop. Stamped ONLY by the lifecycle observer for ``user_pinned``
         dispatches; an unflagged event wakes exactly as before.
+
+        ``kind`` tags the row's ``_kind`` (spec 241: an own agent's card).
         """
         session_id = self._resolve_session_id(session_id)
         # Spec 180: a row for a session that is being (or was) moved lands
@@ -3258,12 +3262,12 @@ class AgentManager:
         moved_to = await self.move_redirect(project_id, session_id, during_stop=False)
         if isinstance(moved_to, str) and moved_to != project_id:
             return await self.inject_system_message(
-                moved_to, content, session_id=session_id, meta=meta)
+                moved_to, content, session_id=session_id, meta=meta, kind=kind)
         suppress_wake = bool(meta and meta.get("suppress_wake"))
         # Spec 112 A6: rows of a pinned worker's memory reminder turn (its
         # dispatch marker, its terminal) are tagged like the manager's own
         # record rows; the terminal also releases the key.
-        row_kind = self._worker_memory_record_kind(project_id, session_id, meta, content)
+        row_kind = kind or self._worker_memory_record_kind(project_id, session_id, meta, content)
         handle = self._handles.get(make_session_key(project_id, session_id))
         if handle is None:
             # Piece 3 Part C (wake-if-awaited): the handle being gone (e.g.
@@ -3277,7 +3281,7 @@ class AgentManager:
                 # Hydrated by another request while the load ran off-loop:
                 # deliver through the live handle instead of a second copy.
                 return await self.inject_system_message(
-                    project_id, content, session_id=session_id, meta=meta)
+                    project_id, content, session_id=session_id, meta=meta, kind=kind)
             if loaded is None:
                 logger.warning(
                     "inject_system_message(%s/%s): no live handle and no "
@@ -8876,7 +8880,7 @@ class AgentManager:
             # broadcasts while it runs, so the reply the user already has
             # stays the reply.
             if msg.get("_kind") in ("memory_record", MEMORY_TIDY_KIND, ASK_CARD_KIND,
-                                    WORKER_RESULT_KIND):
+                                    WORKER_RESULT_KIND, OWN_AGENT_KIND):
                 return
             self._activity_translator.on_message(msg, project_id, session_id=session_id)
         return callback

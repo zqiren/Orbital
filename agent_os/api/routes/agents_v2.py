@@ -44,7 +44,9 @@ from agent_os.daemon_v2.agent_md_seeder import (
     seed_project_agent_md,
 )
 from agent_os.daemon_v2.default_skills_installer import install_default_skills
-from agent_os.daemon_v2.sub_agent_transcript import read_sub_agent_summary
+from agent_os.daemon_v2.sub_agent_transcript import (
+    BRIEF_CHUNK, read_sub_agent_briefs, read_sub_agent_summary,
+)
 from agent_os.daemon_v2.provider_errors import ProviderConfigError
 from agent_os.daemon_v2.recap import is_worker_command
 from agent_os.onboarding.deferred_seed import DEFERRED_SEED_FIELD, ensure_project_seeded
@@ -4273,7 +4275,8 @@ _SUB_AGENT_DISPATCH_RE = re.compile(
 )
 
 
-def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
+def _interleave_sub_agent_summaries(messages: list[dict],
+                                    own_agents_running=frozenset()) -> list[dict]:
     """Inline each sub-agent dispatch's per-turn final message as a display bubble.
 
     Identity join (TASK-dispatch-id-pairing): a dispatch marker (the
@@ -4342,6 +4345,14 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
       piece follows its steered row (stamped with that row's time), so the
       worker's reply sits below the question it answers. In flight too.
 
+    - Spec 241: a marker whose transcript opens with the dispatch's brief is
+      returned with it as ``_meta.prompt``. The marker of an agent the worker
+      started itself (``_kind: own_agent``) also gets ``_meta.status`` and
+      ``ended_at``: it has no terminal row, so its transcript's boundary says
+      how it ended. With no boundary it runs while its dispatch id is in
+      ``own_agents_running``, else it went with its worker (``stopped``). Its
+      steps are attached however it ended.
+
     Read-only and best-effort: a missing/unreadable transcript is a no-op.
     Operates on the already-paginated page, so it never changes the total-count
     math — and it NEVER persists. The full text lives ONLY on this display
@@ -4350,6 +4361,7 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
     """
     out: list[dict] = []
     slices_by_path: dict[str, "list | None"] = {}
+    briefs_by_path: dict[str, dict] = {}
     seen_dispatch_keys: set[tuple[str, str]] = set()
     steered = _steered_rows(messages)
     # Steered row index -> the piece of its dispatch's turn drawn after it.
@@ -4380,17 +4392,30 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
                     transcript_path, include_in_flight=True)
             except Exception:
                 slices_by_path[transcript_path] = None
-        slices = slices_by_path[transcript_path]
-        if not slices:
-            # No transcript on disk (missing/unreadable).
-            continue
+            try:
+                briefs_by_path[transcript_path] = read_sub_agent_briefs(transcript_path)
+            except (OSError, ValueError):
+                briefs_by_path[transcript_path] = {}
+        slices = slices_by_path[transcript_path] or []
         turn = next((t for t in slices if t.get("dispatch_id") == dispatch_id), None)
+        own = msg.get("_kind") == "own_agent"
+        shown: dict = {}
+        if briefs_by_path[transcript_path].get(dispatch_id):
+            shown["prompt"] = briefs_by_path[transcript_path][dispatch_id]
+        if own and turn is not None and turn.get("status"):
+            shown.update(status=turn["status"], ended_at=turn["ended_at"])
+        elif own:
+            shown["status"] = ("running" if dispatch_id in own_agents_running
+                               else "stopped")
+        if shown:
+            out[-1] = {**msg, "_meta": {**meta, **shown}}
         if turn is None:
             # Still in flight (no closing boundary yet) or an unknown id.
             continue
-        in_flight = (bool(turn.get("in_flight"))
+        in_flight = (shown["status"] == "running" if own
+                     else bool(turn.get("in_flight"))
                      and not _dispatch_ended_in_session(messages, idx))
-        if in_flight:
+        if in_flight or own:
             if (not turn.get("tool_rows") and not turn.get("thinking")
                     and not turn.get("stream_rows")):
                 continue  # nothing to show yet
@@ -4727,7 +4752,10 @@ async def chat_history(
         # Inline each dispatched sub-agent's run summary (tools/duration/
         # response) read from its own transcript, so the management chat shows
         # what the sub-agent actually did. Offloaded — does blocking disk I/O.
-        messages = await asyncio.to_thread(_interleave_sub_agent_summaries, messages)
+        messages = await asyncio.to_thread(
+            _interleave_sub_agent_summaries, messages,
+            _sub_agent_manager.own_agents_running()
+            if _sub_agent_manager is not None else frozenset())
         resp = JSONResponse(content=_for_client(messages))
         resp.headers["X-Total-Count"] = str(total)
         return resp
@@ -4742,9 +4770,10 @@ async def chat_history(
         )
         # Normalize transcript entries to chat message format, dropping the
         # turn_complete boundary rows (empty per-turn delimiters consumed only
-        # by the session-filtered split — never user-facing, must not render).
+        # by the session-filtered split — never user-facing, must not render)
+        # and the brief rows (not the agent's words).
         for entry in raw_entries:
-            if entry.get("chunk_type") == "turn_complete":
+            if entry.get("chunk_type") in ("turn_complete", BRIEF_CHUNK):
                 continue
             entry.setdefault("role", "agent")
             sub_entries.append(entry)
@@ -6165,6 +6194,8 @@ async def sub_agents_status(project_id: str, session_id: str | None = None):
     for a in agents:
         a["background_commands"] = _sub_agent_manager.background_commands(
             project_id, sid, a["handle"])
+        a["background_uncarded"] = _sub_agent_manager.background_uncarded(
+            project_id, sid, a["handle"])
     return {"session_id": sid, "agents": agents}
 
 
@@ -6178,7 +6209,10 @@ async def stop_sub_agent(project_id: str, handle: str,
         raise HTTPException(status_code=503, detail="Sub-agent manager not available")
     # A native worker (``worker:<id>-<n>``, an Orbital worker's card) is
     # stoppable too (batch 1214 round 2); still no dots or slashes.
-    if not (_AGENT_SLUG_RE.match(handle) or _WORKER_HANDLE_RE.match(handle)):
+    # So is one agent a worker started itself (``claude-code:<task>``, spec 241).
+    own_agent = (not handle.startswith("worker:")
+                 and _OWN_AGENT_HANDLE_RE.match(handle))
+    if not (_AGENT_SLUG_RE.match(handle) or _WORKER_HANDLE_RE.match(handle) or own_agent):
         raise HTTPException(status_code=400, detail="Invalid agent handle")
     sid = session_id or _agent_manager.current_holder_session_id(project_id)
     if sid is None:
@@ -6186,8 +6220,17 @@ async def stop_sub_agent(project_id: str, handle: str,
             status_code=409,
             detail="No active session for this project — nothing to stop",
         )
-    result = await _sub_agent_manager.stop_for_user(
-        project_id, handle, session_id=sid)
+    if own_agent:
+        try:
+            result = await _sub_agent_manager.stop_own_agent(
+                project_id, handle, session_id=sid)
+        except Exception as exc:
+            logger.warning("stop of %s failed", handle, exc_info=True)
+            raise HTTPException(
+                status_code=502, detail="The agent could not be stopped") from exc
+    else:
+        result = await _sub_agent_manager.stop_for_user(
+            project_id, handle, session_id=sid)
     result["session_id"] = sid
     return result
 
@@ -6235,8 +6278,9 @@ async def sub_agent_transcript(project_id: str, handle: str,
     # turn_complete rows are empty-content turn-boundary instrumentation
     # (ProcessManager._append_turn_boundary) — never rendered anywhere else
     # in the codebase (the /chat unfiltered merge drops them too); must not
-    # leak into the drill-in playback.
-    entries = [e for e in raw_entries if e.get("chunk_type") != "turn_complete"]
+    # leak into the drill-in playback. Nor a brief (not the agent's words).
+    entries = [e for e in raw_entries
+               if e.get("chunk_type") not in ("turn_complete", BRIEF_CHUNK)]
 
     kind = "worker" if handle.startswith("worker:") else "cli"
 
@@ -6502,6 +6546,8 @@ async def list_sub_agent_memory(project_id: str):
 _AGENT_SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 # ``native_worker.make_worker_handle``: ``worker:<id>-<index>``.
 _WORKER_HANDLE_RE = re.compile(r"^worker:[A-Za-z0-9_]+-[0-9]+$")
+# An agent a worker started itself: ``<worker's slug>:<its task id>``.
+_OWN_AGENT_HANDLE_RE = re.compile(r"^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$")
 
 
 @router.put("/projects/{project_id}/sub-agent-memory/{agent_slug}")

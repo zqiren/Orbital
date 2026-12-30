@@ -25,8 +25,9 @@ import { findTargetCard, useDispatchCards, type WorkerPanelTarget } from '../uti
 import type { DispatchCardItem } from '../utils/dispatchCards';
 import { useSubAgentStatus } from '../hooks/useSubAgentStatus';
 import { AgentMarkWithDot } from './DispatchCard';
-import { cardDot } from '../utils/dispatchCards';
-import { isWorkerHandle } from '../utils/subAgentHandle';
+import { cardDot, isFoldedInitiator, ownAgentLabel } from '../utils/dispatchCards';
+import { agentOfHandle, isOwnAgentHandle, isWorkerHandle } from '../utils/subAgentHandle';
+import ChatMessage from './ChatMessage';
 import { WorkerSteps } from './ChatView';
 import { StopGlyph } from './StopGlyph';
 import StopWorkerConfirm from './StopWorkerConfirm';
@@ -48,7 +49,7 @@ function useTargetCard(projectId: string, sessionId: string | undefined, target:
 function nameOf(agents: Common['agents'], handle: string): string {
   // An Orbital worker (batch 1214) is Orbital's own agent.
   if (isWorkerHandle(handle)) return 'Orbital';
-  return agents.find((a) => a.slug === handle)?.name ?? handle;
+  return agents.find((a) => a.slug === agentOfHandle(handle))?.name ?? handle;
 }
 
 export function WorkerPanelHeader({ projectId, sessionId, target, agents }: Common) {
@@ -66,6 +67,8 @@ export function WorkerPanelHeader({ projectId, sessionId, target, agents }: Comm
   }
   const handle = card?.handle ?? target.handle;
   const name = nameOf(agents, handle);
+  // Stopping an own agent is not stopping the worker whose name it wears.
+  const stopName = (isOwnAgentHandle(handle) && card?.label) || name;
   const running = card?.status === 'running';
   const needsYou = live.some((a) => a.handle === handle && a.awaiting_approval === true);
   const doStop = async () => {
@@ -98,26 +101,28 @@ export function WorkerPanelHeader({ projectId, sessionId, target, agents }: Comm
           data-testid="worker-panel-stop"
           onClick={() => setConfirming(true)}
           disabled={stopping}
-          aria-label={t('subAgentBar.stopTitle', { name })}
-          title={t('subAgentBar.stopTitle', { name })}
+          aria-label={t('subAgentBar.stopTitle', { name: stopName })}
+          title={t('subAgentBar.stopTitle', { name: stopName })}
           className="group flex items-center justify-center w-7 h-7 shrink-0 rounded-md text-error-text hover:bg-error-surface transition-colors disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
         >
           <StopGlyph size={16} />
         </button>
       )}
       {confirming && (
-        <StopWorkerConfirm name={name} running onCancel={() => setConfirming(false)} onConfirm={() => void doStop()} />
+        <StopWorkerConfirm name={stopName} running onCancel={() => setConfirming(false)} onConfirm={() => void doStop()} />
       )}
     </div>
   );
 }
 
 interface BodyProps extends Common {
+  /** The project's own agent: who signs a brief Orbital wrote. */
+  agentName?: string;
   workspace?: string;
   onOpenPath?: (path: string) => void;
 }
 
-export function WorkerPanelBody({ projectId, sessionId, target, agents, workspace, onOpenPath }: BodyProps) {
+export function WorkerPanelBody({ projectId, sessionId, target, agents, agentName, workspace, onOpenPath }: BodyProps) {
   const t = useT();
   const card = useTargetCard(projectId, sessionId, target);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -156,7 +161,23 @@ export function WorkerPanelBody({ projectId, sessionId, target, agents, workspac
       data-card-id={card?.card_id}
       className="flex-1 min-h-0 overflow-y-auto px-4 py-4 flex flex-col gap-3"
     >
-      {card && <WorkerSteps steps={card.steps} workspace={workspace} onOpenPath={onOpenPath} />}
+      {card?.prompt && (
+        // Whoever dispatched it says what it asked (spec 241).
+        <ChatMessage
+          key={card.card_id}
+          message={{
+            type: 'agent_message',
+            content: card.prompt,
+            source: isFoldedInitiator(card.initiator) ? card.initiator!.slice('worker:'.length) : 'management',
+            timestamp: card.timestamp,
+          }}
+          agentName={agentName}
+          clamp
+          workspace={workspace}
+          onOpenPath={onOpenPath}
+        />
+      )}
+      {card && <WorkerSteps steps={card.steps} authorLabel={ownAgentLabel(card)} workspace={workspace} onOpenPath={onOpenPath} />}
       {running && (card?.steps.length ?? 0) === 0 && (
         <div className="flex items-center gap-2 px-1 py-1 text-secondary text-body">
           <Loader2 size={14} className="animate-spin" />

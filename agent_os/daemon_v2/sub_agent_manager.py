@@ -3998,6 +3998,14 @@ class SubAgentManager:
                 preamble = f"{block}\n\n{preamble}"
             payload = preamble + prompt.message
         await self._offer_thread_name(adapter, project_id, session_id, prompt.message)
+        # Spec 241: a card's panel opens with the brief. The user's own pinned
+        # send has no card, and its text is the user's message.
+        brief = (strip_supervisor(prompt.message)
+                 if prompt.initiator == "management_agent"
+                 or prompt.initiator.startswith("worker:") else None)
+        transcript = self._transcripts.get((project_id, session_id, handle))
+        if brief and transcript is not None:
+            transcript.append_brief(handle, brief, prompt.dispatch_id)
         try:
             await self._dispatch_async(
                 adapter, project_id, handle, payload,
@@ -4017,6 +4025,7 @@ class SubAgentManager:
                 transcript_path=prompt.transcript_path,
                 session_id=session_id,
                 dispatch_id=prompt.dispatch_id,
+                **({"prompt": brief} if brief else {}),
             )
 
     async def _offer_thread_name(self, adapter, project_id: str, session_id: str,
@@ -5082,6 +5091,7 @@ class SubAgentManager:
                 self._lifecycle_observer.set_dispatch_initiator(
                     project_id, handle, initiator, session_id=session_id)
             dispatch_id = f"{session_id}:{_uuid.uuid4().hex[:8]}"
+            transcript.append_brief(handle, task, dispatch_id)
             # The card's marker first: the worker's result can never land
             # before the row that opens its card.
             if self._lifecycle_observer is not None:
@@ -5091,7 +5101,7 @@ class SubAgentManager:
                         message_preview=task[:100],
                         transcript_path=transcript.filepath,
                         session_id=session_id, dispatch_id=dispatch_id,
-                        model=model_name or None)
+                        model=model_name or None, prompt=task)
                 except Exception:
                     logger.exception("orbital worker marker failed for %s", handle)
             await self._dispatch_async(adapter, project_id, handle, task,
@@ -5853,23 +5863,57 @@ class SubAgentManager:
         and its stop dialog: its registered background shells, then the
         descriptions of Claude Code's own background jobs (a shell the
         registry already lists, matched by its Bash call, is not repeated)."""
+        return [text for _call, text in self._background_work(
+            project_id, session_id, handle)]
+
+    def background_uncarded(self, project_id: str, session_id: str,
+                            handle: str) -> int:
+        """How much of ``background_commands`` no running own agent's card
+        shows (spec 241): the agents that have none and the shells outside a
+        running one. The chat hides the Background status at 0."""
+        shown = self._process_manager.own_agent_calls(project_id, session_id, handle)
+        return sum(1 for call, _text in self._background_work(
+            project_id, session_id, handle) if call not in shown)
+
+    def own_agents_running(self) -> set[str]:
+        """The dispatch ids of the worker-started agents running now."""
+        return self._process_manager.own_agents_running()
+
+    async def stop_own_agent(self, project_id: str, handle: str, *,
+                             session_id: str | None = None) -> dict:
+        """Stop one agent a worker started itself (``<worker>:<task id>``,
+        spec 241). Only that agent: the worker and its other agents go on.
+        Raises when the worker's CLI refuses or does not answer."""
+        session_id = self._resolve_session_id(session_id)
+        worker, task_id = handle.split(":", 1)
+        adapter = self._adapters.get(
+            make_session_key(project_id, session_id), {}).get(worker)
+        stop = getattr(getattr(adapter, "_transport", None), "stop_own_agent", None)
+        stopped = stop is not None and await stop(task_id)
+        return {"handle": handle, "status": "stopped" if stopped else "not_running"}
+
+    def _background_work(self, project_id: str, session_id: str,
+                         handle: str) -> list[tuple[str | None, str]]:
+        """``(tool call id, text)`` of each item in ``background_commands``."""
         from agent_os.daemon_v2.background_work import BackgroundWorkRegistry
-        commands: list[str] = []
+        work: list[tuple[str | None, str]] = []
         listed: set[str] = set()
         registry = getattr(self._process_manager, "background_work", None)
         if isinstance(registry, BackgroundWorkRegistry):
-            commands.extend(registry.live_commands(project_id, session_id, handle))
+            # A registry shell is always the worker's own call.
+            work.extend((None, c) for c in registry.live_commands(
+                project_id, session_id, handle))
             listed = registry.live_tool_use_ids(project_id, session_id, handle)
         adapter = self._adapters.get(
             make_session_key(project_id, session_id), {}).get(handle)
         transport = getattr(adapter, "_transport", None)
         jobs = getattr(transport, "background_jobs", None)
         if isinstance(jobs, list):
-            commands.extend(desc for tool_id, desc in jobs
-                            if isinstance(desc, str) and not (tool_id and tool_id in listed))
+            work.extend((tool_id, desc) for tool_id, desc in jobs
+                        if isinstance(desc, str) and not (tool_id and tool_id in listed))
         else:
-            commands.extend(_transport_background_agents(transport))
-        return commands
+            work.extend((None, text) for text in _transport_background_agents(transport))
+        return work
 
     def _awaiting_approval(self, adapter, project_id: str, session_id: str,
                            handle: str) -> bool:
@@ -5955,6 +5999,7 @@ class SubAgentManager:
             mode = None
             if current is None or not current.is_alive():
                 status, awaiting, commands, name = "stopped", False, [], handle
+                uncarded = 0
             else:
                 mode = getattr(getattr(current, "_transport", None), "permission_mode", None)
                 mode = mode if isinstance(mode, str) and mode else None
@@ -5963,6 +6008,8 @@ class SubAgentManager:
                 commands = (self.background_commands(
                     project_id, session_id, handle)
                     if status == "background-running" else [])
+                uncarded = (self.background_uncarded(project_id, session_id, handle)
+                            if commands else 0)
                 name = getattr(current, "display_name", handle)
             key = (project_id, session_id, handle)
             if key in getattr(self, "_quiet_respawn", ()):
@@ -5973,7 +6020,7 @@ class SubAgentManager:
             # Spec 222 §5.6: the worker's turn start, kept while it works
             # (also through an approval wait and its background work).
             self._note_turn_state(key, status)
-            snapshot = (status, awaiting, tuple(commands), name, mode)
+            snapshot = (status, awaiting, tuple(commands), name, mode, uncarded)
             if self._last_status.get(key) == snapshot:
                 return
             if status == "stopped" and key not in self._last_status:
@@ -5994,6 +6041,8 @@ class SubAgentManager:
                 "status": status,
                 "awaiting_approval": awaiting,
                 "background_commands": list(commands),
+                # Spec 241 (additive): how many of them no running card shows.
+                "background_uncarded": uncarded,
                 # The worker's own permission mode as it reports it
                 # (additive; the composer pill follows it).
                 "permission_mode": mode,

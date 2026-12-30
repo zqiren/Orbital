@@ -353,8 +353,14 @@ class LifecycleObserver:
                                 message_preview: str, transcript_path: str,
                                 *, session_id: str | None = None,
                                 dispatch_id: str | None = None,
-                                model: str | None = None) -> None:
+                                model: str | None = None,
+                                prompt: str | None = None,
+                                kind: str | None = None) -> None:
         """A message was routed to a sub-agent.
+
+        ``prompt`` (spec 241): the whole brief, on the live event only. It is
+        stored once, as the opening row of the agent's transcript, and
+        ``/chat`` reads it from there. ``kind`` tags the marker's ``_kind``.
 
         ``model`` (batch 1214): the model an Orbital worker runs on, which
         its card shows; stamped on the marker's ``_meta`` and the
@@ -449,7 +455,7 @@ class LifecycleObserver:
             # stops it from starting a loop.
             meta["suppress_wake"] = True
         await self._inject(project_id, content, session_id=session_id,
-                           meta=meta)
+                           meta=meta, kind=kind)
         # Every physical dispatch passes through here, including a queued
         # prompt drained into an already-warm worker, which gets neither a
         # ``sub_agent.started`` nor the inject route's ack. The project list
@@ -466,6 +472,7 @@ class LifecycleObserver:
             # The card's title: exactly the text the marker row stores.
             "preview": preview,
             **({"model": model} if model else {}),
+            **({"prompt": prompt} if prompt else {}),
         })
 
     def _runs_queue_item(self, project_id: str, session_id: str | None) -> bool:
@@ -1122,7 +1129,8 @@ class LifecycleObserver:
 
     async def _inject(self, project_id: str, content: str,
                       *, session_id: str | None = None,
-                      meta: dict | None = None) -> None:
+                      meta: dict | None = None,
+                      kind: str | None = None) -> None:
         """Inject a system message into the management agent's session.
 
         ``session_id`` carries the management session that owns this sub-agent
@@ -1142,6 +1150,8 @@ class LifecycleObserver:
             kwargs = {"session_id": session_id}
             if meta:
                 kwargs["meta"] = meta
+            if kind:
+                kwargs["kind"] = kind
             await self._agent_manager.inject_system_message(project_id, content, **kwargs)
         except Exception as e:
             logger.warning("Failed to inject lifecycle message for %s: %s", project_id, e)

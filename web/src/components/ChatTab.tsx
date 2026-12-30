@@ -408,6 +408,7 @@ export default function ChatTab({
       sessionId={routeSessionId}
       target={workerTarget}
       agents={agents}
+      agentName={project.agent_name}
       workspace={project.workspace}
       onOpenPath={(path) => {
         // The file takes the slot the steps held (the steps reopen from the card).

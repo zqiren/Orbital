@@ -11,10 +11,15 @@ v5: ProcessManager never writes role=agent to the management session.
 import asyncio
 import logging
 from collections import deque
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from uuid import uuid4
 
+from agent_os.agent.context import OWN_AGENT_KIND
+from agent_os.agent.transports.base import TransportEvent, transport_event_to_chunk
 from agent_os.daemon_v2.activity_translator import worker_display_meta
 from agent_os.daemon_v2.session_live import plan_of_chunk
+from agent_os.daemon_v2.sub_agent_transcript import SubAgentTranscript
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +64,19 @@ def _count_subagent_turn(handle: str, cause, self_turn: bool, usage) -> None:
             telemetry.latch("first_session")
     except Exception:  # noqa: BLE001 — telemetry never affects the product
         logger.debug("subagent_turn telemetry failed for %s", handle, exc_info=True)
+
+
+@dataclass
+class _OwnAgentRun:
+    """One running agent a worker started itself (spec 241): one card."""
+
+    handle: str
+    dispatch_id: str
+    initiator: str
+    transcript: SubAgentTranscript
+    #: The tool call that started it and its own tool calls: a background job
+    #: one of them started is work this card already shows.
+    calls: set = field(default_factory=set)
 
 
 class ProcessManager:
@@ -117,6 +135,9 @@ class ProcessManager:
         # to the transcript as usual but are not broadcast live to the chat.
         # Dropped when the turn's boundary consumes the id.
         self._hidden_dispatches: set[str] = set()
+        # Spec 241: same key -> {task id: the open run} of the agents that
+        # worker started itself.
+        self._own_runs: dict[str, dict[str, _OwnAgentRun]] = {}
         # Optional orchestration hooks. SubAgentManager wires these at
         # construction time; keeping them optional preserves standalone
         # ProcessManager use in tests and legacy embedders.
@@ -138,7 +159,8 @@ class ProcessManager:
 
     @staticmethod
     def _append_turn_boundary(transcript, handle: str,
-                              dispatch_id: "str | None" = None) -> None:
+                              dispatch_id: "str | None" = None,
+                              status: "str | None" = None) -> None:
         """Append the per-turn delimiter the read path splits on.
 
         Empty content → never renders (chatTransform gates empty agent rows;
@@ -151,6 +173,8 @@ class ProcessManager:
         drifted once a transcript outlived the chat session that started
         it). Omitted (no key at all) when no active dispatch was recorded —
         e.g. legacy data, or a boundary that fires without a fresh dispatch.
+        ``status``: how an own agent ended (spec 241); it has no terminal row
+        in the session.
         """
         if transcript is not None:
             row = {
@@ -161,6 +185,8 @@ class ProcessManager:
             }
             if dispatch_id:
                 row["dispatch_id"] = dispatch_id
+            if status:
+                row["status"] = status
             transcript.append(row)
 
     def set_active_dispatch(self, project_id: str, handle: str,
@@ -280,6 +306,149 @@ class ProcessManager:
         suffix = f":{handle}"
         return [k for k in self._tasks
                 if k.startswith(prefix) and k.endswith(suffix)]
+
+    # ── One chunk: its transcript row, and what the chat hears ─────────
+
+    @staticmethod
+    def _chunk_row(handle: str, chunk) -> tuple[dict, "dict | None"]:
+        """``(transcript row, display metadata)`` of one chunk."""
+        entry = {
+            "source": handle,
+            "content": chunk.text,
+            "timestamp": _now(),
+            "chunk_type": chunk.chunk_type,
+        }
+        # Spec 100: additive fields (every reader branches on chunk_type and
+        # ignores unknown keys). ``metadata`` is the display slice of a
+        # tool/thinking chunk, so a reload shows what the live capsule showed;
+        # ``dispatch_id`` (the caller's) ties an in-flight turn's rows to its
+        # dispatch marker before the closing boundary exists.
+        display = None
+        if chunk.chunk_type in _WORKER_DISPLAY_CHUNKS:
+            display = worker_display_meta(
+                chunk.chunk_type, getattr(chunk, "metadata", None))
+            if display:
+                entry["metadata"] = display
+        return entry, display
+
+    def _show_chunk(self, project_id: str, session_id: "str | None", handle: str,
+                    chunk, entry: dict, display: "dict | None", live_ids: dict,
+                    plan: "dict | None" = None) -> None:
+        """Broadcast one chunk live: a message as its bubble, a tool call, a
+        result or thinking as capsule rows."""
+        if chunk.chunk_type in ("response", "message") or chunk.chunk_type is None:
+            self._ws.broadcast(project_id, {
+                "type": "chat.sub_agent_message",
+                "project_id": project_id,
+                "session_id": session_id,
+                "content": chunk.text,
+                "source": handle,
+                "timestamp": entry["timestamp"],
+                **live_ids,
+            })
+        on_worker_chunk = getattr(
+            self._activity_translator, "on_worker_chunk", None)
+        if display is not None and on_worker_chunk is not None:
+            # Spec 100: live capsule rows / thinking, in place of the
+            # agent_output echo every frontend drops. Spec 222 §5.2: a plan
+            # update rides along.
+            on_worker_chunk(
+                chunk.chunk_type, display, chunk.text, project_id,
+                session_id=session_id, handle=handle, **live_ids,
+                **({"plan": plan} if plan is not None else {}),
+            )
+        else:
+            self._activity_translator.on_message(
+                {"role": "agent", "source": handle, "content": chunk.text, "timestamp": entry["timestamp"]},
+                project_id,
+                session_id=session_id,
+            )
+
+    # ── Spec 241: the agents a worker starts itself ────────────────────
+
+    async def _on_own_agent(self, project_id: str, session_id: "str | None",
+                            handle: str, transcript, data: dict) -> bool:
+        """One ``own_agent`` event. True when the work the cards show may
+        have changed (a run opened or closed, or called a tool). It reads and
+        writes this run only: nothing of the worker's turn."""
+        key = self._key(project_id, session_id, handle)
+        task_id = data["task_id"]
+        if data["op"] == "started":
+            if self._is_inside_a_card(project_id, session_id, handle):
+                return False
+            run = _OwnAgentRun(
+                handle=f"{handle}:{task_id}",
+                dispatch_id=f"{session_id}:{uuid4().hex[:8]}",
+                initiator=f"worker:{handle}",
+                transcript=SubAgentTranscript.open_for_handle(
+                    transcript.workspace, f"{handle}:{task_id}"),
+                calls={data["call_id"]})
+            self._own_runs.setdefault(key, {})[task_id] = run
+            run.transcript.append_brief(run.handle, data["prompt"], run.dispatch_id)
+            await self._lifecycle.on_message_routed(
+                project_id, run.handle, initiator=run.initiator,
+                message_preview=data["description"],
+                transcript_path=run.transcript.filepath,
+                session_id=session_id, dispatch_id=run.dispatch_id,
+                model=" · ".join(v for v in (data["agent_type"], data["model"]) if v),
+                prompt=data["prompt"], kind=OWN_AGENT_KIND)
+            return True
+        run = self._own_runs.get(key, {}).get(task_id)
+        if run is None:
+            return False
+        if data["op"] == "step":
+            self._own_agent_step(project_id, session_id, run,
+                                 transport_event_to_chunk(data["event"]))
+            return data["event"].event_type == "tool_use"
+        if data["error"]:
+            self._own_agent_step(project_id, session_id, run, transport_event_to_chunk(
+                TransportEvent(event_type="message", data={}, raw_text=data["error"])))
+        self._close_own_run(project_id, session_id, key, task_id, data["status"])
+        return True
+
+    def _is_inside_a_card(self, project_id: str, session_id: "str | None",
+                          handle: str) -> bool:
+        """The worker's turn is itself a card (Orbital or another worker
+        dispatched it) or a hidden daemon turn: its agents get no card."""
+        initiator = self._lifecycle.dispatch_initiator(project_id, handle, session_id)
+        return (initiator == "management_agent"
+                or str(initiator).startswith("worker:")
+                or self.current_dispatch(project_id, handle, session_id=session_id)
+                in self._hidden_set())
+
+    def _own_agent_step(self, project_id: str, session_id: "str | None",
+                        run: _OwnAgentRun, chunk) -> None:
+        if chunk.chunk_type == "tool_activity":
+            run.calls.add(chunk.metadata["tool_id"])
+        entry, display = self._chunk_row(run.handle, chunk)
+        entry["dispatch_id"] = run.dispatch_id
+        run.transcript.append(entry)
+        self._show_chunk(project_id, session_id, run.handle, chunk, entry, display,
+                         {"dispatch_id": run.dispatch_id, "initiator": run.initiator})
+
+    def _close_own_run(self, project_id: str, session_id: "str | None",
+                       key: str, task_id: str, status: str) -> None:
+        run = self._own_runs[key].pop(task_id)
+        self._append_turn_boundary(
+            run.transcript, run.handle, run.dispatch_id, status=status)
+        self._close_worker_display(project_id, run.handle, session_id)
+        self._ws.broadcast(project_id, {
+            "type": f"sub_agent.{status}",
+            "project_id": project_id,
+            "session_id": session_id,
+            "handle": run.handle,
+        })
+
+    def own_agents_running(self) -> set[str]:
+        """The dispatch ids of every open own-agent run."""
+        return {run.dispatch_id for runs in self._own_runs.values()
+                for run in runs.values()}
+
+    def own_agent_calls(self, project_id: str, session_id: "str | None",
+                        handle: str) -> set[str]:
+        """The tool calls whose work a running own agent's card shows."""
+        runs = self._own_runs.get(self._key(project_id, session_id, handle), {})
+        return {call for run in runs.values() for call in run.calls}
 
     async def start(self, project_id: str, handle: str, adapter, transcript=None,
                     *, session_id: str | None = None) -> None:
@@ -501,6 +670,18 @@ class ProcessManager:
                                 rollout_path=meta.get("rollout_path"),
                             )
                         continue
+                    if chunk.chunk_type == "own_agent":
+                        # Spec 241: an agent the worker started itself. Out of
+                        # here before anything of the worker's own turn (its
+                        # reply, its dispatch, its transcript) is reached.
+                        if (transcript is not None and self._lifecycle is not None
+                                and await self._on_own_agent(
+                                    project_id, session_id, handle, transcript,
+                                    chunk.metadata)):
+                            listener = getattr(adapter, "_on_status_change", None)
+                            if callable(listener):
+                                listener()
+                        continue
                     if chunk.chunk_type == "interaction_required":
                         # A reverse request blocks the current provider turn;
                         # it is control-plane state, not transcript content.
@@ -529,25 +710,7 @@ class ProcessManager:
                         if callable(listener):
                             listener()
                         continue
-                    entry = {
-                        "source": handle,
-                        "content": chunk.text,
-                        "timestamp": _now(),
-                        "chunk_type": chunk.chunk_type,
-                    }
-                    # Spec 100: additive fields (every reader branches on
-                    # chunk_type and ignores unknown keys). ``metadata`` is the
-                    # display slice of a tool/thinking chunk, so a reload shows
-                    # what the live capsule showed; ``dispatch_id`` ties an
-                    # in-flight turn's rows to its dispatch marker before the
-                    # closing boundary exists.
-                    display = None
-                    if chunk.chunk_type in _WORKER_DISPLAY_CHUNKS:
-                        display = worker_display_meta(
-                            chunk.chunk_type,
-                            getattr(chunk, "metadata", None))
-                        if display:
-                            entry["metadata"] = display
+                    entry, display = self._chunk_row(handle, chunk)
                     current_dispatch = self._current_dispatch(key)
                     # Spec 129: a queued id belongs to the NEXT dispatch
                     # (set_active_dispatch precedes the recap build that
@@ -627,16 +790,6 @@ class ProcessManager:
                     # Track last response text for completion summary
                     if chunk.chunk_type in ("response", "message") or chunk.chunk_type is None:
                         last_response_text = chunk.text
-                        if not hidden_turn:
-                            self._ws.broadcast(project_id, {
-                                "type": "chat.sub_agent_message",
-                                "project_id": project_id,
-                                "session_id": session_id,
-                                "content": chunk.text,
-                                "source": handle,
-                                "timestamp": entry["timestamp"],
-                                **live_ids,
-                            })
 
                     if chunk.chunk_type == "approval_request":
                         metadata = getattr(chunk, 'metadata', {}) or {}
@@ -671,27 +824,11 @@ class ProcessManager:
                             "recent_activity": [],
                             })
 
-                    on_worker_chunk = getattr(
-                        self._activity_translator, "on_worker_chunk", None)
-                    if hidden_turn:
-                        pass  # nothing of a hidden turn is drawn live
-                    elif display is not None and on_worker_chunk is not None:
-                        # Spec 100: live capsule rows / thinking, in place of
-                        # the agent_output echo every frontend drops.
-                        # Spec 222 §5.2: a plan update rides along.
-                        plan = plan_of_chunk(chunk.chunk_type,
-                                             getattr(chunk, "metadata", None))
-                        on_worker_chunk(
-                            chunk.chunk_type, display, chunk.text, project_id,
-                            session_id=session_id, handle=handle, **live_ids,
-                            **({"plan": plan} if plan is not None else {}),
-                        )
-                    else:
-                        self._activity_translator.on_message(
-                            {"role": "agent", "source": handle, "content": chunk.text, "timestamp": entry["timestamp"]},
-                            project_id,
-                            session_id=session_id,
-                        )
+                    if not hidden_turn:  # nothing of one is drawn live
+                        self._show_chunk(
+                            project_id, session_id, handle, chunk, entry, display,
+                            live_ids, plan_of_chunk(
+                                chunk.chunk_type, getattr(chunk, "metadata", None)))
 
                 # Stream ended. With an open turn this is an abnormal death
                 # (process died without any completion signal — path c); a
@@ -737,6 +874,10 @@ class ProcessManager:
                         project_id, handle, str(e), transcript.filepath,
                         session_id=session_id,
                     )
+            finally:
+                # Spec 241: whatever ended the worker ended its own agents.
+                for task_id in list(self._own_runs.get(key, ())):
+                    self._close_own_run(project_id, session_id, key, task_id, "stopped")
 
         task = asyncio.create_task(consume())
         self._tasks[key] = task

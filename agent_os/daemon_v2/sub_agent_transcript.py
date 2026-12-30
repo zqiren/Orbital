@@ -16,6 +16,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Spec 241: the opening row of a carded dispatch, holding the whole brief its
+# agent was given. No part of the agent's output.
+BRIEF_CHUNK = "brief"
+
+
 # Matches the "[Using tool: X]" text the SDK transport writes for a
 # tool_activity chunk (see process_manager.py). Captures the tool name.
 _TOOL_ACTIVITY_RE = re.compile(r"\[Using tool:\s*([^\]]+)\]")
@@ -299,6 +304,10 @@ def read_sub_agent_summary(transcript_path: str, *,
     (written before spec 100) are still dropped: nothing could join them to
     a marker.
 
+    A boundary with a ``status`` (spec 241: an agent the worker started
+    itself) puts it on its turn, with the boundary's time as ``ended_at``.
+    Brief rows are left out (``read_sub_agent_briefs``).
+
     Returns ``None`` when the file does not exist, is empty, or contains no
     parseable JSON lines. Malformed individual lines are skipped, not fatal.
     """
@@ -316,7 +325,7 @@ def read_sub_agent_summary(transcript_path: str, *,
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(entry, dict):
+                if isinstance(entry, dict) and entry.get("chunk_type") != BRIEF_CHUNK:
                     entries.append(entry)
     except OSError:
         return None
@@ -335,11 +344,15 @@ def read_sub_agent_summary(transcript_path: str, *,
     open_by_id: dict = {}
     last_row_at: dict = {}
     loose: list = []
+    ends: dict = {}
     boundary_seen = False
     for idx, e in enumerate(entries):
         dispatch_id = e.get("dispatch_id")
         if e.get("chunk_type") == "turn_complete":
             boundary_seen = True
+            if e.get("status"):
+                ends[dispatch_id] = {"status": e["status"],
+                                     "ended_at": e.get("timestamp") or ""}
             if dispatch_id and dispatch_id in open_by_id:
                 turns.append((idx, open_by_id.pop(dispatch_id), dispatch_id, False))
             else:
@@ -368,8 +381,25 @@ def read_sub_agent_summary(transcript_path: str, *,
         summary["dispatch_id"] = dispatch_id
         if in_flight:
             summary["in_flight"] = True
+        summary.update(ends.get(dispatch_id, {}))
         result.append(summary)
     return result
+
+
+def read_sub_agent_briefs(transcript_path: str) -> dict:
+    """``{dispatch_id: brief}`` of the transcript's brief rows (spec 241)."""
+    briefs: dict = {}
+    with open(transcript_path, "r", encoding="utf-8") as f:
+        for line in f:
+            if f'"{BRIEF_CHUNK}"' not in line:
+                continue  # parse only what can be one
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("chunk_type") == BRIEF_CHUNK:
+                briefs[entry.get("dispatch_id")] = entry.get("content") or ""
+    return briefs
 
 
 class SubAgentTranscript:
@@ -377,6 +407,7 @@ class SubAgentTranscript:
 
     def __init__(self, workspace: str, handle: str, transcript_id: str):
         from agent_os.agent.project_paths import ProjectPaths
+        self.workspace = workspace
         self._dir = ProjectPaths(workspace).sub_agent_dir(handle)
         os.makedirs(self._dir, exist_ok=True)
         self._filename = f"{transcript_id}.jsonl"
@@ -444,6 +475,11 @@ class SubAgentTranscript:
                 f.write(self._filename)
         except OSError:
             pass
+
+    def append_brief(self, handle: str, brief: str, dispatch_id: str) -> None:
+        """The dispatch's opening row: what its agent was asked (spec 241)."""
+        self.append({"source": handle, "content": brief,
+                     "chunk_type": BRIEF_CHUNK, "dispatch_id": dispatch_id})
 
     def append(self, entry: dict) -> None:
         """Append one JSON line. Entry should have: source, content, timestamp, chunk_type."""

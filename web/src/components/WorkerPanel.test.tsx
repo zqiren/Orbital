@@ -82,6 +82,57 @@ describe('WorkerPanel', () => {
     expect(apiMock).toHaveBeenCalledWith('/api/v2/agents/p1/sub-agents/codex/stop?session_id=s1', { method: 'POST' });
   });
 
+  it('opens with the brief, signed by whoever dispatched it; none without one', () => {
+    publishDispatchCards('p1:s1', [card({ prompt: 'Count the stores.', initiator: 'worker:claude-code' })]);
+    const { unmount } = render(<WorkerPanelBody projectId="p1" sessionId="s1" target={target} agents={agents} />);
+    const first = screen.getByTestId('worker-panel-body').firstElementChild!;
+    expect(first.textContent).toContain('claude-code');
+    expect(first.textContent).toContain('Count the stores.');
+    expect(screen.queryByTestId('clamped-toggle')).toBeNull(); // it fits
+    unmount();
+    act(() => publishDispatchCards('p1:s1', [card()]));
+    render(<WorkerPanelBody projectId="p1" sessionId="s1" target={target} agents={agents} />);
+    expect(screen.queryByTestId('clamped-body')).toBeNull();
+  });
+
+  it('a brief longer than five lines is cut, with Show all / Show less', async () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400);
+    try {
+      publishDispatchCards('p1:s1', [card({ prompt: 'long', initiator: 'management_agent' })]);
+      render(<WorkerPanelBody projectId="p1" sessionId="s1" target={target} agents={agents} agentName="Orbit" />);
+      expect(screen.getByTestId('worker-panel-body').firstElementChild!.textContent).toContain('Orbit');
+      const toggle = screen.getByTestId('clamped-toggle');
+      expect(toggle.textContent).toBe('Show all');
+      await userEvent.click(toggle);
+      expect(toggle.textContent).toBe('Show less');
+      expect(screen.getByTestId('clamped-body').className).not.toContain('line-clamp-5');
+    } finally {
+      height.mockRestore();
+    }
+  });
+
+  it('an own agent signs its steps with its type, and Stop names its title (spec 241)', async () => {
+    const own = 'claude-code:a1b2';
+    publishDispatchCards('p1:s1', [card({
+      handle: own, label: 'Count stores', model: 'Explore · haiku', initiator: 'worker:claude-code',
+      steps: [{ type: 'sub_agent_message', content: 'done', source: own, timestamp: TS }],
+    })]);
+    const at = { ...target, handle: own };
+    const names = [{ slug: 'claude-code', name: 'Claude Code' }];
+    render(<>
+      <WorkerPanelHeader projectId="p1" sessionId="s1" target={at} agents={names} />
+      <WorkerPanelBody projectId="p1" sessionId="s1" target={at} agents={names} />
+    </>);
+    expect(screen.getByTestId('dispatch-card-mark').getAttribute('aria-label')).toBe('Claude Code');
+    expect(screen.getByTestId('worker-panel-body').textContent).toContain('Explore · haiku');
+    expect(screen.getByTestId('worker-panel-body').textContent).not.toContain(own);
+    await userEvent.click(screen.getByTestId('worker-panel-stop'));
+    expect(screen.getByTestId('sub-agent-stop-confirm').textContent).toContain('Count stores');
+    await userEvent.click(screen.getByTestId('sub-agent-stop-confirm-button'));
+    expect(apiMock).toHaveBeenCalledWith(
+      '/api/v2/agents/p1/sub-agents/claude-code%3Aa1b2/stop?session_id=s1', { method: 'POST' });
+  });
+
   it('no Stop once the agent finished', () => {
     publishDispatchCards('p1:s1', [card({ status: 'completed', ended_at: Date.parse(TS) + 5000 })]);
     render(<WorkerPanelHeader projectId="p1" sessionId="s1" target={target} agents={agents} />);

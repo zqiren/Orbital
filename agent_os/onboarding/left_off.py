@@ -36,7 +36,7 @@ _ORBITAL_CACHE_MAX = 2048
 # Daemon bookkeeping rows (spec 112 A6, 124, 146): the end-of-run record turn,
 # a tidy note, an ask card. None of them is a turn of the conversation, so
 # they never decide how the last turn ended or what it said (spec 154 §5.2).
-_BOOKKEEPING_KINDS = frozenset({"memory_record", "memory_tidy", "ask_card"})
+_BOOKKEEPING_KINDS = frozenset({"memory_record", "memory_tidy", "ask_card", "own_agent"})
 # Worker terminal kinds whose ``_meta.reply`` carries the worker's own words
 # (lifecycle_observer: completed / continued); every other kind carries none.
 _REPLY_TERMINAL_KINDS = frozenset({"completed", "continued"})

@@ -38,6 +38,42 @@ type MessageItem = Extract<
   { type: 'user_message' | 'agent_message' | 'sub_agent_message' }
 >;
 
+/** A body cut to five lines; "Show all" only when there is more (spec 241). */
+function Clamped({ children }: { children: ReactNode }) {
+  const t = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return; // jsdom
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, children]);
+  return (
+    <>
+      <div ref={ref} data-testid="clamped-body" className={open ? undefined : 'line-clamp-5'}>
+        {children}
+      </div>
+      {(cut || open) && (
+        <button
+          type="button"
+          data-testid="clamped-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="mt-1 text-caption text-secondary hover:text-primary transition-colors"
+        >
+          {open ? t('turn.changed.less') : t('workerPanel.brief.showAll')}
+        </button>
+      )}
+    </>
+  );
+}
+
 interface ChatMessageProps {
   message: MessageItem;
   /**
@@ -47,6 +83,10 @@ interface ChatMessageProps {
    * Falls back to "agent" when empty/undefined.
    */
   agentName?: string;
+  /** Spec 241: signs a sub-agent's message with this instead of its handle. */
+  authorLabel?: string;
+  /** Spec 241: cut a long body to five lines, with "Show all" (a brief). */
+  clamp?: boolean;
   /**
    * Spec 002: absolute project workspace + a handler to open a workspace path
    * in the FilePreviewDrawer. Threaded into MarkdownContent so agent-written
@@ -408,6 +448,8 @@ function SourceTaskMessage({ task, timestamp }: { task: SourceTask; timestamp: s
 export default function ChatMessage({
   message,
   agentName,
+  authorLabel,
+  clamp = false,
   workspace,
   onOpenPath,
   canEdit = false,
@@ -636,7 +678,7 @@ export default function ChatMessage({
     message.type === 'sub_agent_message' ||
     (message.type === 'agent_message' && message.source && message.source !== 'management' && message.source !== 'user');
   const senderLabel = isSubAgent && message.source
-    ? message.source
+    ? authorLabel ?? message.source
     : (agentName && agentName.trim() ? agentName : t('chat.message.agent'));
 
   // FE-A3: header-only mode. Emitted for content-null assistant turns so the
@@ -677,7 +719,13 @@ export default function ChatMessage({
           // (negative margin + equal padding) moves that edge out so file
           // cards keep their soft sides, and the text does not move.
           <div className="-mx-4 px-4 -my-1.5 py-1.5 text-body text-primary break-words overflow-x-auto">
-            <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
+            {clamp ? (
+              <Clamped>
+                <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
+              </Clamped>
+            ) : (
+              <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
+            )}
           </div>
         )}
         {/* Header-only rows are an anchor for the capsule that follows and

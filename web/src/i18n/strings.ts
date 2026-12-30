@@ -2052,6 +2052,7 @@ export const STRINGS = {
   "workbench.pane.close": { en: "Close", zh: "关闭" },
   "workbench.summary.running": { en: "{n} running", zh: "{n} 件进行中" },
   "workbench.summary.waiting": { en: "{n} waiting on you", zh: "{n} 件等你" },
+  "workerPanel.brief.showAll": { en: "Show all", zh: "展开" },
   "settings.workbench.label": { en: "Workbench", zh: "工作台" },
   "settings.workbench.excludeGlobal.label": { en: "Exclude from global Workbench", zh: "从全局工作台中排除" },
   "settings.workbench.excludeGlobal.hint": { en: "An excluded project never appears on the Workbench: none of its tasks, asks or replies show there, and the router never sends a task to it. Useful before screen-sharing, or if this project is reachable from a shared mobile link.", zh: "排除后，这个项目永远不会出现在工作台上：它的任务、提问和回复都不显示，自动分配也不会把任务派给它。适合在屏幕共享前，或此项目可通过共享的移动端链接访问时使用。" },

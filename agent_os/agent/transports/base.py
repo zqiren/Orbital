@@ -249,6 +249,9 @@ def transport_event_to_chunk(event: TransportEvent) -> "OutputChunk":
         # first prompt. Treat it as the same identity control-plane event,
         # never as an empty response that opens a phantom turn.
         "session_created": "thread_started",
+        # Spec 241: an agent the worker started itself. Its own type, so it
+        # can never become the worker's reply (the "response" default).
+        "own_agent": "own_agent",
     }
     return OutputChunk(
         text=event.raw_text or event.data.get("text", ""),

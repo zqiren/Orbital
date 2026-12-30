@@ -39,9 +39,12 @@ import {
   workerToolCategory,
 } from '../utils/chatTransform';
 import type { DisplayItem, ResultTotals } from '../utils/chatTransform';
-import { isWorkerHandle } from '../utils/subAgentHandle';
+import { agentOfHandle, isWorkerHandle } from '../utils/subAgentHandle';
 import {
   applyWorkerEvent,
+  closeOwnerTurn,
+  keepLongerSteps,
+  ownAgentLabel,
   endCard,
   ensureLiveCard,
   findCardIndex,
@@ -906,10 +909,13 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
  */
 export function WorkerSteps({
   steps,
+  authorLabel,
   workspace,
   onOpenPath,
 }: {
   steps: DisplayItem[];
+  /** What the agent's messages are signed with, when not its handle. */
+  authorLabel?: string;
   workspace?: string;
   onOpenPath?: (path: string) => void;
 }): React.ReactNode {
@@ -926,7 +932,7 @@ export function WorkerSteps({
     <>
       {steps.map((step, i) => {
         if (step.type === 'agent_message' || step.type === 'sub_agent_message') {
-          return <MemoChatMessage key={`ws-${i}`} message={step} workspace={workspace} onOpenPath={onOpenPath} />;
+          return <MemoChatMessage key={`ws-${i}`} message={step} authorLabel={authorLabel} workspace={workspace} onOpenPath={onOpenPath} />;
         }
         if (step.type === 'agent_run') {
           return (
@@ -2207,7 +2213,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [subAgentStatus.agents, approvals]);
   const agentNameOf = useCallback(
     (handle: string) =>
-      isWorkerHandle(handle) ? 'Orbital' : agents.find((a) => a.slug === handle)?.name ?? handle,
+      isWorkerHandle(handle) ? 'Orbital' : agents.find((a) => a.slug === agentOfHandle(handle))?.name ?? handle,
     [agents],
   );
   const queuedHintFor = (item: Extract<DisplayItem, { type: 'user_message' }>): string | undefined => {
@@ -2309,7 +2315,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       return;
     }
     itemsSessionRef.current = sessionIdRef.current;
-    setItems(historyItems);
+    setItems(itemsAreForViewedSession
+      ? (prev) => keepLongerSteps(historyItems, prev)
+      : historyItems);
     // The commit that draws these rows is the one that says which they are
     // (`loaded` is from the render that made historyItems).
     if (loaded) setShown(loaded);
@@ -4310,12 +4318,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           ? e.summary : undefined;
         flushWorkerReasoning();
         setItems((prev) => {
-          const idx = findCardIndex(prev, { handle });
-          if (idx < 0) return prev;
-          return endCard(prev, idx, end, new Date().toISOString(),
+          const items = closeOwnerTurn(prev, handle);
+          const idx = findCardIndex(items, { handle });
+          if (idx < 0) return items;
+          return endCard(items, idx, end, new Date().toISOString(),
             (steps, status) => finalizeLiveCapsule(steps, status === 'completed' ? 'completed' : status, handle),
             summary);
         });
+      } else if (e.handle && e.type === 'sub_agent.continued') {
+        const owner = e.handle;
+        setItems((prev) => closeOwnerTurn(prev, owner));
       }
       refreshRawMessages();
     }
@@ -4349,22 +4361,24 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       const { handle, initiator } = e;
       liveInitiatorRef.current.set(handle, initiator);
       if (isCardedInitiator(initiator)) {
-        setItems((prev) => ensureLiveCard(prev, {
+        setItems((prev) => ensureLiveCard(closeOwnerTurn(prev, handle), {
           handle,
           dispatchId: e.dispatch_id,
           initiator,
           brief: e.preview,
           timestamp: new Date().toISOString(),
           ...(e.model ? { model: e.model } : {}),
+          ...(e.prompt ? { prompt: e.prompt } : {}),
         }).items);
         scrollToBottom();
         return;
       }
       setItems((prev) => {
-        const idx = findCardIndex(prev, { handle });
-        if (idx < 0) return prev;
-        const card = prev[idx] as DispatchCardItem;
-        return card.dispatch_id && card.dispatch_id !== e.dispatch_id ? prev : unwrapCard(prev, idx);
+        const items = closeOwnerTurn(prev, handle);
+        const idx = findCardIndex(items, { handle });
+        if (idx < 0) return items;
+        const card = items[idx] as DispatchCardItem;
+        return card.dispatch_id && card.dispatch_id !== e.dispatch_id ? items : unwrapCard(items, idx);
       });
     }
 
@@ -6032,7 +6046,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   />
                   {inPlace && (
                     <div className="ml-9 pl-3 flex flex-col gap-3" data-testid="dispatch-card-inplace">
-                      <WorkerSteps steps={item.steps} workspace={project.workspace} onOpenPath={onOpenPath} />
+                      <WorkerSteps steps={item.steps} authorLabel={ownAgentLabel(item)} workspace={project.workspace} onOpenPath={onOpenPath} />
                     </div>
                   )}
                 </div>

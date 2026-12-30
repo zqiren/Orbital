@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { agentOfHandle } from './subAgentHandle';
+
 /**
  * Resolve a recognizable icon for an agent handle.
  *
@@ -64,7 +66,7 @@ const ICONS: Record<string, AgentIcon> = {
 };
 
 export function getAgentIcon(handle: string): AgentIcon {
-  const h = (handle || '').trim().toLowerCase();
+  const h = agentOfHandle((handle || '').trim().toLowerCase());
   // A native worker (`worker:<id>-<n>`) is Orbital's own agent (batch 1214).
   if (h.startsWith('worker:')) return ICONS[MAIN_AGENT_HANDLE];
 

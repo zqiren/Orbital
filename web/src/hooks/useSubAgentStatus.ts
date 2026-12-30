@@ -25,6 +25,9 @@ export interface SubAgentInfo {
    *  daemon, which reads as false. */
   awaiting_approval?: boolean;
   background_commands: string[];
+  /** How many of them no running card shows (spec 241); absent from an older
+   *  daemon. */
+  background_uncarded?: number;
   /** The worker's own permission mode as it reports it (2026-12-09);
    *  absent from an older daemon. */
   permission_mode?: string | null;
@@ -46,6 +49,7 @@ function fromEvent(e: SubAgentStatusEvent): SubAgentInfo | null {
     status: e.status,
     awaiting_approval: e.awaiting_approval === true,
     background_commands: Array.isArray(e.background_commands) ? e.background_commands : [],
+    ...(typeof e.background_uncarded === 'number' ? { background_uncarded: e.background_uncarded } : {}),
     ...(typeof e.permission_mode === 'string' ? { permission_mode: e.permission_mode } : {}),
   };
 }

@@ -577,6 +577,8 @@ export interface ChatMessage {
    * "memory_tidy" (spec 124 §3.7 follow-up) on the one daemon system row a
    * memory tidy pass leaves in the session that triggered it; rendered as a
    * collapsed capsule of the files it changed.
+   * "own_agent" (spec 241) on the marker of an agent a worker started itself;
+   * a dispatch card like any other.
    */
   _kind?: string;
   /**
@@ -1002,8 +1004,11 @@ export interface SubAgentLifecycleEvent {
    *  characters of its brief (the card's title; absent from older daemons). */
   dispatch_id?: string;
   preview?: string;
-  /** Batch 1214: `sub_agent.dispatched` of an Orbital worker — its model. */
+  /** Batch 1214: `sub_agent.dispatched` of an Orbital worker — its model;
+   *  spec 241: of an agent Claude Code started — its type and model. */
   model?: string;
+  /** Spec 241: `sub_agent.dispatched` of a card — the whole brief. */
+  prompt?: string;
   summary?: string;
   error?: string;
   reason?: string;
@@ -1141,6 +1146,8 @@ export interface SubAgentStatusEvent {
   /** The open turn waits on the user's approval (rides with `running`). */
   awaiting_approval?: boolean;
   background_commands?: string[];
+  /** Spec 241: how many of `background_commands` no running card shows. */
+  background_uncarded?: number;
   /** The worker's own permission mode as it reports it (2026-12-09). */
   permission_mode?: string | null;
 }

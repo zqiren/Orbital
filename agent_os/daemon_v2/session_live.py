@@ -47,7 +47,7 @@ _CANCELLED_TERMINALS = frozenset({"stopped", "interrupted"})
 # on the same two.
 _MANAGER_ERROR_PREFIX = "LLM error"
 _MANAGER_CANCEL_PREFIX = "[cancelled by user]"
-_BOOKKEEPING_KINDS = frozenset({"memory_record", "memory_tidy", "ask_card"})
+_BOOKKEEPING_KINDS = frozenset({"memory_record", "memory_tidy", "ask_card", "own_agent"})
 _LIVE_STATUSES = frozenset({"running", "waiting", "queued"})
 
 

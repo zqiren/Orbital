@@ -335,6 +335,7 @@ def _manager(session=None):
     mgr._process_manager = MagicMock()
     mgr._build_recap = AsyncMock(return_value="RECAP\n")
     mgr._dispatch_async = AsyncMock()
+    mgr._transcripts = {}
     mgr._session_resolver = lambda pid, sid: session
     return mgr
 

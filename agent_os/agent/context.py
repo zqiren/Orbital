@@ -213,10 +213,15 @@ MEMORY_TASK_EVENT = "memory_task"
 # loop's window after a pin switch. The follow-up reply is an ordinary row.
 WORKER_RESULT_KIND = "worker_result"
 
+# Spec 241: the card of an agent a worker started itself (Claude Code's Agent
+# tool). For the chat only: that worker reads its agent's result natively.
+OWN_AGENT_KIND = "own_agent"
+
 # Kinds the sliding window never carries (spec 112: finished record turns
 # leave together; spec 161: the worker-result instruction).
 WINDOW_EXCLUDED_KINDS = frozenset(
-    {MEMORY_RECORD_KIND, MEMORY_TIDY_KIND, ASK_CARD_KIND, WORKER_RESULT_KIND})
+    {MEMORY_RECORD_KIND, MEMORY_TIDY_KIND, ASK_CARD_KIND, WORKER_RESULT_KIND,
+     OWN_AGENT_KIND})
 
 # Frame for the per-call runtime block so the model reads it as an injected
 # runtime note rather than something the user typed (backlog #38).

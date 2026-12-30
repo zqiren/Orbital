@@ -19,8 +19,9 @@ as ``local_bash`` with ``data.owned_by_subagent``. The main agent's
 follow-up turn after the job ends arrives with no ``query()`` from Orbital.
 
 Contract:
-- a parent-labelled message yields no events and does not touch the
-  dispatch reply, the model or the context figures;
+- a parent-labelled message yields nothing of the worker's (only the steps of
+  that agent's own card, spec 241: test_own_agent_cards_241.py) and does not
+  touch the dispatch reply, the model or the context figures;
 - the main agent's result closes the dispatch at once; outstanding jobs are
   separate state (``background_agents``) cleared by their notification;
 - the follow-up turn is a self turn (``origin="self"``);

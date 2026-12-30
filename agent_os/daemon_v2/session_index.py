@@ -54,7 +54,7 @@ INDEX_VERSION = "10"
 # ``_kind`` tags of daemon bookkeeping rows (spec 112 A6, 124, 146). Some are
 # ``role: "user"`` (the record turn's [MEMORY] ask), but none is the user's
 # own message: they never set ``last_user_at`` and are never replies.
-BOOKKEEPING_KINDS = frozenset({"memory_record", "memory_tidy", "ask_card"})
+BOOKKEEPING_KINDS = frozenset({"memory_record", "memory_tidy", "ask_card", "own_agent"})
 
 
 def is_user_row(rec: dict) -> bool:

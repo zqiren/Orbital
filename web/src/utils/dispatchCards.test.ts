@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import type { DisplayItem } from './chatTransform';
 import {
+  closeOwnerTurn,
   cardLabel,
   endCard,
   ensureLiveCard,
@@ -144,10 +145,14 @@ describe('live cards', () => {
     expect(splitTrailingChildCards(items, 'pi').tail).toHaveLength(0);
   });
 
-  it('a child that ended is not held: the owner\'s next turn (its result) goes after it', () => {
+  it('a card is held while its owner\'s turn is open, ended or not; the owner\'s next turn goes after it', () => {
     const { items } = ensureLiveCard([], { handle: 'codex', initiator: 'worker:claude-code', timestamp: TS });
     const ended = endCard(items, 0, 'completed', TS2, (s) => s);
-    expect(splitTrailingChildCards(ended, 'claude-code').tail).toHaveLength(0);
+    expect(splitTrailingChildCards(ended, 'claude-code').tail).toHaveLength(1);
+    expect(splitTrailingChildCards(closeOwnerTurn(ended, 'claude-code'), 'claude-code').tail).toHaveLength(0);
+    // Still running when its owner's turn ends: the next turn goes below it too.
+    expect(splitTrailingChildCards(closeOwnerTurn(items, 'claude-code'), 'claude-code').tail).toHaveLength(0);
+    expect(closeOwnerTurn(items, 'pi')).toBe(items);
   });
 });
 

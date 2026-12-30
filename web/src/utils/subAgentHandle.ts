@@ -16,3 +16,14 @@ const WORKER_HANDLE_PREFIX = 'worker:';
 export function isWorkerHandle(handle: string | null | undefined): boolean {
   return typeof handle === 'string' && handle.startsWith(WORKER_HANDLE_PREFIX);
 }
+
+/** Spec 241: an agent a worker started itself (`claude-code:<task id>`). */
+export function isOwnAgentHandle(handle: string): boolean {
+  return handle.includes(':') && !isWorkerHandle(handle);
+}
+
+/** The agent whose name and mark a handle wears: an own agent's is the
+ *  worker that started it. */
+export function agentOfHandle(handle: string): string {
+  return isOwnAgentHandle(handle) ? handle.slice(0, handle.indexOf(':')) : handle;
+}

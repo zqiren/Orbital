@@ -14,6 +14,8 @@ import {
   parseDispatchMarker,
   placeReplyUnderCard,
   type DispatchCardItem,
+  closeOwnerTurn,
+  splitTrailingChildCards,
 } from './dispatchCards';
 import { isStatusOnly, statusOf } from './statusTag';
 import { sessionToolCall, type SessionToolCall } from './sessionTools';
@@ -363,8 +365,14 @@ type DisplayItemShape =
       label: string;
       initiator?: string;
       folded?: boolean;
-      /** The model an Orbital worker ran on (batch 1214); none for a CLI agent. */
+      /** The model an Orbital worker ran on (batch 1214), or the type and
+       *  model of an agent Claude Code started itself (spec 241). */
       model?: string;
+      /** The whole brief, when the daemon has it (spec 241). */
+      prompt?: string;
+      /** The turn of the worker that dispatched it is still open: what that
+       *  worker says next goes above the card (dispatchCards.ts). */
+      turn_open?: boolean;
       status: 'running' | 'completed' | 'error' | 'stopped';
       started_at: number;
       ended_at: number | null;
@@ -843,6 +851,7 @@ type SubAgentActivity = Extract<DisplayItem, { type: 'sub_agent_activity' }>;
 /** Spec 195: the terminal kinds that end a dispatch card. `continued` (spec
  *  129, the worker's own turn) and `queue_dropped` (never dispatched) do not. */
 const CARD_END_KINDS = new Set(['completed', 'error', 'failed', 'stopped', 'interrupted']);
+const CARD_STATUSES = new Set(['running', 'completed', 'error', 'stopped']);
 const STARTED_BY_RE = /\(initiated by:\s*([\w:.-]+)\)/;
 
 /**
@@ -1015,7 +1024,7 @@ function isWorkerResultMarker(msg: ChatMessage | undefined, delivery: ChatMessag
 }
 
 /** `_kind` tags of the daemon's own bookkeeping rows (never replies). */
-const BOOKKEEPING_KINDS = new Set(['memory_record', 'memory_tidy', 'ask_card']);
+const BOOKKEEPING_KINDS = new Set(['memory_record', 'memory_tidy', 'ask_card', 'own_agent']);
 /** `_meta.event` of the system rows that answer the user. */
 const REPLY_META_EVENTS = new Set([
   'sub_agent_terminal', 'interaction_required', 'job_terminal', 'start_failed', 'sub_agent_dispatch_failed',
@@ -1903,6 +1912,33 @@ export function transformChatHistory(
       // becomes the card's steps; an Orbital dispatch's final reply is the
       // bubble right under the card (the order a live view builds too).
       const markerMeta = msg._meta;
+      // Spec 241: a worker's next turn, or the end of the one it was in,
+      // releases the cards it dispatched (the live view's `closeOwnerTurn`).
+      // The reply of a turn it began itself is written only here, at its end,
+      // so it is placed above the cards that turn started.
+      const isTerminal = markerMeta?.event === 'sub_agent_terminal';
+      const terminalText = typeof markerMeta?.display_content === 'string' ? markerMeta.display_content : (msg.content ?? '');
+      const turnOwner = typeof markerMeta?.handle === 'string' ? markerMeta.handle
+        : (isTerminal && parseSubAgentSystemMessage(terminalText, msg.timestamp)?.handle) || '';
+      const ownTurnEnd = isTerminal && markerMeta?.kind === 'continued';
+      if (turnOwner && ownTurnEnd) {
+        const reply = terminalReplyBubble(msg, items);
+        const { head, tail } = splitTrailingChildCards(items, turnOwner);
+        if (reply && tail.length > 0) {
+          finalizeCapsule();
+          stampReply(reply, msg);
+          items.splice(0, items.length, ...closeOwnerTurn([...head, reply, ...tail], turnOwner));
+          i++;
+          continue;
+        }
+      }
+      if (turnOwner && (ownTurnEnd || markerMeta?.dispatch_id
+        || (isTerminal && CARD_END_KINDS.has(String(markerMeta?.kind))))) {
+        // In place: `openCards` holds these same objects.
+        for (const it of items) {
+          if (it.type === 'dispatch_card' && it.initiator === `worker:${turnOwner}`) delete it.turn_open;
+        }
+      }
       if (markerMeta && typeof markerMeta.dispatch_id === 'string' && markerMeta.dispatch_id) {
         const markerText =
           typeof markerMeta.display_content === 'string' ? markerMeta.display_content : (msg.content ?? '');
@@ -1921,8 +1957,9 @@ export function transformChatHistory(
             handle,
             label: cardLabel(parsed.preview),
             ...(initiator ? { initiator } : {}),
-            ...(folded ? { folded: true } : {}),
+            ...(folded ? { folded: true, turn_open: true } : {}),
             ...(typeof markerMeta.model === 'string' && markerMeta.model ? { model: markerMeta.model } : {}),
+            ...(typeof markerMeta.prompt === 'string' && markerMeta.prompt ? { prompt: markerMeta.prompt } : {}),
             status: 'running',
             started_at: startedAt,
             ended_at: null,
@@ -1934,6 +1971,12 @@ export function transformChatHistory(
           // The capsule's agent_message row for this send: the card says it.
           const absorbed = absorbDispatchRow(items, items.length - 1);
           if (absorbed.items !== items) items.splice(0, items.length, ...absorbed.items);
+          // An own agent has no terminal row: its marker says how it stands.
+          const applyMarkerStatus = () => {
+            if (!CARD_STATUSES.has(String(markerMeta.status))) return;
+            card.status = markerMeta.status as DispatchCardItem['status'];
+            if (typeof markerMeta.ended_at === 'string') card.ended_at = tsToMs(markerMeta.ended_at);
+          };
           const run = messages[i + 1];
           if (run && run.source === 'sub_agent' && (run.sub_agent_handle ?? '') === handle) {
             renderSubAgentRun(run, card.steps);
@@ -1948,9 +1991,11 @@ export function transformChatHistory(
               const reply = (run.content ?? '').trim() ? (run.content ?? '') : '';
               if (reply && !folded) cardReplies.set(card, { text: reply, timestamp: run.timestamp });
             }
+            applyMarkerStatus();
             i += 2;
             continue;
           }
+          applyMarkerStatus();
           i++;
           continue;
         }
