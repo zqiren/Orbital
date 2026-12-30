@@ -554,7 +554,7 @@ class TestGivingUpOnADeadRelay:
         try:
             began = loop.time()
             assert await pipe.wait_connected(25.0, give_up=True) is False
-            assert 0.5 < loop.time() - began < 5       # a second try, then no more waiting
+            assert 0.5 < loop.time() - began < 12      # a second try, then no more waiting; Windows takes ~2 s to report each refused connection
             assert pipe.last_error
         finally:
             await pipe.stop()
@@ -570,7 +570,7 @@ class TestGivingUpOnADeadRelay:
             await _until(lambda: pipe.last_error is not None)
             began = loop.time()
             assert await pipe.wait_connected(25.0, give_up=True) is False
-            assert loop.time() - began < 5
+            assert loop.time() - began < 12
         finally:
             await pipe.stop()
 
