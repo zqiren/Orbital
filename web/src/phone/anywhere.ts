@@ -84,7 +84,8 @@ export function canMoveOver(via: string | null | undefined, s: AnywhereState): b
 /**
  * The card on the computer (spec 240 §5.3). It rests on the button and never
  * asks for a code by itself.
- * - `working`: the button was pressed, the daemon is turning access on.
+ * - `working`: the button was pressed, the daemon is turning access on. The
+ *   Wi-Fi QR meanwhile (`url`, null until it is there or with no LAN address).
  * - `code`: the any-network QR.
  * - `fallback`: access could not be turned on. The Wi-Fi QR (`url`, null with
  *   no LAN address) with the reason and Retry.
@@ -92,10 +93,16 @@ export function canMoveOver(via: string | null | undefined, s: AnywhereState): b
  */
 export type ConnectCard =
   | { view: 'resting' }
-  | { view: 'working' }
+  | ({ view: 'working' } & WifiCode)
   | { view: 'code'; url: string; expiresIn: number }
-  | { view: 'fallback'; reason: string | null; url: string | null; expiresIn: number }
+  | ({ view: 'fallback'; reason: string | null } & WifiCode)
   | { view: 'error' };
+
+/** The Wi-Fi QR; `url` is null with no LAN address. */
+export interface WifiCode {
+  url: string | null;
+  expiresIn: number;
+}
 
 export type CodeResult =
   | { ok: true; url: string; expiresIn: number }

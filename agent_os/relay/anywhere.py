@@ -96,7 +96,7 @@ class AnywhereConfig:
     renew_check_s: float = _DEFAULT_RENEW_CHECK_S
     renew_retry_s: tuple[float, ...] = RENEW_RETRY_S
     ct_check_s: float = 6 * 3600
-    connect_timeout_s: float = 25.0
+    connect_timeout_s: float = 25.0      # a connection that hangs; refused ones end the wait sooner
 
     @classmethod
     def from_env(cls) -> "AnywhereConfig | None":
@@ -327,7 +327,7 @@ class AnywhereManager:
                 raise AnywhereFailed(self.reason or "internal", self.detail or "")
             pipe = self.pipe
             # A dropped tunnel reconnects by itself: wait for it, restart nothing.
-            if not await pipe.wait_connected(cfg.connect_timeout_s):
+            if not await pipe.wait_connected(cfg.connect_timeout_s, give_up=True):
                 raise AnywhereFailed("relay_refused" if pipe.refused else "relay_unreachable",
                                      pipe.last_error or "no answer from the relay")
             return issue()
@@ -426,7 +426,7 @@ class AnywhereManager:
     async def _obtain(self, first_time: bool) -> None:
         cfg = self.config
         assert cfg is not None and self.pipe is not None
-        if not await self.pipe.wait_connected(cfg.connect_timeout_s):
+        if not await self.pipe.wait_connected(cfg.connect_timeout_s, give_up=first_time):
             reason = "relay_refused" if self.pipe.refused else "relay_unreachable"
             raise AnywhereFailed(reason, self.pipe.last_error or "no answer from the relay")
         key = await asyncio.to_thread(acme_mod.load_or_create_account_key, self.folder)

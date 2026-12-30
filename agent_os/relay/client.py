@@ -49,7 +49,9 @@ MAX_DATA = 16 * 1024
 WINDOW = 256 * 1024
 ACK_EVERY = WINDOW // 4
 _MAX_MESSAGE = 64 * 1024
+BACKOFF_FIRST = 1.0
 BACKOFF_MAX = 30.0
+GIVE_UP_AFTER = 2           # failed connections before a waiting person is told
 
 
 def frame(t: int, sid: int, payload: bytes = b"") -> bytes:
@@ -100,6 +102,10 @@ class RelayPipe:
         self._task: asyncio.Task | None = None
         self._running = False
         self._ready = asyncio.Event()
+        self._backoff = BACKOFF_FIRST
+        self._retry_now = asyncio.Event()
+        self._failed = 0                      # connections that failed or ended
+        self._attempt_over = asyncio.Event()  # set when one connects, fails or ends
         self._txt_lock = asyncio.Lock()
         self._txt_waiter: asyncio.Future | None = None
         self.last_error: str | None = None
@@ -130,18 +136,34 @@ class RelayPipe:
         self._close_streams()
         self._set_ready(False)
 
-    async def wait_connected(self, timeout: float) -> bool:
-        try:
-            await asyncio.wait_for(self._ready.wait(), timeout)
-            return True
-        except asyncio.TimeoutError:
-            return False
+    async def wait_connected(self, timeout: float, give_up: bool = False) -> bool:
+        """Wait until the tunnel is up. ``give_up``: a person is waiting, so
+        try now instead of after the backoff, and stop at ``GIVE_UP_AFTER``
+        failed connections. One that hangs still gets the whole ``timeout``."""
+        failed_before = self._failed
+
+        async def settled() -> None:
+            while not self.connected and not (give_up and self._failed - failed_before >= GIVE_UP_AFTER):
+                self._attempt_over.clear()
+                await self._attempt_over.wait()
+
+        if give_up and not self.connected:
+            self._backoff = BACKOFF_FIRST
+            self._retry_now.set()
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(settled(), timeout)
+        return self.connected
+
+    def _attempt_failed(self) -> None:
+        self._failed += 1
+        self._attempt_over.set()
 
     def _set_ready(self, value: bool) -> None:
         if value == self._ready.is_set():
             return
         if value:
             self._ready.set()
+            self._attempt_over.set()
         else:
             self._ready.clear()
         with suppress(Exception):
@@ -167,7 +189,6 @@ class RelayPipe:
     async def _run(self) -> None:
         import websockets
         from websockets.exceptions import ConnectionClosed
-        backoff = 1.0
         while self._running:
             url = f"wss://{self.relay_host}" + (f":{self.relay_port}" if self.relay_port != 443 else "") + "/v1/tunnel"
             kwargs = dict(ssl=self._ssl(), server_hostname=self.relay_host, max_size=_MAX_MESSAGE,
@@ -179,7 +200,7 @@ class RelayPipe:
                 async with websockets.connect(url, **kwargs) as ws:
                     self._ws = ws
                     await self._handshake(ws)
-                    backoff = 1.0
+                    self._backoff = BACKOFF_FIRST
                     self.last_error = None
                     self.refused = False
                     self._set_ready(True)
@@ -219,8 +240,12 @@ class RelayPipe:
                     waiter.set_exception(ConnectionError("relay connection lost"))
             if not self._running:
                 break
-            await asyncio.sleep(backoff * (0.75 + random.random() / 2))
-            backoff = min(backoff * 2, BACKOFF_MAX)
+            self._attempt_failed()
+            wait = self._backoff * (0.75 + random.random() / 2)
+            self._backoff = min(self._backoff * 2, BACKOFF_MAX)
+            self._retry_now.clear()
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._retry_now.wait(), wait)
 
     async def _handshake(self, ws) -> None:
         from websockets.exceptions import ConnectionClosed

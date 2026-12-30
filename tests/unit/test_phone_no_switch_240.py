@@ -54,6 +54,7 @@ class FakePipe:
         self.started = 0
         self.stopped = 0
         self.waits: list[float] = []
+        self.gave_up: list[bool] = []
         self.closing: asyncio.Event | None = None     # set: ``stop`` waits on it, as a real close does
         FakePipe.made.append(self)
 
@@ -66,8 +67,9 @@ class FakePipe:
         self.stopped += 1
         self.connected = False
 
-    async def wait_connected(self, timeout):
+    async def wait_connected(self, timeout, give_up=False):
         self.waits.append(timeout)
+        self.gave_up.append(give_up)
         return self.connected
 
 
@@ -322,7 +324,8 @@ class TestAskingForACode:
         assert failure.value.reason == "relay_unreachable"
         assert issued == [] and rig.store.anywhere_code_wait() is None
         (pipe,) = FakePipe.made               # it waited for the tunnel; restarted nothing
-        assert pipe.waits == [7.0] and pipe.started == 1 and pipe.stopped == 0
+        assert pipe.waits == [7.0] and pipe.gave_up == [True]      # refused outright: no full wait
+        assert pipe.started == 1 and pipe.stopped == 0
         assert mgr.state == "on" and rig.obtained == 0
 
     async def test_a_dropped_tunnel_that_comes_back_is_waited_for(self, rig):
@@ -334,7 +337,7 @@ class TestAskingForACode:
         pipe.connected = False
         back = asyncio.Event()
 
-        async def wait_connected(timeout):
+        async def wait_connected(timeout, give_up=False):
             await back.wait()
             pipe.connected = True
             return True

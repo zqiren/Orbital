@@ -17,6 +17,7 @@ import {
   useAnywhere,
   type AnywhereState,
   type ConnectCard,
+  type WifiCode,
 } from '../phone/anywhere';
 import PhoneNotificationsRow from './PhoneNotificationsRow';
 import { Smartphone, RefreshCw, Trash2, Wifi, Globe, ICON_STROKE_STRONG } from './icons';
@@ -38,6 +39,19 @@ interface WifiGrant {
 
 const DEFAULT_CODE_TTL_S = 300;
 
+/** The Wi-Fi code for the card. No code reads as no LAN address. */
+async function requestWifiCode(): Promise<WifiCode> {
+  try {
+    const w = await api<WifiGrant>('/api/v2/pairing/wifi-grant', { method: 'POST' });
+    return {
+      url: w.ip ? pairingUrl(window.location, w.ip, w.grant) : null,
+      expiresIn: w.expires_in || DEFAULT_CODE_TTL_S,
+    };
+  } catch {
+    return { url: null, expiresIn: DEFAULT_CODE_TTL_S };
+  }
+}
+
 interface PairPhoneProps {
   /** Counts the presses of the sidebar's phone button (spec 240 §6): each new
    *  value counts as pressing Connect a phone. 0 or absent: no request, so
@@ -49,9 +63,9 @@ interface PairPhoneProps {
  * Settings → Phone. On the computer: one card and the paired phones with
  * Remove. With a relay configured the card rests on **Connect a phone** and
  * never asks for a code by itself (spec 240: opening Settings must not
- * contact the relay); pressing it shows the any-network QR, or the Wi-Fi QR
- * with the reason when any-network access cannot be turned on. With no relay
- * configured the card is the Wi-Fi QR of spec 210, shown on mount. On a
+ * contact the relay); pressing it shows the Wi-Fi QR at once, then the
+ * any-network QR in its place, or the reason beside it when any-network
+ * access cannot be turned on. With no relay configured the card is the Wi-Fi QR of spec 210, shown on mount. On a
  * paired phone: a one-tap move to the any-network address (when paired on
  * Wi-Fi and the computer has it on), its notifications, and the list without
  * Remove (only the computer pairs and removes phones).
@@ -262,7 +276,19 @@ function ConnectPhoneCard({
   const connect = useCallback(async () => {
     const mine = ++seq.current;
     const current = () => alive.current && seq.current === mine;
-    setCard({ view: 'working' });
+    // The Wi-Fi code shows while the any-network one is prepared. Both stay
+    // good: a phone that scanned the Wi-Fi QR just before the swap still
+    // pairs. Retry keeps the last QR up until the new one is there.
+    const last = cardRef.current;
+    setCard({
+      view: 'working',
+      url: last.view === 'fallback' ? last.url : null,
+      expiresIn: last.view === 'fallback' ? last.expiresIn : DEFAULT_CODE_TTL_S,
+    });
+    const wifi = requestWifiCode();
+    void wifi.then((w) => {
+      if (current() && cardRef.current.view === 'working') setCard({ view: 'working', ...w });
+    });
     const r = await requestAnywhereCode();
     if (!current()) return;
     if (r.ok) {
@@ -273,17 +299,8 @@ function ConnectPhoneCard({
       setCard({ view: 'error' });
       return;
     }
-    // Any-network access can't be used now: the Wi-Fi code instead.
-    let url: string | null = null;
-    let expiresIn = DEFAULT_CODE_TTL_S;
-    try {
-      const w = await api<WifiGrant>('/api/v2/pairing/wifi-grant', { method: 'POST' });
-      url = w.ip ? pairingUrl(window.location, w.ip, w.grant) : null;
-      expiresIn = w.expires_in || DEFAULT_CODE_TTL_S;
-    } catch {
-      // no Wi-Fi code either: the reason and Retry still show
-    }
-    if (current()) setCard({ view: 'fallback', reason: r.reason, url, expiresIn });
+    const w = await wifi;
+    if (current()) setCard({ view: 'fallback', reason: r.reason, ...w });
   }, [setCard]);
 
   // The sidebar's phone button counts as pressing Connect a phone. A QR that
@@ -304,8 +321,8 @@ function ConnectPhoneCard({
   }, [on, off, rest]);
 
   // The code expired. No renewal: the button again.
-  const liveUrl = card.view === 'code' || card.view === 'fallback' ? card.url : null;
-  const liveTtl = card.view === 'code' || card.view === 'fallback' ? card.expiresIn : 0;
+  const liveUrl = 'url' in card ? card.url : null;
+  const liveTtl = 'url' in card ? card.expiresIn : 0;
   useEffect(() => {
     if (!liveUrl) return;
     const id = setTimeout(rest, liveTtl * 1000);
@@ -361,7 +378,7 @@ function ConnectPhoneCard({
           </div>
         )}
 
-        {card.view === 'working' && (
+        {card.view === 'working' && !card.url && (
           <div className="p-6 flex items-center justify-center gap-3" data-testid="connect-working">
             <RefreshCw size={16} className="w-4 h-4 text-secondary animate-spin" />
             <span className="text-body text-secondary">{t('pairPhone.anywhere.preparing')}</span>
@@ -376,15 +393,26 @@ function ConnectPhoneCard({
           />
         )}
 
-        {card.view === 'fallback' && (
+        {(card.view === 'fallback' || (card.view === 'working' && card.url)) && (
           <>
-            <div className="px-6 py-3 flex items-center gap-3 border-b border-border">
-              <p className="flex-1 min-w-0 text-caption text-secondary" data-testid="anywhere-fallback">
-                {card.reason && REASON_KEYS[card.reason]
-                  ? t('pairPhone.anywhere.fallback', { reason: t(REASON_KEYS[card.reason]) })
-                  : t('pairPhone.anywhere.fallbackPlain')}
-              </p>
-              {retry}
+            <div className="px-6 py-3 min-h-[60px] flex items-center gap-3 border-b border-border">
+              {card.view === 'working' ? (
+                <>
+                  <RefreshCw size={14} className="w-3.5 h-3.5 shrink-0 text-secondary animate-spin" />
+                  <p className="flex-1 min-w-0 text-caption text-secondary" data-testid="anywhere-preparing">
+                    {t('pairPhone.anywhere.preparingWifi')}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="flex-1 min-w-0 text-caption text-secondary" data-testid="anywhere-fallback">
+                    {card.reason && REASON_KEYS[card.reason]
+                      ? t('pairPhone.anywhere.fallback', { reason: t(REASON_KEYS[card.reason]) })
+                      : t('pairPhone.anywhere.fallbackPlain')}
+                  </p>
+                  {retry}
+                </>
+              )}
             </div>
             {card.url ? (
               <QrPanel

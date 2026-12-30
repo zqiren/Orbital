@@ -55,6 +55,8 @@ interface Daemon {
   devices?: unknown[];
   /** What the code route answers; default a code. A function is called per request. */
   grant?: () => Promise<unknown> | unknown;
+  /** What the Wi-Fi code route answers; default a code. */
+  wifi?: () => Promise<unknown> | unknown;
 }
 
 let calls: { path: string; method: string; body?: string }[] = [];
@@ -70,7 +72,7 @@ function daemon(next: Daemon) {
     if (path === '/api/v2/pairing/me') return { caller: d.caller, via: d.via };
     if (path === '/api/v2/pairing/devices') return d.devices ?? [];
     if (path.startsWith('/api/v2/pairing/devices/') && method === 'DELETE') return undefined;
-    if (path === WIFI_GRANT) return { grant: 'wifigrant', expires_in: 300, ip: '192.168.1.9' };
+    if (path === WIFI_GRANT) return d.wifi ? d.wifi() : { grant: 'wifigrant', expires_in: 300, ip: '192.168.1.9' };
     if (path === '/api/v2/phone/anywhere' && method === 'GET') {
       if (d.anywhere === 'missing') throw new ApiError(404, 'Not Found');
       if (d.anywhere === 'down') throw new TypeError('Failed to fetch');
@@ -106,6 +108,12 @@ async function resting() {
   const button = await screen.findByTestId('connect-phone');
   expect(screen.getByTestId('pair-card').getAttribute('data-view')).toBe('resting');
   return button;
+}
+
+/** The any-network QR. The Wi-Fi one shows first, while it is prepared. */
+async function anyNetworkQr() {
+  await waitFor(() => expect(screen.getByTestId('pair-card').getAttribute('data-view')).toBe('code'));
+  return screen.getByTestId('pair-qr');
 }
 
 async function flush() {
@@ -187,23 +195,96 @@ describe('Settings → Phone on the computer: Connect a phone (spec 240)', () =>
     expect(screen.getByText(/Encrypted end to end/)).toBeTruthy();
   });
 
-  it('press: waits on "Preparing the code…", then the any-network QR from the call\'s own answer', async () => {
+  it('press: the Wi-Fi QR at once with a line, then the any-network QR from the call\'s own answer', async () => {
     let answer!: (v: unknown) => void;
     daemon({ caller: 'computer', anywhere: OFF, grant: () => new Promise((r) => (answer = r)) });
     render(<PairPhone />);
     fireEvent.click(await resting());
-    expect((await screen.findByTestId('connect-working')).textContent).toBe('Preparing the code…');
-    expect(screen.queryByTestId('pair-qr')).toBeNull();
+    expect((await screen.findByTestId('anywhere-preparing')).textContent).toBe(
+      'Still preparing the any-network code. This code works on the same Wi-Fi only',
+    );
+    expect(screen.getByTestId('pair-qr').getAttribute('data-url')).toContain('#pair=wifigrant');
+    expect(screen.getByTestId('pair-card').textContent).toContain('Connect your phone to the same Wi-Fi network');
+    expect(screen.queryByTestId('connect-retry')).toBeNull();
     expect(screen.queryByTestId('connect-phone')).toBeNull();
     expect(posts(GRANT)).toBe(1);
 
     await act(async () => answer({ grant: 'g1', expires_in: 300, url: 'https://k7q2.orbphone.net/#pair=g1' }));
-    const qr = await screen.findByTestId('pair-qr');
+    const qr = await anyNetworkQr();
     expect(qr.getAttribute('data-url')).toBe('https://k7q2.orbphone.net/#pair=g1');
+    expect(screen.getAllByTestId('pair-qr')).toHaveLength(1);
+    expect(screen.queryByTestId('anywhere-preparing')).toBeNull();
     expect(screen.getByTestId('pair-card').textContent).toContain('Any network');
-    // One pairing, one code: never the Wi-Fi grant beside it, and no state watching.
-    expect(posts(WIFI_GRANT)).toBe(0);
+    expect(posts(WIFI_GRANT)).toBe(1);
     expect(posts(GRANT)).toBe(1);
+  });
+
+  it('a Wi-Fi code that arrives after the any-network one does not replace it', async () => {
+    let wifi!: (v: unknown) => void;
+    daemon({ caller: 'computer', anywhere: OFF, wifi: () => new Promise((r) => (wifi = r)) });
+    render(<PairPhone />);
+    fireEvent.click(await resting());
+    await anyNetworkQr();
+    await act(async () => wifi({ grant: 'wifigrant', expires_in: 300, ip: '192.168.1.9' }));
+    expect(screen.getByTestId('pair-qr').getAttribute('data-url')).toBe('https://k7q2.orbphone.net/#pair=g1');
+  });
+
+  it('no LAN address: "Preparing the code…" while it waits', async () => {
+    daemon({
+      caller: 'computer', anywhere: OFF,
+      grant: () => new Promise(() => {}),
+      wifi: () => ({ grant: 'wifigrant', expires_in: 300, ip: null }),
+    });
+    render(<PairPhone />);
+    fireEvent.click(await resting());
+    await flush();
+    expect(screen.getByTestId('connect-working').textContent).toBe('Preparing the code…');
+    expect(screen.queryByTestId('pair-qr')).toBeNull();
+  });
+
+  it('a phone that scans the Wi-Fi QR first: back to the button, and the late any-network code is dropped', async () => {
+    let answer!: (v: unknown) => void;
+    daemon({ caller: 'computer', anywhere: OFF, grant: () => new Promise((r) => (answer = r)) });
+    render(<PairPhone />);
+    fireEvent.click(await resting());
+    await screen.findByTestId('anywhere-preparing');
+    d.devices = [WIFI_PHONE];
+    emit('pairing.changed');
+    await resting();
+    await act(async () => answer({ grant: 'g1', expires_in: 300, url: 'https://k7q2.orbphone.net/#pair=g1' }));
+    expect(screen.getByTestId('connect-phone')).toBeTruthy();
+    expect(screen.queryByTestId('pair-qr')).toBeNull();
+  });
+
+  it('the Wi-Fi code\'s five minutes run from when it was made, not from the failure', async () => {
+    let fail!: (e: unknown) => void;
+    daemon({ caller: 'computer', anywhere: OFF, grant: () => new Promise((_, r) => (fail = r)) });
+    render(<PairPhone />);
+    await resting();
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByTestId('connect-phone'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100_000); });
+    await act(async () => { fail(refused('ca_unreachable')); await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('anywhere-fallback')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(199_000); });
+    expect(screen.getByTestId('pair-qr')).toBeTruthy();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    expect(screen.getByTestId('connect-phone')).toBeTruthy();
+  });
+
+  it('Retry keeps a QR on the card while it asks again', async () => {
+    let n = 0;
+    daemon({
+      caller: 'computer', anywhere: OFF,
+      grant: () => { if (n++ === 0) throw refused('relay_unreachable'); return new Promise(() => {}); },
+      wifi: () => (n < 2 ? { grant: 'wifigrant', expires_in: 300, ip: '192.168.1.9' } : new Promise(() => {})),
+    });
+    render(<PairPhone />);
+    fireEvent.click(await resting());
+    fireEvent.click(await screen.findByTestId('connect-retry'));
+    expect(screen.getByTestId('anywhere-preparing')).toBeTruthy();
+    expect(screen.getByTestId('pair-qr')).toBeTruthy();
   });
 
   it('it failed: the Wi-Fi QR, the reason with "same Wi-Fi only", and Retry asks again', async () => {
@@ -243,36 +324,36 @@ describe('Settings → Phone on the computer: Connect a phone (spec 240)', () =>
     expect(screen.getByTestId('connect-retry')).toBeTruthy();
   });
 
-  it('the daemon went away: "Couldn\'t make the code" with Retry, no Wi-Fi code asked', async () => {
+  it('the daemon went away: "Couldn\'t make the code" with Retry', async () => {
     daemon({ caller: 'computer', anywhere: OFF, grant: () => { throw new TypeError('Failed to fetch'); } });
     render(<PairPhone />);
     fireEvent.click(await resting());
     expect((await screen.findByTestId('connect-error')).textContent).toContain("Couldn't make the code");
-    expect(posts(WIFI_GRANT)).toBe(0);
+    expect(screen.queryByTestId('pair-qr')).toBeNull();
     d.grant = undefined;
     fireEvent.click(screen.getByTestId('connect-retry'));
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
   });
 
   it('a new phone in the list returns the card to the button, with no new request', async () => {
     daemon({ caller: 'computer', anywhere: OFF });
     render(<PairPhone />);
     fireEvent.click(await resting());
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
     d.devices = [ANY_PHONE];
     emit('pairing.changed');
     await resting();
     expect(await screen.findAllByTestId('paired-phone')).toHaveLength(1);
     await flush();
     expect(posts(GRANT)).toBe(1);
-    expect(posts(WIFI_GRANT)).toBe(0);
+    expect(posts(WIFI_GRANT)).toBe(1);
   });
 
   it('removing a phone returns the card to the button: its codes are gone', async () => {
     daemon({ caller: 'computer', anywhere: ON, devices: [WIFI_PHONE, ANY_PHONE] });
     render(<PairPhone />);
     fireEvent.click(await resting());
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
     fireEvent.click(screen.getAllByText('Remove')[0]);
     await waitFor(() => expect(calls.some((c) => c.method === 'DELETE')).toBe(true));
     d.devices = [ANY_PHONE];
@@ -297,14 +378,14 @@ describe('Settings → Phone on the computer: Connect a phone (spec 240)', () =>
     expect(screen.getByTestId('connect-phone')).toBeTruthy();
     await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
     expect(posts(GRANT)).toBe(1);
-    expect(posts(WIFI_GRANT)).toBe(0);
+    expect(posts(WIFI_GRANT)).toBe(1);
   });
 
   it('the link to the daemon comes back after a drop: back to the button', async () => {
     daemon({ caller: 'computer', anywhere: OFF });
     const view = render(<PairPhone />);
     fireEvent.click(await resting());
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
 
     ws.connectionState = 'disconnected';
     view.rerender(<PairPhone />);
@@ -325,7 +406,7 @@ describe('Settings → Phone on the computer: Connect a phone (spec 240)', () =>
     daemon({ caller: 'computer', anywhere: OFF });
     const view = render(<PairPhone />);
     fireEvent.click(await resting());
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
     ws.connectionState = 'connected';
     view.rerender(<PairPhone />);
     await flush();
@@ -337,7 +418,7 @@ describe('Settings → Phone on the computer: Connect a phone (spec 240)', () =>
     daemon({ caller: 'computer', anywhere: OFF, grant: () => new Promise((r) => (answer = r)) });
     render(<PairPhone />);
     fireEvent.click(await resting());
-    await screen.findByTestId('connect-working');
+    await screen.findByTestId('anywhere-preparing');
     emit('pairing.changed'); // a removal in another window: the daemon discards the codes
     await resting();
     await act(async () => answer({ grant: 'g1', expires_in: 300, url: 'https://k7q2.orbphone.net/#pair=g1' }));
@@ -408,7 +489,7 @@ describe('a failed state request is not "no relay configured"', () => {
     expect(posts(WIFI_GRANT)).toBe(0);
   });
 
-  it('a poll fails while "Preparing the code…": the card stays, the answer still lands, no Wi-Fi code', async () => {
+  it('a poll fails while the code is prepared: the card stays, the answer still lands, no second Wi-Fi code', async () => {
     let answer!: (v: unknown) => void;
     daemon({ caller: 'computer', anywhere: OFF, grant: () => new Promise((r) => (answer = r)) });
     render(<PairPhone />);
@@ -416,15 +497,15 @@ describe('a failed state request is not "no relay configured"', () => {
     vi.useFakeTimers();
     fireEvent.click(screen.getByTestId('connect-phone'));
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(screen.getByTestId('connect-working')).toBeTruthy();
+    expect(screen.getByTestId('anywhere-preparing')).toBeTruthy();
     // The daemon says it is turning on; the page polls; the poll fails.
     emit('phone.anywhere.changed', { type: 'phone.anywhere.changed', state: { ...OFF, state: 'turning_on' } });
     d.anywhere = 'down';
     const before = calls.filter((c) => c.path === '/api/v2/phone/anywhere').length;
     await act(async () => { await vi.advanceTimersByTimeAsync(3200); });
     expect(calls.filter((c) => c.path === '/api/v2/phone/anywhere').length).toBeGreaterThan(before);
-    expect(screen.getByTestId('connect-working')).toBeTruthy();
-    expect(posts(WIFI_GRANT)).toBe(0);
+    expect(screen.getByTestId('anywhere-preparing')).toBeTruthy();
+    expect(posts(WIFI_GRANT)).toBe(1);
 
     await act(async () => {
       answer({ grant: 'g1', expires_in: 300, url: 'https://k7q2.orbphone.net/#pair=g1' });
@@ -452,7 +533,7 @@ describe('the sidebar phone button counts as pressing Connect a phone (spec 240 
   it('a card that is mounted again with the same request does not connect by itself', async () => {
     daemon({ caller: 'computer', anywhere: OFF });
     render(<PairPhone connectRequest={1} />);
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
     expect(posts(GRANT)).toBe(1);
     // The card goes away and comes back (the daemon's state flips).
     emit('phone.anywhere.changed', { type: 'phone.anywhere.changed', state: { available: false } });
@@ -476,7 +557,7 @@ describe('the sidebar phone button counts as pressing Connect a phone (spec 240 
   it('a request waiting at mount starts the connect, once', async () => {
     daemon({ caller: 'computer', anywhere: OFF });
     const view = render(<PairPhone connectRequest={1} />);
-    const qr = await screen.findByTestId('pair-qr');
+    const qr = await anyNetworkQr();
     expect(qr.getAttribute('data-url')).toBe('https://k7q2.orbphone.net/#pair=g1');
     // Re-renders with the same request ask for nothing more.
     view.rerender(<PairPhone connectRequest={1} />);
@@ -487,7 +568,7 @@ describe('the sidebar phone button counts as pressing Connect a phone (spec 240 
   it('a second press while the QR is showing keeps it: no second code', async () => {
     daemon({ caller: 'computer', anywhere: OFF });
     const view = render(<PairPhone connectRequest={1} />);
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
     view.rerender(<PairPhone connectRequest={2} />);
     await flush();
     expect(screen.getByTestId('pair-qr').getAttribute('data-url')).toBe('https://k7q2.orbphone.net/#pair=g1');
@@ -498,18 +579,18 @@ describe('the sidebar phone button counts as pressing Connect a phone (spec 240 
     let answer!: (v: unknown) => void;
     daemon({ caller: 'computer', anywhere: OFF, grant: () => new Promise((r) => (answer = r)) });
     const view = render(<PairPhone connectRequest={1} />);
-    await screen.findByTestId('connect-working');
+    await screen.findByTestId('anywhere-preparing');
     view.rerender(<PairPhone connectRequest={2} />);
     await flush();
     expect(posts(GRANT)).toBe(1);
     await act(async () => answer({ grant: 'g1', expires_in: 300, url: 'https://k7q2.orbphone.net/#pair=g1' }));
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
   });
 
   it('a new press after the card went back to the button asks again', async () => {
     daemon({ caller: 'computer', anywhere: OFF });
     const view = render(<PairPhone connectRequest={1} />);
-    await screen.findByTestId('pair-qr');
+    await anyNetworkQr();
     emit('pairing.changed');
     await resting();
     view.rerender(<PairPhone connectRequest={2} />);

@@ -530,6 +530,91 @@ class TestPipe:
         await _until(lambda: _frames(ws, pipe_mod.END, 1))
 
 
+class TestGivingUpOnADeadRelay:
+    """Connect a phone waited the full 25 s on a relay that refused every
+    connection at once (seen by the owner, 2026-12-30)."""
+
+    @staticmethod
+    def _pipe(port):
+        return pipe_mod.RelayPipe("relay.phone.test", identity_mod.MachineIdentity.from_seed(SEED),
+                                  PairEndpoint(), relay_port=port, connect_addr=("127.0.0.1", port))
+
+    @staticmethod
+    def _dead_port():
+        import socket
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    @pytest.mark.asyncio
+    async def test_two_refused_connections_end_the_wait(self):
+        pipe = self._pipe(self._dead_port())
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            began = loop.time()
+            assert await pipe.wait_connected(25.0, give_up=True) is False
+            assert 0.5 < loop.time() - began < 5       # a second try, then no more waiting
+            assert pipe.last_error
+        finally:
+            await pipe.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_wait_during_a_long_backoff_tries_now(self):
+        # A paired phone keeps the tunnel retrying, up to 30 s apart.
+        pipe = self._pipe(self._dead_port())
+        pipe._backoff = 30.0
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            await _until(lambda: pipe.last_error is not None)
+            began = loop.time()
+            assert await pipe.wait_connected(25.0, give_up=True) is False
+            assert loop.time() - began < 5
+        finally:
+            await pipe.stop()
+
+    @pytest.mark.asyncio
+    async def test_a_connection_that_hangs_gets_the_whole_timeout(self):
+        async def silent(reader, writer):
+            await asyncio.sleep(30)                    # accepts, never answers
+
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        pipe = self._pipe(server.sockets[0].getsockname()[1])
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            began = loop.time()
+            assert await pipe.wait_connected(2.0, give_up=True) is False
+            assert loop.time() - began >= 1.9
+        finally:
+            await pipe.stop()
+            server.close()
+
+    @pytest.mark.asyncio
+    async def test_one_failure_then_a_connection_is_a_connection(self, monkeypatch):
+        pipe = self._pipe(1)
+        async def runs():                              # what _run reports, without a network
+            pipe._attempt_failed()
+            await asyncio.sleep(0.01)
+            pipe._set_ready(True)
+        asyncio.ensure_future(runs())
+        assert await pipe.wait_connected(5.0, give_up=True) is True
+
+    @pytest.mark.asyncio
+    async def test_without_give_up_refused_connections_are_waited_out(self):
+        # A certificate request in progress and a renewal keep the long wait.
+        pipe = self._pipe(self._dead_port())
+        loop = asyncio.get_running_loop()
+        pipe.start()
+        try:
+            began = loop.time()
+            assert await pipe.wait_connected(3.0) is False
+            assert loop.time() - began >= 2.9
+        finally:
+            await pipe.stop()
+
+
 class TestPipeAgainstARealSocket:
     """Found in the merged integrated run (2026-12-13): every clean close of
     the tunnel logged ``AttributeError: 'ClientConnection' object has no
@@ -633,12 +718,14 @@ class TestNeverReadable:
         port = s.getsockname()[1]
         s.close()      # nothing listens there
         cfg = AnywhereConfig(relay_host="relay.phone.test", relay_port=port, zone=ZONE,
-                             connect_addr=("127.0.0.1", port), connect_timeout_s=1.0, ct_url=None)
+                             connect_addr=("127.0.0.1", port), ct_url=None)
         seen = []
         mgr = AnywhereManager(tmp_path, _app(), cfg, notify=seen.append)
         issued = []
+        began = asyncio.get_running_loop().time()
         with pytest.raises(AnywhereFailed) as failure:
             await mgr.serve_code(lambda: issued.append(1))
+        assert asyncio.get_running_loop().time() - began < 5       # refused outright: not the 25 s for one that hangs
         assert failure.value.reason == "relay_unreachable"
         assert issued == [] and not mgr.endpoint.ready     # nothing is ever served
         snap = mgr.snapshot()

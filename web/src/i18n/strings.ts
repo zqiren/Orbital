@@ -974,6 +974,7 @@ export const STRINGS = {
   "pairPhone.anywhere.hintAria": { en: "About the connection", zh: "关于连接方式" },
   "pairPhone.anywhere.network": { en: "Any network", zh: "任何网络" },
   "pairPhone.anywhere.preparing": { en: "Preparing the code…", zh: "正在生成二维码…" },
+  "pairPhone.anywhere.preparingWifi": { en: "Still preparing the any-network code. This code works on the same Wi-Fi only", zh: "任何网络都能用的二维码还在生成。这个二维码只能在同一 Wi-Fi 下使用" },
   "pairPhone.anywhere.qrFailed": { en: "Couldn't make the code", zh: "无法生成二维码" },
   "pairPhone.anywhere.reason.caUnreachable": { en: "Can't reach the certificate authority", zh: "连不上证书颁发机构" },
   "pairPhone.anywhere.reason.certificateRefused": { en: "The certificate was refused", zh: "证书申请被拒绝" },
