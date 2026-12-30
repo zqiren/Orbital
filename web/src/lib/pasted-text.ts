@@ -41,7 +41,7 @@ const OPEN_HEAD = '<pasted_text chars="';
 const CLOSE = '\n</pasted_text>';
 const SEP = '\n\n';
 /** What may follow the last block: whitespace and daemon turn notes. */
-const TRAILER_RE = /^(?:\s*<(orbital_turn_note|orbital_picked_step)>[\s\S]*?<\/\1>)*\s*$/;
+const TRAILER_RE = /^(?:\s*<(orbital_turn_note|orbital_picked_step|orbital_supervisor)>[\s\S]*?<\/\1>)*\s*$/;
 
 /** Line count as a person reads it: a final newline starts no new line. */
 export function pastedLineCount(text: string): number {

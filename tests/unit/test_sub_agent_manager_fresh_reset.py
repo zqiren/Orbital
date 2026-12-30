@@ -157,7 +157,7 @@ def _instrument(mgr, *, determine_returns):
         return determine_returns
 
     def _capture_resolve(manifest, config_dict, permission_mode=None,
-                         system_prompt=None, resume_record=None,
+                         resume_record=None,
                          dispatch_mcp=None):
         state["resume_record"] = resume_record
         # Bail out cleanly — the method catches ValueError from transport

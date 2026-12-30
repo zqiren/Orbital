@@ -16,8 +16,11 @@
 - ``GET /pairing/me``: who the guard says is calling (``computer`` | ``phone``,
   and for a phone ``via``: ``wifi`` | ``anywhere``).
 - ``GET /pairing/devices``: name, last used, open connections; never a secret.
-- ``DELETE /pairing/devices/{id}`` (this computer only): forgets the phone and
-  closes its open sockets at once.
+- ``DELETE /pairing/devices/{id}`` (this computer only): forgets the phone,
+  closes its open sockets at once and discards every outstanding grant.
+
+After a pairing and after a removal the any-network rule is checked again
+(spec 240): removing the last any-network phone ends the relay connection.
 
 Who may call what is decided in ``agent_os.api.paired_phones.permits``; the
 routes repeat the computer-only check so they stay closed when mounted
@@ -34,6 +37,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from agent_os.api import paired_phones
+from agent_os.api.routes import phone_anywhere
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +120,10 @@ async def redeem(req: RedeemRequest, request: Request):
     name = _name_from_user_agent(request.headers.get("user-agent", ""))
     phone_id, value = store.add_phone(record, name)
     logger.info("Paired a phone (%s): %s (%s)", record.get("kind", "wifi"), phone_id, name or "unnamed")
-    _changed()
+    try:
+        await phone_anywhere.phones_changed()
+    finally:
+        _changed()       # the phone is paired whatever the rule check did
     resp = JSONResponse({"phone_id": phone_id, "name": name})
     resp.headers.append("set-cookie", paired_phones.cookie_header(value, secure))
     return resp
@@ -150,5 +157,8 @@ async def revoke_paired_device(phone_id: str, request: Request):
     if record is None:
         raise HTTPException(status_code=404, detail="Device not found")
     logger.info("Removed paired phone %s (%d open connection(s) closed)", phone_id, closed)
-    _changed()
+    try:
+        await phone_anywhere.phones_changed()
+    finally:
+        _changed()       # the phone is removed whatever the rule check did
     return {"status": "revoked", "closed_connections": closed}

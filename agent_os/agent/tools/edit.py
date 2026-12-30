@@ -7,7 +7,7 @@
 import json
 import os
 
-from ._path_utils import resolve_safe_in_session
+from ._path_utils import resolve_safe_in_session, topic_refusal
 from .base import Tool, ToolResult
 
 
@@ -44,6 +44,8 @@ class EditTool(Tool):
             resolved = resolve_safe_in_session(self._workspace, self._memory_home, path)
             if resolved is None:
                 return ToolResult(content=f"Error: path outside workspace: {path}")
+            if why := topic_refusal(resolved, self._memory_home or self._workspace):
+                return ToolResult(content=f"Error: could not edit {path}: {why}")
 
             if not os.path.isfile(resolved):
                 return ToolResult(content=f"Error: file not found: {path}")
@@ -93,7 +95,8 @@ class EditTool(Tool):
             # Layer-1 memory files: stamp metadata + enforce format on the
             # resulting content (shared persist path — caps cannot be bypassed
             # via edit). No-op for non-memory files.
-            from agent_os.agent import memory_entries
+            from agent_os.agent import memory_entries, topic_record, topics
+            new_content = topic_record.label_new(self._memory_home or self._workspace, resolved, new_content)
             new_content, warns = memory_entries.process_on_write(self._memory_home or self._workspace, resolved, new_content)
 
             # Spec 065: the write and its version are one step under the
@@ -103,8 +106,8 @@ class EditTool(Tool):
                 with open(resolved, "w", encoding="utf-8") as f:
                     f.write(new_content)
 
-            from agent_os.agent import topics
             topics.after_write(self._memory_home or self._workspace, resolved)
+            warns = [*warns, *topic_record.not_kept(self._memory_home or self._workspace, resolved, new_content)]
 
             out = json.dumps({"path": path, "status": "success", "replacements": 1})
             if warns:

@@ -6,7 +6,7 @@ import {
   formatAskAnswers, parseAskAnswer, parseAskAnswers, plainAnswers, stripTurnNote, type AskAnswer,
 } from '../utils/askAnswer';
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { Clock, Pencil, RotateCw } from './icons';
+import { Clock, GitFork, Pencil, RotateCw, type LucideIcon } from './icons';
 import HintSign from './HintSign';
 import type { DisplayItem } from '../utils/chatTransform';
 import { parseAttachmentsBlock } from '../lib/attachment-parsing';
@@ -38,6 +38,42 @@ type MessageItem = Extract<
   { type: 'user_message' | 'agent_message' | 'sub_agent_message' }
 >;
 
+/** A body cut to five lines; "Show all" only when there is more (spec 241). */
+function Clamped({ children }: { children: ReactNode }) {
+  const t = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return; // jsdom
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, children]);
+  return (
+    <>
+      <div ref={ref} data-testid="clamped-body" className={open ? undefined : 'line-clamp-5'}>
+        {children}
+      </div>
+      {(cut || open) && (
+        <button
+          type="button"
+          data-testid="clamped-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          className="mt-1 text-caption text-secondary hover:text-primary transition-colors"
+        >
+          {open ? t('turn.changed.less') : t('workerPanel.brief.showAll')}
+        </button>
+      )}
+    </>
+  );
+}
+
 interface ChatMessageProps {
   message: MessageItem;
   /**
@@ -47,6 +83,10 @@ interface ChatMessageProps {
    * Falls back to "agent" when empty/undefined.
    */
   agentName?: string;
+  /** Spec 241: signs a sub-agent's message with this instead of its handle. */
+  authorLabel?: string;
+  /** Spec 241: cut a long body to five lines, with "Show all" (a brief). */
+  clamp?: boolean;
   /**
    * Spec 002: absolute project workspace + a handler to open a workspace path
    * in the FilePreviewDrawer. Threaded into MarkdownContent so agent-written
@@ -72,6 +112,9 @@ interface ChatMessageProps {
   onEditSend?: (message: MessageItem, body: string) => void;
   /** Resolves when the resend's request has answered (the button waits). */
   onRetry?: (message: MessageItem) => Promise<unknown> | void;
+  /** 分叉 (spec 230): the last reply of a turn, while the session is idle. */
+  canFork?: boolean;
+  onFork?: (message: MessageItem) => Promise<unknown> | void;
   /** Spec 195: this message waits in a worker's queue behind another task —
    *  a small clock by the time, this reason on hover (tap on a phone). */
   queuedHint?: string;
@@ -108,18 +151,23 @@ const ACTION_BTN =
 // CopyButton's own colour is text-secondary; the row is muted.
 const COPY_BTN = `${ACTION_BTN} !text-muted hover:!text-primary`;
 
-function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
-  const t = useT();
-  // 164 §2.3: a local waiting flag while the send is answered. The ref makes
-  // a double click send once even before the disabled state has rendered.
+/** 重试 and 分叉: a button that waits for its request to answer. */
+function AsyncButton({ testId, label, icon: Icon, onAct }: {
+  testId: string;
+  label: string;
+  icon: LucideIcon;
+  onAct: () => Promise<unknown> | void;
+}) {
+  // 164 §2.3: a local waiting flag while the request is answered. The ref
+  // makes a double click act once even before the disabled state has rendered.
   const [waiting, setWaiting] = useState(false);
   const inFlight = useRef(false);
   return (
     <button
       type="button"
-      data-testid="message-retry"
-      aria-label={t('chat.message.retry')}
-      data-tip={t('chat.message.retry')}
+      data-testid={testId}
+      aria-label={label}
+      data-tip={label}
       disabled={waiting}
       onClick={(e) => {
         e.stopPropagation();
@@ -127,7 +175,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
         inFlight.current = true;
         setWaiting(true);
         void Promise.resolve()
-          .then(() => onRetry())
+          .then(() => onAct())
           .catch(() => undefined)
           .finally(() => {
             inFlight.current = false;
@@ -136,7 +184,7 @@ function RetryButton({ onRetry }: { onRetry: () => Promise<unknown> | void }) {
       }}
       className={ACTION_BTN}
     >
-      <RotateCw size={12} aria-hidden="true" />
+      <Icon size={12} aria-hidden="true" />
     </button>
   );
 }
@@ -400,6 +448,8 @@ function SourceTaskMessage({ task, timestamp }: { task: SourceTask; timestamp: s
 export default function ChatMessage({
   message,
   agentName,
+  authorLabel,
+  clamp = false,
   workspace,
   onOpenPath,
   canEdit = false,
@@ -410,6 +460,8 @@ export default function ChatMessage({
   onEditCancel,
   onEditSend,
   onRetry,
+  canFork = false,
+  onFork,
   queuedHint,
   canUndoSince = false,
   onUndoSince,
@@ -582,7 +634,9 @@ export default function ChatMessage({
                 className={COPY_BTN}
               />
             )}
-            {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
+            {showRetry && (
+              <AsyncButton testId="message-retry" label={t('chat.message.retry')} icon={RotateCw} onAct={() => onRetry(message)} />
+            )}
             {showEdit && (
               <button
                 type="button"
@@ -624,7 +678,7 @@ export default function ChatMessage({
     message.type === 'sub_agent_message' ||
     (message.type === 'agent_message' && message.source && message.source !== 'management' && message.source !== 'user');
   const senderLabel = isSubAgent && message.source
-    ? message.source
+    ? authorLabel ?? message.source
     : (agentName && agentName.trim() ? agentName : t('chat.message.agent'));
 
   // FE-A3: header-only mode. Emitted for content-null assistant turns so the
@@ -638,6 +692,7 @@ export default function ChatMessage({
   const bodyText = displayAgentText(message.content);
   const hasBody = !isHeaderOnly && bodyText.length > 0;
   const showRetry = !isHeaderOnly && canRetry && onRetry !== undefined;
+  const showFork = !isHeaderOnly && canFork && onFork !== undefined;
 
   return (
     <div
@@ -664,12 +719,18 @@ export default function ChatMessage({
           // (negative margin + equal padding) moves that edge out so file
           // cards keep their soft sides, and the text does not move.
           <div className="-mx-4 px-4 -my-1.5 py-1.5 text-body text-primary break-words overflow-x-auto">
-            <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
+            {clamp ? (
+              <Clamped>
+                <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
+              </Clamped>
+            ) : (
+              <MarkdownContent content={bodyText} workspace={workspace} onOpenPath={onOpenPath} />
+            )}
           </div>
         )}
         {/* Header-only rows are an anchor for the capsule that follows and
             carry no body: no row (a copy there would copy nothing). */}
-        {(hasBody || showRetry) && (
+        {(hasBody || showRetry || showFork) && (
           <ActionRow side="left">
             {hasBody && (
               <CopyButton
@@ -679,7 +740,12 @@ export default function ChatMessage({
                 className={COPY_BTN}
               />
             )}
-            {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
+            {showRetry && (
+              <AsyncButton testId="message-retry" label={t('chat.message.retry')} icon={RotateCw} onAct={() => onRetry(message)} />
+            )}
+            {showFork && (
+              <AsyncButton testId="message-fork" label={t('chat.message.fork')} icon={GitFork} onAct={() => onFork(message)} />
+            )}
           </ActionRow>
         )}
       </div>

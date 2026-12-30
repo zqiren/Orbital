@@ -2,16 +2,16 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Runs the small jobs that keep topic pages in order (``agent/topic_tidy``).
+"""Runs the small jobs that keep topics in order (``agent/topic_tidy``).
 
 After a round, never on a clock, and one run per project at a time. With an
 Orbital key the jobs run on it, one after the other. Without one the agent
-pinned to the chat answers a single question per round, on the user's plan:
-a one-off session in an empty folder that sees the notes of that job and
-nothing of the chat (``SubAgentManager.ask_once``). A merge or a clean-up of
-the rules the user clicked runs through either way. An agent that cannot
-answer that way without leaving a session in the user's tool is not asked;
-the notes wait.
+pinned to the chat answers a single question per round, on the account it is
+set up with: a one-off session in an empty folder of its own that sees the
+notes of that job and nothing of the chat (``SubAgentManager.ask_once``). A
+merge the user clicked goes on until it is done, with the old notes still to
+sort first; a click on Sort does not lift the one per round. A terminal agent
+returns no answer and is not asked; the notes wait.
 
 The first time a project's old notes are sorted, the chat gets one line that
 says so and where the copy is. A very large project is asked about first.
@@ -22,47 +22,43 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 import tempfile
 from datetime import datetime, timezone
 
 from agent_os.agent import topic_import, topic_move, topic_rules, topic_tidy, topics
-from agent_os.agent.context import MEMORY_TIDY_KIND, ask_card_row
+from agent_os.agent.context import MEMORY_TIDY_KIND
 
 logger = logging.getLogger(__name__)
 
 JOBS_PER_ROUND = 40               # with a key; a guard, not a target
 JOBS_PER_MERGE = 400              # the user clicked: go on until it is done
-MERGE_FAILURES = 6                # useless answers in a row before a merge stops
+MAX_FAILURES = 6                  # useless answers in a row before a run stops
 ANSWER_TIMEOUT_S = 600.0
+NO_RESPONSE = "(no response)"     # what a transport returns for a turn without a reply, a used-up plan too
+# The lesser model, for the agents where Orbital knows one. The others keep their own.
+MODELS = {"claude-code": "sonnet", "codex": "gpt-6.2-sol"}
 
 ASK = {
     "en": ("This project has about {tokens} tokens of older memory notes. Orbital can sort them into "
-           "topic files; this uses {payer}. Sort them now?",
+           "topics; this uses {payer}. Sort them now?",
            "Sort them", "Leave them",
            "A full copy is already in `{backup}`. If you leave them, agents keep reading the older notes "
-           "in DECISIONS.md and LESSONS.md, and new notes go to topic files. You can start the sorting "
+           "in DECISIONS.md and LESSONS.md, and new notes go into topics. You can start the sorting "
            "later from the project page.",
-           "your Orbital model key", "your {agent} plan"),
-    "zh": ("这个项目有约 {tokens} token 的旧记忆。Orbital 可以把它们按主题整理成文件，整理要读一遍这些记忆，"
+           "your Orbital model key", "the account {agent} is set up with"),
+    "zh": ("这个项目有约 {tokens} token 的旧记忆。Orbital 可以把它们按主题整理，整理要读一遍这些记忆，"
            "用量计入{payer}。现在整理吗？",
            "整理", "先不整理",
            "完整备份已经在 `{backup}`。不整理的话，Agent 继续从 DECISIONS.md 和 LESSONS.md 读旧记忆，"
-           "新记忆写进主题文件。以后可以在项目页开始整理。",
-           "你配置的模型 key", "你的 {agent} 套餐"),
+           "新记忆按主题存放。以后可以在项目页开始整理。",
+           "你配置的模型 key", "你为 {agent} 设置的账号"),
 }
-
-
-def _neutral_folder() -> str:
-    path = os.path.join(tempfile.gettempdir(), "orbital-memory")
-    os.makedirs(path, exist_ok=True)
-    return path
 
 
 class TopicKeeper:
     def __init__(self, manager):
         self._am = manager
-        self._running: set[str] = set()
+        self._running: dict[str, str] = {}     # project -> the job it is at, "" before the first
 
     # -- called by the manager ------------------------------------------------
 
@@ -73,12 +69,12 @@ class TopicKeeper:
             workspace = self._workspace(project_id)
             if not topics.active(workspace) or project_id in self._running:
                 return
-            self._running.add(project_id)
+            self._running[project_id] = ""
             task = asyncio.ensure_future(self._run(project_id, session_id, workspace, handle))
             self._am._background_tasks.add(task)
             task.add_done_callback(self._am._background_tasks.discard)
         except Exception:  # noqa: BLE001 — upkeep never breaks a round
-            self._running.discard(project_id)
+            self._running.pop(project_id, None)
             logger.warning("memory upkeep of %s not started", project_id, exc_info=True)
 
     def _workspace(self, project_id: str) -> str:
@@ -99,12 +95,19 @@ class TopicKeeper:
     def running(self, project_id: str) -> bool:
         return project_id in self._running
 
+    def sorting_old(self, project_id: str) -> bool:
+        """Is the run at the project's own old notes, or about to begin?"""
+        job = self._running.get(project_id)
+        return job is not None and (job == "" or job.startswith(topic_tidy.OLD_NOTES_JOBS))
+
     # -- one run --------------------------------------------------------------
 
     async def _run(self, project_id: str, session_id: str | None, workspace: str,
                    handle: str) -> None:
         from agent_os.agent import memory_editor
         try:
+            if topics.read_state(workspace).get("told") is False:      # ``topic_pages`` has just changed it
+                await self._say_started(project_id, session_id, workspace)
             if topic_tidy.paused(workspace):
                 return
             job = await asyncio.to_thread(topic_tidy.next_job, workspace)
@@ -115,18 +118,19 @@ class TopicKeeper:
             worker = "" if keyed else await self._pinned_worker(handle)
             if not keyed and not worker:
                 return
-            if asking and session_id:
-                await self._ask_user(project_id, session_id, workspace, worker)
+            if asking:
+                await self._ask_user(project_id, workspace, worker)
             if job is None or not memory_editor.claim(workspace):
                 return
             try:
-                ask = await self._key(project_id, workspace, session_id) if keyed else self._plan(worker)
+                ask = await self._key(project_id, workspace, session_id) if keyed else self._agent(worker, workspace)
                 n = failures = 0
                 while job is not None and ask is not None:
                     if keyed and self._over_budget(project_id, workspace):
                         break
-                    if job.key.startswith(("plan", "old:")):
-                        await self._say_started(project_id, session_id, workspace)
+                    self._running[project_id] = job.key
+                    if job.key.startswith(topic_tidy.OLD_NOTES_JOBS):
+                        await self._say_started(project_id, session_id, workspace, worker)
                     done = await topic_tidy.run_job(workspace, job, ask)
                     logger.info("memory upkeep of %s: %s %s (%s)", project_id, job.key,
                                 "done" if done else "failed", worker or "Orbital's key")
@@ -137,7 +141,7 @@ class TopicKeeper:
                     # Read each time: the click can come while a run is going.
                     merge = await asyncio.to_thread(topic_import.merging, workspace)
                     clicked = merge or await asyncio.to_thread(topic_rules.asked, workspace)
-                    if not done and (not clicked or job.unanswered or failures >= MERGE_FAILURES):
+                    if not done and (job.unanswered or failures >= MAX_FAILURES):
                         break
                     if n >= (JOBS_PER_MERGE if clicked else JOBS_PER_ROUND if keyed else 1):
                         break
@@ -151,7 +155,7 @@ class TopicKeeper:
                 with contextlib.suppress(OSError):
                     await asyncio.to_thread(topic_rules.ended, workspace)
             finally:
-                self._running.discard(project_id)
+                self._running.pop(project_id, None)
 
     # -- who answers -----------------------------------------------------------
 
@@ -160,14 +164,22 @@ class TopicKeeper:
         subs = self._am._sub_agent_manager
         slug = handle.split(":", 1)[0]
         return slug if slug and subs is not None and \
-            await asyncio.to_thread(subs.can_ask_once, slug) is True else ""
+            await asyncio.to_thread(subs.can_ask_once, slug, memory=True) is True else ""
 
-    def _plan(self, slug: str):
+    def _agent(self, slug: str, workspace: str):
         async def ask(prompt: str) -> str:
-            return await asyncio.wait_for(
-                self._am._sub_agent_manager.ask_once(slug, prompt, cwd=_neutral_folder()),
-                ANSWER_TIMEOUT_S)
+            # A folder per question: what an agent keeps by folder reaches no
+            # other project. Windows can hold a file for a moment after the stop.
+            with tempfile.TemporaryDirectory(prefix="orbital-memory-", ignore_cleanup_errors=True) as folder:
+                reply = await asyncio.wait_for(
+                    self._am._sub_agent_manager.ask_once(
+                        slug, prompt, cwd=folder, model=MODELS.get(slug), ledger_workspace=workspace),
+                    ANSWER_TIMEOUT_S)
+            return "" if reply == NO_RESPONSE else reply
         return ask
+
+    def _agent_name(self, slug: str) -> str:
+        return getattr(self._am._sub_agent_manager._registry.get(slug), "name", slug)
 
     async def _key(self, project_id: str, workspace: str, session_id: str | None):
         config = await self._am._abuild_agent_config_from_project(project_id)
@@ -210,34 +222,39 @@ class TopicKeeper:
         await retry_session_lock(
             lambda: self._am.persist_mention_message(project_id, session_id, row))
 
-    async def _say_started(self, project_id: str, session_id: str | None, workspace: str) -> None:
-        """The one line: memory is being organized, and a copy exists. A merge
-        clicked before any chat has none to say it in; the next round says it."""
+    async def _say_started(self, project_id: str, session_id: str | None, workspace: str,
+                           worker: str = "") -> None:
+        """The one line: memory is being organized, on whose account when
+        ``worker`` does it, and a copy exists. A merge clicked before any chat
+        has none to say it in; the next round says it."""
         if not session_id:
             return
         state = topics.read_state(workspace)
         if state.get("told") or not state.get("backup"):
             return
         folder = f"orbital/{state['backup']}"
+        agent = self._agent_name(worker) if worker else ""
+        account = f", on the account {agent} is set up with" if agent else ""
         await self._row(project_id, session_id, {
             "role": "system", "source": "daemon", "_kind": MEMORY_TIDY_KIND,
-            "content": f"Organizing this project's memory by topic. A full copy is in {folder}.",
-            "_meta": {"event": "memory_tidy", "outcome": "topics_started", "backup": folder}})
+            "content": f"Organizing this project's memory by topic{account}. A full copy is in {folder}.",
+            "_meta": {"event": "memory_tidy", "outcome": "topics_started", "backup": folder,
+                      **({"agent": agent} if agent else {})}})
         topics.update_state(workspace, told=True)
 
-    async def _ask_user(self, project_id: str, session_id: str | None, workspace: str,
-                        worker: str) -> None:
-        """The one question, as an ordinary ask card."""
+    async def _ask_user(self, project_id: str, workspace: str, worker: str) -> None:
+        """The one question, as an ask of the project: on the To-do page, in
+        no conversation. No conversation asked it, and the round that happened
+        to end first may be a scheduled run nobody is reading."""
         from agent_os.agent import asks
         from agent_os.api.routes.agents_v2 import _card_lang
         state = topics.read_state(workspace)
         if state.get("ask"):
             return
         project = self._am._project_store.get_project(project_id)
-        question, yes, no, detail, key, plan = ASK[_card_lang(project)]
+        question, yes, no, detail, key, account = ASK[_card_lang(project)]
         tokens = round(topic_move.pending_tokens(workspace), -4)
-        manifest = self._am._sub_agent_manager._registry.get(worker) if worker else None
-        payer = plan.format(agent=getattr(manifest, "name", worker)) if worker else key
+        payer = account.format(agent=self._agent_name(worker)) if worker else key
         text = f"{question.format(tokens=f'{tokens:,}', payer=payer)} options: {yes} | {no}"
         opened = await asyncio.to_thread(
             asks.open_ask, topics.orbital_dir(workspace), text,
@@ -245,8 +262,6 @@ class TopicKeeper:
         if opened is None:
             return
         topics.update_state(workspace, ask={"id": opened.id, "yes": yes, "no": no})
-        folded = {a.id: a for a in await asyncio.to_thread(asks.read_asks, topics.orbital_dir(workspace))}
-        await self._row(project_id, session_id, ask_card_row(folded.get(opened.id, opened)))
         ws = getattr(self._am, "_ws", None)
         if ws is not None:
             ws.broadcast(project_id, {"type": "workbench.changed", "project_id": project_id})

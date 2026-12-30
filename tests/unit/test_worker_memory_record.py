@@ -124,9 +124,13 @@ def _completed_meta(handle=HANDLE, **extra):
             "suppress_wake": True, **extra}
 
 
-async def _settle():
-    for _ in range(10):
-        await asyncio.sleep(0)
+async def _settle(mgr, timeout=10):
+    """Wait until the tasks a terminal row started (the record request, the
+    goals card) are done. The request is built partly on a worker thread, so a
+    number of event-loop turns says nothing about whether it went out."""
+    async with asyncio.timeout(timeout):
+        while mgr._background_tasks:
+            await asyncio.wait(set(mgr._background_tasks))
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +193,7 @@ async def test_pinned_worker_completion_sends_the_worker_variant_as_its_next_tur
     status = await mgr.inject_system_message(PROJECT, content, session_id=SID,
                                              meta=_completed_meta())
     assert status == "suppressed"
-    await _settle()
+    await _settle(mgr)
 
     sub.send.assert_awaited_once()
     args, kwargs = sub.send.call_args
@@ -220,7 +224,7 @@ async def test_the_reminders_marker_and_completion_are_tagged_and_do_not_re_trig
     session = _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     dispatch_id = sub.send.call_args.kwargs["dispatch_id"]
 
     # send() fires on_message_routed → the dispatch marker lands with the id.
@@ -234,7 +238,7 @@ async def test_the_reminders_marker_and_completion_are_tagged_and_do_not_re_trig
         PROJECT, "[Sub-agent] codex completed. Summary: nothing to record. Transcript: t.jsonl.",
         session_id=SID,
         meta=_completed_meta(reply="nothing to record"))
-    await _settle()
+    await _settle(mgr)
 
     rows = session.get_messages()
     assert rows[-2]["_kind"] == MEMORY_RECORD_KIND          # the marker
@@ -244,7 +248,7 @@ async def test_the_reminders_marker_and_completion_are_tagged_and_do_not_re_trig
     # A later ordinary completion is untagged and asks again.
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: more work.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     assert session.get_messages()[-2].get("_kind") is None
     assert sub.send.await_count == 2
 
@@ -260,7 +264,7 @@ async def test_worker_dispatched_by_the_manager_is_not_asked(tmp_path):
     mgr._start_loop = AsyncMock()
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=meta)
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
 
@@ -270,7 +274,7 @@ async def test_session_pinned_to_another_worker_is_not_asked_for_this_one(tmp_pa
     _plant_session(mgr, tmp_path, pinned_target="claude-code")
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
 
@@ -281,7 +285,7 @@ async def test_pipe_and_pty_transports_are_not_asked(tmp_path, transport_cls):
     _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
 
@@ -292,7 +296,7 @@ async def test_sdk_and_acp_transports_are_asked(tmp_path, transport_cls):
     _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_awaited_once()
 
 
@@ -310,7 +314,7 @@ async def test_worker_turn_that_wrote_a_memory_file_is_not_asked(tmp_path):
     _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
 
@@ -322,7 +326,7 @@ async def test_worker_turn_with_no_file_changes_is_still_asked_with_none(tmp_pat
     _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_awaited_once()
     assert "Files this turn changed: none\n" in sub.send.call_args.args[2]
 
@@ -335,7 +339,7 @@ async def test_error_and_stopped_terminals_are_not_asked(tmp_path):
         await mgr.inject_system_message(PROJECT, f"[Sub-agent] codex {kind}", session_id=SID,
                                         meta={"event": "sub_agent_terminal", "kind": kind,
                                               "suppress_wake": True})
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
 
@@ -346,11 +350,11 @@ async def test_a_failed_send_leaves_no_pending_tag(tmp_path):
     session = _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     # The next real completion is untagged (nothing is left pending).
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Again.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     completions = [m for m in session.get_messages()
                    if (m.get("_meta") or {}).get("event") == "sub_agent_terminal"]
     assert all(m.get("_kind") is None for m in completions)
@@ -362,9 +366,10 @@ async def test_the_reminder_task_is_strongly_referenced_until_it_finishes(tmp_pa
     reference can be collected mid-flight ("Task was destroyed but it is
     pending"). The manager keeps it in a set that empties itself."""
     mgr, sub = _manager(tmp_path)
-    gate = asyncio.Event()
+    sending, gate = asyncio.Event(), asyncio.Event()
 
     async def slow_send(*args, **kwargs):
+        sending.set()
         await gate.wait()
         return "Message sent to codex. Transcript: t.jsonl"
 
@@ -372,12 +377,12 @@ async def test_the_reminder_task_is_strongly_referenced_until_it_finishes(tmp_pa
     _plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await asyncio.wait_for(sending.wait(), 10)
     assert len(mgr._background_tasks) == 1
     task = next(iter(mgr._background_tasks))
     assert isinstance(task, asyncio.Task) and not task.done()
     gate.set()
-    await _settle()
+    await _settle(mgr)
     assert mgr._background_tasks == set()
 
 
@@ -411,7 +416,7 @@ async def test_completed_terminal_with_a_live_background_shell_sends_no_reminder
     registry = _registry(mgr, ["sleep 25; echo done"])
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: waiting.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
     registry.live_commands.assert_called_with(PROJECT, SID, HANDLE)
 
@@ -471,14 +476,14 @@ async def test_continued_terminal_with_an_empty_registry_sends_one_reminder_span
     _registry(mgr, ["sleep 25"])
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: waiting.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
     # The self turn ends with nothing live underneath → exactly one ask.
     _registry(mgr, [])
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex continued. Summary: v2 is out.",
                                     session_id=SID, meta=_continued_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_awaited_once()
     text = sub.send.call_args.args[2]
     assert "Files this turn changed: src/b.py, src/c.py\n" in text
@@ -526,7 +531,7 @@ async def test_a_shared_transcript_never_lends_another_sessions_turn_to_the_remi
                               "suppress_wake": True}})
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: fixed.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_awaited_once()
     text = sub.send.call_args.args[2]
     assert "Files this turn changed: calc.py\n" in text
@@ -545,7 +550,7 @@ async def test_a_shared_transcript_never_lends_another_sessions_turn_to_the_remi
                               "suppress_wake": True}})
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: ok.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_awaited_once()
     text = sub.send.call_args.args[2]
     assert "Files this turn changed: none\n" in text
@@ -562,13 +567,13 @@ async def test_continued_terminal_with_a_queued_prompt_waits_for_the_next_termin
     sub._prompt_queues = {(PROJECT, SID, HANDLE): ["a queued user prompt"]}
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex continued. Summary: v2 is out.",
                                     session_id=SID, meta=_continued_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
     sub._prompt_queues = {}
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: done.",
                                     session_id=SID, meta=_completed_meta())
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_awaited_once()
 
 
@@ -579,7 +584,7 @@ async def test_continued_terminal_with_cause_error_sends_no_reminder(tmp_path):
     _registry(mgr, [])
     await mgr.inject_system_message(PROJECT, "[Sub-agent] codex continued. Summary: (no output).",
                                     session_id=SID, meta=_continued_meta(cause="error"))
-    await _settle()
+    await _settle(mgr)
     sub.send.assert_not_awaited()
 
 
@@ -603,7 +608,7 @@ async def test_reminder_lock_exhaustion_is_dropped_with_a_warning_naming_the_ses
     with caplog.at_level(logging.WARNING, logger="agent_os.daemon_v2.agent_manager"):
         await mgr.inject_system_message(PROJECT, "[Sub-agent] codex completed. Summary: done.",
                                         session_id=SID, meta=_completed_meta())
-        await _settle()
+        await _settle(mgr)
     sub.send.assert_not_awaited()
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any("memory reminder" in w and locked_path in w and SID in w for w in warnings), warnings

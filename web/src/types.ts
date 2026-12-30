@@ -577,6 +577,8 @@ export interface ChatMessage {
    * "memory_tidy" (spec 124 §3.7 follow-up) on the one daemon system row a
    * memory tidy pass leaves in the session that triggered it; rendered as a
    * collapsed capsule of the files it changed.
+   * "own_agent" (spec 241) on the marker of an agent a worker started itself;
+   * a dispatch card like any other.
    */
   _kind?: string;
   /**
@@ -686,6 +688,9 @@ export interface SessionListEntry {
    * `branch` is null for a detached checkout.
    */
   worktree?: SessionWorktree;
+  /** Supervisor mode is on: the session's agent hands the work to workers.
+   *  Absent = off. */
+  supervisor?: boolean;
   /**
    * The `last_reply_at` the user has checked in this session, from the
    * daemon's checked store (spec 154 §5.1: shared by every device). null =
@@ -1001,8 +1006,11 @@ export interface SubAgentLifecycleEvent {
    *  characters of its brief (the card's title; absent from older daemons). */
   dispatch_id?: string;
   preview?: string;
-  /** Batch 1214: `sub_agent.dispatched` of an Orbital worker — its model. */
+  /** Batch 1214: `sub_agent.dispatched` of an Orbital worker — its model;
+   *  spec 241: of an agent Claude Code started — its type and model. */
   model?: string;
+  /** Spec 241: `sub_agent.dispatched` of a card — the whole brief. */
+  prompt?: string;
   summary?: string;
   error?: string;
   reason?: string;
@@ -1140,6 +1148,8 @@ export interface SubAgentStatusEvent {
   /** The open turn waits on the user's approval (rides with `running`). */
   awaiting_approval?: boolean;
   background_commands?: string[];
+  /** Spec 241: how many of `background_commands` no running card shows. */
+  background_uncarded?: number;
   /** The worker's own permission mode as it reports it (2026-12-09). */
   permission_mode?: string | null;
 }
@@ -1252,6 +1262,16 @@ export interface UserMessageEvent {
   content: string;
   nonce: string;
   timestamp: string;
+  /** Spec 230: a retry. Its row is stored, not drawn. */
+  retry?: boolean;
+}
+
+/** Spec 230: the session was cut before its user message stamped `at`. */
+export interface ChatRewoundEvent {
+  type: 'chat.rewound';
+  project_id: string;
+  session_id?: string;
+  at: string;
 }
 
 export interface AgentNotifyEvent {
@@ -1398,6 +1418,11 @@ export interface LoginInputNeededEvent {
 export interface SubAgentsUpdatedEvent {
   type: 'sub_agents.updated';
   reason?: 'status' | 'models';
+}
+
+// The update card's rows changed (spec 232): read them again.
+export interface AgentUpdatesChangedEvent {
+  type: 'agent_updates.changed';
 }
 
 export interface TriggerCreatedEvent {
@@ -1594,7 +1619,7 @@ export interface PairingChangedEvent {
   type: 'pairing.changed';
 }
 
-/** Spec 211: the "Reach this computer from anywhere" switch changed (global). */
+/** Spec 211/240: the state of any-network phone access changed (global). */
 export interface PhoneAnywhereChangedEvent {
   type: 'phone.anywhere.changed';
   state: import('./phone/anywhere').AnywhereState;
@@ -1624,6 +1649,7 @@ export type WebSocketEvent =
   | SubAgentQueueDroppedEvent
   | SubAgentStatusEvent
   | UserMessageEvent
+  | ChatRewoundEvent
   | AgentNotifyEvent
   | PendingDispatchedEvent
   | PendingCancelledEvent
@@ -1652,6 +1678,7 @@ export type WebSocketEvent =
   | LoginFailedEvent
   | LoginInputNeededEvent
   | SubAgentsUpdatedEvent
+  | AgentUpdatesChangedEvent
   | QuotaUpdatedEvent
   | AccountsUpdatedEvent
   | UpdateAvailableEvent

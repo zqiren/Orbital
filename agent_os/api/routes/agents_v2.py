@@ -36,6 +36,7 @@ from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.skills import SkillLoader
 from agent_os import people
 from agent_os.agent.skill_catalog import SkillCatalog
+from agent_os.agent.supervisor import strip_supervisor
 from agent_os.agents.setup_types import not_ready, status_ready
 from agent_os.daemon_v2.agent_md_seeder import (
     AGENT_MD_FILENAME,
@@ -44,14 +45,18 @@ from agent_os.daemon_v2.agent_md_seeder import (
     seed_project_agent_md,
 )
 from agent_os.daemon_v2.default_skills_installer import install_default_skills
-from agent_os.daemon_v2.sub_agent_transcript import read_sub_agent_summary
+from agent_os.daemon_v2.sub_agent_transcript import (
+    BRIEF_CHUNK, read_sub_agent_briefs, read_sub_agent_summary,
+)
 from agent_os.daemon_v2.provider_errors import ProviderConfigError
+from agent_os.daemon_v2.recap import is_worker_command
 from agent_os.onboarding.deferred_seed import DEFERRED_SEED_FIELD, ensure_project_seeded
 from agent_os.utils.file_lock import (
     FileLockError,
     LOCK_RETRY_DELAYS as _LOCK_RETRY_DELAYS,
     retry_session_lock,
 )
+from agent_os.utils.text_io import read_user_file
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.api import daemon_rows
 from agent_os.api.routes._attachment_formatter import (
@@ -307,6 +312,9 @@ class InjectRequest(BaseModel):
     # An older daemon ignores the field (the to-do just stays session-less).
     todo_id: str | None = None
     attachments: list[InjectAttachment] | None = None
+    # Spec 230: the latest message sent again. Its row is stored
+    # (``_meta.retry``) and answered like any other; the chat does not draw it.
+    retry: bool = False
     # Spec 132: one skill per message, sent as a ``<use_skill>`` block after
     # the attachments block. An old SPA never sends it; an old daemon ignores
     # it (pydantic default).
@@ -328,6 +336,9 @@ class InjectRequest(BaseModel):
     # worktree) or ``{"path": <an existing checkout>}``. Ignored for a session
     # that already exists (the choice is fixed); an older daemon ignores it.
     worktree: InjectWorktree | None = None
+    # Supervisor mode: the composer's toggle, stored on the session. Absent
+    # (a queued item, an automation, an older client) keeps the stored state.
+    supervisor: bool | None = None
 
     @field_validator("content")
     @classmethod
@@ -754,21 +765,22 @@ def _validate_pin_slug(slug: str | None) -> None:
         )
 
 
-def _read_file_or_empty(path: str) -> str:
-    """Read a file and return its content, or empty string if missing."""
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return f.read()
-    except (OSError, FileNotFoundError):
-        return ""
+def _enrich_with_disk_content(result: dict, workspace: str, *, saved: bool = False) -> dict:
+    """Attach project_goals_content and user_directives_content from disk files.
 
-
-def _enrich_with_disk_content(result: dict, workspace: str) -> dict:
-    """Attach project_goals_content and user_directives_content from disk files."""
+    An unreadable file fails the request, unless the request has already
+    ``saved`` something: then its field is left out.
+    """
     from agent_os.agent.project_paths import ProjectPaths
     pp = ProjectPaths(workspace)
-    result["project_goals_content"] = _read_file_or_empty(pp.project_goals)
-    result["user_directives_content"] = _read_file_or_empty(pp.user_directives)
+    for field, path in (("project_goals_content", pp.project_goals),
+                        ("user_directives_content", pp.user_directives)):
+        try:
+            result[field] = read_user_file(path)
+        except OSError:
+            if not saved:
+                raise
+            logger.warning("could not read %s", path, exc_info=True)
     return result
 
 
@@ -783,6 +795,7 @@ def _write_workspace_file(workspace: str, filename: str, content: str) -> None:
         filepath = pp.user_directives
     else:
         filepath = os.path.join(pp.instructions_dir, filename)
+    read_user_file(filepath)  # raises: never replace a file nobody could be shown
     with open(filepath, "w", encoding="utf-8") as f:
         f.write(content)
 
@@ -1318,7 +1331,7 @@ async def update_project(project_id: str, body: ProjectUpdate):
     updated = _project_store.get_project(project_id)
     await _warm_agent_status()
     result = _redact_project(updated)
-    _enrich_with_disk_content(result, workspace)
+    _enrich_with_disk_content(result, workspace, saved=True)
     # P3-F coupled removal: no ``budget_spent_usd`` flatten in the PUT response.
     # P2-D: surface the reset outcome (codes only) so the frontend can read the
     # ``not_total_mode`` no-op code. None when no reset was requested this PUT.
@@ -1357,7 +1370,7 @@ async def resolve_unsandboxed_run(project_id: str, run_id: str,
         raise HTTPException(status_code=404, detail="No pending unsandboxed run with that id")
     run_output = updated.pop("run_output", None) if isinstance(updated, dict) else None
     result = _redact_project(_project_store.get_project(project_id) or updated)
-    _enrich_with_disk_content(result, project.get("workspace", ""))
+    _enrich_with_disk_content(result, project.get("workspace", ""), saved=True)
     if run_output is not None:
         result["run_output"] = run_output
     return result
@@ -1943,12 +1956,27 @@ async def inject_message(project_id: str, req: InjectRequest):
     the session read up to what was there before it (spec 228), whichever
     client sent it. A script's send carries none and clears nothing."""
     if not req.nonce:
-        return await _inject_message(project_id, req)
+        return await _send_or_reopen(project_id, req)
     from agent_os.api.routes import workbench as workbench_routes
     seen = await workbench_routes.latest_reply(project_id, req.session_id)
-    body = await _inject_message(project_id, req)
+    body = await _send_or_reopen(project_id, req)
     await workbench_routes.mark_read(project_id, seen)
     return body
+
+
+async def _send_or_reopen(project_id: str, req: InjectRequest):
+    """A refused send delivered nothing: the asks it answered are open again
+    (each only while this answer is still what closed it), so the words can
+    be sent again from the card or the To-do page they were typed on."""
+    try:
+        return await _inject_message(project_id, req)
+    except HTTPException:
+        answers = _answers_of(req)
+        if answers:
+            from agent_os.api.routes.workbench import reopen_answers
+            await asyncio.to_thread(reopen_answers, project_id, [
+                {"id": ask_id, "answer": words, "closed": True} for ask_id, words in answers])
+        raise
 
 
 def _answers_of(req: InjectRequest) -> list[tuple[str, str]]:
@@ -1968,6 +1996,19 @@ async def _inject_message(project_id: str, req: InjectRequest):
         where = body.get("project_id", project_id) if isinstance(body, dict) else project_id
         await _link_todo(where, req.session_id, req.todo_id)
         return body
+    # Spec 230: counted before the gate below and until the send has returned,
+    # so an edit in place never cuts the chat under it.
+    begin = getattr(_agent_manager, "begin_send", None)
+    if not callable(begin):
+        return await _deliver_message(project_id, req)
+    begin(project_id, req.session_id)
+    try:
+        return await _deliver_message(project_id, req)
+    finally:
+        _agent_manager.end_send(project_id, req.session_id)
+
+
+async def _deliver_message(project_id: str, req: InjectRequest):
     # Verify project exists before attempting inject
     project = _project_store.get_project(project_id)
     if project is None:
@@ -2120,7 +2161,15 @@ async def _inject_message(project_id: str, req: InjectRequest):
             if to_manager else None)
         skill_prefix = format_skill_prefix(entry["name"], entry["path"],
                                            inline_body=inline_body)
-    effective_content = attach_prefix + skill_prefix + req.content
+    # A retried message comes back with the line it was sent with; the line of
+    # this send is decided afresh below.
+    effective_content = strip_supervisor(attach_prefix + skill_prefix + req.content)
+    # Supervisor mode: the line at the end of the message as the model reads
+    # it. A worker's own command (`/compact`) goes out alone, so it gets none.
+    supervisor_line, new_supervisor = await _agent_manager.supervise_message(
+        project_id, req.session_id, req.target, req.supervisor,
+        alone=bool(req.target) and is_worker_command(effective_content))
+    turn_note += supervisor_line
 
     if req.target and _sub_agent_manager is not None:
         # Route to sub-agent (Path B: a direct send — the composer pin).
@@ -2146,6 +2195,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
             user_msg["nonce"] = req.nonce
         if attachment_dicts is not None:
             user_msg["attachments"] = attachment_dicts
+        if req.retry:
+            user_msg["_meta"] = {"retry": True}
         # Persist the authored user message BEFORE dispatch, and adopt the
         # resolved concrete session id for dispatch + ack + lifecycle. A pure
         # resolve-then-append: it never starts/queues the management loop.
@@ -2158,12 +2209,17 @@ async def _inject_message(project_id: str, req: InjectRequest):
         # running in this chat, the row is HELD and written by send() when
         # the prompt actually goes out (at once, or after the task it waits
         # behind), so a waiting message is not in the chat until it is sent.
-        # A send that spawns the worker keeps the old order (row first).
+        # A send that spawns the worker keeps the old order (row first), and
+        # so does one an agent update holds in a conversation that does not
+        # exist yet: the row is what creates it.
         held_row = None
         holds = getattr(_sub_agent_manager, "holds_user_rows", None)
         if (isinstance(inject_session_id, str) and inject_session_id
                 and callable(holds)
-                and holds(project_id, inject_session_id, req.target) is True):
+                and holds(project_id, inject_session_id, req.target) is True
+                and (_sub_agent_manager.is_updating(req.target) is not True
+                     or await asyncio.to_thread(_agent_manager.session_has_messages,
+                                                project_id, inject_session_id))):
             from agent_os.daemon_v2.sub_agent_manager import HeldUserRow
 
             async def _persist_held(row, _sid=inject_session_id):
@@ -2317,6 +2373,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
         position_of = getattr(_sub_agent_manager, "queued_position", None)
         position = (position_of(project_id, mention_session_id, req.target, dispatch_id)
                     if callable(position_of) else None)
+        if new_supervisor:
+            await _agent_manager.store_supervisor(project_id, req.session_id, new_supervisor)
         if isinstance(position, int) and position > 0:
             body = {"status": "queued_behind", "handle": req.target,
                     "dispatch_id": dispatch_id, "position": position}
@@ -2346,6 +2404,7 @@ async def _inject_message(project_id: str, req: InjectRequest):
                 session_id=req.session_id,
                 **({"routed_by": req.routed_by} if req.routed_by else {}),
                 **({"worktree": new_worktree} if new_worktree else {}),
+                **({"row_meta": {"retry": True}} if req.retry else {}),
                 # A message that queues keeps its attachments and the asks it
                 # answers (in memory) so the composer's queue block can put
                 # both back on edit.
@@ -2361,6 +2420,8 @@ async def _inject_message(project_id: str, req: InjectRequest):
             await _drop_unused_worktree(project_id, req.session_id, new_worktree)
             raise HTTPException(status_code=400,
                                 detail=provider_error_detail(e))
+        if new_supervisor:
+            await _agent_manager.store_supervisor(project_id, req.session_id, new_supervisor)
         # inject_message returns either a str (legacy: "queued"/"delivered"/
         # "started") or a dict (new: auto-deny-on-paused-approval branch,
         # includes status + approval_dismissed + dismissed_tool_call_id).
@@ -3263,38 +3324,54 @@ async def patch_project_sub_agent_params(project_id: str, req: SubAgentParamsReq
 
 
 class ForkSessionRequest(BaseModel):
-    """Spec 156 §5.3: ``at`` is the edited user row's ``timestamp`` exactly
-    as the chat history returned it; ``name`` is the display name the
-    client built (``{name} · 改自 HH:MM``)."""
-    at: str
+    """``at`` is a user row's ``timestamp`` exactly as the chat history
+    returned it: cut before it. Omitted: the whole chat. ``name`` is the
+    fork's display name, built by the client. ``in_place`` (spec 230): cut
+    this session itself, for an edited message; needs ``at``."""
+    at: str | None = None
     name: str | None = None
+    in_place: bool = False
 
 
 @router.post("/agents/{project_id}/sessions/{session_id}/fork")
 async def fork_session(project_id: str, session_id: str, req: ForkSessionRequest):
-    """Spec 156: edit a sent message → a new session with the history before
-    it. The parent session is read, never written. The edited message is not
-    sent here: the client sends it into the returned session with the
-    ordinary send, so the optimistic bubble, queueing, pinned dispatch and
-    recap are the ones every send uses. (Retry, spec 164 §2.3, is a plain
-    same-session send and never comes here.)
+    """Fork (spec 230 §5.3): a new session with the history before ``at``, or
+    all of it; this session is read, never written, and the new one is marked
+    read. With ``in_place`` (§5.1) an edited message: this session itself is
+    cut before ``at``. Neither sends anything: the client sends the edited
+    message into the same session with the ordinary send, so the optimistic
+    bubble, queueing, pinned dispatch and recap are the ones every send uses.
 
     - 404 ``Project not found`` / ``Session not found`` / ``message_not_found``
-    - 409 ``session_running`` while the manager or a worker turn is running
-    - 400 ``message_not_editable`` for an automation's or a queue item's row
+    - 409 ``session_running`` while the manager or a worker turn is running;
+      in place also for background work, a send in flight, or a worker whose
+      stop was not confirmed
+    - 400 ``at_required`` / ``message_not_editable`` (an automation's or a
+      queue item's row), in place only
     - 503 while the session file stays locked
-    - 200 ``{session_id, session_uuid, target, name}``
+    - 200 ``{session_id, session_uuid, target}``, and ``name`` for a fork
     """
     from agent_os.agent.session import (
         ForkError, ForkMessageNotFound, ForkSessionRunning,
     )
     if _project_store is not None and _project_store.get_project(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    if req.in_place and not req.at:
+        raise HTTPException(status_code=400, detail="at_required")
     await _materialize_if_imported(project_id, session_id)
     try:
-        return await _agent_manager.fork_session(
-            project_id, session_id, at=req.at,
+        if req.in_place:
+            return await _agent_manager.rewind_session(
+                project_id, session_id, at=req.at)
+        forked = await _agent_manager.fork_session(
+            project_id, session_id, at=req.at or None,
             name=(req.name or "").strip() or None)
+        # It ends with a reply the user has just forked from: not news.
+        from agent_os.api.routes import workbench as workbench_routes
+        await workbench_routes.mark_read(
+            project_id, await workbench_routes.latest_reply(
+                project_id, forked["session_id"]))
+        return forked
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Session not found")
     except ForkSessionRunning as exc:
@@ -4217,7 +4294,8 @@ _SUB_AGENT_DISPATCH_RE = re.compile(
 )
 
 
-def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
+def _interleave_sub_agent_summaries(messages: list[dict],
+                                    own_agents_running=frozenset()) -> list[dict]:
     """Inline each sub-agent dispatch's per-turn final message as a display bubble.
 
     Identity join (TASK-dispatch-id-pairing): a dispatch marker (the
@@ -4286,6 +4364,14 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
       piece follows its steered row (stamped with that row's time), so the
       worker's reply sits below the question it answers. In flight too.
 
+    - Spec 241: a marker whose transcript opens with the dispatch's brief is
+      returned with it as ``_meta.prompt``. The marker of an agent the worker
+      started itself (``_kind: own_agent``) also gets ``_meta.status`` and
+      ``ended_at``: it has no terminal row, so its transcript's boundary says
+      how it ended. With no boundary it runs while its dispatch id is in
+      ``own_agents_running``, else it went with its worker (``stopped``). Its
+      steps are attached however it ended.
+
     Read-only and best-effort: a missing/unreadable transcript is a no-op.
     Operates on the already-paginated page, so it never changes the total-count
     math — and it NEVER persists. The full text lives ONLY on this display
@@ -4294,6 +4380,7 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
     """
     out: list[dict] = []
     slices_by_path: dict[str, "list | None"] = {}
+    briefs_by_path: dict[str, dict] = {}
     seen_dispatch_keys: set[tuple[str, str]] = set()
     steered = _steered_rows(messages)
     # Steered row index -> the piece of its dispatch's turn drawn after it.
@@ -4324,17 +4411,30 @@ def _interleave_sub_agent_summaries(messages: list[dict]) -> list[dict]:
                     transcript_path, include_in_flight=True)
             except Exception:
                 slices_by_path[transcript_path] = None
-        slices = slices_by_path[transcript_path]
-        if not slices:
-            # No transcript on disk (missing/unreadable).
-            continue
+            try:
+                briefs_by_path[transcript_path] = read_sub_agent_briefs(transcript_path)
+            except (OSError, ValueError):
+                briefs_by_path[transcript_path] = {}
+        slices = slices_by_path[transcript_path] or []
         turn = next((t for t in slices if t.get("dispatch_id") == dispatch_id), None)
+        own = msg.get("_kind") == "own_agent"
+        shown: dict = {}
+        if briefs_by_path[transcript_path].get(dispatch_id):
+            shown["prompt"] = briefs_by_path[transcript_path][dispatch_id]
+        if own and turn is not None and turn.get("status"):
+            shown.update(status=turn["status"], ended_at=turn["ended_at"])
+        elif own:
+            shown["status"] = ("running" if dispatch_id in own_agents_running
+                               else "stopped")
+        if shown:
+            out[-1] = {**msg, "_meta": {**meta, **shown}}
         if turn is None:
             # Still in flight (no closing boundary yet) or an unknown id.
             continue
-        in_flight = (bool(turn.get("in_flight"))
+        in_flight = (shown["status"] == "running" if own
+                     else bool(turn.get("in_flight"))
                      and not _dispatch_ended_in_session(messages, idx))
-        if in_flight:
+        if in_flight or own:
             if (not turn.get("tool_rows") and not turn.get("thinking")
                     and not turn.get("stream_rows")):
                 continue  # nothing to show yet
@@ -4671,7 +4771,10 @@ async def chat_history(
         # Inline each dispatched sub-agent's run summary (tools/duration/
         # response) read from its own transcript, so the management chat shows
         # what the sub-agent actually did. Offloaded — does blocking disk I/O.
-        messages = await asyncio.to_thread(_interleave_sub_agent_summaries, messages)
+        messages = await asyncio.to_thread(
+            _interleave_sub_agent_summaries, messages,
+            _sub_agent_manager.own_agents_running()
+            if _sub_agent_manager is not None else frozenset())
         resp = JSONResponse(content=_for_client(messages))
         resp.headers["X-Total-Count"] = str(total)
         return resp
@@ -4686,9 +4789,10 @@ async def chat_history(
         )
         # Normalize transcript entries to chat message format, dropping the
         # turn_complete boundary rows (empty per-turn delimiters consumed only
-        # by the session-filtered split — never user-facing, must not render).
+        # by the session-filtered split — never user-facing, must not render)
+        # and the brief rows (not the agent's words).
         for entry in raw_entries:
-            if entry.get("chunk_type") == "turn_complete":
+            if entry.get("chunk_type") in ("turn_complete", BRIEF_CHUNK):
                 continue
             entry.setdefault("role", "agent")
             sub_entries.append(entry)
@@ -6109,6 +6213,8 @@ async def sub_agents_status(project_id: str, session_id: str | None = None):
     for a in agents:
         a["background_commands"] = _sub_agent_manager.background_commands(
             project_id, sid, a["handle"])
+        a["background_uncarded"] = _sub_agent_manager.background_uncarded(
+            project_id, sid, a["handle"])
     return {"session_id": sid, "agents": agents}
 
 
@@ -6122,7 +6228,10 @@ async def stop_sub_agent(project_id: str, handle: str,
         raise HTTPException(status_code=503, detail="Sub-agent manager not available")
     # A native worker (``worker:<id>-<n>``, an Orbital worker's card) is
     # stoppable too (batch 1214 round 2); still no dots or slashes.
-    if not (_AGENT_SLUG_RE.match(handle) or _WORKER_HANDLE_RE.match(handle)):
+    # So is one agent a worker started itself (``claude-code:<task>``, spec 241).
+    own_agent = (not handle.startswith("worker:")
+                 and _OWN_AGENT_HANDLE_RE.match(handle))
+    if not (_AGENT_SLUG_RE.match(handle) or _WORKER_HANDLE_RE.match(handle) or own_agent):
         raise HTTPException(status_code=400, detail="Invalid agent handle")
     sid = session_id or _agent_manager.current_holder_session_id(project_id)
     if sid is None:
@@ -6130,8 +6239,17 @@ async def stop_sub_agent(project_id: str, handle: str,
             status_code=409,
             detail="No active session for this project — nothing to stop",
         )
-    result = await _sub_agent_manager.stop_for_user(
-        project_id, handle, session_id=sid)
+    if own_agent:
+        try:
+            result = await _sub_agent_manager.stop_own_agent(
+                project_id, handle, session_id=sid)
+        except Exception as exc:
+            logger.warning("stop of %s failed", handle, exc_info=True)
+            raise HTTPException(
+                status_code=502, detail="The agent could not be stopped") from exc
+    else:
+        result = await _sub_agent_manager.stop_for_user(
+            project_id, handle, session_id=sid)
     result["session_id"] = sid
     return result
 
@@ -6179,8 +6297,9 @@ async def sub_agent_transcript(project_id: str, handle: str,
     # turn_complete rows are empty-content turn-boundary instrumentation
     # (ProcessManager._append_turn_boundary) — never rendered anywhere else
     # in the codebase (the /chat unfiltered merge drops them too); must not
-    # leak into the drill-in playback.
-    entries = [e for e in raw_entries if e.get("chunk_type") != "turn_complete"]
+    # leak into the drill-in playback. Nor a brief (not the agent's words).
+    entries = [e for e in raw_entries
+               if e.get("chunk_type") not in ("turn_complete", BRIEF_CHUNK)]
 
     kind = "worker" if handle.startswith("worker:") else "cli"
 
@@ -6266,10 +6385,6 @@ class MergeAgentNotesRequest(BaseModel):
     agent: str = ""             # the agent pinned to the chat, "" for none
 
 
-class AgentNotesRulesRequest(BaseModel):
-    ids: list[str] = []         # the ticked notes; none is an answer too
-
-
 def _topic_workspace(project_id: str) -> str:
     """The project's folder when its memory is kept in topic files, else ""."""
     from agent_os.agent import topics
@@ -6284,11 +6399,11 @@ async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
     from agent_os.agent import topic_import, topic_rules, topic_tidy
     if not workspace:
         return {"active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0,
-                "sorting": False, "own_rules": None}
-    folders, rules, left_out, unsorted, sorting, own_rules = await asyncio.to_thread(
-        lambda: (topic_import.folders(workspace), topic_import.rule_offers(workspace),
-                 topic_import.left_out(workspace), topic_tidy.waiting_to_sort(workspace),
-                 topic_tidy.sorting(workspace),
+                "sorting": False, "sort_left": 0, "own_rules": None}
+    folders, left_out, unsorted, sorting, sort_left, own_rules = await asyncio.to_thread(
+        lambda: (topic_import.folders(workspace), topic_import.left_out(workspace),
+                 topic_tidy.waiting_to_sort(workspace), topic_tidy.sorting(workspace),
+                 topic_tidy.sort_left(workspace),
                  topic_rules.card(workspace, _agent_manager.user_file_paths())))
     keeper = _agent_manager.topic_keeper
     if not keeper.running(project_id):         # nobody is at it: it stopped before the end
@@ -6298,14 +6413,18 @@ async def _agent_notes(project_id: str, workspace: str, agent: str) -> dict:
     return {"active": True,
             "runs_on": await keeper.merge_runs_on(project_id, agent),
             "folders": [{k: v for k, v in f.items() if k not in ("path", "unread")} for f in folders],
-            "rules": rules, "left_out": left_out, "unsorted": unsorted,
-            "sorting": sorting and keeper.running(project_id), "own_rules": own_rules}
+            "rules": [],                       # always empty; an older phone page requires the key
+            "left_out": left_out, "unsorted": unsorted,
+            "sorting": sorting and keeper.running(project_id),
+            "sort_left": sort_left if keeper.sorting_old(project_id) else 0, "own_rules": own_rules}
 
 
 @router.get("/projects/{project_id}/agent-notes")
 async def list_agent_notes(project_id: str, agent: str = ""):
     """The notes other agents keep about this project on this computer, and
     how far merging them is. Looks at files only: no agent and no model.
+    ``sort_left``: the project's own old notes still to sort, while that is
+    what is being done; a merge goes on after them.
     ``runs_on``: who would merge, "" for Orbital's key, the pinned agent, or
     null when neither can."""
     return await _agent_notes(project_id, _topic_workspace(project_id), agent)
@@ -6371,21 +6490,6 @@ async def agent_notes_left_out_seen(project_id: str, req: MergeAgentNotesRequest
     if workspace:
         await asyncio.to_thread(topic_import.left_out_seen, workspace)
     return await _agent_notes(project_id, workspace, req.agent)
-
-
-@router.post("/projects/{project_id}/agent-notes/rules")
-async def answer_agent_notes_rules(project_id: str, req: AgentNotesRulesRequest):
-    """Which of the merged notes are the user's rules."""
-    from agent_os.agent import memory_editor, topic_import, topics
-    workspace = _topic_workspace(project_id)
-    if not workspace:
-        raise HTTPException(status_code=409, detail="Nothing to answer")
-    try:
-        async with memory_editor.record_lock(workspace):
-            kept = await asyncio.to_thread(topic_import.answer_rules, workspace, req.ids)
-    except topics.ReadOnly:
-        raise HTTPException(status_code=409, detail="The project rules file cannot be changed") from None
-    return {"kept": kept}
 
 
 @router.get("/projects/{project_id}/sub-agent-memory")
@@ -6461,6 +6565,8 @@ async def list_sub_agent_memory(project_id: str):
 _AGENT_SLUG_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 # ``native_worker.make_worker_handle``: ``worker:<id>-<index>``.
 _WORKER_HANDLE_RE = re.compile(r"^worker:[A-Za-z0-9_]+-[0-9]+$")
+# An agent a worker started itself: ``<worker's slug>:<its task id>``.
+_OWN_AGENT_HANDLE_RE = re.compile(r"^[A-Za-z0-9_-]+:[A-Za-z0-9_-]+$")
 
 
 @router.put("/projects/{project_id}/sub-agent-memory/{agent_slug}")

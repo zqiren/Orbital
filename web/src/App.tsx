@@ -18,6 +18,8 @@ import { useWebSocket, type ConnectionState } from './hooks/useWebSocket';
 import { listenForPathCheckInvalidation } from './utils/pathCheckStore';
 import { bumpPricingVersion } from './budget/pricingVersion';
 import UpdatePill from './components/UpdatePill';
+import AgentUpdateCard from './components/AgentUpdateCard';
+import { useAgentUpdates } from './hooks/useAgentUpdates';
 import type {
   AgentRunStatus,
   ApprovalRequestEvent,
@@ -51,7 +53,7 @@ import SettingsModalPage from './components/SettingsModalPage';
 import PricingEditorPage from './components/PricingEditorPage';
 import ChatTab from './components/ChatTab';
 import ErrorBoundary from './components/ErrorBoundary';
-import GlobalSettings, { requestedSettingsSection } from './components/GlobalSettings';
+import GlobalSettings, { requestedPhoneConnect, requestedSettingsSection } from './components/GlobalSettings';
 import NewSessionPage from './components/NewSessionPage';
 import WorkbenchPage from './components/WorkbenchPage';
 import TodoPage from './components/TodoPage';
@@ -142,6 +144,16 @@ export default function App() {
   // event's detail.section). Kept beside the route rather than in it: only
   // the window event carries one, and the settings route stays a bare name.
   const [globalSettingsSection, setGlobalSettingsSection] = useState<string | undefined>(undefined);
+  // Counts the events, so one that names the section already asked for (the
+  // sidebar's phone button, pressed again after scrolling away) scrolls again.
+  const [globalSettingsScrollRequest, setGlobalSettingsScrollRequest] = useState(0);
+  // Counts the events that also ask to connect a phone (the sidebar's phone
+  // button). Back to 0 on leaving Settings, so a later visit by any other
+  // way finds no request waiting.
+  const [phoneConnectRequest, setPhoneConnectRequest] = useState(0);
+  useEffect(() => {
+    if (route.name !== 'settings') setPhoneConnectRequest(0);
+  }, [route.name]);
   // The desktop sidebar (2026-12-24) is on every route and never folds by
   // itself. ⌘B / Ctrl+B folds it to a 20px rail and back, per device; the
   // attribute tells a maximized document where the sidebar ends (index.css).
@@ -446,6 +458,9 @@ export default function App() {
     setMobileView('content');
   });
   useNewSessionShortcut(() => handleNewSession());
+  // Kept here, not in the sidebar: a folded sidebar must not forget the run.
+  const agentUpdates = useAgentUpdates(!isMobile);
+  const [updateCorner, setUpdateCorner] = useState<HTMLElement | null>(null);
   // ⌘B / Ctrl+B folds the sidebar; ⌘⇧B, which folded the session column that
   // is now part of it, does the same.
   useAppShortcut('projects', isMobile ? undefined : toggleSidebar);
@@ -534,11 +549,13 @@ export default function App() {
 
   // The event stream came back after a drop (a phone whose computer was
   // away, a restarted daemon): the project list may have moved meanwhile.
+  // 'connecting' counts as not connected too: a first handshake that hangs is
+  // tried again without the state ever reading 'disconnected'.
   const wasDisconnectedRef = useRef(false);
   useEffect(() => {
-    if (ws.connectionState === 'disconnected') {
+    if (ws.connectionState !== 'connected') {
       wasDisconnectedRef.current = true;
-    } else if (ws.connectionState === 'connected' && wasDisconnectedRef.current) {
+    } else if (wasDisconnectedRef.current) {
       wasDisconnectedRef.current = false;
       void listProjects();
     }
@@ -593,9 +610,13 @@ export default function App() {
   //
   // `detail.section` (optional) names a `data-settings-section` block to
   // scroll to — the composer pin's "API key required" row sends 'llm'.
+  // `detail.connectPhone` (the sidebar's phone button) also counts as
+  // pressing Connect a phone in Phone Pairing.
   useEffect(() => {
     function onOpenGlobalSettings(e: Event) {
       setGlobalSettingsSection(requestedSettingsSection(e));
+      setGlobalSettingsScrollRequest((n) => n + 1);
+      if (requestedPhoneConnect(e)) setPhoneConnectRequest((n) => n + 1);
       setRoute({ name: 'settings' });
       setMobileView('content');
     }
@@ -980,6 +1001,7 @@ export default function App() {
       ) : (
         <DesktopSidebar
           {...sidebarProps}
+          agentUpdates={agentUpdates}
           todoNeedsYou={todoNeedsYou}
           onSearch={() => setSearchOpen(true)}
           onWorkbench={handleOpenWorkbench}
@@ -1003,7 +1025,7 @@ export default function App() {
           each route's page is a rounded `.sheet` inset into it (index.css).
           The sheet pads its own content past the macOS band, so <main> clears
           the band only on a phone, where there is no sheet. */}
-      <main className={`flex-1 min-w-0 overflow-hidden flex flex-col max-md:pt-titlebar max-md:bg-card ${contentHidden ? 'hidden' : ''}`}>
+      <main className={`relative flex-1 min-w-0 overflow-hidden flex flex-col max-md:pt-titlebar max-md:bg-card ${contentHidden ? 'hidden' : ''}`}>
         {/* Phone header (spec 154 §5.9): the Orbital mark goes home, the
             right button opens the project list. An open project draws its
             own single row instead (batch 1214). */}
@@ -1036,6 +1058,8 @@ export default function App() {
         {route.name === 'settings' && (
           <GlobalSettings
             scrollToSection={globalSettingsSection}
+            scrollRequest={globalSettingsScrollRequest}
+            phoneConnectRequest={phoneConnectRequest}
             onBack={() => { setRoute({ name: 'list' }); setMobileView('sidebar'); }}
             onTakeTour={handleTakeTour}
             canTakeTour={wizardLandingProjectId(projects) !== null}
@@ -1114,6 +1138,7 @@ export default function App() {
                   route={route}
                   setRoute={setRoute}
                   onRefreshProject={refreshProject}
+                  updateCorner={setUpdateCorner}
                 />
               )}
             </ProjectDetail>
@@ -1168,6 +1193,8 @@ export default function App() {
         {route.name === 'blocked' && (
           <div data-testid="blocked-route-stub" />
         )}
+
+        {!isMobile && <AgentUpdateCard updates={agentUpdates} corner={updateCorner} />}
       </main>
 
       {/* New Project is a modal overlay (backlog #25), not page content —

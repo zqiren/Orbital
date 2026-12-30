@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 
 import pytest
 
@@ -46,6 +47,11 @@ def number(ws, words):
     topic_rules.start(ws)
     return next(ln.split("]")[0][1:] for ln in topic_tidy.next_job(ws).prompt.split("\n")
                 if ln.startswith("[") and words in ln)
+
+
+def held(ws, name):
+    """The text of every note file of a topic."""
+    return "\n".join(f.text for f in topics.read_page(ws, name).files)
 
 
 def leading(ws, name):
@@ -111,7 +117,7 @@ def test_rules_move_word_for_word_and_all_other_text_stays(ws):
         "1. Tag only on Tuesday (Added 2026-11-03, about releases.)\n", "").replace("- Never use emojis.\n", "")
     assert leading(ws, "videos") == [("rule", "Videos are always 4K. - Except drafts: `draft.mp4`"),
                                      (None, "Use ffmpeg"), (None, "Clips are long")]
-    assert "\n  - Except drafts:\n    `draft.mp4`\n" in get(ws, "topics/videos.md")
+    assert "\n  - Except drafts:\n    `draft.mp4`\n" in held(ws, "videos")
     tag = topics.read_page(ws, "releasing").notes[0]
     assert tag.text == "Tag only on Tuesday (Added 2026-11-03, about releases.)"
     assert tag.fields["kind"] == "rule" and tag.created == "2026-11-03" and tag.id
@@ -180,12 +186,11 @@ def test_a_useless_answer_changes_nothing(ws, reply):
 def test_a_stop_between_the_two_writes_leaves_the_rule_in_both_places_then_one(ws):
     v, a, b = (number(ws, w) for w in ("Videos are", "Never use emojis", "Do not use any"))
     reply = {"move": {v: "videos"}, "repeated": [[int(a), int(b)]]}
-    start, both = {f: get(ws, f) for f in (RULES, "topics/videos.md", "INDEX.md", topics.STATE_FILENAME)}, 0
-    for n in range(40):
-        for f, was in start.items():
-            put(ws, f, was)
-        if os.path.exists(topics.history_path(ws, "_rules")):
-            os.remove(topics.history_path(ws, "_rules"))
+    start, both = ws + "-start", 0
+    shutil.copytree(topics.orbital_dir(ws), start)
+    for n in range(60):
+        shutil.rmtree(topics.orbital_dir(ws))
+        shutil.copytree(start, topics.orbital_dir(ws))
         topic_rules.start(ws)
         with pytest.MonkeyPatch.context() as m:
             count = killed_after(m, n)
@@ -195,7 +200,7 @@ def test_a_stop_between_the_two_writes_leaves_the_rule_in_both_places_then_one(w
                 pass
             finished = count[0] <= n
         history = "".join(x.text for x in topics.read_history(ws, "_rules").notes)
-        there = get(ws, RULES), get(ws, "topics/videos.md")
+        there = get(ws, RULES), held(ws, "videos")
         for rule in ("Videos are always 4K.", "Never use emojis.", "Do not use any emoji", "Tag only on Tuesday"):
             assert rule in "".join(there) + history, n
         both += all("Videos are always 4K." in t for t in there)
@@ -204,7 +209,7 @@ def test_a_stop_between_the_two_writes_leaves_the_rule_in_both_places_then_one(w
                 "move": {v: "videos"} if "Videos are" in get(ws, RULES) else {},
                 "repeated": reply["repeated"] if "Never use" in get(ws, RULES) else []})))
         assert "Videos are" not in get(ws, RULES) and "Never use" not in get(ws, RULES)
-        assert get(ws, "topics/videos.md").count("Videos are always 4K.") == 1
+        assert held(ws, "videos").count("Videos are always 4K.") == 1
         assert get(ws, "topics/history/_rules.md").count("Never use emojis.") == 1
         if finished:
             break
@@ -238,7 +243,16 @@ def test_a_hand_edit_in_the_middle_survives(ws, monkeypatch, hand, when):
     asyncio.run(topic_tidy.run_job(ws, job, ask))
     rule = "- Videos are always 4K.\n  - Except drafts:\n    `draft.mp4`\n"
     assert get(ws, RULES) == (want.replace(rule, "") if moves else want)
-    assert ("Videos are" in get(ws, "topics/videos.md")) is moves
+    assert ("Videos are" in held(ws, "videos")) is moves
+
+
+def test_a_rule_labelled_after_the_question_stays(ws):
+    n = number(ws, "Videos are")
+    topic_rules.start(ws)
+    job = topic_tidy.next_job(ws)
+    put(ws, RULES, get(ws, RULES).replace("- Videos are always 4K.\n", "- Videos are always 4K.\n  <!--mem before:cutting-->\n"))
+    assert asyncio.run(topic_tidy.run_job(ws, job, answer({"move": {n: "videos"}})))
+    assert "before:cutting" in get(ws, RULES) and "Videos are always 4K." not in held(ws, "videos")
 
 
 def test_an_editor_saving_right_before_the_write_is_read_again(ws, monkeypatch):
@@ -268,7 +282,7 @@ def test_an_agent_is_told_that_a_moved_rule_still_applies(ws):
 SAID = ["For videos: always 4K, please. never  use emojis"]
 
 
-def test_a_rule_for_one_topic_leads_its_page_in_the_users_words(ws):
+def test_a_rule_for_one_topic_leads_its_list_in_the_users_words(ws):
     do(ws, add("videos", "- always 4K\n  kind: rule\n- Always in 4K, says the user\n  kind: rule"), users=SAID)
     assert leading(ws, "videos")[0] == ("rule", "always 4K")
     assert (None, "Always in 4K, says the user") in leading(ws, "videos")      # not the user's words
@@ -282,6 +296,11 @@ def test_a_rule_that_fits_no_topic_is_always_shown_and_never_in_the_tray(ws, nam
     done = do(ws, add(name, "- never use emojis\n  kind: rule"), users=SAID)
     assert "- never use emojis (Added 20" in get(ws, RULES) and get(ws, RULES).startswith(EN)
     assert topics.read_page(ws, topics.TRAY).notes == [] and done.added == 1
+
+
+def test_a_rule_can_make_the_topic_it_is_for(ws):
+    do(ws, add("drafts", "- never use emojis\n  kind: rule", "Before a draft"), users=SAID)
+    assert leading(ws, "drafts") == [("rule", "never use emojis")] and get(ws, RULES) == EN
 
 
 def test_a_rule_whose_words_stand_there_as_a_note_still_becomes_a_rule(ws):
@@ -302,18 +321,22 @@ def test_a_long_rule_is_not_sent_back_to_be_shortened(ws):
 
 
 def test_the_file_tools_form(ws):
-    put(ws, "topics/videos.md", get(ws, "topics/videos.md") + "- always 4K\n  kind: rule\n")
+    topics.add_notes(ws, "videos", [topics.make_note("always 4K")])
+    for name in ("one", "two"):                           # the same rule twice, and a note in its words
+        put(ws, f"topics/videos/{name}.md", "- always 4K\n  kind: rule\n")
     put(ws, "topics/_tray.md", "- never use emojis\n  kind: rule\n- a note\n  kind: fact\n")
     topic_record.absorb(ws)
-    assert leading(ws, "videos") == [("rule", "always 4K"), (None, "Use ffmpeg"), (None, "Clips are long")]
+    assert leading(ws, "videos")[0] == ("rule", "always 4K")
+    assert sorted(w for _k, w in leading(ws, "videos")) == ["Clips are long", "Use ffmpeg", "always 4K", "always 4K"]
+    assert get(ws, "topics/videos/_list.md").startswith("- always 4K → `one.md`")
     assert get(ws, RULES) == EN + "- never use emojis\n"
     assert [b.text for b in topics.read_page(ws, topics.TRAY).notes] == ["a note"]
 
 
 def test_every_form_asks_the_same_question(ws):
     from agent_os.agent.prompt_builder import PromptBuilder
-    reply = record_reply.build_text(ws, [], boundary="x")
-    tools = topic_record.tools_text(ws, [])
+    reply = topic_record.recording(ws, reply=True)
+    tools = topic_record.recording(ws, reply=False)
     context = type("C", (), dict(is_scratch=False, workspace=ws, tool_names=(), user_memory_path=""))()
     own = PromptBuilder._memory(PromptBuilder.__new__(PromptBuilder), context)
     for form in (reply, tools, own):
@@ -336,7 +359,7 @@ def test_an_agents_note_never_replaces_a_rule_and_a_newer_rule_does(ws):
 
 def test_comparing_a_page_never_retires_a_rule(ws):
     ids = topics.add_notes(ws, "videos", [topics.make_note("always 4K", kind="rule"),
-                                          *(topics.make_note(f"n{i}") for i in range(5))])
+                                          *(topics.make_note(f"n{i}") for i in range(9))])
     job = topic_tidy.next_job(ws)
     assert job.key == "compare:videos" and "a rule the user set" in job.prompt
     assert asyncio.run(topic_tidy.run_job(ws, job, answer({
@@ -357,20 +380,10 @@ def test_filing_never_cuts_or_relabels_a_rule_nor_makes_one(ws):
     assert "kind:" not in "\n".join(by["videos"][1])
 
 
-def test_a_rule_moves_with_its_half_when_a_page_splits(ws):
-    ids = topics.add_notes(ws, "videos", [topics.make_note("always 4K", kind="rule"),
-                                          *(topics.make_note(f"n{i} " + "word " * 900) for i in range(5))])
-    topic_tidy._mark_compared(ws, ids)
-    job = topic_tidy.next_job(ws)
-    assert job.key == "split:videos"
-    assert asyncio.run(topic_tidy.run_job(ws, job, answer({
-        "stays": {"title": "A", "when": "A"}, "new": {"name": "b", "title": "B", "when": "B"}, "move": [ids[3], ids[0]]})))
-    assert leading(ws, "b")[0] == ("rule", "always 4K")
-
-
-def test_orbitals_own_edit_of_a_page_is_labelled_at_once(ws):
+def test_orbitals_own_edit_of_a_note_is_labelled_at_once(ws):
     from agent_os.agent.tools.edit import EditTool
-    out = EditTool(ws).execute(path="orbital/topics/videos.md", old_text="- Use ffmpeg\n",
+    file = next(f.path for f in topics.read_page(ws, "videos").files if "Use ffmpeg" in f.text)
+    out = EditTool(ws).execute(path=os.path.relpath(file, ws), old_text="- Use ffmpeg\n",
                                new_text="- always 4K\n  kind: rule\n- Use ffmpeg\n")
     assert "success" in out.content
     assert leading(ws, "videos")[0] == ("rule", "always 4K")

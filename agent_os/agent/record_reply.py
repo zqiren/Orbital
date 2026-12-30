@@ -26,8 +26,10 @@ The form is the one the Orbit plugin uses (``core/record_reply.py`` there)::
   end of the file when there is none). An entry the file already has is not
   added twice, so applying a record again changes nothing.
 - ``remove`` takes out the entry whose first line has these words, with its
-  detail and hidden lines; else the detail line with these words, alone.
-  PROJECT_STATE.md only, plus the INDEX.md lines the
+  detail and hidden lines; else the detail line with these words, alone. In a
+  project with topics: the entry named by its ``id:``, or quoted whole; and a
+  topic's note by its first line, which goes to the topic's history.
+  Otherwise PROJECT_STATE.md only, plus the INDEX.md lines the
   message itself named as pointing at a missing path. A decision or lesson is
   replaced with ``supersedes:``.
 - The goals file takes ``add`` only while it is missing or blank.
@@ -56,6 +58,7 @@ STATE = "orbital/PROJECT_STATE.md"
 DECISIONS = "orbital/DECISIONS.md"
 LESSONS = "orbital/LESSONS.md"
 INDEX = "orbital/INDEX.md"
+TOPICS = "orbital/topics/"
 GOALS = _loop._GOALS_REL
 FILES = (STATE, DECISIONS, LESSONS, INDEX, GOALS)
 
@@ -78,8 +81,12 @@ _PATH = os.path
 
 _WRAPPER_RE = re.compile(r"<orbit-record\s*>(.*?)</orbit-record\s*>", re.S | re.I)
 _WRAPPER_OPEN_RE = re.compile(r"<orbit-record\b", re.I)
+#: ``when`` may stand before or after ``path``, hold quotes and break over lines.
+_WHEN = r"(?:\s+when\s*=\s*(?P<q%d>[\"'])(?P<when%d>(?:(?!</?(?:add|remove)\b).)*?)(?P=q%d))?"
 _BLOCK_RE = re.compile(
-    r"<(add|remove)\s+path\s*=\s*([\"'])((?:(?!\2)[^\n])+)\2\s*>(.*?)</\1\s*>", re.S | re.I)
+    r"<(?P<verb>add|remove)" + _WHEN % (1, 1, 1)
+    + r"\s+path\s*=\s*(?P<q>[\"'])(?P<path>(?:(?!(?P=q))[^\n])+)(?P=q)" + _WHEN % (2, 2, 2)
+    + r"\s*>(?P<content>.*?)</(?P=verb)\s*>", re.S | re.I)
 _BLOCK_OPEN_RE = re.compile(r"<(?:add|remove)\b[^>\n]*>?", re.I)
 _NOTE_RE = re.compile(r"<note\s+path\s*=\s*([\"'])([^\n]+?)\1\s*>(.*?)</note\s*>", re.S | re.I)
 _HEADING_RE = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -173,7 +180,7 @@ AGAIN = (
     "exactly: nothing to record"
 )
 
-#: Asked once when a note for a topic page is too long; the second answer is
+#: Asked once when a note for a topic is too long; the second answer is
 #: taken as it is.
 TOO_LONG = (
     "[Orbital memory] These notes are too long. Give the whole record again in the\n"
@@ -219,18 +226,21 @@ def dead_index_lines(index_notes) -> list[str]:
 
 def build_text(workspace: str, changed_files: list[str], *, goals_missing: bool = False,
                memory_dir: str | None = None, index_notes=None, record_files=None,
-               boundary: str | None = None, notes=()) -> str:
+               boundary: str | None = None, notes=(), session_id: str | None = None,
+               rules: str = "") -> str:
     """The record message, answered in the reply. The arguments are those of
     ``loop.build_worker_memory_record_text``; ``workspace`` is where the
     memory files are. PROJECT_STATE goes in as the app's injected view (a
     ``remove`` needs the stale line word for word); of the other files only
     their headings, so an entry lands in the section it belongs to, and the
     newest decisions and lessons. ``notes``: other agents' notes to ask a
-    line for (``agent_notes.offer``)."""
+    line for (``agent_notes.offer``). A project with topics has its own, short
+    text (``topic_record.reply_text``, which ``session_id`` and ``rules`` are for)."""
     if topics.active(workspace):
         return topic_record.reply_text(
             workspace, changed_files, goals_missing=goals_missing, memory_dir=memory_dir,
-            index_notes=index_notes, record_files=record_files, boundary=boundary, notes=notes)
+            index_notes=index_notes, record_files=record_files, boundary=boundary,
+            session_id=session_id, rules=rules)
     paths = ProjectPaths(workspace)
     files = record_files or _record_files.RecordFiles.from_tools(changed_files)
     goals = ""
@@ -287,8 +297,10 @@ def build_text(workspace: str, changed_files: list[str], *, goals_missing: bool 
 @dataclass
 class Block:
     verb: str                 # "add" | "remove"
-    rel: str                  # one of FILES
+    rel: str                  # one of FILES, or TOPICS
     lines: list[str]
+    topic: str = ""           # with TOPICS: the topic it names, as it names it
+    when: str = ""            # when to look there, for a topic it makes
 
 
 @dataclass
@@ -299,7 +311,7 @@ class Record:
     skipped: list[str] = field(default_factory=list)
     #: The lines given for the notes the message offered, by note path.
     notes: dict[str, str] = field(default_factory=dict)
-    #: Topic pages: the user's standing rules, ``(their words, what about)``.
+    #: In a project with topics: the user's standing rules, ``(their words, what about)``.
     rules: list[tuple[str, str]] = field(default_factory=list)
 
 
@@ -331,10 +343,6 @@ def _path_key(workspace: str, path: str) -> str:
 def _target(workspace: str, path: str) -> str | None:
     """The form's name for ``path`` (relative, absolute under the project's
     folder, or a bare memory file name); None for any other file."""
-    if topics.active(workspace):
-        name = _topic_target(workspace, path)
-        if name is not None:
-            return topics.rel_page(name)
     p = _plain_path(path.strip())
     if _PATH.isabs(p):
         key = _path_key(workspace, p)
@@ -351,19 +359,23 @@ def _target(workspace: str, path: str) -> str | None:
 
 
 def _topic_target(workspace: str, path: str) -> str | None:
-    """The topic (or the tray) an add block in a project with topic pages
-    names. A topic that does not exist, and the old decision and lesson files,
-    mean the tray: the recording agent never makes a topic."""
-    p = _plain_path(path.strip()).replace("\\", "/")
+    """The topic an add block names, by its folder or a file in it, as the
+    agent wrote it; it need not exist. The old decision and lesson files mean
+    the tray. None for any other file."""
+    p = _plain_path(path.strip()).replace("\\", "/").rstrip("/")
     folder, base = os.path.split(p)
-    if ".." in p.split("/") or not base.lower().endswith(".md"):
+    if not folder and base not in topics._OLD_FILES or ".." in p.split("/"):
         return None
-    if base in topics._OLD_FILES:
-        return topics.TRAY if _path_key(workspace, topics.orbital_dir(workspace)) == \
-            _path_key(workspace, folder or "orbital") else None
-    if not folder or _path_key(workspace, folder) != _path_key(workspace, topics.topics_dir(workspace)):
-        return None
-    return topics.find_topic(workspace, base) or topics.TRAY
+    if base in topics._OLD_FILES and _path_key(workspace, topics.orbital_dir(workspace)) == \
+            _path_key(workspace, folder or "orbital"):
+        return topics.TRAY
+    home = _path_key(workspace, topics.topics_dir(workspace))
+    if _path_key(workspace, folder) == home:
+        return base.removesuffix(".md")
+    above, name = os.path.split(folder)
+    if base.endswith(".md") and above and _path_key(workspace, above) == home and name.lower() != "history":
+        return name
+    return None
 
 
 def _clean(content: str) -> list[str]:
@@ -420,12 +432,15 @@ def parse(workspace: str, reply: str | None, *, dead_lines=(), notes=()) -> Reco
     else:
         body = reply
     record = Record()
-    found = _BLOCK_RE.findall(body)
+    found = list(_BLOCK_RE.finditer(body))
     for tag in _BLOCK_OPEN_RE.findall(_BLOCK_RE.sub("", body)):
         if wrapped or found:
             record.skipped.append(f"{tag.strip()}: the block has no path or no end")
-    for verb, _q, path, content in found:
-        verb, lines, rel = verb.lower(), _clean(content), _target(workspace, path)
+    for m in found:
+        verb, path, content = m["verb"], m["path"], m["content"]
+        when = " ".join((m["when1"] or m["when2"] or "").split())
+        topic = _topic_target(workspace, path) if topics.active(workspace) else None
+        verb, lines, rel = verb.lower(), _clean(content), TOPICS if topic else _target(workspace, path)
         what = f"{verb} {path.strip()}"
         if rel is None:
             record.skipped.append(f"{what}: not a memory file")
@@ -440,12 +455,10 @@ def parse(workspace: str, reply: str | None, *, dead_lines=(), notes=()) -> Reco
                 record.blocks.append(Block(verb, rel, ok))
             if len(ok) < len(lines):
                 record.skipped.append(f"{what}: a line the message did not name as dead")
-        elif verb == "remove" and rel.startswith("orbital/topics/"):
-            record.skipped.append(f"{what}: a note leaves its page only when another replaces it")
-        elif verb == "remove" and rel != STATE:
+        elif verb == "remove" and rel not in (STATE, TOPICS):
             record.skipped.append(f"{what}: only PROJECT_STATE.md lines can be removed")
         else:
-            record.blocks.append(Block(verb, rel, lines))
+            record.blocks.append(Block(verb, rel, lines, topic or "", when))
     if topics.active(workspace):
         record.rules = topic_record.rules_in(body)
         if record.rules and not record.blocks:
@@ -463,13 +476,17 @@ def parse(workspace: str, reply: str | None, *, dead_lines=(), notes=()) -> Reco
 
 def ask_again(workspace: str, *, dead_lines=(), notes=()):
     """``again(reply)`` for ``record_fork.run_fork``: the one follow-up
-    message, or None when ``reply`` answered."""
+    message, or None when ``reply`` answered. With topics it carries the
+    "Recording" rules: an agent that compacted may have forgotten them."""
     def again(reply: str) -> str | None:
         record = parse(workspace, reply, dead_lines=dead_lines, notes=notes)
         if record is None:
-            return AGAIN
+            if not topics.active(workspace):
+                return AGAIN
+            return (f"[Orbital memory] There was no record in your reply.\n\n"
+                    f"{topic_record.recording(workspace, reply=True)}\n\n{topic_record._REPLY_END}")
         long = topic_record.too_long(
-            b.lines for b in record.blocks if b.rel.startswith("orbital/topics/"))
+            b.lines for b in record.blocks if b.rel == TOPICS and b.verb == "add")
         return TOO_LONG.format("\n".join(long)) if long else None
     return again
 
@@ -535,6 +552,63 @@ def _remove(text: str, gone: list[str]) -> tuple[str, int, list[str]]:
     missed = [g for k, g in wanted.items() if k not in hit]
     if not drop:
         return text, 0, missed
+    return "\n".join(ln for i, ln in enumerate(lines) if i not in drop), count, missed
+
+
+_ID_RE = re.compile(r"`?id:([^\s`,;.)]+)")
+
+
+def _remove_whole(text: str, gone: list[str]) -> tuple[str, int, list[str]]:
+    """``_remove`` in a project with topics, where the agent does not see the
+    whole file: an entry leaves by its ``id:``, or by all its lines, so that
+    no detail the agent has not seen goes with it. A detail line, with what is
+    nested under it, leaves the same way."""
+    quotes: list[list[str]] = []
+    for g in gone:
+        if not g.strip() or _HEADING_RE.match(g):
+            continue
+        if g[:1] == " " and quotes:
+            quotes[-1].append(g)
+        else:
+            quotes.append([g])
+    lines, blocks = state_blocks.parse(text)
+    by_id = {b.id: b for b in blocks if b.id}
+    firsts = {_block_key(b) for b in blocks}
+    inside = {i for b in blocks for i in range(b.start, b.end + 1)}
+
+    def depth(i: int) -> int:
+        return len(lines[i]) - len(lines[i].lstrip())
+
+    def details(b: state_blocks.Block):
+        """The lines of each detail of ``b`` with those nested under it."""
+        for i in range(b.start + 1, b.end + 1):
+            z = i + 1
+            while z <= b.end and depth(z) > depth(i):
+                z += 1
+            yield range(i, z)
+
+    def keys(at) -> list[str]:
+        return [_line_key(lines[i]) for i in at if not lines[i].lstrip().startswith("<!--")]
+
+    drop: set[int] = set()
+    count, missed = 0, []
+    for q in quotes:
+        said = [_line_key(ln) for ln in q]
+        named = _ID_RE.match(said[0])
+        if named and named[1] in by_id:
+            hits = [range(by_id[named[1]].start, by_id[named[1]].end + 1)]
+        else:
+            hits = [range(b.start, b.end + 1) for b in blocks
+                    if [_line_key(ln) for ln in b.content_lines] == said]
+            if not hits and said[0] not in firsts:
+                hits = [at for b in blocks for at in details(b) if keys(at) == said]
+                hits += [range(i, i + 1) for i, ln in enumerate(lines)
+                         if i not in inside and ln.strip() and not _HEADING_RE.match(ln) and keys([i]) == said]
+        if not hits:
+            missed.append(q[0])
+        for at in hits:
+            count += not drop.issuperset(at)
+            drop.update(at)
     return "\n".join(ln for i, ln in enumerate(lines) if i not in drop), count, missed
 
 
@@ -694,7 +768,8 @@ class Applied:
     notes: list[str] = field(default_factory=list)
 
 
-def _changed_text(rel: str, before: str | None, blocks: list[Block], done: Applied) -> str | None:
+def _changed_text(rel: str, before: str | None, blocks: list[Block], done: Applied,
+                  remove=_remove) -> str | None:
     text = before or ""
     if rel == GOALS:
         if text.strip():
@@ -711,7 +786,7 @@ def _changed_text(rel: str, before: str | None, blocks: list[Block], done: Appli
                 text, n = _remove_index_lines(text, b.lines)
                 missed = []
             else:
-                text, n, missed = _remove(text, b.lines)
+                text, n, missed = remove(text, b.lines)
             removed += n
             done.notes.extend(f'{os.path.basename(rel)} has no line "{m.strip()[:120]}" to remove'
                               for m in missed)
@@ -725,7 +800,20 @@ def _changed_text(rel: str, before: str | None, blocks: list[Block], done: Appli
     return text
 
 
-def _write(workspace: str, rel: str, text: str, attrib: dict) -> bool:
+def _stamp_session(text: str, before: str | None, session_id: str) -> str:
+    """The entries this write added carry the chat that wrote them
+    (``session:``, as topic notes do); its next request shows them. One that
+    stood there without an id gets its id now, but is not this chat's."""
+    had = state_blocks.parse(before or "")[1]
+    old, unmarked = {b.id for b in had}, {_block_key(b) for b in had if not b.id}
+    lines, blocks = state_blocks.parse(text)
+    for b in reversed(blocks):
+        if b.id and b.id not in old and _block_key(b) not in unmarked:
+            lines[b.start:b.end + 1] = state_blocks.render(b, {**b.fields, "session": session_id})
+    return "\n".join(lines)
+
+
+def _write(workspace: str, rel: str, text: str, attrib: dict, session_id: str | None = None) -> bool:
     """One file through the app's write rules and into the version history.
     False when the rules left it as it was."""
     from agent_os.history import recording
@@ -744,6 +832,8 @@ def _write(workspace: str, rel: str, text: str, attrib: dict) -> bool:
             memory_entries.unbind_seen_state_ids(token)
     for w in warnings:
         logger.info("memory record (%s): %s", os.path.basename(rel), w[:500])
+    if rel == STATE and session_id and topics.active(workspace):
+        text = _stamp_session(text, before, session_id)
     if text == before:
         return False
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -774,10 +864,11 @@ def apply(workspace: str, record: Record, *, session_id: str | None = None,
             text = _changed_text(rel, key, blocks, done).rstrip("\n")
             text = "\n".join([text, "", topics.TOPICS_OPEN, *region, topics.TOPICS_CLOSE])
         else:
-            text = _changed_text(rel, before, blocks, done)
+            text = _changed_text(rel, before, blocks, done,
+                                 _remove_whole if topics.active(workspace) else _remove)
         if text is None or text.rstrip("\n") == (before or "").rstrip("\n"):
             continue
-        if _write(workspace, rel, text, attrib):
+        if _write(workspace, rel, text, attrib, session_id):
             done.files.append(rel)
     if topics.active(workspace):
         _apply_topics(workspace, record, done, session_id=session_id, agent=agent,
@@ -787,21 +878,39 @@ def apply(workspace: str, record: Record, *, session_id: str | None = None,
 
 def _apply_topics(workspace: str, record: Record, done: Applied, *, session_id: str | None,
                   agent: str, attrib: dict, user_texts) -> None:
+    with topics.lock(workspace):
+        if topic_record._strays(workspace):    # adding a note builds the lists anew
+            topic_record.absorb(workspace)
+    # Which notes the remove blocks mean, before the adds bring others with the same line.
+    wrong = [(b.topic, line, topic_record.note_named(workspace, b.topic, line))
+             for b in record.blocks if b.rel == TOPICS and b.verb == "remove"
+             for line in b.lines if line.strip() and line[:1] != " "]      # a note is named by its first line
+    kept: set[str] = set()
     rules = list(record.rules)
+    coming = {topic_record.folder_for(b.topic) for b in record.blocks if b.rel == TOPICS and b.when}
     for b in record.blocks:
-        if not b.rel.startswith("orbital/topics/"):
+        if b.rel != TOPICS or b.verb != "add":
             continue
-        n, said = topic_record.add_from_reply(
-            workspace, os.path.basename(b.rel)[:-3], b.lines, agent=agent,
-            session_id=session_id, attrib=attrib, user_texts=user_texts, always=rules)
+        name, n, said = topic_record.add_from_reply(
+            workspace, b.topic, b.lines, agent=agent, session_id=session_id, attrib=attrib,
+            when=b.when, user_texts=user_texts, always=rules, coming=coming, kept=kept)
         done.added += n
         done.notes += said
-        if n and b.rel not in done.files:
-            done.files.append(b.rel)
+        if n and topics.rel_page(name) not in done.files:
+            done.files.append(topics.rel_page(name))
+    for said, line, eid in wrong:          # after the adds: a topic goes with its last note
+        name, why = topic_record.take_out(workspace, eid, kept, attrib) if eid else (
+            "", f'no single note of topic {said} has the first line "{line[:120]}"; nothing was taken out')
+        if why:
+            done.notes.append(why)
+            continue
+        done.removed += 1
+        if topics.rel_page(name) not in done.files:
+            done.files.append(topics.rel_page(name))
     if rules:
         n, said = topic_record.add_rules(workspace, rules, list(user_texts), attrib=attrib)
         done.added += n
         done.notes += said
         if n:
             done.files.append("orbital/instructions/user_directives.md")
-    topics.reconcile(workspace)
+    topic_record.absorb(workspace)             # also what this agent's shell wrote during its work

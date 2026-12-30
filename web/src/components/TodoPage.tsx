@@ -13,7 +13,13 @@
  * while typing and starts on 自动 (`POST /workbench/todos`, which routes the
  * way the composer's 自动 does). The ring takes a to-do off the list
  * (`done by:user` through the Workbench ✓ route): the card fades, a toast
- * offers Undo (reopen). Answering an ask takes it off too. The Done fold
+ * offers Undo (reopen). Answering an ask takes it off too: the asks agents
+ * wait on (and asks with choices) are stepped through one at a time in the
+ * question card above the list (TodoQuestionCard), and its one Send
+ * delivers every filled answer together. Each answer goes to the
+ * conversation that asked, through the chat's own send (several asks of one
+ * conversation as one message); an ask of no conversation closes in the
+ * user's words (`POST /workbench/{pid}/asks/{id}/answer`). The Done fold
  * lists what was ticked or answered in the last week. A to-do with no session hands itself to an agent from its hover
  * arrow, through the composer's own send (`sendWorkbenchTask` + `todo_id`);
  * the page stays where it is.
@@ -41,7 +47,10 @@ import ProjectPicker from './workbench/ProjectPicker';
 import TodoCard from './todo/TodoCard';
 import RequestRow from '../people/RequestRow';
 import { usePeople } from '../people/store';
-import { buildTodo, type TodoItem } from './todo/todoModel';
+import TodoQuestionCard from './todo/TodoQuestionCard';
+import { answerable, buildTodo, type TodoItem } from './todo/todoModel';
+import { draftWords, type AskDraft } from '../hooks/useAskDrafts';
+import { formatAskAnswers } from '../utils/askAnswer';
 import './workbench/workbench.css';
 import './todo/todo.css';
 
@@ -57,6 +66,8 @@ type ChipPick = { kind: 'auto' } | { kind: 'none' } | { kind: 'project'; id: str
 type Toast =
   | { kind: 'done'; item: TodoItem; n: number }
   | { kind: 'started'; projectId: string; sessionId: string; n: number }
+  | { kind: 'sent'; n: number }
+  | { kind: 'unsent'; n: number }
   | { kind: 'error'; n: number };
 
 const TOAST_MS = 5000;
@@ -176,6 +187,75 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
       void refreshFeed();
     }
   }, [newSession, injectMessage]);
+
+  // ── Answers: filled on the cards, sent together ──
+  const [drafts, setDrafts] = useState<Readonly<Record<string, AskDraft>>>({});
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
+  const handleDraft = useCallback((item: TodoItem, draft: AskDraft) => {
+    setDrafts((cur) => ({ ...cur, [item.key]: draft }));
+  }, []);
+  // The questions the card steps through, in the page's order; Send delivers
+  // the ones with words. A to-do that left the list (closed elsewhere) takes
+  // its draft with it.
+  const questions = useMemo(
+    () => model.groups.flatMap((g) => g.items)
+      .filter((i) => answerable(i) && !!i.askId && !leaving.has(i.key)),
+    [model, leaving],
+  );
+  const filled = useMemo(
+    () => questions.map((item) => ({ item, words: draftWords(drafts[item.key]) })).filter((a) => a.words),
+    [questions, drafts],
+  );
+  const filledRef = useRef(filled);
+  useEffect(() => { filledRef.current = filled; }, [filled]);
+
+  const sendAnswers = useCallback(async () => {
+    const answers = filledRef.current;
+    if (answers.length === 0 || sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    // One message per conversation; an ask of no conversation on its own.
+    const batches = new Map<string, typeof answers>();
+    for (const a of answers) {
+      const key = a.item.sessionId ? `${a.item.projectId}\n${a.item.sessionId}` : a.item.key;
+      batches.set(key, [...(batches.get(key) ?? []), a]);
+    }
+    let failed = false;
+    for (const batch of batches.values()) {
+      const { projectId, sessionId, agent } = batch[0].item;
+      try {
+        if (sessionId) {
+          const replies = batch.map((a) => ({ id: a.item.askId!, words: a.words }));
+          await injectMessage(
+            projectId,
+            formatAskAnswers(batch.map((a) => ({ id: a.item.askId!, question: a.item.text, words: a.words }))),
+            agent ?? undefined, undefined, undefined, sessionId, !!agent, undefined,
+            replies.length === 1 ? replies[0] : replies,
+          );
+        } else {
+          await api(`/api/v2/workbench/${encodeURIComponent(projectId)}/asks/${encodeURIComponent(batch[0].item.askId!)}/answer`, {
+            method: 'POST',
+            body: JSON.stringify({ answer: batch[0].words }),
+          });
+        }
+        // Delivered: off the list now (the feed agrees next), drafts gone.
+        for (const a of batch) hideTickedTodo(a.item.projectId, a.item.askId!);
+        setDrafts((cur) => {
+          const next = { ...cur };
+          for (const a of batch) delete next[a.item.key];
+          return next;
+        });
+      } catch {
+        // Not delivered: the words stay on their cards.
+        failed = true;
+      }
+    }
+    sendingRef.current = false;
+    setSending(false);
+    setToast({ kind: failed ? 'unsent' : 'sent', n: Date.now() });
+    void refreshFeed();
+  }, [injectMessage]);
 
   // ── The add line ──
   const [text, setText] = useState('');
@@ -343,6 +423,16 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
             </div>
           </div>
 
+          <TodoQuestionCard
+            items={questions}
+            drafts={drafts}
+            onDraft={handleDraft}
+            onSend={() => void sendAnswers()}
+            sending={sending}
+            agentName={agentName}
+            onOpen={handleOpen}
+          />
+
           <div data-testid="todo-list">
             {model.requests.length > 0 && (
               <section className="td-group" data-testid="todo-requests">
@@ -419,6 +509,8 @@ export default function TodoPage({ setRoute, projects, phone = false }: TodoPage
               </button>
             </>
           )}
+          {toast.kind === 'sent' && <span>{t('todo.toast.sent')}</span>}
+          {toast.kind === 'unsent' && <span>{t('chat.injectError')}</span>}
           {toast.kind === 'error' && <span>{t('workbench.error.open')}</span>}
         </div>
       )}

@@ -18,8 +18,9 @@ class TestMacOSProviderSetup:
 
     @pytest.mark.asyncio
     @patch("agent_os.platform.macos.provider.shutil.which", return_value="/usr/bin/sandbox-exec")
-    async def test_setup_success_when_sandbox_exec_exists(self, mock_which):
-        """Mock shutil.which("sandbox-exec") returns path -> SetupResult(success=True)."""
+    async def test_setup_success_when_sandbox_exec_exists(self, mock_which, own_home):
+        """Mock shutil.which("sandbox-exec") returns path -> SetupResult(success=True).
+        ``own_home``: setup creates its workspace folder under ~/Library."""
         provider = MacOSPlatformProvider()
         result = await provider.setup()
         assert isinstance(result, SetupResult)

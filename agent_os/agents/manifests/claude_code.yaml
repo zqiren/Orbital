@@ -72,6 +72,8 @@ setup:
   # package half-removed (1018 bench item 5). Native installs keep
   # `update_command`. Also the manual recovery command the card names.
   npm_package: "@anthropic-ai/claude-code"
+  # Its install script puts the program in place; npm 12 needs to be told.
+  npm_install_scripts: true
   credentials:
     - key: "claude_auth"
       label: "Claude Account"

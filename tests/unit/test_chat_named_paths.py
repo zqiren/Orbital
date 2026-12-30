@@ -249,6 +249,54 @@ class TestSessionRows:
         assert named.allows(theirs) is None
         assert named.allows(loose) is None
 
+    # A turn the worker started by itself (a background command finished) has
+    # no dispatch: its transcript rows are unstamped, and its reply reaches
+    # the session as this one daemon row (LifecycleObserver.on_continued).
+    def _continued(self, reply, *, row=None, meta=None):
+        transcript = "/w/orbital/sub_agents/claude-code/t1.jsonl"
+        shown = f"[Sub-agent] claude-code continued. Summary: {reply}. Transcript: {transcript}."
+        return {
+            "role": "system", "source": "daemon",
+            "content": shown + " This turn was started by the sub-agent itself.",
+            "timestamp": "2026-12-27T12:56:31+00:00",
+            "_meta": {"event": "sub_agent_terminal", "kind": "continued",
+                      "handle": "claude-code", "display_content": shown,
+                      "reply": reply, "cause": "success", "suppress_wake": True,
+                      **(meta or {})},
+            **(row or {}),
+        }
+
+    def test_a_reply_the_worker_started_itself_names(self, project, p):
+        shot, folder = p("preview", "compare.png"), p("shots")
+        self._session(project, [self._continued(f"Open `{shot}`, or `1.png` in `{folder}`")])
+        named = cnp.NamedPathCache().named(str(project), "sess_a")
+        assert named.allows(shot) == shot
+        assert named.allows(folder) == folder
+        # Only the reply: the daemon's wrapper around it names nothing.
+        assert named.allows("/w/orbital/sub_agents/claude-code/t1.jsonl") is None
+
+    @pytest.mark.parametrize("row, meta", [
+        ({"role": "user", "source": "user"}, {}),
+        ({"role": "user"}, {}),
+        ({"role": "tool", "source": "management"}, {}),
+        ({"source": "management"}, {}),
+        ({"source": None}, {}),
+        ({}, {"event": "interaction_required"}),
+        ({}, {"kind": "error"}),
+        ({}, {"kind": "fanout_join"}),
+        ({}, {"cause": "error"}),  # the reply may be the transport's error text
+    ])
+    def test_a_row_that_is_not_the_workers_own_reply_does_not(self, project, p, row, meta):
+        f = p("forged", "secret.txt")
+        self._session(project, [self._continued(f"`{f}`", row=row, meta=meta)])
+        assert cnp.NamedPathCache().named(str(project), "sess_a").allows(f) is None
+
+    def test_a_continued_reply_names_for_its_own_session_only(self, project, p):
+        f = p("w", "theirs.txt")
+        self._session(project, [self._continued(f"`{f}`")], stem="sess_b")
+        self._session(project, [{"role": "assistant", "content": "hi"}])
+        assert cnp.NamedPathCache().named(str(project), "sess_a").allows(f) is None
+
     def test_growth_is_picked_up(self, project, p):
         one, two = p("g", "one.txt"), p("g", "two.txt")
         cache = cnp.NamedPathCache()

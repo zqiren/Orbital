@@ -346,7 +346,6 @@ function SessionListItemBase({
         gone || leaving ? 'is-gone' : '',
       ].join(' ')}
       data-checked={showBox ? String(checked) : undefined}
-      data-mark={dense && (showBox || state.kind !== 'idle' || session.pinned) ? 'true' : undefined}
     >
       {/* The mark: one state at a time (SessionMark). The 14px slot is
           always reserved so names align across the list. */}

@@ -40,9 +40,12 @@ import {
   workerToolCategory,
 } from '../utils/chatTransform';
 import type { DisplayItem, ResultTotals } from '../utils/chatTransform';
-import { isWorkerHandle } from '../utils/subAgentHandle';
+import { agentOfHandle, isWorkerHandle } from '../utils/subAgentHandle';
 import {
   applyWorkerEvent,
+  closeOwnerTurn,
+  keepLongerSteps,
+  ownAgentLabel,
   endCard,
   ensureLiveCard,
   findCardIndex,
@@ -106,6 +109,7 @@ import { useVoice } from '../voice/voiceStore';
 import { canRecord } from '../voice/capability';
 import ComposerPhoneMenu from './ComposerPhoneMenu';
 import WorktreeToggle, { BranchMark, canCreateWorktree, readNewWorktree, writeNewWorktree } from './WorktreeToggle';
+import SupervisorToggle from './SupervisorToggle';
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import { chatReadingWidth } from '../utils/readingWidth';
@@ -131,7 +135,7 @@ import { callResult, personRowFromText } from '../people/chat';
 import { PersonCallItem, PersonRequestCard, PersonRowMessage } from '../people/PersonChat';
 import { usePeople, useSessionRequest } from '../people/store';
 import { openSessionVia } from './artifacts/artifactsNav';
-import { forkSessionName, rebuildEditedContent, splitUserWire, stashForkSend, takeForkSend } from '../utils/editMessage';
+import { forkSessionName, rebuildEditedContent, splitUserWire } from '../utils/editMessage';
 
 type AgentRunItem = Extract<DisplayItem, { type: 'agent_run' }>;
 type CapsuleChild = AgentRunItem['items'][number];
@@ -178,7 +182,10 @@ export function capsuleSummaryText(
   // the row is a one-line report, not a timed step.
   if (capsule.memory_tidy) {
     const t = capsule.memory_tidy;
-    if (t.outcome === 'topics_started') return tr('chat.capsule.memoryTopics', { folder: t.backup ?? 'orbital/' });
+    if (t.outcome === 'topics_started') {
+      const folder = t.backup ?? 'orbital/';
+      return t.agent ? tr('chat.capsule.memoryTopicsAccount', { agent: t.agent, folder }) : tr('chat.capsule.memoryTopics', { folder });
+    }
     if (t.outcome === 'failed') return tr('chat.capsule.memoryTidyFailed', { error: t.error ?? t.outcome });
     if (t.archived === 0 && t.restored === 0 && capsule.items.length === 0) {
       return tr('chat.capsule.memoryTidyNothing');
@@ -932,10 +939,13 @@ const AgentRunCapsule = memo(function AgentRunCapsule({
  */
 export function WorkerSteps({
   steps,
+  authorLabel,
   workspace,
   onOpenPath,
 }: {
   steps: DisplayItem[];
+  /** What the agent's messages are signed with, when not its handle. */
+  authorLabel?: string;
   workspace?: string;
   onOpenPath?: (path: string) => void;
 }): React.ReactNode {
@@ -952,7 +962,7 @@ export function WorkerSteps({
     <>
       {steps.map((step, i) => {
         if (step.type === 'agent_message' || step.type === 'sub_agent_message') {
-          return <MemoChatMessage key={`ws-${i}`} message={step} workspace={workspace} onOpenPath={onOpenPath} />;
+          return <MemoChatMessage key={`ws-${i}`} message={step} authorLabel={authorLabel} workspace={workspace} onOpenPath={onOpenPath} />;
         }
         if (step.type === 'agent_run') {
           return (
@@ -1206,6 +1216,7 @@ import type {
   SubAgentLifecycleEvent,
   SubAgentQueueDroppedEvent,
   UserMessageEvent,
+  ChatRewoundEvent,
   AgentNotifyEvent,
   StateRefreshLifecycleEvent,
   WorkspaceClaudemdWarningEvent,
@@ -1340,6 +1351,9 @@ interface ChatViewProps {
   landingStart?: ProjectStart;
   onStartSession?: () => Promise<string | undefined>;
   onLandingSent?: (sessionId: string, text: string) => void;
+  /** Gets the element over the composer that the agent update card stands
+   *  in. Absent: a pane beside a page, which never holds the card. */
+  updateCorner?: (el: HTMLElement | null) => void;
 }
 
 /** Spec 195: a pinned message waiting in a worker's queue. `held` (the
@@ -1431,7 +1445,7 @@ type AttachmentPayload = { path: string; mime: string; size: number; local?: boo
  * Retry from the latest input's raw content and its original target.
  */
 interface InjectSend {
-  /** Where it goes. Explicit: an edit sends into the fork it just opened. */
+  /** Where it goes. Explicit: the view may have moved on meanwhile. */
   sessionId: string | undefined;
   /** The /inject `content` field. */
   content: string;
@@ -1455,6 +1469,10 @@ interface InjectSend {
   notice?: string | null;
   /** The send failed (the editor puts its text back in the composer). */
   onFailed?: () => void;
+  /** Spec 230: the latest message again; its bubble is not drawn. */
+  retry?: boolean;
+  /** The user has left this session: nothing is drawn in the open one. */
+  unseen?: boolean;
 }
 
 /** A queued message the user took back. */
@@ -1478,6 +1496,14 @@ function isPersistedHumanInput(
   // Spec 226: nor is what the other side's agent said.
   if (item.person || personRowFromText(item.content)) return false;
   return parseTriggerHeader(item.content).trigger === null;
+}
+
+/** An agent's reply with text: what 重试 and 分叉 sit under. */
+function isAgentBody(
+  it: DisplayItem,
+): it is Extract<DisplayItem, { type: 'agent_message' | 'sub_agent_message' }> {
+  return (it.type === 'agent_message' && !it.isHeaderOnly && it.content.length > 0)
+    || (it.type === 'sub_agent_message' && it.content.length > 0);
 }
 
 interface PendingApproval {
@@ -1506,7 +1532,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingStart = 'used', onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, landingStart = 'used', onStartSession, onLandingSent, updateCorner }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -1869,6 +1895,20 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Spec 197: who the usage-limit row's one button switches to — only while
   // this conversation still talks to the limited agent and it is limited now.
   const agentAvailability = useAgentAvailability();
+  // Supervisor mode ("Delegate only"): the session's own stored toggle. A move here shows at
+  // once, goes out with the next send, and gives way to the session's record
+  // once that carries it. Only a sent pick gives way: the list lags the send,
+  // so a move made meanwhile would otherwise look already stored.
+  const [supervisorPick, setSupervisorPick] = useState<
+    { sessionId: string | undefined; on: boolean; sent: boolean } | null>(null);
+  const storedSupervisor = viewedEntry?.supervisor === true;
+  const pickedSupervisor = supervisorPick && supervisorPick.sessionId === sessionId ? supervisorPick.on : undefined;
+  const supervisorOn = pickedSupervisor ?? storedSupervisor;
+  useEffect(() => {
+    if (supervisorPick?.sent && pickedSupervisor === storedSupervisor) setSupervisorPick(null);
+  }, [supervisorPick, pickedSupervisor, storedSupervisor]);
+  const handleSupervisorChange = useCallback(
+    (on: boolean) => setSupervisorPick({ sessionId, on, sent: false }), [sessionId]);
   // Spec 212: first the same agent's next free account; when every account
   // is limited, the next agent, each judged by its account in this session.
   const sessionAccounts = convModels.accounts;
@@ -2131,7 +2171,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   subAgentsRef.current = subAgentStatus.agents;
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const rawMessagesRef = useRef(rawMessages);
+  rawMessagesRef.current = rawMessages;
   const itemsSessionRef = useRef<string | undefined>(undefined);
+  // Spec 230: raised when an edit cuts this session's log. The session id
+  // stays the same, so a history read notes this when it starts and drops an
+  // answer from before the cut, which would bring the removed rows back.
+  const historyCutsRef = useRef(0);
   // Spec 228: which load the raw rows are, and which one is DRAWN. History
   // reaches the screen in two commits (raw rows, then `items`), a cached page
   // can come before the fetched one and the seed below can be skipped, so a
@@ -2206,7 +2252,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [projectId, onOpenSession]);
   const agentNameOf = useCallback(
     (handle: string) =>
-      isWorkerHandle(handle) ? 'Orbital' : agents.find((a) => a.slug === handle)?.name ?? handle,
+      isWorkerHandle(handle) ? 'Orbital' : agents.find((a) => a.slug === agentOfHandle(handle))?.name ?? handle,
     [agents],
   );
   const queuedHintFor = (item: Extract<DisplayItem, { type: 'user_message' }>): string | undefined => {
@@ -2308,7 +2354,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       return;
     }
     itemsSessionRef.current = sessionIdRef.current;
-    setItems(historyItems);
+    setItems(itemsAreForViewedSession
+      ? (prev) => keepLongerSteps(historyItems, prev)
+      : historyItems);
     // The commit that draws these rows is the one that says which they are
     // (`loaded` is from the render that made historyItems).
     if (loaded) setShown(loaded);
@@ -2342,6 +2390,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const fetchLatestMessage = useCallback(() => {
     const sid = sessionIdRef.current;
     if (sid === undefined) return;
+    const cuts = historyCutsRef.current;
     const sessionParam = `&session_id=${encodeURIComponent(sid)}`;
     setTimeout(() => {
       // Typed as the SAME row shape normal ingest consumes (ChatMessage):
@@ -2352,6 +2401,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${REST_FALLBACK_LIMIT}${sessionParam}`,
       )
         .then((messages) => {
+          if (historyCutsRef.current !== cuts) return;
           if (!messages || messages.length === 0) return;
           // The last row without a `_kind` tag — the newest row the live
           // path was ever going to show. A window of only tagged rows
@@ -2450,6 +2500,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const refreshRawMessages = useCallback(() => {
     const sid = sessionIdRef.current;
     if (sid === undefined) return;
+    const cuts = historyCutsRef.current;
     const earliest = earliestHeldIndex(totalMessagesRef.current, loadedOffsetRef.current);
     const base = `/api/v2/agents/${encodeURIComponent(projectId)}/chat`;
     fetchTailFrom(
@@ -2461,10 +2512,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       .then(({ data, total, loadedOffset: nextOffset }) => {
         // Guard against session switch during the in-flight fetch.
         if (sessionIdRef.current !== sid) return;
+        // The session was cut meanwhile: this answer may be from before it.
         // An older page landed meanwhile ("Load earlier" or the top of the
         // scroll): this answer starts later than the view now does, so
-        // applying it would drop that page. Read again from the new start.
-        if (earliestHeldIndex(totalMessagesRef.current, loadedOffsetRef.current) < earliest) {
+        // applying it would drop that page. Read again either way.
+        if (historyCutsRef.current !== cuts || earliestHeldIndex(totalMessagesRef.current, loadedOffsetRef.current) < earliest) {
           refreshRawMessagesRef.current();
           return;
         }
@@ -2496,6 +2548,43 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [projectId]);
   const refreshRawMessagesRef = useRef(refreshRawMessages);
   refreshRawMessagesRef.current = refreshRawMessages;
+
+  /**
+   * Spec 230: the session's log now ends before its user message stamped
+   * `at`; the view drops the same rows. Runs from the edit's own answer and
+   * from `chat.rewound`, and acts once: the later of the two must not remove
+   * the new bubble.
+   */
+  const cutsSeenRef = useRef<Set<string>>(new Set());
+  const dropFrom = useCallback((sid: string, at: string) => {
+    const cut = `${sid}\u0000${at}`;
+    if (cutsSeenRef.current.has(cut)) return;
+    cutsSeenRef.current.add(cut);
+    chatHistoryCache.delete(`${projectId}:${sid}`);
+    if (sid !== sessionIdRef.current) return;
+    historyCutsRef.current += 1;
+    const inRaw = (rows: ChatMessageType[]) =>
+      rows.findIndex((m) => m.role === 'user' && m.timestamp === at);
+    const inItems = (list: DisplayItem[]) =>
+      list.findIndex((it) => it.type === 'user_message' && it.timestamp === at);
+    if (inRaw(rawMessagesRef.current) < 0 && inItems(itemsRef.current) < 0) {
+      // The row is older than what this window holds: all it shows is gone.
+      // Its items are no longer this session's, so the answer seeds even
+      // while the new turn runs.
+      itemsSessionRef.current = undefined;
+      setRawMessages([]);
+      setItems([]);
+      refreshRawMessagesRef.current();
+      return;
+    }
+    setRawMessages((prev) => {
+      const i = inRaw(prev);
+      return i < 0 ? prev : prev.slice(0, i);
+    });
+    // `items` too: the seed effect ignores an empty history (the first
+    // message was edited).
+    setItems((prev) => prev.slice(0, Math.max(0, inItems(prev))));
+  }, [projectId]);
 
   // Auto-follow arbiter (backlog #44). scrollToBottom now follows the bottom
   // only while the user is pinned there; when they scroll up to read earlier
@@ -3067,7 +3156,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         // landed while the user was away (same rule as the catch-up refetch
         // above: a refetch never shrinks the view). On a miss there is no
         // earliest row to keep (MAX_SAFE_INTEGER), so it is one page.
-        const chatResult = await fetchTailFrom(
+        const readHistory = () => fetchTailFrom(
           (limit) => apiWithTotal<ChatMessageType[]>(
             `/api/v2/agents/${encodeURIComponent(projectId)}/chat?limit=${limit}${sessionParam}`,
             { signal: controller.signal },
@@ -3082,6 +3171,13 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           }
           return null;
         });
+        let cuts = historyCutsRef.current;
+        let chatResult = await readHistory();
+        // The session was cut meanwhile (spec 230): read it again.
+        while (!cancelled && chatResult && historyCutsRef.current !== cuts) {
+          cuts = historyCutsRef.current;
+          chatResult = await readHistory();
+        }
         if (cancelled) return;
 
         if (chatResult) {
@@ -3150,15 +3246,15 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
   const hasMore = totalMessages > loadedOffset;
 
-  // ── Spec 156 / 164: the action row (copy · 重试 · 修改) ───────────────────
+  // ── Spec 156 / 164 / 230: the action row (copy · 重试 · 分叉 · 修改) ───────
   // Optimistic bubbles by their client timestamp: not a row in the session
   // log yet (the history refetch replaces them with the persisted row), so
-  // neither 修改 (the fork names the row by its timestamp) nor 重试.
+  // neither 修改 (the cut names the row by its timestamp) nor 重试.
   const optimisticTsRef = useRef<Set<string>>(new Set());
   // Which bubble is the inline editor, by session + row timestamp. Not state
   // inside the bubble: rows are keyed by list index, so a flag there would
   // follow the index into another session (and a fork's copied rows carry the
-  // parent's timestamps).
+  // original's timestamps).
   const [editingRow, setEditingRow] = useState<{ sessionId: string; ts: string } | null>(null);
   const editingTs = editingRow && editingRow.sessionId === sessionId ? editingRow.ts : null;
   const [editBusy, setEditBusy] = useState(false);
@@ -3168,8 +3264,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const id = setTimeout(() => setActionToast(null), 4000);
     return () => clearTimeout(id);
   }, [actionToast]);
-  // The session a history load last finished for: the edited message waits
-  // for its fork's history before it is sent there (§5.7).
+  // The session a history load last finished for (load-on-scroll waits for it).
   const [historyFor, setHistoryFor] = useState<string | undefined>(undefined);
 
   // 修改 and 重试 hide while this session works: a turn in flight (waiting on
@@ -3201,9 +3296,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     for (const r of missing) rowReads.current.add(r.id);
     refreshRawMessages();
   }, [people, items, sessionBusy, loading, sessionId, refreshRawMessages]);
-  // Edit opens a fork (it navigates) and may offer 065's sheet (the parent
-  // mounts it): both must be wired. The Workbench pane wires neither.
-  const editWired = sessionId !== undefined && onOpenSession !== undefined && onUndoTurn !== undefined;
+  // Edit may offer 065's sheet, which the parent mounts (the Workbench pane
+  // has none); a fork is opened, so the parent navigates.
+  const editWired = sessionId !== undefined && onUndoTurn !== undefined;
+  const forkWired = sessionId !== undefined && onOpenSession !== undefined;
   // Spec 196 D1: 撤销这条消息之后的修改 under the user's own messages, by the
   // same gates as 修改 (idle, persisted human input), once the project's
   // history is watching and has recorded a change. Opens 065's sheet for the
@@ -3215,7 +3311,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const historyStatus = useHistoryStatus(undoWired ? projectId : undefined);
   const undoSinceOk = undoWired && historyStatus?.status === 'watching' && historyVisible(projectId, historyStatus);
 
-  // The latest turn: the last user row in the loaded items, when it is a
+  // The latest input: the last user row in the loaded items that is not itself
+  // a retry (spec 230: however many attempts, 重试 resends the original and
+  // its anchor is the newest one's reply), when it is a
   // persisted human input (not optimistic or queued, not an automation run or
   // a queue item, not another session's history). 重试 sits once, under that
   // turn's last agent body, or under the input itself when the attempt left
@@ -3224,7 +3322,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const retryPlan = useMemo(() => {
     let lastUser = -1;
     for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].type === 'user_message') {
+      const it = items[i];
+      if (it.type === 'user_message' && !it.retry) {
         lastUser = i;
         break;
       }
@@ -3234,11 +3333,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (!isPersistedHumanInput(input, optimisticTsRef.current)) return null;
     let anchor = lastUser;
     for (let i = items.length - 1; i > lastUser; i--) {
-      const it = items[i];
-      if (
-        (it.type === 'agent_message' && !it.isHeaderOnly && it.content.length > 0) ||
-        (it.type === 'sub_agent_message' && it.content.length > 0)
-      ) {
+      if (isAgentBody(items[i])) {
         anchor = i;
         break;
       }
@@ -3246,53 +3341,100 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     return { anchor, input };
   }, [items]);
 
+  // Spec 230 §5.3: the replies that get 分叉 — the last agent body of each
+  // turn — and where the log is cut to end with it: before the next user row
+  // (a retry's hidden one included), or nowhere (null) when there is none. An
+  // optimistic bubble starts a turn but names no row of the log.
+  const forkPlan = useMemo(() => {
+    const plan = new Map<DisplayItem, string | null>();
+    let body: DisplayItem | null = null;
+    let waiting: DisplayItem[] = [];
+    for (const it of items) {
+      if (it.type === 'user_message') {
+        if (body) waiting.push(body);
+        body = null;
+        if (!optimisticTsRef.current.has(it.timestamp)) {
+          for (const w of waiting) plan.set(w, it.timestamp);
+          waiting = [];
+        }
+      } else if (isAgentBody(it) && !it.isHistorical) {
+        body = it;
+      }
+    }
+    if (body) waiting.push(body);
+    for (const w of waiting) plan.set(w, null);
+    return plan;
+  }, [items]);
+
   // Handlers read the latest render through a ref, so the callbacks handed
   // to the memoized rows stay stable.
-  const actionStateRef = useRef({ sessionBusy, retryPlan, editBusy });
-  actionStateRef.current = { sessionBusy, retryPlan, editBusy };
+  const actionStateRef = useRef({ sessionBusy, retryPlan, forkPlan, editBusy });
+  actionStateRef.current = { sessionBusy, retryPlan, forkPlan, editBusy };
   const actionHandlersRef = useRef<{
     edit: (m: MessageRow) => void;
     cancel: () => void;
     send: (m: MessageRow, body: string) => void;
     retry: () => Promise<unknown>;
+    fork: (m: MessageRow) => Promise<unknown>;
     undoSince: (m: MessageRow) => void;
   } | null>(null);
   const onEditMessage = useCallback((m: MessageRow) => actionHandlersRef.current?.edit(m), []);
   const onEditCancel = useCallback(() => actionHandlersRef.current?.cancel(), []);
   const onEditSend = useCallback((m: MessageRow, body: string) => actionHandlersRef.current?.send(m, body), []);
   const onRetryMessage = useCallback(() => actionHandlersRef.current?.retry(), []);
+  const onForkMessage = useCallback((m: MessageRow) => actionHandlersRef.current?.fork(m), []);
   const onUndoSinceMessage = useCallback((m: MessageRow) => actionHandlersRef.current?.undoSince(m), []);
   // An edit whose 065 sheet is open: cancelling the editor closes it too.
   const editSheetOpenRef = useRef(false);
 
-  /** §5.7: fork at the edited row, open the fork, and leave the message to
-   *  be sent there once its history has loaded (the effect below). */
-  async function forkAndSend(fromSession: string, m: MessageRow, content: string, body: string) {
+  const forkUrl = (sid: string) =>
+    `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sid)}/fork`;
+
+  /** Spec 230 §5.1: cut this session before the edited row, then send the
+   *  edited message into it as an ordinary send, to its original target. */
+  async function rewindAndSend(sid: string, m: MessageRow, content: string, body: string) {
     editSheetOpenRef.current = false;
+    // Cut but not sent: the words go back to that session's composer, after
+    // whatever is already there.
+    const returnWords = () => {
+      const words = plainAnswers(body);
+      if (sessionIdRef.current === sid) setInputText((prev) => mergeIntoDraft(prev, words));
+      else draftsRef.current.set(sid, mergeIntoDraft(draftsRef.current.get(sid) ?? '', words));
+    };
     setEditBusy(true);
-    const parent = pinSessions.find((s) => s.session_id === fromSession || s.session_uuid === fromSession);
-    const parentName =
-      classifySessionName(parent?.name, parent?.origin).displayName ?? t('sessionHeading.new');
-    const name = forkSessionName(parentName, m.timestamp, t);
+    let target: string | undefined;
     try {
-      const res = await api<{ session_id: string; session_uuid?: string; target?: string | null }>(
-        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(fromSession)}/fork`,
-        { method: 'POST', body: JSON.stringify({ at: m.timestamp, name }) },
+      const res = await api<{ session_id: string; target?: string | null }>(
+        forkUrl(sid),
+        { method: 'POST', body: JSON.stringify({ at: m.timestamp, in_place: true }) },
       );
-      const target = res.target ?? null;
-      stashForkSend(projectId, res.session_id, { content, target, body });
-      setEditingRow(null);
-      setLocalPin({ sessionId: res.session_id, slug: target });
-      onOpenSession?.(res.session_id);
+      target = res.target ?? undefined;
     } catch (err) {
-      // 409 session_running: a turn started since the row was drawn. The
+      // 409 session_running: something runs that the row did not show. The
       // editor stays open with the text; anything else says the send failed.
       setActionToast(
         err instanceof ApiError && err.status === 409 ? t('chat.edit.busy') : t('chat.injectError'),
       );
+      // The cut happened and only its answer was lost: the editor went with
+      // the row.
+      if (cutsSeenRef.current.has(`${sid}\u0000${m.timestamp}`)) returnWords();
+      return;
     } finally {
       setEditBusy(false);
     }
+    setEditingRow(null);
+    setLocalPin({ sessionId: sid, slug: target ?? null });
+    dropFrom(sid, m.timestamp);
+    await postToInject({
+      sessionId: sid,
+      content,
+      wireContent: content,
+      target,
+      pinned: target !== undefined,
+      rawText: plainAnswers(body),
+      unseen: sessionIdRef.current !== sid,
+      onFailed: returnWords,
+    });
   }
 
   actionHandlersRef.current = {
@@ -3316,11 +3458,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           return;
         }
         const content = rebuildEditedContent(m.content, body);
-        const go = () => void forkAndSend(fromSession, m, content, body);
+        const go = () => void rewindAndSend(fromSession, m, content, body);
         // §5.6: what this session changed in the workspace from the edited
         // message to now. Files to offer → 065's sheet first (restore, then
-        // fork, then send); none, or history unavailable / still building →
-        // straight to the fork. Memory files alone are never offered (the
+        // cut, then send); none, or history unavailable / still building →
+        // straight to the cut. Memory files alone are never offered (the
         // sheet never pre-checks them, as on a capsule's line).
         const now = new Date().toISOString();
         let offer = false;
@@ -3359,8 +3501,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     },
     retry: async () => {
       // 164 §2.3: re-checked at click time; the latest input, raw, to its
-      // original target, into this session. No fork, no name, no sheet; the
-      // composer's draft and chips are not touched.
+      // original target, into this session, marked as a retry so its bubble is
+      // not drawn again. No cut, no name, no sheet; the composer's draft and
+      // chips are not touched.
       const { sessionBusy: busy, retryPlan: plan } = actionStateRef.current;
       if (busy || !plan || sessionId === undefined) return;
       const input = plan.input;
@@ -3372,32 +3515,32 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         target: input.target,
         pinned: input.target !== undefined,
         rawText: plainAnswers(parts.body),
+        retry: true,
       });
     },
+    fork: async (m) => {
+      const { sessionBusy: busy, forkPlan: plan } = actionStateRef.current;
+      const at = plan.get(m);
+      if (busy || at === undefined || sessionId === undefined) return;
+      const parent = pinSessions.find((s) => s.session_id === sessionId || s.session_uuid === sessionId);
+      const parentName =
+        classifySessionName(parent?.name, parent?.origin).displayName ?? t('sessionHeading.new');
+      try {
+        const res = await api<{ session_id: string }>(forkUrl(sessionId), {
+          method: 'POST',
+          body: JSON.stringify({
+            ...(at !== null && { at }),
+            name: forkSessionName(parentName, m.timestamp, t),
+          }),
+        });
+        onOpenSession?.(res.session_id);
+      } catch (err) {
+        setActionToast(
+          err instanceof ApiError && err.status === 409 ? t('chat.fork.busy') : t('chat.fork.failed'),
+        );
+      }
+    },
   };
-
-  // §5.7: the fork is open and its history loaded — send the edited message
-  // there through the same path as the composer, with the fork's pin. A
-  // failure lands on this session's error line with the words back in the
-  // composer, so nothing typed is lost.
-  useEffect(() => {
-    if (sessionId === undefined || historyFor !== sessionId) return;
-    const pending = takeForkSend(projectId, sessionId);
-    if (!pending) return;
-    const target = pending.target ?? undefined;
-    setLocalPin({ sessionId, slug: pending.target });
-    void postToInject({
-      sessionId,
-      content: pending.content,
-      wireContent: pending.content,
-      target,
-      pinned: target !== undefined,
-      rawText: plainAnswers(pending.body),
-      onFailed: () => setInputText(plainAnswers(pending.body)),
-    });
-    // postToInject is a render-scoped function; this runs once per arrival.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyFor, sessionId, projectId]);
 
   // Pending scroll-position compensation for prepend operations.
   // Set BEFORE setItems(...) prepends history; the layout effect below
@@ -3414,6 +3557,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const prevHeight = el?.scrollHeight ?? 0;
     const sessionParam = `&session_id=${encodeURIComponent(sessionId)}`;
     const sid = sessionId;
+    const cuts = historyCutsRef.current;
     try {
       // The page just before the earliest stored row on screen. The offset
       // counts from the session's end, which has moved if rows landed live
@@ -3428,7 +3572,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         totalMessages,
         CHAT_PAGE_SIZE,
       );
-      if (sessionIdRef.current !== sid) return;
+      if (sessionIdRef.current !== sid || historyCutsRef.current !== cuts) return;
       // Re-measured against the answer's total: same earliest-row arithmetic
       // as the refresh, so the "N more" count and the next page stay right.
       setTotalMessages(total);
@@ -4230,12 +4374,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           ? e.summary : undefined;
         flushWorkerReasoning();
         setItems((prev) => {
-          const idx = findCardIndex(prev, { handle });
-          if (idx < 0) return prev;
-          return endCard(prev, idx, end, new Date().toISOString(),
+          const items = closeOwnerTurn(prev, handle);
+          const idx = findCardIndex(items, { handle });
+          if (idx < 0) return items;
+          return endCard(items, idx, end, new Date().toISOString(),
             (steps, status) => finalizeLiveCapsule(steps, status === 'completed' ? 'completed' : status, handle),
             summary);
         });
+      } else if (e.handle && e.type === 'sub_agent.continued') {
+        const owner = e.handle;
+        setItems((prev) => closeOwnerTurn(prev, owner));
       }
       refreshRawMessages();
     }
@@ -4269,22 +4417,24 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       const { handle, initiator } = e;
       liveInitiatorRef.current.set(handle, initiator);
       if (isCardedInitiator(initiator)) {
-        setItems((prev) => ensureLiveCard(prev, {
+        setItems((prev) => ensureLiveCard(closeOwnerTurn(prev, handle), {
           handle,
           dispatchId: e.dispatch_id,
           initiator,
           brief: e.preview,
           timestamp: new Date().toISOString(),
           ...(e.model ? { model: e.model } : {}),
+          ...(e.prompt ? { prompt: e.prompt } : {}),
         }).items);
         scrollToBottom();
         return;
       }
       setItems((prev) => {
-        const idx = findCardIndex(prev, { handle });
-        if (idx < 0) return prev;
-        const card = prev[idx] as DispatchCardItem;
-        return card.dispatch_id && card.dispatch_id !== e.dispatch_id ? prev : unwrapCard(prev, idx);
+        const items = closeOwnerTurn(prev, handle);
+        const idx = findCardIndex(items, { handle });
+        if (idx < 0) return items;
+        const card = items[idx] as DispatchCardItem;
+        return card.dispatch_id && card.dispatch_id !== e.dispatch_id ? items : unwrapCard(items, idx);
       });
     }
 
@@ -4337,10 +4487,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             type: 'user_message',
             content: e.content,
             timestamp: e.timestamp,
+            ...(e.retry && { retry: true }),
           },
         ];
       });
       scrollToBottom();
+    }
+
+    function handleRewound(event: WebSocketEvent) {
+      const e = event as ChatRewoundEvent;
+      if (e.project_id !== projectId || !e.session_id) return;
+      dropFrom(e.session_id, e.at);
     }
 
     function handleAgentNotify(event: WebSocketEvent) {
@@ -4579,6 +4736,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     on('sub_agent.dispatched', handleSubAgentDispatched);
     on('sub_agent.queue_dropped', handleQueueDropped);
     on('chat.user_message', handleUserMessage);
+    on('chat.rewound', handleRewound);
     on('agent.notify', handleAgentNotify);
     on('state_refresh.lifecycle', handleStateRefresh);
     on('workspace_claudemd_warning', handleClaudemdWarning);
@@ -4610,6 +4768,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       off('sub_agent.dispatched', handleSubAgentDispatched);
       off('sub_agent.queue_dropped', handleQueueDropped);
       off('chat.user_message', handleUserMessage);
+      off('chat.rewound', handleRewound);
       off('agent.notify', handleAgentNotify);
       off('state_refresh.lifecycle', handleStateRefresh);
       off('workspace_claudemd_warning', handleClaudemdWarning);
@@ -4619,7 +4778,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       off('fanout.task_update', handleFanoutTaskUpdate);
       off('fanout.completed', handleFanoutCompleted);
     };
-  }, [projectId, project.name, on, off, scrollToBottom, removeOptimisticBubble, refreshRawMessages, clearQueuedClock, paintUserBubble, reconcilePending]);
+  }, [projectId, project.name, on, off, scrollToBottom, removeOptimisticBubble, refreshRawMessages, dropFrom, clearQueuedClock, paintUserBubble, reconcilePending]);
 
   // Credential-error surfacing: agent.status error events for the viewed
   // session feed the AgentErrorNotice. Events without a meaningful session
@@ -5333,14 +5492,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
   /**
    * Spec 156 §5.7 / 164 §2.3 — the post-to-/inject half of every send: the
-   * composer, the message editor (into the fork it just opened) and Retry
-   * (back into this session). It paints the optimistic bubble, posts with a
+   * composer, the message editor (after its cut) and Retry. It paints the optimistic bubble, posts with a
    * fresh nonce, and handles the queued / approval-dismissed / error answers.
    * It never touches the composer's draft or chips: that is the caller's.
    * Resolves true when the daemon accepted the message.
    */
   async function postToInject(send: InjectSend): Promise<boolean> {
     const { sessionId: sid, content, wireContent, target } = send;
+    // Every send (typed, edited, retried) carries a toggle the user moved.
+    // `sid` differs from the view's id on the context page's first send.
+    const supervisor = pickedSupervisor;
+    // An edit sent after the user moved on leaves the viewed session's pick alone.
+    if (supervisor !== undefined && !send.unseen) setSupervisorPick({ sessionId: sid, on: supervisor, sent: true });
     // Generate nonce so we can deduplicate the WS echo of our own message
     // crypto.randomUUID() requires secure context (HTTPS/localhost) — use fallback for LAN HTTP
     const nonce = typeof crypto.randomUUID === 'function'
@@ -5361,7 +5524,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       : agentStatus === 'running' && sid === sessionId;
     let painted = false;
     const paint = () => {
-      if (painted) return;
+      if (painted || send.unseen) return;
       painted = true;
       // Not a persisted row until the history refetch replaces it: no edit or
       // retry on it (its timestamp names no row in the session log).
@@ -5375,6 +5538,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             content: wireContent,
             timestamp: optimisticTimestamp,
             ...(target && { target }),
+            ...(send.retry && { retry: true }),
           },
         ];
       });
@@ -5391,6 +5555,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           source: 'user',
           timestamp: optimisticTimestamp,
           ...(target && { target }),
+          ...(send.retry && { _meta: { retry: true } }),
         },
       ]);
     };
@@ -5433,6 +5598,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         send.answering,
         undefined,
         send.worktree,
+        undefined,
+        supervisor,
+        send.retry,
       );
       onUserSend?.(result);
       // Spec 180: the session had moved (another device, or a moment ago) and
@@ -5893,6 +6061,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
         {!loading &&
           items.map((item, index) => {
+            // Spec 230: a message sent again is on screen already. Its item
+            // stays in the list: it is where the attempt's turn starts.
+            if (item.type === 'user_message' && item.retry) return null;
             const historical = 'isHistorical' in item && item.isHistorical;
             let rendered: React.ReactNode = null;
 
@@ -5947,7 +6118,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   />
                   {inPlace && (
                     <div className="ml-9 pl-3 flex flex-col gap-3" data-testid="dispatch-card-inplace">
-                      <WorkerSteps steps={item.steps} workspace={project.workspace} onOpenPath={onOpenPath} />
+                      <WorkerSteps steps={item.steps} authorLabel={ownAgentLabel(item)} workspace={project.workspace} onOpenPath={onOpenPath} />
                     </div>
                   )}
                 </div>
@@ -5965,6 +6136,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   onOpenPath={onOpenPath}
                   canRetry={!sessionBusy && retryPlan?.anchor === index}
                   onRetry={onRetryMessage}
+                  canFork={forkWired && !sessionBusy && forkPlan.has(item)}
+                  onFork={onForkMessage}
                 />
               );
             } else if (item.type === 'sub_agent_activity') {
@@ -6523,6 +6696,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         )}
       </div>
 
+      {/* The agent update card's place: on the composer, or at the foot of an
+          empty project, whose composer is in the middle. */}
+      {updateCorner && <div ref={updateCorner} className={`auc-slot ${centred ? 'is-foot' : ''}`} />}
+
       {/* backlog #44: jump-to-latest pill. Shown ONLY when the user has
           scrolled up AND new content has since arrived. Arrow-only, no count —
           clicking it jumps to the bottom and resumes auto-follow. */}
@@ -6733,6 +6910,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 folder={sessionWorktree || sessionStarted
                   ? null
                   : { options: worktreeOptions, on: newWorktree, onChange: handleNewWorktreeChange }}
+                supervisor={{ on: supervisorOn, onChange: handleSupervisorChange }}
                 branch={sessionWorktree}
               />
             )}
@@ -6767,7 +6945,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               <WorkerModeSelect
                 modes={pinnedModes.info.modes}
                 value={shownMode}
-                initial={pinnedModes.info.initial}
                 onChange={handleWorkerModeChange}
               />
             )}
@@ -6784,6 +6961,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                       onChange={handleNewWorktreeChange}
                     />
                   )}
+                <SupervisorToggle on={supervisorOn} onChange={handleSupervisorChange} />
               </span>
             )}
             <span className="min-w-1 flex-1" aria-hidden />

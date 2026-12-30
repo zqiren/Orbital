@@ -226,9 +226,13 @@ class CodexTransport(AgentTransport):
         self._extra_writable_roots = [r for r in (extra_writable_roots or []) if r]
         # One-off question mode (keyless Workbench routing, 2026-11-23): an
         # ``ephemeral`` thread (no rollout file, not in Codex's thread list),
-        # read-only sandbox, never asks for approval, no MCP servers, and none
-        # of a worker's background reads. Workers never set it.
+        # read-only sandbox, never asks for approval, no plugins, connectors,
+        # hooks or MCP servers, and none of a worker's background reads.
+        # Workers never set it.
         self._ephemeral = bool(ephemeral)
+        # The MCP servers the user's Codex config names (``config/read``):
+        # each is switched off for a one-off question's thread.
+        self._config_servers: list[str] = []
         self._background_reads = not self._ephemeral and record_fork is None
         # Spec 161: the daemon's dispatch MCP endpoint when this worker sits
         # at the top of its session (the token is in the spawn env under
@@ -253,7 +257,8 @@ class CodexTransport(AgentTransport):
         # omitted and the provider serves the thread's last-used model
         # (wire-verified on both transports).
         self._model: str | None = None
-        # True when Orbital picked ``_model`` itself (no user override): only
+        # True when Orbital picked ``_model`` itself (no user override; also
+        # a one-off question's model, set by ``ask_once``): only
         # then is a model_not_found answered by re-picking (once) and
         # re-sending the turn. ``_rejected`` holds the error while that runs.
         self._model_auto = False
@@ -586,6 +591,21 @@ class CodexTransport(AgentTransport):
     async def _on_notification(self, msg: dict) -> None:
         method = msg.get("method", "")
         params = msg.get("params") or {}
+        thread_id = params.get("threadId")
+        if thread_id and self._thread_id and thread_id != self._thread_id:
+            # One of Codex's own sub-agents (``spawn_agent``): its thread's
+            # notifications arrive on this connection too. Its turn, messages
+            # and steps are not the worker's (as in SDKTransport); only its
+            # tokens count. What it asks the user is a server request, not a
+            # notification, and still reaches the card.
+            if method == "thread/tokenUsage/updated":
+                self._track_token_usage(params)
+            elif method == "turn/completed":
+                self._emit_token_usage((params.get("turn") or {}).get("id"), thread_id)
+            elif method == "error":
+                logger.info("CodexTransport: error in Codex's sub-agent %s: %s",
+                            thread_id, json.dumps(params.get("error"))[:500])
+            return
         if method.startswith("item/"):
             self._retrying = None
         if method == "turn/plan/updated":
@@ -697,7 +717,8 @@ class CodexTransport(AgentTransport):
             # as Codex reported them (sizes the next hand-off, never grows it).
             window = token_usage.get("modelContextWindow")
             used = last.get("totalTokens")
-            if (isinstance(window, int) and window > 0
+            if (self._thread_id in (None, thread_id)
+                    and isinstance(window, int) and window > 0
                     and isinstance(used, int) and used >= 0):
                 self.reported_context = (window, used)
             total = token_usage.get("total")
@@ -727,8 +748,12 @@ class CodexTransport(AgentTransport):
             logger.warning("CodexTransport: token-usage tracking failed; "
                            "continuing without it.", exc_info=True)
 
-    def _emit_token_usage(self, turn_id: str | None) -> None:
+    def _emit_token_usage(self, turn_id: str | None, thread_id: str | None = None) -> None:
         """Append one ``subagent:codex`` ledger event for a completed turn.
+
+        ``thread_id``: the sub-agent thread the turn ran on (default: the
+        worker's). Its tokens are the worker's cost: same session id, and the
+        worker's model name even if the sub-agent ran on another.
 
         Display-only (Budget Piece 3 Part B): captured tokens are shown in the
         cost view but NEVER counted toward enforcement (the guard passes
@@ -751,14 +776,15 @@ class CodexTransport(AgentTransport):
         cache_read = cachedInputTokens, cache_write = 0, output = outputTokens.
         No reported_cost — Codex emits none.
         """
-        if self._ephemeral:
-            # A one-off question has no project: no ledger is written.
+        if self._ephemeral and not self.ledger_workspace:
+            # A one-off question that names no project is not counted: the
+            # folder it runs in is thrown away.
             self._codex_last_usage.clear()
             return
         try:
             if self._thread_id is None or turn_id is None:
                 return
-            last = self._codex_last_usage.pop((self._thread_id, turn_id), None)
+            last = self._codex_last_usage.pop((thread_id or self._thread_id, turn_id), None)
             if not isinstance(last, dict):
                 return  # no usage observed for this turn
             from agent_os.agent.providers.types import TokenUsage
@@ -797,7 +823,7 @@ class CodexTransport(AgentTransport):
             logger.warning(
                 "CodexTransport: sub-agent usage capture failed (thread=%s "
                 "turn=%s); continuing without it.",
-                self._thread_id, turn_id, exc_info=True)
+                thread_id or self._thread_id, turn_id, exc_info=True)
 
     async def _put_error(self, params: dict, text: str, error_info) -> None:
         """One worker error event. Spec 197: a usage-limit code marks the
@@ -1232,23 +1258,50 @@ class CodexTransport(AgentTransport):
                                 for k, v in self._orbital_env.items()}
         if self._ephemeral:
             params["ephemeral"] = True
-            # The turn waits for every configured MCP server to start; a
-            # routing question needs none of them.
-            params.setdefault("config", {})["mcp_servers"] = {}
+            # A question needs no tool, server or hook, and the turn waits
+            # for every server to start. Codex merges this over the user's
+            # config key by key, so an empty ``mcp_servers`` would remove
+            # nothing: the features that bring their own servers and hooks
+            # go off, and each server of the config is disabled by name. For
+            # this thread only.
+            config = params.setdefault("config", {})
+            config.update({"features.plugins": False, "features.apps": False,
+                           "features.hooks": False})
+            if self._config_servers:
+                config["mcp_servers"] = {name: {"enabled": False}
+                                         for name in self._config_servers}
         if self._resume_session_id:
             params["threadId"] = self._resume_session_id
             return "thread/resume", params
         return "thread/start", params
 
-    async def _pick_fresh_thread_model(self, workspace: str) -> None:
+    async def _apply_one_off_config(self, workspace: str) -> dict:
+        """What a one-off question needs of the user's Codex config, in one
+        ``config/read``: the names of its MCP servers, and whether Codex runs
+        on another provider, which does not serve the model Orbital picked
+        for the question (then none is sent, spec 172). Returns the config;
+        empty when it could not be read."""
+        config = await self._read_config(workspace) or {}
+        servers = config.get("mcp_servers")
+        self._config_servers = list(servers) if isinstance(servers, dict) else []
+        if self._model_auto and config.get("model_provider") not in (None, "", "openai"):
+            self._model, self._model_auto = None, False
+        return config
+
+    async def _pick_fresh_thread_model(self, workspace: str,
+                                       config: dict | None = None) -> None:
         """The model a FRESH thread opens on when Orbital has no override.
 
         Spec 172 B: when the user's own Codex config names a model, leave
         ``self._model`` unset so ``thread/start`` omits it and Codex uses its
         config (a custom provider's model, which OpenAI's catalog default
         would override). Otherwise never open on the unqualified server
-        default (cold-start 400 on ChatGPT auth): pick from ``model/list``."""
-        configured = await self._configured_model(workspace)
+        default (cold-start 400 on ChatGPT auth): pick from ``model/list``.
+        ``config``: the config when the caller has read it already."""
+        if config is None:
+            config = await self._read_config(workspace) or {}
+        model = config.get("model")
+        configured = model.strip() if isinstance(model, str) else ""
         if configured:
             logger.info("CodexTransport: Codex config names model %s; "
                         "thread/start leaves the model to Codex", configured)
@@ -1256,21 +1309,21 @@ class CodexTransport(AgentTransport):
         self._model = await self._resolve_startup_model()
         self._model_auto = True
 
-    async def _configured_model(self, workspace: str) -> str | None:
-        """The model the user's Codex config names, as the app-server itself
-        resolves it (``config/read``: ``$CODEX_HOME``, project layers from
-        ``cwd``, profiles). Read-only. None when it names none, and on any
-        failure (an older CLI without the method, a broken config.toml, a
-        timeout), which keeps the auto-pick: the same as before 172."""
+    async def _read_config(self, workspace: str) -> dict | None:
+        """The user's Codex config as the app-server itself resolves it
+        (``config/read``: ``$CODEX_HOME``, project layers from ``cwd``,
+        profiles). Read-only. None on any failure (an older CLI without the
+        method, a broken config.toml, a timeout), which keeps the auto-pick
+        of the model: the same as before 172."""
         try:
             result = await self._request("config/read", {"cwd": workspace},
                                          timeout=10.0)
-            model = (result.get("config") or {}).get("model")
+            config = result.get("config")
         except Exception as e:  # noqa: BLE001 — never fail the start on it
             logger.info("CodexTransport: config/read failed (%s); picking "
                         "the startup model from model/list", str(e) or type(e).__name__)
             return None
-        return model.strip() if isinstance(model, str) and model.strip() else None
+        return config if isinstance(config, dict) else None
 
     async def _resolve_startup_model(self, exclude: set[str] | None = None) -> str:
         """Pick a known-good startup model from the account's live
@@ -1514,11 +1567,12 @@ class CodexTransport(AgentTransport):
     async def _open_thread(self, workspace: str) -> None:
         """Open the handle's thread: resume, fork when the resume is refused
         because another app-server holds the thread, else start."""
+        config = await self._apply_one_off_config(workspace) if self._ephemeral else None
         if self._model is None and not self._resume_session_id and self._record_fork is None:
             # Resume stays omit-when-no-override: the thread inherits its OWN
             # last-used model, which is qualified — not the server default
             # the fresh-start pick guards against.
-            await self._pick_fresh_thread_model(workspace)
+            await self._pick_fresh_thread_model(workspace, config)
 
         method, params = self._thread_open_request(workspace)
         try:
@@ -1904,6 +1958,9 @@ class CodexTransport(AgentTransport):
         finally:
             waiting.cancel()
             gave_up.cancel()
+        if self._ephemeral and self.last_turn_cause != "success":
+            # Half an answer of a failed turn is not an answer.
+            return f"Error: the turn did not complete ({self.last_turn_cause or 'error'})"
         return "\n".join(self._final_texts) or "(no response)"
 
     # ------------------------------------------------------------------
@@ -2116,7 +2173,18 @@ def _codex_tool_item(itype, item: dict, *, completed: bool) -> "TransportEvent |
     try:
         result = None
         is_error = False
-        if itype == "mcpToolCall":
+        item_id = item.get("id")
+        if itype == "subAgentActivity":
+            # One row per sub-agent, named like Claude Code's. Its start and
+            # its end are separate items, so the row is keyed by its thread.
+            kind = item.get("kind")
+            if kind not in ("started", "completed", "interrupted"):
+                return None
+            name = "Agent"
+            args = {"description": (item.get("agentPath") or "").rsplit("/", 1)[-1]}
+            item_id = item.get("agentThreadId")
+            completed = kind != "started"
+        elif itype == "mcpToolCall":
             server, tool = item.get("server") or "", item.get("tool") or "tool"
             name = f"{server}.{tool}" if server else str(tool)
             args = item.get("arguments")
@@ -2167,7 +2235,7 @@ def _codex_tool_item(itype, item: dict, *, completed: bool) -> "TransportEvent |
             args = {} if args is None else {"arguments": args}
         data: dict = {
             "tool_name": name,
-            "tool_id": item.get("id"),
+            "tool_id": item_id,
             "tool_input": args,
             "status": status,
         }

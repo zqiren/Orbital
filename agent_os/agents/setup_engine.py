@@ -469,6 +469,9 @@ class SetupEngine:
         # the probe lock, so an event asking for a sweep meanwhile queues one
         # behind it instead of being dropped (``_refresh_in_background``).
         self._single_recheck = False
+        # Spec 232: agents being updated, with the status they had before. A
+        # sweep keeps that entry instead of reading a half-installed CLI.
+        self._held_statuses: dict[str, AgentSetupStatus] = {}
         # 1202: when the last focus check was started (``check_on_focus``).
         self._last_focus_check: float | None = None
         # Spec 136 decision 2: the last answer each ``oauth_cli`` probe gave,
@@ -954,6 +957,9 @@ class SetupEngine:
         check, the user's Refresh); the routine sweep passes 0 and reports a
         pending handshake as "unknown" rather than stall Settings.
         """
+        held = self._held_statuses.get(slug)
+        if held is not None:
+            return held
         manifest = self._registry.get(slug)
         if manifest is None:
             raise ValueError(f"Unknown agent: {slug}")
@@ -1495,6 +1501,27 @@ class SetupEngine:
             if status.slug == slug:
                 return status
         return None
+
+    def settled_statuses(self) -> list[AgentSetupStatus]:
+        """The statuses once a background sweep in progress has finished
+        (never call it on the event loop: it waits)."""
+        thread = self._refresh_thread
+        if thread is not None:
+            thread.join()
+        return self.check_all()
+
+    def hold_status(self, slug: str) -> None:
+        """``slug`` is being updated: until ``release_status`` every check of
+        it answers with its last status and starts no process."""
+        status = self.cached_status(slug)
+        if status is not None:
+            self._held_statuses[slug] = status
+
+    def release_status(self, slug: str) -> None:
+        self._held_statuses.pop(slug, None)
+
+    def status_held(self, slug: str) -> bool:
+        return slug in self._held_statuses
 
     def check_all_cached(self) -> list[AgentSetupStatus] | None:
         """The last ``check_all`` sweep's statuses, however old — never

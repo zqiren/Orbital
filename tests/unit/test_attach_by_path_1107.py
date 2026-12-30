@@ -328,7 +328,7 @@ class TestPipeGrant:
 
         f = tmp_path / "docs" / "a.txt"
         _write(str(f))
-        t = PipeTransport(config=CLAUDE_CODE_PIPE_CONFIG, agent_slug="claude-code")
+        t = PipeTransport(config=CLAUDE_CODE_PIPE_CONFIG)
         t.set_read_grants(_grants_for(str(f)))
         seen = {}
 

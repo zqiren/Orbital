@@ -470,7 +470,6 @@ export function useSessionRows({
           <button
             type="button"
             data-testid="session-automation-group-toggle"
-            data-mark="true"
             aria-expanded={open}
             aria-label={[kindLabel, name, runs, waitingRuns > 0 ? waitingLabel : null, time].filter(Boolean).join(' · ')}
             title={`${name}\n${runs}`}
@@ -487,7 +486,7 @@ export function useSessionRows({
               <span
                 data-testid="session-group-waiting-count"
                 title={waitingLabel}
-                className="shrink-0 text-micro tabular-nums font-medium leading-none px-1.5 py-0.5 rounded-full text-secondary bg-chrome-badge"
+                className="shrink-0 text-micro tabular-nums font-medium leading-none px-1.5 py-0.5 rounded-full text-white bg-accent"
               >
                 {waitingRuns > 99 ? '99+' : waitingRuns}
               </span>
@@ -548,7 +547,7 @@ export function useSessionRows({
                 role="img"
                 aria-label={waitingLabel}
                 title={waitingLabel}
-                className="shrink-0 self-center text-micro tabular-nums font-medium leading-none px-1.5 py-0.5 rounded-full text-secondary bg-chrome-badge"
+                className="shrink-0 self-center text-micro tabular-nums font-medium leading-none px-1.5 py-0.5 rounded-full text-white bg-accent"
               >
                 {waitingRuns > 99 ? '99+' : waitingRuns}
               </span>

@@ -13,7 +13,6 @@ cleared, so counting every adapter would make the parent never quiet.
 
 from __future__ import annotations
 
-import asyncio
 import os
 from unittest.mock import AsyncMock, MagicMock
 
@@ -24,6 +23,7 @@ from agent_os.agent.session import Session, persist_user_row
 from agent_os.daemon_v2.agent_manager import AgentManager, ProjectHandle
 from agent_os.daemon_v2.lifecycle_observer import LifecycleObserver
 from agent_os.daemon_v2.models import make_session_key
+from tests.unit.test_worker_memory_record import _settle
 
 P, S, PARENT, CHILD = "p1", "s1", "claude-code", "codex"
 
@@ -96,11 +96,6 @@ def _completed(handle, reply):
             "reply": reply, "suppress_wake": True}
 
 
-async def _settle():
-    for _ in range(20):
-        await asyncio.sleep(0)
-
-
 @pytest.mark.asyncio
 async def test_reminder_is_sent_exactly_once_after_child_and_follow_up(tmp_path):
     mgr, sub, status = _manager(tmp_path)
@@ -114,7 +109,7 @@ async def test_reminder_is_sent_exactly_once_after_child_and_follow_up(tmp_path)
     await mgr.inject_system_message(
         P, f"[Sub-agent] {PARENT} completed. Summary: Dispatched.", session_id=S,
         meta=_completed(PARENT, "Dispatched to codex."))
-    await _settle()
+    await _settle(mgr)
     assert reminders() == []
 
     # 2. The child finishes (its terminal is not the parent's): no reminder.
@@ -122,13 +117,13 @@ async def test_reminder_is_sent_exactly_once_after_child_and_follow_up(tmp_path)
     await mgr.inject_system_message(
         P, f"[Sub-agent] {CHILD} completed. Summary: Wrote it.", session_id=S,
         meta=_completed(CHILD, "Wrote it."))
-    await _settle()
+    await _settle(mgr)
     assert reminders() == []
 
     # 3. The parent's follow-up ends with nothing running under it: one reminder.
     await mgr.inject_system_message(
         P, f"[Sub-agent] {PARENT} completed. Summary: Verified.", session_id=S,
         meta=_completed(PARENT, "Verified: hello.txt says PONG."))
-    await _settle()
+    await _settle(mgr)
     assert len(reminders()) == 1
     assert sub.send.call_args.kwargs["initiator"] == "user_pinned"

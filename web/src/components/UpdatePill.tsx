@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from './icons';
 import type { UpdateInstallerLinks, WebSocketEvent } from '../types';
 import { useWebSocket } from '../hooks/useWebSocket';
@@ -31,11 +32,12 @@ import { isRemotePhone } from '../config';
  * Dismissal is remembered PER VERSION in localStorage: never nags twice for
  * the same release, reappears for the next one.
  *
- * Where it sits: fixed over the bottom-left corner, which on every route that
- * shows the project list is the sidebar footer's connection line. The pill
- * takes that line's place while it shows: the Sidebar reads
- * `useUpdatePillShown()` and hides the line (keeping its box, so the footer
- * never changes height). A line that is NOT "connected" outranks the pill —
+ * Where it sits: in the desktop sidebar's footer line, which gives it a slot
+ * (`useUpdatePillSlot`) and so real room under the Settings row. With no such
+ * slot (the phone's project list, the folded sidebar) it is fixed over the
+ * bottom-left corner as before; the phone's Sidebar reads
+ * `useUpdatePillShown()` and hides its connection line under it, keeping the
+ * line's box. A line that is NOT "connected" outranks the pill —
  * the pill steps aside so the warning stays visible — except while the
  * upgrade restarts the app, when the outage is the restart the user asked for
  * and "Restarting…" is the truthful label.
@@ -81,6 +83,19 @@ export function useUpdatePillShown(): boolean {
   return useSyncExternalStore(subscribeShown, () => pillShown, () => false);
 }
 
+// Where the desktop sidebar's footer wants the pill drawn (see the header).
+let pillSlot: HTMLElement | null = null;
+
+/** A ref for the element the pill is drawn in, in place of the window's corner. */
+// eslint-disable-next-line react-refresh/only-export-components
+export function useUpdatePillSlot(): (el: HTMLElement | null) => void {
+  return useCallback((el: HTMLElement | null) => {
+    if (pillSlot === el) return;
+    pillSlot = el;
+    shownListeners.forEach((l) => l());
+  }, []);
+}
+
 export type PillConnectionState = 'connected' | 'reconnecting' | 'disconnected' | 'daemon_offline';
 
 function readDismissed(): string | null {
@@ -104,6 +119,7 @@ export default function UpdatePill({
   const [seed, setSeed] = useState<InstallState | null>(null);
   const [dismissed, setDismissed] = useState<string | null>(readDismissed);
   const { install, refused, start, reset } = useUpdateInstall(seed);
+  const slot = useSyncExternalStore(subscribeShown, () => pillSlot, () => null);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/v2/update-status`)
@@ -219,11 +235,11 @@ export default function UpdatePill({
 
   const progress = phase === 'downloading' ? Math.max(0, Math.min(100, install?.progress ?? 0)) : null;
 
-  return (
+  const pill = (
     <div
       data-testid="update-pill"
       data-phase={refused ? 'failed' : phase}
-      className={`fixed bottom-4 left-4 z-50 flex items-center gap-1 rounded-full bg-card border border-border shadow-panel overflow-hidden py-1.5 ${canDismiss ? 'pl-3 pr-1.5' : 'px-3'}`}
+      className={`${slot ? 'relative shrink-0' : 'fixed bottom-4 left-4 z-50'} flex items-center gap-1 rounded-full bg-card border border-border shadow-panel overflow-hidden py-1.5 ${canDismiss ? 'pl-3 pr-1.5' : 'px-3'}`}
     >
       {body}
       {canDismiss && (
@@ -249,4 +265,5 @@ export default function UpdatePill({
       )}
     </div>
   );
+  return slot ? createPortal(pill, slot) : pill;
 }

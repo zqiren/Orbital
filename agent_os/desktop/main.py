@@ -299,11 +299,11 @@ def _disable_app_nap():
         pass
 
 
-#: Spec 211, "Reach this Mac from anywhere": the relay's own name and the
+#: Spec 211, phone access from any network: the relay's own name and the
 #: phone domain (each machine's address is <id>.<PHONE_DOMAIN>). Empty: the
-#: feature is absent (no switch in Settings -> Phone, no connection ever).
-#: Fill in once the relay server and domain exist (relay/DEPLOY.md). The
-#: daemon contacts the relay only while the user's switch is on.
+#: feature is absent (Settings -> Phone pairs on Wi-Fi only, no connection
+#: ever). The daemon contacts the relay only while an any-network phone is
+#: paired or a code for one is outstanding (spec 240); there is no switch.
 PHONE_RELAY_HOST = "relay.orbitalanywhere.com"
 PHONE_DOMAIN = "orbitalanywhere.com"
 

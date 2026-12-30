@@ -8,6 +8,7 @@ Owns all sub-agent adapters. Provides interface for AgentMessageTool.
 """
 
 import asyncio
+import functools
 import hashlib
 import json
 import logging
@@ -30,6 +31,7 @@ from agent_os.agent import topic_move, topics
 from agent_os.agent.adapters.cli_adapter import CLIAdapter
 from agent_os.agent.prompt_builder import Autonomy
 from agent_os.agent.project_paths import ProjectPaths
+from agent_os.agent.supervisor import says_on, strip_supervisor
 from agent_os.agents.setup_engine import StaleOkView
 from agent_os.agents.setup_types import AgentSetupStatus, handshake_failed
 from agent_os.daemon_v2.job_launcher import ensure_launcher, worker_instructions
@@ -47,6 +49,7 @@ from agent_os.daemon_v2.fanout import (
     STALL_AFTER_S as _FANOUT_STALL_AFTER_S,
 )
 from agent_os.daemon_v2.sub_agent_visibility import resolve_visible_sub_agent_slugs
+from agent_os.daemon_v2.update_gate import UpdateGate, process_alive
 from agent_os.daemon_v2.models import (
     SessionKey,
     detect_os,
@@ -120,6 +123,9 @@ class _QueuedPrompt:
     # steer) but reads not-running on every user-facing surface, and its
     # live output is not broadcast (``_published_status``).
     hidden: bool = False
+    # ``send(fresh=True)`` held during an update (spec 232): the thread is
+    # reset when it goes out.
+    fresh: bool = False
 
 
 #: The loopback entries every seat-holder needs in NO_PROXY (spec 184 §5.2).
@@ -338,6 +344,8 @@ class SubAgentManager:
         # Strong refs for queued-prompt drains that must first rebuild a dead
         # transport (spec 098); see _rebuild_and_drain.
         self._rebuild_tasks: set[asyncio.Task] = set()
+        # Strong refs to the tasks that send what an update held (spec 232).
+        self._release_tasks: set[asyncio.Task] = set()
         # "Approve all" is Orbital's existing temporary (10 minute) bypass,
         # never a request for a provider-persistent allow grant.
         self._permission_bypass_until: dict[tuple[str, str, str], float] = {}
@@ -964,16 +972,15 @@ class SubAgentManager:
         logger.info("spawn %s with conversation overrides %s", handle, params)
         return layered
 
-    def _render_spawn_composition(self, manifest, handle: str, workspace: str,
-                                  persona: str | None) -> str:
+    def _render_spawn_composition(self, manifest, handle: str, workspace: str) -> str:
         """Render this spawn's composition file and return its absolute path.
 
         One file per spawn, uniquely named, under the workspace's sub-agent
         dir. Same-slug dispatch is unrestricted across projects and sessions,
         so a shared config file would be a race by construction.
 
-        ``persona=None`` (the prompt render failed upstream) leaves the
-        template's own persona in place rather than blanking it.
+        It carries the model and the session store; the template's own
+        persona stays (what Orbital tells a worker is in its message).
         """
         from agent_os.agents.composition import gc_stale, render_spawn_file
 
@@ -996,10 +1003,22 @@ class SubAgentManager:
             manifest,
             data_dir=data_dir,
             config_store=getattr(self._setup_engine, "sub_agent_config_store", None),
-            persona=persona,
+            persona=None,
             out_dir=out_dir,
             persistence_root=os.path.join(out_dir, f"{manifest.slug}-sessions"),
         )
+
+    def _with_composition(self, manifest, handle: str, workspace: str,
+                          args: list[str] | None) -> tuple[list[str], str | None]:
+        """``args`` plus the flag naming this spawn's rendered settings file,
+        and the file's path; ``args`` and None for a manifest that declares no
+        ``runtime.config_template`` (it is configured through argv)."""
+        args = list(args or [])
+        if not manifest.runtime.config_template:
+            return args, None
+        rendered = self._render_spawn_composition(manifest, handle, workspace)
+        return [*args, getattr(manifest.runtime, "config_flag", None) or "--config",
+                rendered], rendered
 
     @staticmethod
     def _attach_commands_sink(transport, slug: str, workspace: str) -> None:
@@ -1138,6 +1157,14 @@ class SubAgentManager:
         kind = getattr(getattr(manifest, "runtime", None), "transport", None)
         if kind not in ("sdk", "codex-appserver") or self._setup_engine is None:
             return None
+        if self.is_updating(slug):
+            from agent_os.daemon_v2.worker_commands import ProbeDeferred
+            raise ProbeDeferred(slug)
+        with self._gate.use(slug):
+            return await self._probe_worker_commands(slug, kind, workspace)
+
+    async def _probe_worker_commands(self, slug: str, kind: str,
+                                     workspace: str) -> list[dict] | None:
         try:
             # Off the loop: resolving the binary can probe it by subprocess,
             # and the env reads keys from the Keychain (spec 171 A3).
@@ -1161,23 +1188,29 @@ class SubAgentManager:
         from agent_os.agent.transports import codex_models
         return await codex_models.fetch_codex_skills(command, workspace, env=env)
 
-    # Transports that can answer ONE question and leave nothing in the user's
-    # tool (2026-11-23): Claude Code's SDK with --no-session-persistence and
-    # Codex's app-server with an ephemeral thread. ACP's session/new writes a
-    # session in the agent's own history; PTY/pipe are terminals.
-    _ASK_ONCE_TRANSPORTS = ("sdk", "codex-appserver")
+    # Transports that return the answer to ONE question (spec 236). A
+    # terminal (PTY, pipe) marks no end of an answer.
+    _ASK_ONCE_TRANSPORTS = ("sdk", "codex-appserver", "acp-sdk", "pi-rpc")
+    # The Workbench asks with every message sent, so it keeps to the two that
+    # leave nothing in the user's tool (2026-11-23): Claude Code with
+    # --no-session-persistence and Codex with an ephemeral thread. An ACP
+    # agent may keep a session per question.
+    _WORKBENCH_ASK_TRANSPORTS = ("sdk", "codex-appserver")
 
-    def _ask_once_kind(self, slug: str) -> str | None:
+    def _transport_kind(self, slug: str) -> str | None:
         manifest = self._registry.get(slug) if self._registry else None
-        kind = getattr(getattr(manifest, "runtime", None), "transport", None)
-        return kind if kind in self._ASK_ONCE_TRANSPORTS else None
+        return getattr(getattr(manifest, "runtime", None), "transport", None)
 
-    def can_ask_once(self, slug: str) -> bool:
-        """Whether ``slug`` can answer a one-off question (``ask_once``)
-        without leaving a session behind: its transport allows it and its
-        login did not just fail on a dispatch (``auth_expired``). Readiness
-        (installed, signed in) is the caller's test; nothing is spawned."""
-        if self._ask_once_kind(slug) is None or self._setup_engine is None:
+    def can_ask_once(self, slug: str, *, memory: bool = False) -> bool:
+        """Whether ``slug`` can answer a one-off question (``ask_once``):
+        its transport returns answers and its login did not just fail on a
+        dispatch (``auth_expired``). ``memory``: the question is about a
+        project's memory, which every such agent is asked; without it only
+        the Workbench's two. Readiness (installed, signed in) is the
+        caller's test; nothing is spawned."""
+        kinds = self._ASK_ONCE_TRANSPORTS if memory else self._WORKBENCH_ASK_TRANSPORTS
+        if (self._transport_kind(slug) not in kinds or self._setup_engine is None
+                or self.is_updating(slug)):
             return False
         try:
             for status in self._setup_engine.check_all_cached() or []:
@@ -1187,17 +1220,33 @@ class SubAgentManager:
             logger.debug("can_ask_once(%s): no cached status", slug, exc_info=True)
         return True
 
-    async def ask_once(self, slug: str, prompt: str, *, cwd: str) -> str:
+    async def ask_once(self, slug: str, prompt: str, *, cwd: str,
+                       model: str | None = None,
+                       ledger_workspace: str | None = None) -> str:
         """Ask ``slug`` one question in ``cwd`` (a neutral folder, never a
         project) and return its reply text. Rides the worker's own transport
-        in its ``ephemeral`` mode: same binary, env and model setting as a
-        dispatch, but no session or history is written, no tools run, and the
-        process is stopped before returning. Raises ``ValueError`` for an
-        agent that cannot answer that way (nothing is spawned) and
-        ``RuntimeError`` when the turn fails. The caller bounds the time."""
-        kind = self._ask_once_kind(slug)
-        if kind is None or self._setup_engine is None:
+        in its ``ephemeral`` mode: same binary, env, settings and default
+        permission mode as a dispatch, but nobody is there to click, so
+        nothing waits for a person, what the agent can switch off (session,
+        tools, servers) is off, and the process is stopped before returning.
+        ``model`` wins over the model in Orbital's settings;
+        ``ledger_workspace`` is the project whose cost view counts the
+        tokens (none: not counted). Raises ``ValueError`` for an agent that
+        returns no answers (nothing is spawned) and ``RuntimeError`` when the
+        turn fails or the agent is being updated. The caller bounds the
+        time."""
+        if (self._transport_kind(slug) not in self._ASK_ONCE_TRANSPORTS
+                or self._setup_engine is None):
             raise ValueError(f"{slug} cannot answer a one-off question")
+        if self.is_updating(slug):
+            raise RuntimeError(f"{slug} is being updated")
+        with self._gate.use(slug):
+            return await self._ask_once(slug, prompt, cwd=cwd, model=model,
+                                        ledger_workspace=ledger_workspace)
+
+    async def _ask_once(self, slug: str, prompt: str, *, cwd: str,
+                        model: str | None, ledger_workspace: str | None) -> str:
+        manifest = self._registry.get(slug)
         # Off the loop: resolving the binary can probe it by subprocess, and
         # the env reads keys from the Keychain (spec 171 A3).
         config = await asyncio.to_thread(
@@ -1205,20 +1254,26 @@ class SubAgentManager:
         command = config.get("command")
         if not command:
             raise RuntimeError(f"{slug} has no command to run")
-        args = list(config.get("args") or [])
-        env = {**os.environ, **(config.get("env") or {})}
+        if model:
+            config = self._layer_session_params(manifest, slug, config, {"model": model})
+        # As for a chat: only what the spawn adds. Each transport merges it
+        # over the daemon's own env (Pi redacts these values as secrets).
+        env = dict(config.get("env") or {})
         env.pop("CLAUDECODE", None)
         # Spec 212 §7.11: the router's one-off question uses the default
         # account (Orbital's own pick, rule 4).
         env.update(await asyncio.to_thread(self._orbital_pick_env, slug))
-        if kind == "sdk":
-            from agent_os.agent.transports import sdk_transport
-            transport = sdk_transport.SDKTransport(
-                ephemeral=True, model=self._argv_value(args, "--model"),
-                effort=self._argv_value(args, "--effort"))
-        else:
-            from agent_os.agent.transports import codex_transport
-            transport = codex_transport.CodexTransport(ephemeral=True)
+        transport = self._resolve_transport(
+            manifest, config, permission_mode=self._agent_mode_default(slug),
+            ephemeral=True)
+        if ledger_workspace:
+            transport.ledger_workspace = ledger_workspace
+        if model and manifest.runtime.transport == "codex-appserver":
+            # Orbital's pick, not the user's: a Codex that does not know the
+            # model gets the transport's second try on its own default.
+            transport._model_auto = True
+        args, _rendered = self._with_composition(
+            manifest, slug, cwd, config.get("args"))
         try:
             await transport.start(command, args, cwd, env)
             reply = await transport.send(prompt)
@@ -1248,21 +1303,19 @@ class SubAgentManager:
         return False
 
     def _resolve_transport(self, manifest, config_dict, permission_mode: str | None = None,
-                           system_prompt: str | None = None,
                            resume_record: dict | None = None,
                            dispatch_mcp: dict | None = None,
-                           project_workspace: str | None = None):
+                           project_workspace: str | None = None,
+                           ephemeral: bool = False):
         """Resolve the appropriate transport for a manifest.
+
+        ``ephemeral``: for a one-off question (``ask_once``). Nothing waits
+        for a person, and there is no pipe fallback.
 
         ``project_workspace`` is the project folder when the worker launches
         in a session worktree (``config_dict["workspace"]`` is then the
         worktree): Orbital's own files stay in the project folder. None: the
         two are the same folder.
-
-        system_prompt, when provided, is forwarded to transports that
-        support it (SDK, Pipe, Pi RPC). PTYTransport does not currently support
-        --append-system-prompt-file injection; the caller is responsible
-        for the degraded first-turn injection path.
 
         ``dispatch_mcp`` (spec 161, ``{"url", "token"}``) reaches the
         transports that can mount the daemon's HTTP MCP server: the SDK (as
@@ -1305,7 +1358,6 @@ class SubAgentManager:
                     return SDKTransport(
                         permission_mode=permission_mode, mode_spec=mode_spec,
                         orbital_dir=orbital_dir,
-                        system_prompt=system_prompt,
                         resume_session_id=(resume_record or {}).get("session_id"),
                         # Spec 156 §5.4: a fork record resumes the parent's
                         # native session as a native fork cut at fork_at.
@@ -1321,23 +1373,20 @@ class SubAgentManager:
                         effort=self._argv_value(
                             (config_dict or {}).get("args"), "--effort"),
                         dispatch_mcp=dispatch_mcp,
+                        ephemeral=ephemeral,
                     )
             except ImportError:
                 pass
+            if ephemeral:
+                # ``claude -p`` would run the question with tools and keep a
+                # session.
+                raise RuntimeError("the Claude Agent SDK is not available")
             # Fallback to pipe if SDK not available
             from agent_os.agent.transports.pipe_transport import PipeTransport
-            return PipeTransport(
-                config=self._get_pipe_config(manifest.slug),
-                system_prompt=system_prompt,
-                agent_slug=manifest.slug,
-            )
+            return PipeTransport(config=self._get_pipe_config(manifest.slug))
         elif transport_type == "pipe":
             from agent_os.agent.transports.pipe_transport import PipeTransport
-            return PipeTransport(
-                config=self._get_pipe_config(manifest.slug),
-                system_prompt=system_prompt,
-                agent_slug=manifest.slug,
-            )
+            return PipeTransport(config=self._get_pipe_config(manifest.slug))
         elif transport_type == "pty":
             from agent_os.agent.transports.pty_transport import PTYTransport
             approval_patterns = config_dict.get("approval_patterns", [])
@@ -1363,6 +1412,7 @@ class SubAgentManager:
                 refusal_patterns=(refusal_patterns
                                   if isinstance(refusal_patterns, list) else None),
                 agent_name=agent_name if isinstance(agent_name, str) else None,
+                ephemeral=ephemeral,
             )
         elif transport_type == "codex-appserver":
             from agent_os.agent.transports.codex_transport import CodexTransport
@@ -1370,8 +1420,7 @@ class SubAgentManager:
             # record's model is display metadata only — the transport
             # resolves the model from current config argv at start()
             # (model-is-config, AMENDS piece 2). Rollout pre-check happened
-            # in _determine_resume. system_prompt is NOT forwarded — the
-            # protocol's developerInstructions param is live-untested.
+            # in _determine_resume.
             extra = {}
             if project_workspace:
                 extra["extra_writable_roots"] = [ProjectPaths(project_workspace).orbital_dir]
@@ -1381,13 +1430,12 @@ class SubAgentManager:
                 dispatch_url=(dispatch_mcp or {}).get("url"),
                 serves_dispatch=(dispatch_mcp or {}).get("dispatch", True),
                 long_tool_calls=bool((dispatch_mcp or {}).get("connectors")),
+                ephemeral=ephemeral,
                 **extra,
             )
         elif transport_type == "pi-rpc":
             from agent_os.agent.transports.pi_rpc_transport import PiRPCTransport
-            # Pi takes the rendered prompt as a real system-prompt append, so
-            # pi-rpc forwards system_prompt (and MEMORY.md is created). The
-            # provider session store sits beside the sub-agent's other
+            # The provider session store sits beside the sub-agent's other
             # per-project files, the dsh layout; resume identity is confirmed
             # by pi's get_state after start (transport.resume_outcome).
             workspace = project_workspace or (config_dict or {}).get("workspace") or ""
@@ -1395,10 +1443,10 @@ class SubAgentManager:
                 ProjectPaths(workspace).sub_agent_dir(manifest.slug),
                 f"{manifest.slug}-sessions") if workspace else None
             return PiRPCTransport(
-                system_prompt=system_prompt,
                 resume_record=resume_record,
                 session_dir=session_dir,
                 dispatch_mcp=dispatch_mcp,
+                ephemeral=ephemeral,
             )
         else:
             # Fallback: no transport, use legacy CLIAdapter path
@@ -1432,25 +1480,8 @@ class SubAgentManager:
         base = meta.get("base_branch") if isinstance(meta, dict) else None
         return base if isinstance(base, str) and base else None
 
-    @staticmethod
-    def _system_prompt_route(manifest) -> str | None:
-        """How the rendered worker prompt reaches this agent: "transport"
-        (SDK / pipe, Pi), "persona" (its composition file carries it: dsh),
-        or None (Codex, other ACP agents, PTY: it never arrives)."""
-        runtime = manifest.runtime
-        hint = getattr(runtime, "transport", "auto")
-        mode = getattr(runtime, "mode", None)
-        # Mirrors _resolve_transport: `auto` + non-pipe mode → pty.
-        if not (hint in ("pty", "acp-sdk", "codex-appserver")
-                or (hint == "auto" and mode != "pipe")):
-            return "transport"
-        template = getattr(runtime, "config_template", "")
-        if isinstance(template, str) and template:
-            return "persona"
-        return None
-
     def _user_file_paths(self) -> tuple[str, str]:
-        """The user's own files for the worker brief, ("", "") when unknown.
+        """The user's own files for the worker's block, ("", "") when unknown.
         Blocking (reads the settings file); a failure names neither file."""
         resolver = getattr(self, "_user_files_resolver", None)
         if resolver is None:
@@ -1621,6 +1652,83 @@ class SubAgentManager:
                          "handle": handle, "from_session_id": native_id,
                          "at_uuid": at_uuid})
         return rows
+
+    def carry_sent_views(self, workspace: str, project_id: str, source_session: str,
+                         new_session: str, fork_rows: list[dict]) -> None:
+        """Spec 229: a fork whose worker goes on from a native fork that holds
+        Orbital's block starts with the source's record of what was sent, so
+        its next message carries changes only.
+
+        Read from the native log, because a cut alone does not say it: a
+        SessionStart hook's entry precedes the first prompt, and a command
+        goes out without the block. The record says what was sent last, so it
+        is not copied when a dropped prompt carried a block or changes: the
+        whole block goes out, as without a record. Blocking."""
+        views = self._sent_views()
+        for row in fork_rows:
+            handle = row["handle"]
+            sent = views.get((project_id, source_session, handle))
+            if sent is not None and self._native_fork_holds_block(workspace, row):
+                views.put((project_id, new_session, handle), sent["parts"])
+
+    @staticmethod
+    def _native_fork_holds_block(workspace: str, row: dict) -> bool:
+        """Whether the native fork ``row`` names keeps Orbital's block, and
+        drops no prompt that carried one or changes to it."""
+        from agent_os.agent.topic_views import BLOCK_START
+        from agent_os.agent.transports.sdk_transport import SDKTransport
+
+        native_path = SDKTransport.resume_source_path(workspace, row["from_session_id"])
+        if native_path is None:
+            return False
+        kept, dropped = (
+            any(t.startswith(BLOCK_START) or f"\n{BLOCK_START}" in t for t in texts)
+            for texts in SDKTransport.prompts_around(native_path, row["at_uuid"]))
+        return kept and not dropped
+
+    @staticmethod
+    def native_fork_says_on(workspace: str, row: dict) -> bool:
+        """Whether Delegate only's last line in the native fork ``row`` names
+        is the on line. Read from the native log: the chat's rows for a
+        worker do not hold the line. Blocking."""
+        from agent_os.agent.transports.sdk_transport import SDKTransport
+
+        kept, _dropped = SDKTransport.prompts_around(
+            SDKTransport.resume_source_path(workspace, row["from_session_id"]), row["at_uuid"])
+        return says_on(kept)
+
+    def cut_sent_views(self, workspace: str, project_id: str, session_ids: set[str],
+                       handles, fork_rows: list[dict]) -> None:
+        """An edit in place (spec 230) retired the native threads of
+        ``handles`` in this session: forget what each was sent, as a fork's
+        new session starts without it. The record of the block stays by
+        ``carry_sent_views``' rule. Blocking."""
+        rows = {row["handle"]: row for row in fork_rows}
+        for handle in handles:
+            try:
+                holds = handle in rows and self._native_fork_holds_block(workspace, rows[handle])
+            except Exception:  # noqa: BLE001 — sent whole again
+                logger.warning("edit: what %s was sent in %s could not be checked — it is "
+                               "sent whole again", handle, project_id, exc_info=True)
+                holds = False
+            for session_id in session_ids:
+                key = (project_id, session_id, handle)
+                if not holds:
+                    self._sent_views().drop(key)
+                self.__dict__.get("_start_memory_sent", set()).discard(key)
+                self.__dict__.get("_skills_note_sent", {}).pop(key, None)
+
+    def _forget_carried_view(self, project_id: str, session_id: str | None, handle: str) -> None:
+        """The worker of a forked session started fresh: it holds nothing of
+        what ``carry_sent_views`` copied. Blocking (reads the session)."""
+        try:
+            resolver = self._session_resolver
+            session = resolver(project_id, session_id) if resolver else None
+            forks = getattr(session, "sub_agent_forks", None)
+            if isinstance(forks, dict) and handle in forks:
+                self._sent_views().drop((project_id, session_id, handle))
+        except Exception:  # noqa: BLE001 — the spawn goes on
+            logger.warning("carried view not dropped for %s/%s", project_id, handle, exc_info=True)
 
     @staticmethod
     def _provider_confirmed_resume_outcome(
@@ -1876,9 +1984,10 @@ class SubAgentManager:
             if isinstance(start_env, dict) and DISPATCH_TOKEN_ENV in start_env:
                 env = {**start_env, DISPATCH_TOKEN_ENV: token}
         try:
-            return await record_fork.run_fork(
-                transport, text, store=store, allow_write=allow, env=env,
-                dispatch_mcp=dispatch_mcp, cut=cut, **reply_form)
+            with self._gate.use(handle):
+                return await record_fork.run_fork(
+                    transport, text, store=store, allow_write=allow, env=env,
+                    dispatch_mcp=dispatch_mcp, cut=cut, **reply_form)
         finally:
             if token is not None:
                 self._dispatch_tokens.pop(token, None)
@@ -2021,19 +2130,150 @@ class SubAgentManager:
             }
         return None
 
-    def has_live_adapter(self, handle: str) -> bool:
-        """Spec 116 D8: is an adapter for ``handle`` registered in ANY session
-        whose transport is not known-dead? An idle SDK worker still holds its
-        CLI process, so "idle" is not "safe to replace the binary under"."""
-        for slate in self._adapters.values():
+    # ------------------------------------------------------------------
+    # Updating an agent's CLI (spec 232 §5.4)
+    # ------------------------------------------------------------------
+
+    @property
+    def _gate(self) -> UpdateGate:
+        # setdefault: tolerates instances built without __init__ (tests).
+        return self.__dict__.setdefault("_update_gate", UpdateGate())
+
+    def is_updating(self, handle: str) -> bool:
+        return handle in self._gate.updating
+
+    def begin_update(self, handle: str) -> bool:
+        """Mark ``handle`` as being updated if Orbital has no process of it
+        and none on the way; False (nothing marked) otherwise. No ``await``
+        inside, so a send has either been counted or sees the mark."""
+        gate = self._gate
+        self._settle_undead(handle)
+        if (gate.uses[handle] or gate.stopping(handle) or gate.stuck(handle)
+                or any(handle in slate for slate in self._adapters.values())
+                or any(key[2] == handle for key in self._flights())):
+            return False
+        gate.updating.add(handle)
+        return True
+
+    def end_update(self, handle: str) -> None:
+        """The install is over, well or badly: send what it held. Each
+        conversation stays held until its first message is dispatched, so a
+        new message cannot pass the older ones."""
+        gate = self._gate
+        for key in [k for k, queue in self._prompt_queues.items()
+                    if k[2] == handle and queue]:
+            gate.releasing.add(key)
+            task = asyncio.create_task(self._release_held(key),
+                                       name=f"release-{key[0]}-{handle}")
+            self._release_tasks.add(task)
+            task.add_done_callback(self._release_tasks.discard)
+        gate.updating.discard(handle)
+
+    def stuck_after_stop(self, handle: str) -> bool:
+        """A stop of this agent ended without confirming its process dead,
+        and that process still runs."""
+        return bool(self._gate.stuck(handle))
+
+    def _settle_undead(self, handle: str) -> None:
+        """Forget the unconfirmed processes of ``handle`` that have died, and
+        release the broken slot kept for them."""
+        gate = self._gate
+        stuck = gate.stuck(handle)
+        for key in [k for k in gate.undead
+                    if k[2] == handle and k not in gate.teardowns and k not in stuck]:
+            del gate.undead[key]
+            adapter = self._adapters.get(make_session_key(key[0], key[1]), {}).get(handle)
+            if adapter is not None and getattr(adapter, "_broken", False) is True:
+                self._release_slot(*key)
+
+    def _hold_for_update(self, key: tuple[str, str, str], prompt: _QueuedPrompt) -> str:
+        queue = self._prompt_queues.setdefault(key, deque())
+        queue.append(prompt)
+        return (f"Message queued for {key[2]} (position {len(queue)}): it is being "
+                f"updated and gets the message when the update ends. "
+                f"Transcript: {prompt.transcript_path}")
+
+    async def _release_held(self, key: tuple[str, str, str]) -> None:
+        """Send the first message an update held in this conversation; the
+        rest follow one by one at each turn end (``_on_prompt_turn_closed``).
+
+        It leaves the queue under the lifecycle lock, like a delete and the
+        normal advance, so each has a definite order. If it cannot start, it
+        and everything behind it get the "not sent" marker."""
+        project_id, session_id, handle = key
+        gate = self._gate
+        lock = self._get_lock(project_id, session_id=session_id)
+        try:
+            async with lock:
+                queue = self._prompt_queues.get(key)
+                if not queue:
+                    self._prompt_queues.pop(key, None)
+                    return
+                prompt = queue.popleft()
+            try:
+                with gate.use(handle):
+                    result = await self._send_admitted(
+                        project_id, handle, prompt.message,
+                        session_id=session_id, dispatch_id=prompt.dispatch_id,
+                        initiator=prompt.initiator, daemon_turn=prompt.daemon_turn,
+                        held_row=prompt.held_row, hidden=prompt.hidden,
+                        fresh=prompt.fresh)
+            except Exception:
+                logger.exception("sending %s/%s its held message raised",
+                                 project_id, handle)
+                result = "Error: send raised"
+            if not result.startswith("Error"):
+                return
+            logger.warning("held message for %s/%s could not go out: %s",
+                           project_id, handle, result)
+            async with lock:
+                dropped = self._prompt_queues.pop(key, None)
+                # From here a new message is sent (and refused) on its own.
+                gate.releasing.discard(key)
+            dropped = [prompt, *(dropped or ())]
+            await self._mark_queued_prompts_dropped(
+                dropped, project_id, handle, session_id=session_id,
+                why="the sub-agent was no longer available before dispatch",
+            )
+        finally:
+            gate.releasing.discard(key)
+
+    async def stop_unused_workers(self, handle: str, unused_s: float) -> None:
+        """Stop the workers of ``handle`` nothing has used for ``unused_s``
+        seconds, so its waiting update can start. The user asked for that
+        update; no other agent of those conversations is touched."""
+        for (project_id, session_id), slate in list(self._adapters.items()):
             adapter = slate.get(handle)
-            if adapter is None:
+            if adapter is None or not self._unused_for(
+                    adapter, project_id, session_id, handle, unused_s):
                 continue
-            is_alive = getattr(adapter, "is_alive", None)
-            if callable(is_alive) and is_alive() is False:
-                continue
+            logger.info("stopping %s of project %s session %s, unused, for its update",
+                        handle, project_id, session_id)
+            await self.stop(project_id, handle, session_id=session_id)
+
+    def _unused_for(self, adapter, project_id: str, session_id: str, handle: str,
+                    unused_s: float) -> bool:
+        if self._gate.uses[handle]:
+            return False
+        if adapter.is_alive() is False:
             return True
-        return False
+        key = (project_id, session_id, handle)
+        if (key in self._prompt_active or self._prompt_queues.get(key)
+                or self._adapter_status(adapter, *key) != "idle"
+                or self._awaiting_approval(adapter, *key)
+                or self.background_commands(*key)):
+            return False
+        jobs = getattr(self, "_job_registry", None)
+        if jobs is not None and any(j["state"] == "running" for j in
+                                    jobs.list_jobs(project_id, session_id)):
+            return False
+        now = time.monotonic()
+        clock = self.__dict__.setdefault("_last_worker_activity", {})
+        if now - clock.setdefault(make_session_key(project_id, session_id), now) < unused_s:
+            return False
+        background = self.seconds_since_background_activity(
+            project_id, session_id=session_id)
+        return background is None or background >= unused_s
 
     async def _gate_status(self, handle: str):
         """The setup status the pre-dispatch gates decide on: the last status
@@ -2224,9 +2464,8 @@ class SubAgentManager:
         ``fresh=True`` (BACKLOG 005 §4d) forces a reset: skip resume and mint a
         new transcript (bypass §4b reuse). See ``start``.
 
-        ``pinned=True`` (spec 074): render the pinned-mode prompt enrichment
-        (see ``start``). One flag covers SDK, pipe AND acp-sdk — the acp
-        composition persona consumes the same rendered prompt.
+        ``pinned=True`` (spec 074): the worker's working rules are the
+        pinned-mode ones (see ``start``).
         """
         session_id = self._resolve_session_id(session_id)
         sk = make_session_key(project_id, session_id)
@@ -2352,18 +2591,14 @@ class SubAgentManager:
         permission_mode = (session_params.get("mode")
                            or self._agent_mode_default(handle))
 
-        # --- Sub-agent inheritance: render prompt + lazily create MEMORY.md ---
-        # Re-render fresh per dispatch (per spec: "Do NOT cache the rendered string").
-        # MEMORY.md is created LAZILY just before injection, never at project init.
-        system_prompt: str | None = None
+        # --- Sub-agent inheritance: working rules + lazily create MEMORY.md ---
+        # Rendered at each dispatch and sent in the message (``_worker_memory``).
+        # MEMORY.md is created LAZILY at a spawn, never at project init.
+        working_rules = None
         peer_slugs: tuple[str, ...] = ()
-        prompt_route = self._system_prompt_route(manifest)
         if workspace:
             try:
-                from agent_os.agent.sub_agent_prompt import (
-                    ensure_memory_md,
-                    render_sub_agent_prompt,
-                )
+                from agent_os.agent.sub_agent_prompt import render_sub_agent_prompt
 
                 # Determine peer slugs (other enabled sub-agents in the project),
                 # honouring the project's disabled_sub_agents denylist so a
@@ -2388,23 +2623,7 @@ class SubAgentManager:
                 # Lazily create THIS sub-agent's MEMORY.md (not peers — see
                 # regression test 5: peer memory files are not created at
                 # dispatch of another sub-agent).
-                #
-                # Skip the create unless the transport itself forwards
-                # system_prompt (see Track D investigation 2026-05-20 at
-                # TASK/INVESTIGATION-sub-agent-memory-write-path.md): a worker
-                # that never learns about the file leaves a permanent orphan.
-                # dsh (prompt via its persona file) keeps the skip it always
-                # had, though it does hear about the file.
-                transport_hint = getattr(manifest.runtime, "transport", "auto")
-                runtime_mode = getattr(manifest.runtime, "mode", None)
-                skips_system_prompt = prompt_route != "transport"
-                if skips_system_prompt:
-                    logger.info(
-                        "Skipping ensure_memory_md for project=%s handle=%s "
-                        "(transport=%s mode=%s does not forward system_prompt).",
-                        project_id, handle, transport_hint, runtime_mode,
-                    )
-                elif not await asyncio.to_thread(topics.active, workspace):
+                if not await asyncio.to_thread(topics.active, workspace):
                     # A project with topic pages has one memory for every
                     # agent and none of an agent's own.
                     # F4 / dispatch 2026-05-20 §5: lock-guarded variant. Two
@@ -2415,9 +2634,8 @@ class SubAgentManager:
                         workspace, project_id, handle,
                     )
 
-                prefs_path, user_memory_path = await asyncio.to_thread(
-                    self._user_file_paths)
-                system_prompt = render_sub_agent_prompt(
+                working_rules = functools.partial(
+                    render_sub_agent_prompt,
                     workspace=workspace,
                     namespace=None,
                     agent_slug=handle,
@@ -2427,16 +2645,13 @@ class SubAgentManager:
                     working_dir=launch_dir if launch_dir != workspace else None,
                     base_branch=launch_base_branch,
                     background_record=self._records_on_fork(manifest),
-                    global_preferences_path=prefs_path,
-                    user_memory_path=user_memory_path,
                 )
             except Exception:
                 logger.exception(
-                    "Failed to render sub-agent inheritance prompt for "
+                    "Failed to prepare sub-agent working rules for "
                     "project=%s handle=%s",
                     project_id, handle,
                 )
-                system_prompt = None
 
             # Detect workspace CLAUDE.md interference (passive surface only).
             # This is a separate side-channel concern from prompt rendering.
@@ -2512,7 +2727,6 @@ class SubAgentManager:
         try:
             transport = self._resolve_transport(
                 manifest, config_dict, permission_mode=permission_mode,
-                system_prompt=system_prompt,
                 resume_record=resume_record,
                 dispatch_mcp=dispatch_mcp,
                 **({"project_workspace": workspace}
@@ -2521,6 +2735,13 @@ class SubAgentManager:
         except ValueError as e:
             self._dispatch_tokens.pop(dispatch_token, None)
             return f"Error: unsupported transport in manifest: {e}"
+        if working_rules is not None:
+            # Known only now: the transport the worker really runs on.
+            from agent_os.daemon_v2.agent_manager import worker_transport_records
+            working_rules = functools.partial(
+                working_rules,
+                record_request=(worker_transport_records(transport)
+                                and not (project or {}).get("is_scratch")))
         if transport is not None and workspace and launch_dir != workspace:
             transport.ledger_workspace = workspace
         # Spec 226: in a request's session, before the user presses Start, the
@@ -2579,26 +2800,18 @@ class SubAgentManager:
             )
 
         # Composition rendering: a manifest declaring runtime.config_template
-        # configures itself through a file, not argv. The persona it carries is
-        # the sub-agent prompt rendered above — for an acp-sdk agent, which
-        # never receives ``system_prompt``, this file is that prompt's ONLY
-        # route. Rendered last so no earlier bail-out leaks a file.
-        rendered_config: str | None = None
-        if manifest.runtime.config_template:
-            try:
-                rendered_config = self._render_spawn_composition(
-                    manifest, handle, workspace, system_prompt,
-                )
-            except Exception as e:
-                logger.exception(
-                    "composition rendering failed for project=%s handle=%s",
-                    project_id, handle,
-                )
-                self._dispatch_tokens.pop(dispatch_token, None)
-                return f"Error: composition rendering failed: {e}"
-            config.args = list(config.args or []) + [
-                getattr(manifest.runtime, "config_flag", None) or "--config",
-                rendered_config]
+        # configures itself through a file, not argv. Rendered last so no
+        # earlier bail-out leaks a file.
+        try:
+            config.args, rendered_config = self._with_composition(
+                manifest, handle, workspace, config.args)
+        except Exception as e:
+            logger.exception(
+                "composition rendering failed for project=%s handle=%s",
+                project_id, handle,
+            )
+            self._dispatch_tokens.pop(dispatch_token, None)
+            return f"Error: composition rendering failed: {e}"
 
         adapter = CLIAdapter(
             handle=handle,
@@ -2628,14 +2841,12 @@ class SubAgentManager:
         adapter._quota_key = _quota_key(handle, account)
         if transport is not None and hasattr(transport, "quota_key"):
             transport.quota_key = adapter._quota_key
-        # Codex takes no Orbital system prompt: its launcher paragraph (spec
-        # 134 Part B) rides on the first dispatch of this process, and so
-        # does every seat-holder's dispatch line (spec 161/168, below).
+        # Codex's launcher paragraph (spec 134 Part B) rides on the first
+        # dispatch of this process (Pi's is in its working rules), and so does
+        # every seat-holder's dispatch line (spec 161/168, below).
         adapter._orbital_first_turn_note = (
             jobs_hint if transport_kind == "codex-appserver" else None)
-        # What the rendered prompt carries that the message must carry
-        # instead (the user's own files, _worker_user_files_note).
-        adapter._drops_system_prompt = prompt_route is None
+        adapter._orbital_working_rules = working_rules
         adapter._dispatch_token = dispatch_token
         # Spec 184 §5.1: how this process was started, whatever the mount
         # did. A worker Orbital started is rebuilt once when the user takes
@@ -2741,6 +2952,9 @@ class SubAgentManager:
         # resume was attempted at all.
         resume_status, resume_reason = self._provider_confirmed_resume_outcome(
             resume_record, resume_status, resume_reason, transport)
+        if resume_status == "fresh":
+            await asyncio.to_thread(
+                self._forget_carried_view, project_id, session_id, handle)
 
         # Create transcript for this sub-agent. §4b: reuse the handle's
         # .latest transcript across respawns so the UI stays continuous; §4d
@@ -2989,6 +3203,7 @@ class SubAgentManager:
             def _done(t, _key=key):
                 if flights.get(_key) is t:
                     del flights[_key]
+                self._gate.freed()
             task.add_done_callback(_done)
         return task
 
@@ -3135,8 +3350,37 @@ class SubAgentManager:
         if dispatch_id is None:
             from uuid import uuid4
             dispatch_id = f"{session_id}:{uuid4().hex[:8]}"
+        prompt_key = (project_id, session_id, handle)
+        # Spec 232: from here to the count below nothing suspends, so an
+        # update either sees this send or is seen by it.
+        if self._gate.holds(prompt_key):
+            transcript = self._transcripts.get(prompt_key)
+            return self._hold_for_update(prompt_key, _QueuedPrompt(
+                message=message, dispatch_id=dispatch_id,
+                transcript_path=transcript.filepath if transcript else "unknown",
+                initiator=initiator, daemon_turn=daemon_turn, held_row=held_row,
+                hidden=hidden, fresh=fresh))
+        with self._gate.use(handle):
+            return await self._send_admitted(
+                project_id, handle, message, session_id=session_id, depth=depth,
+                fresh=fresh, dispatch_id=dispatch_id, initiator=initiator,
+                daemon_turn=daemon_turn, held_row=held_row, hidden=hidden)
+
+    async def _send_admitted(self, project_id: str, handle: str, message: str,
+                             *, session_id: str, dispatch_id: str, initiator: str,
+                             depth: int = 0, fresh: bool = False,
+                             daemon_turn: bool = False,
+                             held_row: "HeldUserRow | None" = None,
+                             hidden: bool = False) -> str:
+        """``send`` once no update holds this worker."""
         sk = make_session_key(project_id, session_id)
         prompt_key = (project_id, session_id, handle)
+        # This worker is being stopped (the idle sweep, the user's Stop): it
+        # still has its slot, but dispatching into it would answer "not
+        # running". Wait for the stop, then start it again below.
+        teardowns = self._gate.teardowns.get(prompt_key)
+        if teardowns:
+            await asyncio.wait(set(teardowns))
         # Spec 184: a takeover rebuild of this worker is in flight (started
         # at pin time, or by a concurrent send): wait for it, then send into
         # whatever it left in the slot. Never a second rebuild.
@@ -3517,9 +3761,20 @@ class SubAgentManager:
         """Whether a user's send to ``handle`` may hold its chat row back
         until dispatch: the worker is already running in this session, so
         nothing spawns before the dispatch (a spawn keeps the old order:
-        row first, then the start)."""
+        row first, then the start). Yes too while an update holds it."""
         session_id = self._resolve_session_id(session_id)
+        if self._gate.holds((project_id, session_id, handle)):
+            return True
         return handle in self._adapters.get(make_session_key(project_id, session_id), {})
+
+    def has_waiting_message(self, project_id: str, session_id: str) -> bool:
+        """Whether a message waits in a worker's queue here, or an ended
+        update is sending the first one it held (spec 232). A hidden memory
+        turn that waits does not count."""
+        here = (project_id, session_id)
+        return any(key[:2] == here for key in self._gate.releasing) or any(
+            key[:2] == here and any(not p.hidden for p in queue)
+            for key, queue in self._prompt_queues.items())
 
     def list_held_prompts(self, project_id: str) -> list[dict]:
         """The user's sends waiting behind a worker's current task, for GET
@@ -3620,8 +3875,9 @@ class SubAgentManager:
           error, a CLI without steering), so the task was stopped after all
           rather than the button doing nothing.
         - ``{"status": "refused", "sent": False, "queued": True, "reason":
-          "turn_ended" | "timeout" | "not_steerable"}``: not steered and
-          nothing stopped; it goes out when the turn ends. The turn was just
+          "turn_ended" | "timeout" | "not_steerable" | "updating"}``: not
+          steered and nothing stopped; it goes out when the turn (or the
+          agent's update) ends. The turn was just
           over, or the worker did not answer in time (it may yet have taken
           it, so stopping or re-sending now could deliver it twice), or the
           row is a worker command, which never goes into a running turn.
@@ -3633,6 +3889,9 @@ class SubAgentManager:
             if prompt is None:
                 return {"status": "gone", "sent": False}
             handle = key[2]
+            if self._gate.holds(key):
+                return {"status": "refused", "sent": False, "queued": True,
+                        "reason": "updating"}
             adapter = self._adapters.get(
                 make_session_key(project_id, session_id), {}).get(handle)
             into = (self._running_user_turn(project_id, session_id, handle)
@@ -3663,37 +3922,38 @@ class SubAgentManager:
             queue.remove(prompt)
             queue.appendleft(prompt)
             pending = self._prompt_queues.pop(key, None)
-        try:
-            await self.stop_for_user(project_id, handle, session_id=session_id)
-        except Exception:
-            # The queue is in our hands now: a stop that raises (live
-            # 2026-12-02, Windows: the process-tree reap raised
-            # psutil.AccessDenied) must not take the user's queued messages
-            # with it. They are handed to send() all the same, which
-            # respawns the worker, queues behind a turn that survived, or
-            # writes each one's row and "not sent" marker.
-            logger.exception("send now: stopping %s/%s raised; sending its "
-                             "queued messages anyway", project_id, handle)
-        while pending:
-            item = pending.popleft()
+        with self._gate.use(handle):   # stopped only to start again
             try:
-                result = await self.send(
-                    project_id, handle, item.message,
-                    session_id=session_id, dispatch_id=item.dispatch_id,
-                    initiator=item.initiator, daemon_turn=item.daemon_turn,
-                    held_row=getattr(item, "held_row", None),
-                    **({"hidden": True} if getattr(item, "hidden", False) else {}),
-                )
+                await self.stop_for_user(project_id, handle, session_id=session_id)
             except Exception:
-                logger.exception("send now to %s/%s raised", project_id, handle)
-                result = "Error: send raised"
-            if result.startswith("Error"):
-                pending.appendleft(item)
-                await self._mark_queued_prompts_dropped(
-                    pending, project_id, handle, session_id=session_id,
-                    why="the sub-agent was no longer available before dispatch",
-                )
-                break
+                # The queue is in our hands now: a stop that raises (live
+                # 2026-12-02, Windows: the process-tree reap raised
+                # psutil.AccessDenied) must not take the user's queued messages
+                # with it. They are handed to send() all the same, which
+                # respawns the worker, queues behind a turn that survived, or
+                # writes each one's row and "not sent" marker.
+                logger.exception("send now: stopping %s/%s raised; sending its "
+                                 "queued messages anyway", project_id, handle)
+            while pending:
+                item = pending.popleft()
+                try:
+                    result = await self.send(
+                        project_id, handle, item.message,
+                        session_id=session_id, dispatch_id=item.dispatch_id,
+                        initiator=item.initiator, daemon_turn=item.daemon_turn,
+                        held_row=getattr(item, "held_row", None),
+                        **({"hidden": True} if getattr(item, "hidden", False) else {}),
+                    )
+                except Exception:
+                    logger.exception("send now to %s/%s raised", project_id, handle)
+                    result = "Error: send raised"
+                if result.startswith("Error"):
+                    pending.appendleft(item)
+                    await self._mark_queued_prompts_dropped(
+                        pending, project_id, handle, session_id=session_id,
+                        why="the sub-agent was no longer available before dispatch",
+                    )
+                    break
         out = {"status": "sent", "sent": True}
         if fallback:
             out["fallback"] = "stop_and_send"
@@ -3727,18 +3987,16 @@ class SubAgentManager:
                           if getattr(prompt, "hidden", False) else {}))
         self._note_turn_owner(prompt)
         self._note_hidden_turn(prompt, project_id, session_id, handle)
-        carries_start_memory = False
-        topic_memory_sent = None
+        block_sent = None
         self._process_manager.set_active_dispatch(
             project_id, handle, prompt.dispatch_id, session_id=session_id)
         if self._sends_alone(prompt):
             # Batch 1118: the user's own worker command (`/compact`, `/review
             # x`) runs only at the very start of the prompt, so it goes out
             # alone. Nothing held is spent: the first-turn note stays, the
-            # skills and user-files notes are not marked sent, and the
-            # recap's watermark does not move (recap.py reads this marker as
-            # "context held"), so the
-            # next ordinary message carries all of it. A fresh process
+            # block and the skills note are not marked sent, and the recap's
+            # watermark does not move (recap.py reads this marker as "context
+            # held"), so the next ordinary message carries all of it. A fresh process
             # remembers the command, so that message's block leaves out what
             # its thread now holds natively.
             payload = prompt.message
@@ -3761,28 +4019,27 @@ class SubAgentManager:
                 session_search=self._offers_session_search(adapter, prompt.initiator))
             skills_note = await self._worker_skills_note(
                 adapter, project_id, session_id, handle)
-            topic_memory = await self._worker_topic_memory(
+            block, block_sent = await self._worker_memory(
                 adapter, prompt, project_id, session_id, handle)
-            if topic_memory is None:
-                user_files = await self._worker_user_files_note(
-                    adapter, project_id, session_id, handle)
-                carries_start_memory, start_memory = await self._worker_start_memory(
-                    adapter, prompt, project_id, session_id, handle)
-            else:                              # the user's rules are in it as text
-                user_files = ""
-                start_memory, topic_memory_sent = topic_memory
-            if start_memory:
-                preamble = f"{start_memory}\n\n{preamble}"
-            if user_files:
-                preamble = f"{user_files}\n\n{preamble}"
-            if skills_note:
-                preamble = f"{skills_note}\n\n{preamble}"
             first_turn = getattr(adapter, "_orbital_first_turn_note", None)
             if isinstance(first_turn, str) and first_turn:
-                preamble = f"{first_turn}\n\n{preamble}"
                 adapter._orbital_first_turn_note = None
+            else:
+                first_turn = ""
+            from agent_os.agent.topic_views import with_notes
+            block = with_notes(block, [skills_note, first_turn])
+            if block:
+                preamble = f"{block}\n\n{preamble}"
             payload = preamble + prompt.message
         await self._offer_thread_name(adapter, project_id, session_id, prompt.message)
+        # Spec 241: a card's panel opens with the brief. The user's own pinned
+        # send has no card, and its text is the user's message.
+        brief = (strip_supervisor(prompt.message)
+                 if prompt.initiator == "management_agent"
+                 or prompt.initiator.startswith("worker:") else None)
+        transcript = self._transcripts.get((project_id, session_id, handle))
+        if brief and transcript is not None:
+            transcript.append_brief(handle, brief, prompt.dispatch_id)
         try:
             await self._dispatch_async(
                 adapter, project_id, handle, payload,
@@ -3791,19 +4048,18 @@ class SubAgentManager:
             self._process_manager.clear_dispatch(
                 project_id, handle, prompt.dispatch_id, session_id=session_id)
             raise
-        if carries_start_memory:
-            self._mark_start_memory_sent(adapter, (project_id, session_id, handle))
-        if topic_memory_sent is not None:
-            await asyncio.to_thread(topic_memory_sent)
+        if block_sent is not None:
+            await asyncio.to_thread(block_sent)
 
         if self._lifecycle_observer:
             await self._lifecycle_observer.on_message_routed(
                 project_id, handle,
                 initiator=prompt.initiator,
-                message_preview=prompt.message[:100],
+                message_preview=strip_supervisor(prompt.message)[:100],
                 transcript_path=prompt.transcript_path,
                 session_id=session_id,
                 dispatch_id=prompt.dispatch_id,
+                **({"prompt": brief} if brief else {}),
             )
 
     async def _offer_thread_name(self, adapter, project_id: str, session_id: str,
@@ -3869,127 +4125,72 @@ class SubAgentManager:
             return ""
         return self._note_due(adapter, "skills", (project_id, session_id, handle), note)
 
-    async def _worker_user_files_note(self, adapter, project_id: str, session_id: str,
-                                      handle: str) -> str:
-        """The block naming the user's own files, or "", for a worker whose
-        transport drops the system prompt that names them
-        (``adapter._drops_system_prompt``, set at spawn). The skills note's
-        rule (``_note_due``): the block holds only paths, so new contents
-        alone never re-send it. Never raises: a failure dispatches without."""
-        if getattr(adapter, "_drops_system_prompt", None) is not True:
-            return ""
-        from agent_os.agent import sub_agent_prompt as _sap
+    def _sent_views(self):
+        """What each worker thread was last sent (``topic_views.SentViews``)."""
+        views = self.__dict__.get("_views_sent")
+        if views is None:
+            from agent_os.agent import topic_views
+            folder = getattr(self._project_store, "_data_dir", None)
+            views = self._views_sent = topic_views.SentViews(
+                folder if isinstance(folder, str) else None)
+        return views
 
-        def build() -> str:
-            return "\n".join(_sap.user_files_lines(*self._user_file_paths()))
+    async def _worker_memory(self, adapter, prompt: _QueuedPrompt, project_id: str,
+                             session_id: str, handle: str):
+        """Orbital's block for this dispatch: ``(text or "", what to call once
+        the message went out, or None)``. Every worker gets it, the pinned one
+        and the dispatched ones, because a warning is only useful to the agent
+        about to act. A turn the daemon sends carries none.
 
-        try:
-            note = await asyncio.to_thread(build)
-        except Exception:
-            logger.warning("user files block failed for %s/%s — dispatching without",
-                           project_id, handle, exc_info=True)
-            return ""
-        return self._note_due(adapter, "user_files", (project_id, session_id, handle), note)
+        A project with topic files: ``topic_views.for_worker``. Any other one:
+        the working rules, by the same rule (all of them to a thread not known
+        to hold them, then only when their text changed), and the start memory
+        when it is due (``_start_memory_due``); a session with no project
+        never carries that memory.
 
-    async def _worker_start_memory(self, adapter, prompt: _QueuedPrompt,
-                                   project_id: str, session_id: str,
-                                   handle: str) -> tuple[bool, str]:
-        """The project's memory for a pinned worker's first message:
-        ``(this is that message, the block or "")``.
-
-        That message is the user's first ordinary one to this worker's thread
-        in a session pinned to it. Never Orbital's own dispatches (its brief
-        covers them), a queue item or automation, or a turn the daemon sent.
-        Unlike the skills note it is never sent again when the files change:
-        it is part of the thread's cached prefix. A project with nothing
-        recorded has its first message too, so files written later are not
-        sent mid-thread.
-
-        A resumed thread already had that message when this process sent it,
-        or when the chat log holds an earlier direct message to this worker
-        (its dispatch marker), so a daemon restart never sends it twice.
-        Never raises: a failure dispatches without it."""
-        if (prompt.initiator != "user_pinned" or prompt.daemon_turn
-                or getattr(prompt, "hidden", False)
-                or getattr(adapter, "_start_memory_primed", None) is True):
-            return False, ""
-        resolver = getattr(self, "_session_resolver", None)
-        store = self._project_store
-        if resolver is None or store is None:
-            return False, ""
-        status = getattr(adapter, "_resume_status", None)
-        fresh = isinstance(status, tuple) and bool(status) and status[0] == "fresh"
-        key = (project_id, session_id, handle)
-        sent = key in self.__dict__.get("_start_memory_sent", ())
-
-        def build() -> tuple[bool, str]:
-            from agent_os.agent import sub_agent_prompt as _sap
-            from agent_os.daemon_v2.recap import had_direct_message
-            session = resolver(project_id, session_id)
-            if session is None or getattr(session, "pinned_target", None) != handle:
-                return False, ""
-            if not fresh and (sent or had_direct_message(session.get_messages(), handle)):
-                return True, ""
-            project = store.get_project(project_id) or {}
-            if project.get("is_scratch"):
-                return True, ""
-            return True, _sap.start_memory_block(
-                project.get("workspace") or "", handle)
-
-        try:
-            return await asyncio.to_thread(build)
-        except Exception:
-            logger.warning("project memory block failed for %s/%s — dispatching without",
-                           project_id, handle, exc_info=True)
-            return False, ""
-
-    async def _worker_topic_memory(self, adapter, prompt: _QueuedPrompt, project_id: str,
-                                   session_id: str, handle: str):
-        """For a project with topic pages: ``(block or "", what to call once
-        the message went out)``; None for every other project.
-
-        Everything on a thread's first message, then only what changed in the
-        rules and the index, and everything again after a set amount of
-        conversation (``topic_views.for_worker``). Every worker gets it, the
-        pinned one and the dispatched ones, because a warning is only useful
-        to the agent about to act. A turn the daemon sends carries none.
         Never raises: a failure dispatches without it."""
         store = self._project_store
         if store is None:
-            return None
+            return "", None
 
         def build():
-            from agent_os.agent import topic_views, topics
+            from agent_os.agent import sub_agent_prompt, topic_views, topics
             project = store.get_project(project_id) or {}
             workspace = project.get("workspace") or ""
-            if project.get("is_scratch"):
-                return None
-            topic_move.first_use(workspace)      # a chat open since before the update
-            if not topics.active(workspace):
-                return None
+            scratch = bool(project.get("is_scratch"))
+            if not scratch:
+                topic_move.first_use(workspace)  # a chat open since before the update
             if prompt.daemon_turn or getattr(prompt, "hidden", False):
                 return "", None
-            views = self.__dict__.get("_topic_views_sent")
-            if views is None:
-                folder = getattr(store, "_data_dir", None)
-                views = self._topic_views_sent = topic_views.SentViews(
-                    folder if isinstance(folder, str) else None)
+            views = self._sent_views()
             key = (project_id, session_id, handle)
             status = getattr(adapter, "_resume_status", None)
             fresh = (isinstance(status, tuple) and bool(status) and status[0] == "fresh"
-                     and getattr(adapter, "_topic_memory_primed", None) is not True)
-            path = str(getattr(self._transcripts.get(key), "filepath", "") or "")
-            size = os.path.getsize(path) if path and os.path.isfile(path) else 0
-            prefs, user_memory = self._user_file_paths()
+                     and getattr(adapter, "_memory_primed", None) is not True)
             sent = views.get(key)
-            text, parts, whole = topic_views.for_worker(
-                workspace, handle, sent, new_thread=fresh, size=size, transcript=path,
-                preferences_path=prefs, user_memory_path=user_memory)
+            prefs, user_memory = self._user_file_paths()
+            render = getattr(adapter, "_orbital_working_rules", None)
+            working = render(global_preferences_path=prefs,
+                             user_memory_path=user_memory) if render else ""
+            start_due = False
+            if not scratch and topics.active(workspace):
+                text, parts = topic_views.for_worker(
+                    workspace, handle, sent, new_thread=fresh, working=working,
+                    preferences_path=prefs, user_memory_path=user_memory)
+            else:
+                known = "" if fresh or not sent else sent["parts"].get("working", "")
+                start_due, with_memory = self._start_memory_due(
+                    adapter, prompt, project_id, session_id, handle, scratch)
+                text = sub_agent_prompt.start_memory_block(
+                    workspace, handle, lead=topic_views.working_lead(working, known),
+                    memory=with_memory)
+                parts = {"working": working}
 
             def went_out():
-                adapter._topic_memory_primed = True
-                views.put(key, parts, size if whole else sent["size"],
-                          path if whole else sent["transcript"])
+                adapter._memory_primed = True
+                views.put(key, parts)
+                if start_due:
+                    self._mark_start_memory_sent(adapter, key)
             return text, went_out
 
         try:
@@ -3998,6 +4199,37 @@ class SubAgentManager:
             logger.warning("project memory failed for %s/%s — dispatching without",
                            project_id, handle, exc_info=True)
             return "", None
+
+    def _start_memory_due(self, adapter, prompt: _QueuedPrompt, project_id: str,
+                          session_id: str, handle: str, scratch: bool) -> tuple[bool, bool]:
+        """Whether a project without topic files sends its memory now:
+        ``(this is a pinned worker's first message, the memory goes with it)``.
+
+        That message is the user's first ordinary one to this worker's thread
+        in a session pinned to it. Never Orbital's own dispatches (its brief
+        covers them), a queue item or automation. It is never sent again when
+        the files change: it is part of the thread's cached prefix. A project
+        with nothing recorded has its first message too, so files written
+        later are not sent mid-thread.
+
+        A resumed thread already had that message when this process sent it,
+        or when the chat log holds an earlier direct message to this worker
+        (its dispatch marker), so a daemon restart never sends it twice.
+        Blocking (reads the chat log)."""
+        resolver = getattr(self, "_session_resolver", None)
+        if (prompt.initiator != "user_pinned" or resolver is None
+                or getattr(adapter, "_start_memory_primed", None) is True):
+            return False, False
+        from agent_os.daemon_v2.recap import had_direct_message
+        session = resolver(project_id, session_id)
+        if session is None or getattr(session, "pinned_target", None) != handle:
+            return False, False
+        status = getattr(adapter, "_resume_status", None)
+        fresh = isinstance(status, tuple) and bool(status) and status[0] == "fresh"
+        sent = (project_id, session_id, handle) in self.__dict__.get("_start_memory_sent", ())
+        if not fresh and (sent or had_direct_message(session.get_messages(), handle)):
+            return True, False
+        return True, not scratch
 
     def _mark_start_memory_sent(self, adapter, key: tuple) -> None:
         """The worker's first pinned message went out (called only after the
@@ -4415,7 +4647,7 @@ class SubAgentManager:
             # rebuilt process. Only the head counts; a user message behind a
             # daemon turn is handled when it reaches the head.
             head = queue[0]
-            if transport_dead or self._takeover_due(
+            if transport_dead or head.fresh or self._takeover_due(
                     adapter, head.initiator, head.daemon_turn) \
                     or await self._spawn_config_stale(
                         project_id, handle, adapter, session_id=session_id):
@@ -4468,11 +4700,19 @@ class SubAgentManager:
         they did before. If the rebuild fails, every prompt not yet handed
         over gets a timeline row instead of vanishing.
         """
+        with self._gate.use(handle):
+            await self._rebuild_and_drain_admitted(project_id, handle, session_id)
+
+    async def _rebuild_and_drain_admitted(self, project_id: str, handle: str,
+                                          session_id: str) -> None:
         key = (project_id, session_id, handle)
         async with self._get_lock(project_id, session_id=session_id):
             pending = self._prompt_queues.pop(key, None)
         logger.info("queued prompts for %s/%s wait on a dead or outdated "
                     "transport — rebuilding it with resume", project_id, handle)
+        # Only the head resets the thread: a reset further back would stop
+        # the turn the head just started.
+        fresh = bool(pending) and pending[0].fresh
         while pending:
             prompt = pending.popleft()
             try:
@@ -4483,7 +4723,9 @@ class SubAgentManager:
                     daemon_turn=prompt.daemon_turn,
                     held_row=getattr(prompt, "held_row", None),
                     **({"hidden": True} if getattr(prompt, "hidden", False) else {}),
+                    **({"fresh": True} if fresh else {}),
                 )
+                fresh = False
             except Exception:
                 logger.exception("rebuild of %s/%s for a queued prompt failed",
                                  project_id, handle)
@@ -4883,6 +5125,7 @@ class SubAgentManager:
                 self._lifecycle_observer.set_dispatch_initiator(
                     project_id, handle, initiator, session_id=session_id)
             dispatch_id = f"{session_id}:{_uuid.uuid4().hex[:8]}"
+            transcript.append_brief(handle, task, dispatch_id)
             # The card's marker first: the worker's result can never land
             # before the row that opens its card.
             if self._lifecycle_observer is not None:
@@ -4892,7 +5135,7 @@ class SubAgentManager:
                         message_preview=task[:100],
                         transcript_path=transcript.filepath,
                         session_id=session_id, dispatch_id=dispatch_id,
-                        model=model_name or None)
+                        model=model_name or None, prompt=task)
                 except Exception:
                     logger.exception("orbital worker marker failed for %s", handle)
             await self._dispatch_async(adapter, project_id, handle, task,
@@ -5334,8 +5577,14 @@ class SubAgentManager:
 
         ``session_id`` selects which session's adapter slate to stop in.
         """
+        return (await self._stop(project_id, handle, session_id=session_id))[1]
+
+    async def _stop(self, project_id: str, handle: str, *,
+                    session_id: str | None = None) -> tuple[str, str]:
+        """``stop``'s body: ``(outcome, message)``, the outcome being the
+        teardown's (``stopped`` | ``not_running`` | ``unkillable``) or
+        ``timeout`` when the kill was still going after the wait budget."""
         session_id = self._resolve_session_id(session_id)
-        sk = make_session_key(project_id, session_id)
         prompt_key = (project_id, session_id, handle)
         # A stop is also cancellation of work that has not reached the
         # provider yet.  Pending in-flight interactions are rejected by the
@@ -5355,6 +5604,7 @@ class SubAgentManager:
             self._kill_confirm_and_release(project_id, session_id, handle),
             name=f"teardown-{project_id}-{handle}",
         )
+        self._gate.track_teardown(prompt_key, teardown)
         try:
             result = await asyncio.wait_for(
                 asyncio.shield(teardown), timeout=self.TEARDOWN_WAIT_BUDGET,
@@ -5366,13 +5616,13 @@ class SubAgentManager:
                 "(adapter slot retained meanwhile — no force-drop)",
                 handle, self.TEARDOWN_WAIT_BUDGET,
             )
-            return f"Stopping {handle} (kill continuing in background)"
+            return "timeout", f"Stopping {handle} (kill continuing in background)"
         except asyncio.CancelledError:
             # Caller cancelled — the shielded teardown still runs to
             # completion on its own; never abandon a kill mid-flight.
             raise
         if result == "not_running":
-            return f"Agent '{handle}' not running"
+            return result, f"Agent '{handle}' not running"
         # NOTE (shutdown-ordering coupling, TASK-honest-completion fix 4 /
         # trigger-fix piece 3): adapter.stop() inside the teardown cancels
         # the SDK bg task, whose finally pushes a turn_complete tagged
@@ -5385,9 +5635,9 @@ class SubAgentManager:
             project_id, handle, session_id=session_id,
         )
         if result == "unkillable":
-            return (f"Stop FAILED for {handle}: process not confirmed dead; "
-                    f"slot retained (broken)")
-        return f"Stopped {handle}"
+            return result, (f"Stop FAILED for {handle}: process not confirmed dead; "
+                            f"slot retained (broken)")
+        return result, f"Stopped {handle}"
 
     @staticmethod
     def _snapshot_kill_targets(adapter) -> list:
@@ -5426,14 +5676,6 @@ class SubAgentManager:
         if not victims:
             return True
 
-        def _is_alive(p) -> bool:
-            try:
-                return p.is_running() and p.status() != _psutil.STATUS_ZOMBIE
-            except _psutil.NoSuchProcess:
-                return False
-            except _psutil.Error:
-                return True     # cannot tell: not confirmed dead
-
         def _wait(procs: list) -> list:
             """Who is still alive after ``grace_s``. ``wait_procs`` raises
             ``AccessDenied`` on Windows for a process we may not open for
@@ -5443,10 +5685,10 @@ class SubAgentManager:
                 return _psutil.wait_procs(procs, timeout=grace_s)[1]
             except _psutil.Error:
                 deadline = time.monotonic() + grace_s
-                alive = [p for p in procs if _is_alive(p)]
+                alive = [p for p in procs if process_alive(p)]
                 while alive and time.monotonic() < deadline:
                     time.sleep(0.05)
-                    alive = [p for p in alive if _is_alive(p)]
+                    alive = [p for p in alive if process_alive(p)]
                 return alive
 
         alive = _wait(victims)
@@ -5487,7 +5729,12 @@ class SubAgentManager:
             if isinstance(registry, BackgroundWorkRegistry):
                 doomed = registry.live_commands(project_id, session_id, handle)
 
-            victims = self._snapshot_kill_targets(adapter)
+            # With what an earlier stop could not confirm dead: that stop's
+            # transport has forgotten its process.
+            key = (project_id, session_id, handle)
+            victims = [*self._snapshot_kill_targets(adapter),
+                       *self._gate.undead.get(key, [])]
+            self._gate.undead[key] = victims
             try:
                 await asyncio.wait_for(
                     adapter.stop(), timeout=self.ADAPTER_STOP_TIMEOUT,
@@ -5506,19 +5753,8 @@ class SubAgentManager:
                 self._reap_stragglers, victims, self.STOP_CONFIRM_GRACE,
             )
             if confirmed:
-                adapters.pop(handle, None)
-                if not adapters:
-                    self._adapters.pop(sk, None)
-                self._revoke_dispatch_token(adapter)
-                # The per-spawn composition dies with the spawn that read it.
-                # Only once the process is CONFIRMED dead: an unkillable slot
-                # keeps its file, and the spawn-time gc_stale sweeps it later.
-                from agent_os.agents.composition import unlink_rendered
-                unlink_rendered(
-                    getattr(adapter, "_rendered_config_path", None))
-                if isinstance(registry, BackgroundWorkRegistry):
-                    registry.clear(project_id, session_id, handle)
-                self._publish_status(project_id, session_id, handle)
+                del self._gate.undead[key]
+                self._release_slot(project_id, session_id, handle, adapter)
             else:
                 # NEVER pop-and-leak: keep the slot so the process stays
                 # addressable; broken refuses reuse; Part F's backstop
@@ -5538,6 +5774,29 @@ class SubAgentManager:
                 project_id, session_id, handle, doomed,
             )
         return "stopped"
+
+    def _release_slot(self, project_id: str, session_id: str, handle: str,
+                      adapter=None) -> None:
+        """Free a worker's slot once its processes are confirmed dead.
+        ``adapter``: the one that was stopped (``list_active`` may have
+        cleared its slot meanwhile); default the slot's own."""
+        sk = make_session_key(project_id, session_id)
+        adapters = self._adapters.get(sk, {})
+        held = adapters.pop(handle, None)
+        adapter = adapter if adapter is not None else held
+        if not adapters:
+            self._adapters.pop(sk, None)
+        self._revoke_dispatch_token(adapter)
+        # The per-spawn composition dies with the spawn that read it.
+        # Only once the process is CONFIRMED dead: an unkillable slot
+        # keeps its file, and the spawn-time gc_stale sweeps it later.
+        from agent_os.agents.composition import unlink_rendered
+        unlink_rendered(getattr(adapter, "_rendered_config_path", None))
+        from agent_os.daemon_v2.background_work import BackgroundWorkRegistry
+        registry = getattr(self._process_manager, "background_work", None)
+        if isinstance(registry, BackgroundWorkRegistry):
+            registry.clear(project_id, session_id, handle)
+        self._publish_status(project_id, session_id, handle)
 
     async def _report_background_loss(self, project_id: str, session_id: str,
                                       handle: str, commands: list[str]) -> None:
@@ -5638,23 +5897,57 @@ class SubAgentManager:
         and its stop dialog: its registered background shells, then the
         descriptions of Claude Code's own background jobs (a shell the
         registry already lists, matched by its Bash call, is not repeated)."""
+        return [text for _call, text in self._background_work(
+            project_id, session_id, handle)]
+
+    def background_uncarded(self, project_id: str, session_id: str,
+                            handle: str) -> int:
+        """How much of ``background_commands`` no running own agent's card
+        shows (spec 241): the agents that have none and the shells outside a
+        running one. The chat hides the Background status at 0."""
+        shown = self._process_manager.own_agent_calls(project_id, session_id, handle)
+        return sum(1 for call, _text in self._background_work(
+            project_id, session_id, handle) if call not in shown)
+
+    def own_agents_running(self) -> set[str]:
+        """The dispatch ids of the worker-started agents running now."""
+        return self._process_manager.own_agents_running()
+
+    async def stop_own_agent(self, project_id: str, handle: str, *,
+                             session_id: str | None = None) -> dict:
+        """Stop one agent a worker started itself (``<worker>:<task id>``,
+        spec 241). Only that agent: the worker and its other agents go on.
+        Raises when the worker's CLI refuses or does not answer."""
+        session_id = self._resolve_session_id(session_id)
+        worker, task_id = handle.split(":", 1)
+        adapter = self._adapters.get(
+            make_session_key(project_id, session_id), {}).get(worker)
+        stop = getattr(getattr(adapter, "_transport", None), "stop_own_agent", None)
+        stopped = stop is not None and await stop(task_id)
+        return {"handle": handle, "status": "stopped" if stopped else "not_running"}
+
+    def _background_work(self, project_id: str, session_id: str,
+                         handle: str) -> list[tuple[str | None, str]]:
+        """``(tool call id, text)`` of each item in ``background_commands``."""
         from agent_os.daemon_v2.background_work import BackgroundWorkRegistry
-        commands: list[str] = []
+        work: list[tuple[str | None, str]] = []
         listed: set[str] = set()
         registry = getattr(self._process_manager, "background_work", None)
         if isinstance(registry, BackgroundWorkRegistry):
-            commands.extend(registry.live_commands(project_id, session_id, handle))
+            # A registry shell is always the worker's own call.
+            work.extend((None, c) for c in registry.live_commands(
+                project_id, session_id, handle))
             listed = registry.live_tool_use_ids(project_id, session_id, handle)
         adapter = self._adapters.get(
             make_session_key(project_id, session_id), {}).get(handle)
         transport = getattr(adapter, "_transport", None)
         jobs = getattr(transport, "background_jobs", None)
         if isinstance(jobs, list):
-            commands.extend(desc for tool_id, desc in jobs
-                            if isinstance(desc, str) and not (tool_id and tool_id in listed))
+            work.extend((tool_id, desc) for tool_id, desc in jobs
+                        if isinstance(desc, str) and not (tool_id and tool_id in listed))
         else:
-            commands.extend(_transport_background_agents(transport))
-        return commands
+            work.extend((None, text) for text in _transport_background_agents(transport))
+        return work
 
     def _awaiting_approval(self, adapter, project_id: str, session_id: str,
                            handle: str) -> bool:
@@ -5740,6 +6033,7 @@ class SubAgentManager:
             mode = None
             if current is None or not current.is_alive():
                 status, awaiting, commands, name = "stopped", False, [], handle
+                uncarded = 0
             else:
                 mode = getattr(getattr(current, "_transport", None), "permission_mode", None)
                 mode = mode if isinstance(mode, str) and mode else None
@@ -5748,6 +6042,8 @@ class SubAgentManager:
                 commands = (self.background_commands(
                     project_id, session_id, handle)
                     if status == "background-running" else [])
+                uncarded = (self.background_uncarded(project_id, session_id, handle)
+                            if commands else 0)
                 name = getattr(current, "display_name", handle)
             key = (project_id, session_id, handle)
             if key in getattr(self, "_quiet_respawn", ()):
@@ -5758,7 +6054,7 @@ class SubAgentManager:
             # Spec 222 §5.6: the worker's turn start, kept while it works
             # (also through an approval wait and its background work).
             self._note_turn_state(key, status)
-            snapshot = (status, awaiting, tuple(commands), name, mode)
+            snapshot = (status, awaiting, tuple(commands), name, mode, uncarded)
             if self._last_status.get(key) == snapshot:
                 return
             if status == "stopped" and key not in self._last_status:
@@ -5779,6 +6075,8 @@ class SubAgentManager:
                 "status": status,
                 "awaiting_approval": awaiting,
                 "background_commands": list(commands),
+                # Spec 241 (additive): how many of them no running card shows.
+                "background_uncarded": uncarded,
                 # The worker's own permission mode as it reports it
                 # (additive; the composer pill follows it).
                 "permission_mode": mode,
@@ -6020,8 +6318,11 @@ class SubAgentManager:
         return False
 
     async def stop_all(self, project_id: str, *,
-                       session_id: str | None = None) -> None:
-        """Stop all sub-agent adapters for a session.
+                       session_id: str | None = None) -> list[str]:
+        """Stop all sub-agent adapters for a session. Returns the handles
+        whose teardown was NOT confirmed (still being killed, unkillable, or
+        the stop raised); ``list_active`` cannot say, as it drops a worker
+        whose main process is gone while its teardown is still going.
 
         ``session_id`` selects which session's adapter slate to drain;
         defaults to ``DEFAULT_SESSION_ID``. Other sessions in the same
@@ -6030,16 +6331,25 @@ class SubAgentManager:
         session_id = self._resolve_session_id(session_id)
         sk = make_session_key(project_id, session_id)
         self._stopping.add(sk)
+        unconfirmed: list[str] = []
         try:
             lock = self._get_lock(project_id, session_id=session_id)
             async with lock:
-                adapters = self._adapters.get(sk, {})
-                handles = list(adapters.keys())
+                # With the agents whose messages an update holds: no worker
+                # runs, but the messages must not go out after this.
+                handles = [*self._adapters.get(sk, {}),
+                           *(h for (pid, sid, h) in self._prompt_queues
+                             if (pid, sid) == (project_id, session_id)
+                             and h not in self._adapters.get(sk, {}))]
             for handle in handles:
                 try:
-                    await self.stop(project_id, handle, session_id=session_id)
+                    outcome, _ = await self._stop(project_id, handle, session_id=session_id)
+                    if outcome not in ("stopped", "not_running"):
+                        unconfirmed.append(handle)
                 except Exception as e:
                     logger.warning("Failed to stop sub-agent %s: %s", handle, e)
+                    unconfirmed.append(handle)
+            return unconfirmed
         finally:
             self._stopping.discard(sk)
             self._lifecycle_locks.pop(sk, None)
@@ -6070,7 +6380,8 @@ class SubAgentManager:
         terminated, killed and confirmed here."""
         if procs is None:
             procs = self.snapshot_worker_procs()
-        sessions = list(self._adapters)
+        sessions = list({*self._adapters, *(make_session_key(pid, sid)
+                                            for pid, sid, _ in self._prompt_queues)})
         if sessions:
             logger.info("SubAgentManager shutdown: stopping workers in %d session(s)",
                         len(sessions))
@@ -6142,8 +6453,25 @@ class SubAgentManager:
                 })
             else:
                 dead.append(handle)
+        if not published:
+            # Spec 232: a message held by an update is work in flight for the
+            # daemon (Orbital's turn ended to wait for it). The user sees the
+            # message waiting, not a running agent.
+            for (pid, sid, handle) in {*self._prompt_queues, *self._gate.releasing}:
+                if ((pid, sid) == (project_id, session_id) and handle not in adapters
+                        and self._gate.holds((pid, sid, handle))):
+                    result.append({"handle": handle, "display_name": handle,
+                                   "status": "running", "awaiting_approval": False,
+                                   "permission_mode": None})
         for handle in dead:
-            self._revoke_dispatch_token(adapters.pop(handle, None))
+            adapter = adapters.pop(handle, None)
+            key = (project_id, session_id, handle)
+            # A dead reader reads not-alive before its CLI has been killed
+            # (spec 098): an update must not start under that process.
+            left = [p for p in self._snapshot_kill_targets(adapter) if process_alive(p)]
+            if left and key not in self._gate.teardowns:
+                self._gate.undead[key] = left
+            self._revoke_dispatch_token(adapter)
             logger.debug("cleaned stale adapter %s for %s", handle, sk)
         if not adapters:
             self._adapters.pop(sk, None)
@@ -6209,8 +6537,9 @@ class SubAgentManager:
         if status in ("running", "background-running"):
             if key not in starts:
                 starts[key] = datetime.now(timezone.utc).isoformat()
-        else:
-            starts.pop(key, None)
+        elif starts.pop(key, None) is not None:
+            # Also after a turn the CLI ran on its own (a background job's report).
+            self._note_worker_activity(key[0], key[1])
 
     def turn_starts(self, project_id: str) -> dict[str, str]:
         """``{session_id: ISO}``: the earliest open worker turn per session."""

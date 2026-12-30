@@ -123,6 +123,7 @@ async def test_wiring_announces_the_worker_once():
         "type": "sub_agent.status", "project_id": P, "session_id": S,
         "handle": H, "display_name": "Claude Code", "status": "idle",
         "awaiting_approval": False, "background_commands": [],
+        "background_uncarded": 0,
         # 2026-12-09: the worker's own mode as it reports it (none here).
         "permission_mode": None,
     }

@@ -375,6 +375,83 @@ describe('SettingsView autosave', () => {
   });
 });
 
+// The project list carries every field except the goals and rules text, so those
+// two start empty and only the detail request fills them. A save replaces the file.
+describe('SettingsView — project details not loaded', () => {
+  const BOXES = [
+    "Define the agent's mission, scope, and rules...",
+    'One rule per line...',
+  ];
+  const DETAIL_URL = '/api/v2/projects/project-1';
+
+  function renderWith(detail: () => Promise<unknown>, onSave = vi.fn(() => Promise.resolve())) {
+    localStorage.clear();
+    mockApi.mockReset();
+    mockApi.mockImplementation((path: string) =>
+      path === DETAIL_URL ? detail() : Promise.resolve([]));
+    render(<SettingsView project={project} onSave={onSave} onDelete={vi.fn()} />);
+    return onSave;
+  }
+
+  it.each<[string, () => Promise<unknown>]>([
+    ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['a non-OK response', async () => {
+      // The real client, so the status check itself is part of the test.
+      const { api } = await vi.importActual<typeof import('../config')>('../config');
+      vi.stubGlobal('fetch', async () => new Response('{"detail":"boom"}', { status: 500 }));
+      return api(DETAIL_URL).finally(() => vi.unstubAllGlobals());
+    }],
+    ['an empty response', () => Promise.resolve(undefined)],
+  ])('goals and rules cannot overwrite the stored text after %s', async (_, detail) => {
+    const onSave = renderWith(detail);
+    // The screen as it stands after the failure, not while still loading.
+    const boxes = await Promise.all(BOXES.map((p) => screen.findByPlaceholderText(p)));
+    for (const box of boxes as HTMLTextAreaElement[]) {
+      // Type like a user: a disabled box takes no input (fireEvent would force it).
+      if (!box.disabled) {
+        fireEvent.change(box, { target: { value: 'typed blind' } });
+        fireEvent.blur(box);
+      }
+    }
+    await act(async () => {});
+    expect(onSave).not.toHaveBeenCalled();
+    for (const box of boxes) expect(box).toBeDisabled();
+  });
+
+  it('details arriving after a failed edit do not hide what Retry will send', async () => {
+    let arrive!: (detail: unknown) => void;
+    const onSave = renderWith(
+      () => new Promise((resolve) => { arrive = resolve; }),
+      vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined),
+    );
+    const safeMode = screen.getByRole('switch', { name: 'Safe mode' });
+    fireEvent.click(safeMode);
+    const retry = await screen.findByTestId('settings-autosave-retry');
+
+    await act(async () => {
+      arrive({ ...project, safe_mode: true, project_goals_content: 'Stored goals' });
+    });
+    expect(screen.getByDisplayValue('Stored goals')).not.toBeDisabled();
+    const shown = safeMode.getAttribute('aria-checked') === 'true';
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(onSave).toHaveBeenLastCalledWith({ safe_mode: shown });
+    expect(shown).toBe(false);
+  });
+
+  it('details arriving mid-typing do not replace what is being typed', async () => {
+    let arrive!: (detail: unknown) => void;
+    const onSave = renderWith(() => new Promise((resolve) => { arrive = resolve; }));
+    const limit = screen.getByLabelText('Budget Limit (USD)');
+    fireEvent.change(limit, { target: { value: '12.5' } });
+    await act(async () => { arrive({ ...project, budget_limit_usd: 3 }); });
+    expect(limit).toHaveValue('12.5');
+    fireEvent.blur(limit);
+    expect(onSave).toHaveBeenLastCalledWith({ budget_limit_usd: 12.5, budget_currency: 'USD' });
+  });
+});
+
 // Spec 117 §3.7: the Safe mode row, the sections that only make sense inside
 // the sandbox, and the "runs outside the sandbox" list with its remove.
 describe('SettingsView Safe mode (spec 117)', () => {

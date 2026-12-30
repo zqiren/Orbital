@@ -608,3 +608,78 @@ async def test_usage_update_is_the_threads_reported_context():
     transport._turn_open = False
     await transport.session_update("s", UsageUpdate(session_update="usage_update", used=5000, size=200000))
     assert transport.reported_context == (200000, 5000)
+
+
+# ── One-off questions (spec 236) ────────────────────────────────────────
+
+REFUSED = {"outcome": {"optionId": "reject-once", "outcome": "selected"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kwargs", [{}, ASKS])
+async def test_a_question_gets_no_at_once_to_what_the_agent_asks(tmp_path, kwargs):
+    """Nobody is there to click. ``{}``: the agent would run on "Allow all"."""
+    transport = await _start(tmp_path, ephemeral=True, **kwargs)
+    try:
+        for prompt in ("permission", "orbital-tool"):
+            assert json.loads(await asyncio.wait_for(transport.send(prompt), 5)) == REFUSED
+        for prompt in ("question", "plan"):
+            assert json.loads(await asyncio.wait_for(transport.send(prompt), 5)) == {
+                "outcome": {"outcome": "cancelled"}}
+        assert json.loads(await asyncio.wait_for(transport.send("form"), 5)) == {"action": "cancel"}
+        kinds = {e.event_type for e in _drain(transport)}
+        assert not kinds & {"permission_request", "interaction_required"}
+        assert not transport._pending_approvals and not transport._pending_interactions
+    finally:
+        await transport.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed_today", ["allow all", "orbital's tool", "attached file", "orbital/ edit"])
+async def test_the_no_comes_before_each_automatic_yes(tmp_path, allowed_today):
+    path = str(tmp_path / "orbital" / "a.md")
+    call = {
+        "allow all": dict(title="Run command", kind="execute"),
+        "orbital's tool": dict(title="mcp__orbital__dispatch"),
+        "attached file": dict(title="Read", kind="read", raw_input={"path": path}),
+        "orbital/ edit": dict(title="Edit", kind="edit", raw_input={"path": path}),
+    }[allowed_today]
+    yes = PermissionOption(option_id="allow-once", name="Allow", kind="allow_once")
+    no = PermissionOption(option_id="reject-once", name="Reject", kind="reject_once")
+
+    async def ask(options, **kwargs):
+        t = ACPSDKTransport(orbital_dir=str(tmp_path / "orbital"), **kwargs)
+        t._orbital_answers = allowed_today == "allow all"
+        if allowed_today == "attached file":
+            t.set_read_grants(lambda: {str(Path(path).resolve())})
+        answer = await asyncio.wait_for(t.request_permission(
+            "s", ToolCallUpdate(tool_call_id="t", **call), options), 5)
+        return answer.model_dump(by_alias=True, exclude_none=True)
+
+    assert (await ask([yes, no]))["outcome"]["optionId"] == "allow-once"      # a chat
+    assert await ask([yes, no], ephemeral=True) == REFUSED
+    assert await ask([yes], ephemeral=True) == {"outcome": {"outcome": "cancelled"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prompt, why", [
+    ("raise:no such model", "no such model"),
+    ('say-then-raise:{"a": 1}', "out of credit"),
+    ("say:not in your region", "not in your region"),        # the vendor's refusal
+    ('stop:cancelled:{"a": 1}', "cancelled"),
+    ('stop:max_tokens:{"a": 1}', "max_tokens"),
+    ('stop:max_turn_requests:{"a": 1}', "max_turn_requests"),
+    ('stop:refusal:{"a": 1}', "refusal"),
+])
+async def test_only_a_completed_turn_is_an_answer(tmp_path, prompt, why):
+    transport = await _start(tmp_path, refusal_patterns=[
+        {"regex": "not in your region", "reason": "region"}])
+    try:
+        reply = await transport.send(prompt)
+        assert reply.startswith("Error: ") and why in reply
+        # What a chat sees of the turn's end is as before.
+        [end] = [e for e in _drain(transport) if e.event_type == "turn_complete"]
+        assert "error" not in end.data
+        assert await transport.send('stop:end_turn:{"a": 1}') == '{"a": 1}'
+    finally:
+        await transport.stop()

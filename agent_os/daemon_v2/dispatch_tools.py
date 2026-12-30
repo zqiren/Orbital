@@ -88,8 +88,8 @@ _DESCRIPTION = (
     "message: after calling this, end your turn and wait."
 )
 # Live 2026-11-09 (v0.21.0): with only "what it does" in the description,
-# pinned Codex listed the tool and then ran ``claude -p`` in its shell. Codex
-# gets no Orbital system prompt, so the trigger has to live here.
+# pinned Codex listed the tool and then ran ``claude -p`` in its shell. No
+# worker gets an Orbital system prompt, so the trigger has to live here.
 
 _AGENT_PARAM = "The agent's id, exactly as listed in this tool's description."
 # Live 2026-11-10 (Windows smoke, 168-2): Claude Code first passed the text as

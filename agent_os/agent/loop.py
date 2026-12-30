@@ -39,6 +39,7 @@ from agent_os.agent.providers.types import (
     unwrap_provider_message,
 )
 from agent_os.agent.providers.responses_adapter import RESPONSES_STATE_FIELD
+from agent_os.agent.supervisor import strip_supervisor
 from agent_os.agent.tools.base import ToolResult
 from agent_os.platform import proc_runner
 from agent_os.utils.text_io import read_text_lenient
@@ -340,9 +341,10 @@ _MISSING_FILE_NOTE = "(the file does not exist yet — write it if there is some
 
 
 def classify_written_path(workspace: str, path) -> str | None:
-    """``"memory"`` for one of the four Layer-1 files, ``"workspace"`` for a
-    file outside ``orbital/``, None for anything else (other orbital/ files,
-    empty or non-string paths). Relative paths resolve against the workspace
+    """``"memory"`` for one of the four Layer-1 files, the tray, a topic's
+    note file or its ``_topic.md``; ``"workspace"`` for a file outside
+    ``orbital/``; None for anything else (other orbital/ files, among them the
+    ``_list.md`` Orbital builds, empty or non-string paths). Relative paths resolve against the workspace
     the way the edit/write tools resolve them."""
     if not workspace or not isinstance(path, str) or not path.strip():
         return None
@@ -352,10 +354,13 @@ def classify_written_path(workspace: str, path) -> str | None:
     orbital = os.path.normpath(os.path.join(workspace, "orbital"))
     if os.path.dirname(full) == orbital and os.path.basename(full) in _MEMORY_FILE_NAMES:
         return "memory"
-    if os.path.dirname(full) == os.path.join(orbital, "topics") and full.endswith(".md"):
-        return "memory"
     if full == orbital or full.startswith(orbital + os.sep):
-        return None
+        from agent_os.agent import topics
+        name = topics.page_name_for_path(full, workspace)
+        if name is None:
+            return None
+        file = name.partition("/")[2]
+        return "memory" if name == topics.TRAY or file == "_topic" or file[:1] not in ("", "_", ".") else None
     return "workspace"
 
 
@@ -459,9 +464,11 @@ def build_topic_record_text(workspace: str, changed_files: list[str],
                             sub_agent_results: list[str], *, trigger: str = "run_end",
                             unrecorded_files: list[str] | None = None,
                             trigger_id: str | None = None,
-                            index_notes=None, record_files=None) -> str:
+                            index_notes=None, record_files=None,
+                            session_id: str | None = None) -> str:
     """``build_memory_record_text`` for a project with topic pages: the record
-    is written in the reply (``topic_record``)."""
+    is written in the reply (``topic_record``), by the rules in the start row.
+    ``session_id``: the chat, whose newest status entries are shown."""
     from agent_os.agent import memory_entries as _mem, topic_record
     extra = []
     if unrecorded_files is not None:
@@ -471,26 +478,29 @@ def build_topic_record_text(workspace: str, changed_files: list[str],
     earlier = _mem.trigger_entries(_read_memory_file(workspace, "PROJECT_STATE.md"), trigger_id) \
         if trigger_id else []
     if earlier:
-        extra += [_AUTOMATION_REPLACE_HEAD, *(b.content_lines[0] for b in earlier),
+        extra += [_AUTOMATION_REPLACE_HEAD, *topic_record.shown_entries(earlier),
                   "Replace them with what this run found: remove those lines and add the new ones."]
     return topic_record.reply_text(
         workspace, [*(unrecorded_files or []), *changed_files],
         goals_missing=project_goals_missing(workspace), index_notes=index_notes,
-        record_files=record_files, extra="\n".join(extra),
+        record_files=record_files, extra="\n".join(extra), session_id=session_id,
         opening=_MEMORY_RECORD_OPENING.get(trigger, _MEMORY_RECORD_OPENING["run_end"]))
 
 
 def user_texts(rows: list[dict]) -> list[str]:
-    """What the user wrote in a conversation."""
+    """What the user wrote in a conversation. A ``source: "daemon"`` row is
+    Orbital's own message (a worker's result, a record request): it can quote
+    notes, so it never counts as the user's words. Nor does supervisor mode's
+    line, which Orbital adds to the user's own message."""
     out = []
     for row in rows:
-        if row.get("role") != "user":
+        if row.get("role") != "user" or row.get("source") == "daemon":
             continue
         content = row.get("content")
         if isinstance(content, list):
             content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
         if isinstance(content, str):
-            out.append(content)
+            out.append(strip_supervisor(content))
     return out
 
 
@@ -499,7 +509,7 @@ def build_worker_memory_record_text(changed_files: list[str], *,
                                     memory_dir: str | None = None,
                                     index_notes=None, record_files=None,
                                     boundary: str | None = None,
-                                    workspace: str = "") -> str:
+                                    workspace: str = "", rules: str = "") -> str:
     """The pinned direct-chat worker's variant of the record row (spec 112
     A6): sent as the worker's next turn on its resumed session.
     ``goals_missing`` (spec 167): the project has no goals yet, so the turn
@@ -508,12 +518,13 @@ def build_worker_memory_record_text(changed_files: list[str], *,
     the version history; None = the line is built from ``changed_files``.
     ``boundary`` (spec 224 A2): the daemon's line naming where the
     unrecorded turns begin; None leaves the text as it was. ``workspace``:
-    where the memory is; a project with topic pages has its own text."""
+    where the memory is; a project with topic pages has its own text, which
+    ``rules`` (``topic_record.recording``) goes in front of."""
     from agent_os.agent import topic_record, topics
     if topics.active(workspace):
         return topic_record.tools_text(
-            workspace, changed_files, goals_missing=goals_missing, memory_dir=memory_dir,
-            index_notes=index_notes, record_files=record_files, boundary=boundary)
+            changed_files, goals_missing=goals_missing, memory_dir=memory_dir,
+            index_notes=index_notes, record_files=record_files, boundary=boundary, rules=rules)
     files = record_files or _record_files.RecordFiles.from_tools(changed_files)
     text = _WORKER_MEMORY_RECORD_TEXT.format(
         files=_record_files.files_line(files, "turn") or "Files this turn changed: none",
@@ -750,6 +761,8 @@ class AgentLoop:
         # The per-run fields are reset at every run() entry and after each
         # compaction (which begins a new snapshot segment).
         self._memory_record_enabled = memory_record_enabled
+        # Only an agent that is asked holds the "Recording" rules (start row).
+        context_manager.asked_to_record = memory_record_enabled
         self._run_changed_files: list[str] = []
         self._run_memory_written: bool = False
         # Spec 167: the goals file was missing or blank as this run started;
@@ -1440,6 +1453,7 @@ class AgentLoop:
         # sticky cancel-marker flag so a Stop click on this run writes a
         # new marker rather than no-opping on the previous run's flag.
         self._cancellation_marker_appended_this_turn = False
+        self._turn_cancelled = False
         # Diagnostics: track exit path + appended-row delta for this run.
         self._loop_exit_path = None
         self.last_run_stats = self._fresh_run_stats()
@@ -1507,6 +1521,15 @@ class AgentLoop:
             self._bind_ask_author()
 
             while True:
+                # A Stop with no model call in flight (the notes lookup above,
+                # a wait before a retry, a compaction) only left the flag. The
+                # rest up to the next call has no await. Before the drain: a
+                # queued message gets a run of its own, as after any Stop.
+                if self._turn_cancelled:
+                    self._persist_cancellation_marker()
+                    self._note_exit("cancel", iteration)
+                    break
+
                 # Send now covers one step. Cleared together with the drain
                 # (no await between), so a press after it is never lost.
                 self._interjected = False
@@ -1564,14 +1587,6 @@ class AgentLoop:
                 # automatic trigger is not here: prepare() reports over-budget
                 # files to _schedule_over_budget_edit on every call.
                 self._maybe_consume_dirty()
-
-                # Reset per-iteration cancellation flags. The
-                # cancellation-marker flag is sticky across cancelled
-                # iterations: it's only reset when a new user message has
-                # been drained (in the queue-drain block above) — so a
-                # cancel_turn() called twice with no intervening user
-                # message is idempotent.
-                self._turn_cancelled = False
 
                 # Diagnostics: row count at the start of this iteration's work,
                 # to classify the bottom-of-loop continue as tool_continue
@@ -2707,7 +2722,8 @@ class AgentLoop:
     def _note_written_path(self, tc: dict, tool_content) -> None:
         """Track what edit/write touched this run: the four memory files make
         the run self-recorded (no record turn); anything outside orbital/ is
-        listed on the [MEMORY] row."""
+        listed on the [MEMORY] row. A note in a topic does neither: during a
+        run the agent notes one rule, the record asks for the rest."""
         if tc.get("name") not in ("edit", "write"):
             return
         if isinstance(tool_content, str) and tool_content.startswith("Error"):
@@ -2716,7 +2732,10 @@ class AgentLoop:
         path = args.get("path") if isinstance(args, dict) else None
         kind = classify_written_path(self._workspace() or "", path)
         if kind == "memory":
-            self._run_memory_written = True
+            from agent_os.agent import topics
+            ws = self._workspace()
+            if not topics.page_name_for_path(os.path.join(ws, path.strip()), ws):
+                self._run_memory_written = True
         elif kind == "workspace":
             shown = path.strip()
             ws = self._workspace() or ""
@@ -3196,6 +3215,7 @@ class AgentLoop:
                 trigger=trigger, unrecorded_files=carried,
                 trigger_id=getattr(self, "_run_trigger_id", None),
                 index_notes=index_notes, record_files=record_files,
+                **({"session_id": self.history_session_id} if in_reply else {}),
             )
             self._note_record_row_seen(workspace)
             self._session.row_kind = MEMORY_RECORD_KIND
@@ -3772,7 +3792,8 @@ class AgentLoop:
 
         Called exactly once per cancellation event. Sets the per-turn
         flag so cancel_turn() and the post-tool-loop block do not double-
-        append. The flag is reset at the top of each loop iteration.
+        append. The flag is reset at run() entry and when a queued message
+        is drained.
         """
         if self._cancellation_marker_appended_this_turn:
             return

@@ -1,13 +1,15 @@
 """Merging the notes other agents keep into the topic pages
 (agent_os/agent/topic_import.py). The model is a stand-in."""
 import asyncio
+import contextlib
 import json
 import os
+import sys
 
 import pytest
 
 from agent_os.agent import state_blocks, topic_import, topic_tidy, topic_views, topics
-from tests.unit.test_topics_tidy import all_words, answer, drain, started
+from tests.unit.test_topics_tidy import answer, drain, started
 from tests.unit.topic_standin import StandIn
 
 
@@ -129,26 +131,21 @@ def test_text_in_an_index_file_is_not_lost(ws):
     assert any("Written straight into the index" in w for w in every(ws))
 
 
-def test_notes_like_rules_are_offered_once_and_only_ticked_ones_become_rules(ws):
+def test_a_note_that_reads_like_a_rule_is_filed_like_any_other(ws):
     write(claude(ws), "r1.md", "Always answer in Chinese\n\nThe user said so.\n")
-    write(claude(ws), "r2.md", "Always run the slow tests\n")
+    write(claude(ws), "2026-03-01.md", "- Always run the slow tests\n")
     write(claude(ws), "x.md", "The user seems to like blue\n")
     topic_import.start(ws)
-    assert topic_import.rule_offers(ws) == []
-    drain(ws, StandIn(2))
-    offers = topic_import.rule_offers(ws)
-    assert {o["text"].split(" The")[0] for o in offers} == {"Always answer in Chinese", "Always run the slow tests"}
-    before = all_words(ws)
-    pick = next(o["id"] for o in offers if "Chinese" in o["text"])
-    assert topic_import.answer_rules(ws, [pick, "made-up"]) == 1
-    rules = open(os.path.join(ws, "orbital", "instructions", "user_directives.md"), encoding="utf-8").read()
-    assert rules == "- Always answer in Chinese\n  The user said so.\n"
-    assert topic_import.rule_offers(ws) == []
+    model = StandIn(1)                                   # flags both as rules, asked or not
+    drain(ws, model)
+    assert any('"leave_out"' in p for p in model.asked) and any('"facts"' in p for p in model.asked)
+    assert not any('"rule"' in p for p in model.asked)
     now = every(ws)
-    assert not any(w.startswith("Always answer") for w in now) and any(w.startswith("Always run") for w in now)
-    assert before <= all_words(ws)                       # the ticked one is in history
-    blue = next(b for w, (_n, b) in now.items() if "blue" in w)
-    assert blue.fields["unconfirmed"] == "yes"
+    ruled = [b for w, (_n, b) in now.items() if "Always answer in Chinese" in w or "Always run the slow tests" in w]
+    assert len(ruled) == 2 and all(b.fields["kind"] != "rule" for b in ruled)
+    assert not os.path.exists(os.path.join(ws, "orbital", "instructions", "user_directives.md"))
+    assert "rule_offers" not in topics.read_state(ws)
+    assert next(b for w, (_n, b) in now.items() if "blue" in w).fields["unconfirmed"] == "yes"
 
 
 def test_a_note_nobody_files_goes_to_the_tray(ws):
@@ -219,7 +216,7 @@ def test_the_notebooks_orbital_gave_out_are_merged_and_an_empty_one_is_none(ws):
     assert "closes at 16:00" not in model.asked[-1]
 
 
-# --- the click, the ticks and Claude Code's own memory, as the app does them ----
+# --- the click and Claude Code's own memory, as the app does them ----
 
 def routes(ws, monkeypatch, **manager):
     from types import SimpleNamespace
@@ -259,6 +256,39 @@ def test_one_click_merges_everything_with_a_key_or_on_the_pinned_agents_plan(ws,
     assert am.rows == []                                   # no chat to say anything in yet
 
 
+@pytest.mark.parametrize("agent", ["pi", "kimi-code"])
+@pytest.mark.parametrize("limit", [None, 3])
+def test_a_merge_on_any_pinned_agent_sorts_the_old_notes_in_the_same_run_up_to_the_limit(
+        ws, tmp_path, monkeypatch, agent, limit):
+    from agent_os.agent import topic_move
+    from agent_os.daemon_v2 import topic_keeper
+    from tests.unit.test_topics_tidy import old_project
+    assert topic_keeper.JOBS_PER_MERGE == 400
+    if limit:
+        monkeypatch.setattr(topic_keeper, "JOBS_PER_MERGE", limit)
+    old = str(tmp_path / "project2")
+    os.makedirs(old)
+    old_project(old)
+    topic_move.adopt(old)
+    some_notes(ws, 20)                                     # the agent's folder is the same for both
+    api, am = routes(old, monkeypatch, keyed=False)
+    assert topic_move.pending(old)
+
+    async def go():
+        began = await api.merge_agent_notes("p", api.MergeAgentNotesRequest(agent=agent))
+        assert began["runs_on"] == agent
+        while am._background_tasks:
+            await asyncio.gather(*am._background_tasks)
+        return await api.list_agent_notes("p", agent)
+    done = asyncio.run(go())
+    assert {slug for slug, _cwd in am.asked} == {agent}
+    if limit:
+        assert len(am.asked) == limit and "stopped" in {f["state"] for f in done["folders"]}
+    else:
+        assert 3 < len(am.asked) <= 400 and topic_move.pending(old) == {}
+        assert {f["state"] for f in done["folders"]} == {"merged"}
+
+
 def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
     from fastapi import HTTPException
     some_notes(ws, 2)
@@ -269,11 +299,20 @@ def test_nobody_to_merge_and_a_project_in_the_old_format(ws, monkeypatch):
     monkeypatch.setattr(topics, "ENABLED", False)
     assert asyncio.run(api.list_agent_notes("p", "")) == {
         "active": False, "runs_on": None, "folders": [], "rules": [], "left_out": [], "unsorted": 0, "sorting": False,
-        "own_rules": None}
+        "sort_left": 0, "own_rules": None}
     with pytest.raises(HTTPException):
         asyncio.run(api.merge_agent_notes("p", api.MergeAgentNotesRequest()))
-    with pytest.raises(HTTPException):
-        asyncio.run(api.answer_agent_notes_rules("p", api.AgentNotesRulesRequest(ids=["x"])))
+
+
+def test_offers_an_earlier_version_left_behind_are_shown_to_nobody(ws, monkeypatch):
+    some_notes(ws, 2)
+    done, = merge_with(ws, monkeypatch, StandIn(1))
+    assert done["rules"] == []                             # an older phone page needs the key
+    left = [b.id for _n, b in every(ws).values()][:1]
+    topics.update_state(ws, rule_offers=left)
+    api, _am = routes(ws, monkeypatch, keyed=True)
+    assert asyncio.run(api.list_agent_notes("p", ""))["rules"] == []
+    assert topics.read_state(ws)["rule_offers"] == left
 
 
 def merge_with(ws, monkeypatch, model, clicks=1):
@@ -323,6 +362,46 @@ def test_a_file_no_model_can_read_stops_only_itself_and_the_card_says_so(ws, mon
     assert {f["state"] for f in done["folders"]} == {"merged"}
 
 
+@pytest.mark.parametrize("gives_up", [False, True])
+def test_while_the_old_notes_are_sorted_first_the_card_counts_them(tmp_path, monkeypatch, ws, gives_up):
+    """The merge cannot move before that sorting ends, so ``sort_left`` says
+    what is being done; it is 0 as soon as the merge itself runs, also when
+    some old notes could not be sorted and stay behind."""
+    from agent_os.agent import topic_move
+    from tests.unit.test_topics_tidy import old_project
+    old = str(tmp_path / "project2")
+    os.makedirs(old)
+    old_project(old)
+    topic_move.adopt(old)
+    some_notes(ws, 20)                                     # the agent's folder is the same for both
+    api, am = routes(old, monkeypatch, keyed=True)
+    good, seen = StandIn(1), []
+
+    async def model(prompt):
+        now = await api.list_agent_notes("p", "")
+        left = sum(f["left"] for f in now["folders"])
+        seen.append((now["sort_left"], left, am.topic_keeper._running["p"]))
+        if gives_up and seen[-1][2].startswith("old:"):
+            return "I cannot."
+        return await good(prompt)
+    am.model = model
+    todo = sum(map(len, topic_move.pending(old).values()))
+    assert todo and asyncio.run(api.list_agent_notes("p", ""))["sort_left"] == 0      # nobody is at it
+
+    async def go():
+        await api.merge_agent_notes("p", api.MergeAgentNotesRequest())
+        while am._background_tasks:
+            await asyncio.gather(*am._background_tasks)
+        return await api.list_agent_notes("p", "")
+    done = asyncio.run(go())
+    first = [s for s in seen if s[2].startswith(("plan", "old:"))]
+    rest = seen[len(first):]
+    assert seen[0][0] == todo and first == seen[:len(first)]
+    assert all(left > 0 for left, _notes, _job in first) and len({notes for _left, notes, _job in first}) == 1
+    assert rest and all(left == 0 for left, _notes, _job in rest)
+    assert bool(topic_move.pending(old)) is gives_up and done["sort_left"] == 0
+
+
 def test_a_merge_stops_at_once_when_nobody_answers(ws, monkeypatch):
     some_notes(ws, 4)
     asked = []
@@ -338,12 +417,31 @@ def test_the_files_left_out_are_named_until_the_user_has_seen_them(ws, monkeypat
     some_notes(ws, 2)
     write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter2hunter2\n")
     done, = merge_with(ws, monkeypatch, StandIn(1))
-    assert done["left_out"] == ["keys.md"] and "hunter2" not in json.dumps(done)
+    assert done["left_out"] == [{"name": "keys.md", "reason": "secret"}] and "hunter2" not in json.dumps(done)
     api, _am = routes(ws, monkeypatch, keyed=True)
     assert asyncio.run(api.agent_notes_left_out_seen("p", api.MergeAgentNotesRequest()))["left_out"] == []
     write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter3hunter3 now\n")
     topic_import.pick_up(ws)                               # changed, and still left out: said again
-    assert topic_import.left_out(ws) == ["keys.md"]
+    assert topic_import.left_out(ws) == [{"name": "keys.md", "reason": "secret"}]
+
+
+def test_each_file_left_out_comes_with_its_own_reason(ws, monkeypatch):
+    from agent_os.agent import agent_notes
+    some_notes(ws, 2)
+    write(claude(ws), "keys.md", "The deploy key\n\npassword: hunter2hunter2\n")
+    write(claude(ws), "dump.md", "Zebra log\n" * (agent_notes.MAX_NOTE_BYTES // 10 + 1))
+    done, = merge_with(ws, monkeypatch, StandIn(1))
+    assert done["left_out"] == [{"name": "dump.md", "reason": "too_large"}, {"name": "keys.md", "reason": "secret"}]
+
+
+def test_a_file_left_out_before_there_were_two_reasons_holds_a_secret(ws):
+    # what .topics.json held then: the name, and no reason but "secret"
+    topics.update_state(ws, merged={"/gone/memory": {"owner": "claude", "started": "2026-12-01", "done": True, "files": {
+        "old.md": {"stamp": "1-1", "how": "secret"},
+        "told.md": {"stamp": "1-1", "how": "secret", "seen": True}}}})
+    assert topic_import.left_out(ws) == [{"name": "old.md", "reason": "secret"}]
+    topic_import.left_out_seen(ws)
+    assert topic_import.left_out(ws) == []
 
 
 def test_claude_goes_without_its_own_notes_unless_one_is_not_merged(ws):
@@ -366,3 +464,206 @@ def test_claude_goes_without_its_own_notes_unless_one_is_not_merged(ws):
     assert env() == off and env("codex") == {} and env("codebuddy") == {}
     write(claude(ws), "2026-05-05.md", "- a new diary, to be read by the model\n")
     assert env() == {}
+
+
+def test_a_file_too_large_to_be_a_note_is_left_out_and_named(ws, monkeypatch):
+    from agent_os.agent import agent_notes
+    some_notes(ws, 2)
+    write(claude(ws), "edge.md", "e" * agent_notes.MAX_NOTE_BYTES)
+    write(claude(ws), "dump.md", "Zebra log\n" * (agent_notes.MAX_NOTE_BYTES // 10 + 1))
+    found, = [f for f in topic_import.folders(ws) if f["agent"] == "Claude Code"]
+    assert found["tokens"] < agent_notes.MAX_NOTE_BYTES / 4 + 1000        # what will be read
+    topic_import.start(ws)
+    model = StandIn(1)
+    drain(ws, model)
+    assert not any("Zebra log" in p for p in model.asked) and not any("Zebra log" in w for w in every(ws))
+    assert any("eeee" in p for p in model.asked)
+    assert topic_import.left_out(ws) == [{"name": "dump.md", "reason": "too_large"}]
+    assert {f["state"] for f in topic_import.folders(ws)} == {"merged"}
+    topic_import.left_out_seen(ws)
+    assert topic_import.left_out(ws) == []
+
+
+def slug_folder(ws, monkeypatch, cwd=None):
+    """Claude Code's folder for the project by its name, as the CLI makes it."""
+    import re
+    home = os.path.join(os.path.dirname(ws), "home")
+    monkeypatch.setenv("ORBITAL_HISTORY_HOME", home)
+    root = os.path.join(home, ".claude", "projects",
+                        re.sub(r"[^A-Za-z0-9-]", "-", os.path.realpath(ws)))
+    write(os.path.join(root, "memory"), "tone.md", "Short answers\n")
+    if cwd:
+        write(root, "s.jsonl", json.dumps({"type": "user", "cwd": cwd}) + "\n")
+    return os.path.join(root, "memory")
+
+
+@pytest.mark.parametrize("cwd", [None, "{ws}/packages/web"])
+def test_claudes_folder_is_found_by_its_name_when_no_session_names_the_project(ws, monkeypatch, cwd):
+    from agent_os.agent import agent_notes
+    path = slug_folder(ws, monkeypatch, cwd and cwd.format(ws=ws)).replace("\\", "/")
+    assert [f.path for f in agent_notes.find(ws).folders] == [path]
+    assert [(f["path"], f["state"]) for f in topic_import.folders(ws)] == [(path, "found")]
+    assert not topic_import.own_memory_replaced(ws, "claude")
+    topic_import.start(ws)
+    drain(ws, StandIn(1))
+    assert topic_import.own_memory_replaced(ws, "claude") and "Short answers" in every(ws)
+
+
+def test_claudes_folder_of_another_project_with_the_same_name_is_not_taken(ws, monkeypatch):
+    other = os.path.dirname(os.path.realpath(ws)) + "-project"      # x/project and x-project
+    assert slug_folder(ws, monkeypatch, other)
+    assert topic_import.folders(ws) == [] and topic_import.own_memory_replaced(ws, "claude")
+
+
+# --- a store one agent keeps for all projects (Codex) ----
+# Invented files in the layout spec 235 section 7 gives. Codex is not in the
+# table until a real sample confirms that layout, so these tests put it there.
+
+THREADS = ("0199a1f0-0000-7000-8000-00000000000a", "0199a1f0-0000-7000-8000-00000000000b")
+_opened: list[str] | None = None
+
+
+def _audit(event, args):
+    if _opened is not None and event in ("open", "os.scandir", "os.listdir") and isinstance(args[0], (str, bytes, os.PathLike)):
+        _opened.append(os.fsdecode(args[0]))
+
+
+sys.addaudithook(_audit)
+
+
+@contextlib.contextmanager
+def opened_in(folder):
+    """What is opened or listed in ``folder`` meanwhile."""
+    global _opened
+    _opened, seen = [], []
+    try:
+        yield seen
+    finally:
+        paths, _opened = _opened, None
+        seen += [p for p in paths if p.startswith(folder)]
+
+
+@pytest.fixture
+def codex(ws, monkeypatch):
+    from agent_os.agent import agent_notes
+    home = os.path.join(os.path.dirname(ws), "home", ".codex")
+    monkeypatch.setenv("ORBITAL_CODEX_HOME", home)
+    monkeypatch.setattr(agent_notes, "KNOWN", (*agent_notes.KNOWN, agent_notes.CODEX))
+    for store in ("memories", "memories_v2"):
+        write(os.path.join(home, store), "MEMORY.md", "# Task Group: everything\nGlobal words\n")
+        write(os.path.join(home, store), "memory_summary.md", "Global words too\n")
+    return home
+
+
+def summary(home, store, name, cwd, thread=THREADS[0], updated="2026-12-03T10:20:30+00:00", body="- Kites fly at noon\n"):
+    write(os.path.join(home, store, "rollout_summaries"), name,
+          f"thread_id: {thread}\nupdated_at: {updated}\nrollout_path: /x/rollout.jsonl\ncwd: {cwd}\n\n# Summary\n\n{body}")
+
+
+def codex_row(ws):
+    return next((f for f in topic_import.folders(ws) if f["owner"] == "codex"), None)
+
+
+def test_only_claude_code_is_looked_for_outside_the_project_today(ws, monkeypatch):
+    from agent_os.agent import agent_notes
+    home = os.path.join(os.path.dirname(ws), "home", ".codex")
+    monkeypatch.setenv("ORBITAL_CODEX_HOME", home)
+    summary(home, "memories", "2026-12-03T10-20-30-aaaa-kites.md", ws)
+    write(claude(ws), "a.md", "A fact\n")
+    assert [r.owner for r in agent_notes.KNOWN] == ["claude"]
+    assert [f["agent"] for f in topic_import.folders(ws)] == ["Claude Code"]
+
+
+def test_of_codexs_summaries_only_those_whose_header_names_this_project(ws, codex):
+    other = os.path.join(os.path.dirname(ws), "other")
+    summary(codex, "memories", "2026-12-01T10-00-00-aaaa-ours.md", ws)
+    summary(codex, "memories_v2", "2026-12-02T10-00-00-bbbb-theirs.md", other, THREADS[1], body=f"cwd: {ws}\n")
+    summary(codex, "memories", "2026-12-02T11-00-00-cccc-inside.md", os.path.join(ws, "web"), "t3")
+    folder = os.path.join(codex, "memories", "rollout_summaries")
+    write(folder, "2026-12-04T10-00-00-dddd-bare.md", f"# Notes\n\nthread_id: t4\nupdated_at: 2026-12-04T10:00:00Z\ncwd: {ws}\n")
+    write(folder, "2026-12-05T10-00-00-eeee-half.md", f"thread_id: t5\ncwd: {ws}\n\nNo time\n")
+    write(folder, "2026-12-06T10-00-00-ffff-here.md", "thread_id: t6\nupdated_at: 2026-12-04T10:00:00Z\ncwd: .\n\nx\n")
+    with opened_in(codex) as seen:
+        row = codex_row(ws)
+    assert (row["agent"], row["count"], row["state"]) == ("Codex", 1, "found")
+    assert not any(os.path.basename(p) in ("MEMORY.md", "memory_summary.md") for p in seen)
+    topic_import.start(ws)
+    model = StandIn(1)
+    drain(ws, model)
+    text = "\n".join(model.asked)
+    assert "Kites fly at noon" in text and "ours.md" in text
+    assert not any(x in text for x in ("theirs", "inside", "bare", "half", "here.md", "Global words"))
+
+
+def test_a_chat_that_is_in_both_of_codexs_stores_is_taken_once_the_newer_one(ws, codex):
+    name = "2026-12-03T10-20-30-aaaa-kites.md"
+    summary(codex, "memories", name, ws, updated="2026-12-03T10:20:30.123456789Z", body="- The older words\n")
+    summary(codex, "memories_v2", name, ws, updated="2026-12-03T10:20:31+00:00", body="- The newer words\n")
+    summary(codex, "memories", "2026-12-05T10-00-00-bbbb-b.md", ws, THREADS[1], body="- Another chat\n")
+    assert codex_row(ws)["count"] == 2
+    topic_import.start(ws)
+    model = StandIn(1)
+    drain(ws, model)
+    text = "\n".join(model.asked)
+    assert "The newer words" in text and "Another chat" in text and "The older words" not in text
+    assert sum('"facts"' in p for p in model.asked) == 2
+
+
+def test_a_chat_that_moved_to_another_project_is_not_taken_from_its_older_summary(ws, codex):
+    summary(codex, "memories", "2026-12-03T10-20-30-aaaa-a.md", ws)
+    summary(codex, "memories_v2", "2026-12-03T10-20-30-aaaa-a.md", os.path.dirname(ws), updated="2026-12-04T00:00:00Z")
+    assert codex_row(ws) is None
+
+
+def test_codexs_store_is_merged_once_and_never_written_or_opened_again(ws, codex):
+    summary(codex, "memories", "2026-12-03T10-20-30-aaaa-kites.md", ws)
+    some_notes(ws, 2)
+
+    def every_byte():
+        return {p: open(p, "rb").read() for d, _dirs, names in os.walk(codex) for p in (os.path.join(d, n) for n in names)}
+    before = every_byte()
+    assert topic_import.start(ws)
+    assert codex_row(ws)["state"] == "merging"
+    drain(ws, StandIn(1))
+    assert not topic_import.merging(ws) and every_byte() == before
+    assert any(b.fields.get("by") == "codex" and b.fields["source"] ==
+               "~/.codex/memories/rollout_summaries/2026-12-03T10-20-30-aaaa-kites.md" for _n, b in every(ws).values())
+    summary(codex, "memories", "2026-12-20T10-20-30-bbbb-later.md", ws, THREADS[1])
+    summary(codex, "memories_v2", "2026-12-21T10-20-30-cccc-later.md", ws, "t3")
+    with opened_in(codex) as seen:
+        assert topic_tidy.next_job(ws) is None
+        topic_views.index_lines(ws)
+        assert codex_row(ws) is None and not topic_import.start(ws)
+        assert topic_import.own_memory_replaced(ws, "claude")
+    assert seen == []
+
+
+def test_codexs_store_is_in_no_agents_context_and_does_not_hold_up_claude_code(ws, codex):
+    from agent_os.agent import agent_notes
+    summary(codex, "memories", "2026-12-03T10-20-30-aaaa-kites.md", ws)
+    write(os.path.join(ws, ".workbuddy", "memory"), "a.md", "A fact of WorkBuddy\n")
+    with opened_in(codex) as seen:
+        said = "\n".join([*topic_views.index_lines(ws, "claude-code"), agent_notes.section(ws, "claude-code")])
+        assert topic_import.own_memory_replaced(ws, "claude")
+        assert topic_tidy.next_job(ws) is None
+    assert seen == [] and "WorkBuddy" in said and ".codex" not in said
+
+
+def test_a_row_of_the_table_is_all_another_agents_folder_needs(ws, monkeypatch):
+    """Its ending and its index file included."""
+    from agent_os.agent import agent_notes
+    folder = os.path.join(os.path.dirname(ws), "home", ".somebody", "notes")
+    write(folder, "kites.txt", "Kites fly at noon\n")
+    write(folder, "INDEX.txt", "Written straight into the index\n")
+    write(folder, "other.md", "Not a note of this agent\n")
+    row = agent_notes.Known("somebody", lambda w: [os.path.join(folder, n) for n in sorted(os.listdir(folder)) if n.endswith(".txt")],
+                            ending=".txt", index="INDEX.txt")
+    monkeypatch.setattr(agent_notes, "KNOWN", (*agent_notes.KNOWN, row))
+    found, = topic_import.folders(ws)
+    assert (found["agent"], found["count"], found["unread"]) == ("somebody", 1, 2)
+    assert "INDEX.txt" in agent_notes.section(ws) and any("somebody's own notes" in ln for ln in topic_views.index_lines(ws))
+    topic_import.start(ws)
+    drain(ws, StandIn(1))
+    said = "\n".join(every(ws))
+    assert "Kites fly at noon" in said and "Written straight" in said and "Not a note" not in said
+    assert {f["state"] for f in topic_import.folders(ws)} == {"merged"}

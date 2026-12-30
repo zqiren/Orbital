@@ -41,12 +41,17 @@ const spies = {
   onNewInProject: vi.fn(), onOpenAutomations: vi.fn(), onOpenProjectSettings: vi.fn(), onNewProject: vi.fn(),
   onImportProjects: vi.fn(), onSearch: vi.fn(), onNewSession: vi.fn(),
 };
+const NO_UPDATES: DesktopSidebarProps['agentUpdates'] = {
+  rows: [], heldUntil: 0, quiet: false, ran: false, hidden: false, open: false, view: null,
+  start: vi.fn(), toggle: vi.fn(), close: vi.fn(), reopen: vi.fn(),
+};
 function Harness({ start = { name: 'list' }, ...over }: { start?: Route } & Partial<DesktopSidebarProps>) {
   const [route, setRoute] = useState<Route>(start);
   return (
     <>
       <button type="button" onClick={() => setRoute({ name: 'project', projectId: 'p2', sessionId: 'c1' })}>elsewhere</button>
       <DesktopSidebar
+        agentUpdates={NO_UPDATES}
         projects={PROJECTS} agentStatuses={{}} statusSummaries={{}} pendingApprovals={{}} subAgentsRunning={{}}
         unreadCounts={{}} route={route} connectionState="connected" waiting={false} todoCount={0} todoNeedsYou={false}
         importing={false} importFailed={false} onRetryImport={vi.fn()} onDismissImportFailure={vi.fn()}
@@ -78,6 +83,95 @@ beforeEach(() => {
   };
 });
 
+describe('DesktopSidebar — the footer', () => {
+  const line = () => id('sidebar-connection');
+  const run = (view: 'waiting' | 'updating', states: Array<'running' | 'waiting' | 'done'>): DesktopSidebarProps['agentUpdates'] => ({
+    ...NO_UPDATES, hidden: true, view,
+    rows: states.map((state, i) => ({ slug: `a${i}`, name: `A${i}`, from: '1', to: '2', state, kind: 'auto' as const })),
+  });
+
+  it('says nothing while connected, and its box is gone', () => {
+    render(<Harness />);
+    expect(line()).toHaveClass('is-empty');
+    expect(line()).toHaveTextContent('');
+    expect(id('app-sidebar')).not.toHaveTextContent('Connected');
+  });
+
+  it('warns at once when the link drops, and clears when it is back', () => {
+    const { rerender } = render(<Harness />);
+    rerender(<Harness connectionState="disconnected" />);
+    expect(line()).not.toHaveClass('is-empty');
+    expect(line()).toHaveClass('is-bad');
+    expect(line()).toHaveTextContent('Disconnected');
+    rerender(<Harness connectionState="reconnecting" />);
+    expect(line()).toHaveTextContent('Reconnecting…');
+    rerender(<Harness connectionState="connected" />);
+    expect(line()).toHaveClass('is-empty');
+  });
+
+  it('shows nothing during the first connect; a first attempt that fails does show', () => {
+    const { rerender, unmount } = render(<Harness connectionState="reconnecting" />);
+    expect(line()).toHaveClass('is-empty');
+    expect(line()).toHaveTextContent('');
+    rerender(<Harness connectionState="connected" />);
+    expect(line()).toHaveClass('is-empty');
+    rerender(<Harness connectionState="reconnecting" />); // a later drop
+    expect(line()).toHaveTextContent('Reconnecting…');
+    unmount();
+    const again = render(<Harness connectionState="reconnecting" />);
+    again.rerender(<Harness connectionState="disconnected" />);
+    expect(line()).toHaveTextContent('Disconnected');
+  });
+
+  it('the phone button sits after Settings, outside it, and opens Settings at Phone Pairing with a connect request', () => {
+    render(<Harness />);
+    const settings = id('sidebar-settings');
+    const phone = id('sidebar-phone');
+    expect(settings).not.toContainElement(phone);
+    expect(settings.compareDocumentPosition(phone) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(phone).toHaveAccessibleName('Phone Pairing');
+    expect(phone).toHaveAttribute('data-tip', 'Phone Pairing');
+    const heard = vi.fn();
+    window.addEventListener('open-global-settings', heard);
+    fireEvent.click(phone);
+    window.removeEventListener('open-global-settings', heard);
+    expect(heard).toHaveBeenCalledTimes(1);
+    // One click: the section, and the request to connect a phone there.
+    expect((heard.mock.calls[0][0] as CustomEvent).detail).toEqual({ section: 'phone-pairing', connectPhone: true });
+  });
+
+  it('a closed agent update run is said in words, its spinner in the mark column', () => {
+    const { rerender } = render(<Harness agentUpdates={run('waiting', ['waiting'])} />);
+    expect(line()).not.toHaveClass('is-empty');
+    expect(id('agent-update-count')).toHaveTextContent('1 agent update waiting');
+    expect(id('agent-update-count')).not.toHaveAttribute('data-tip');
+    expect(line().querySelector('.session-spin')).toBeNull();
+    rerender(<Harness agentUpdates={run('updating', ['running', 'waiting'])} />);
+    expect(id('agent-update-count')).toHaveTextContent('Updating agents 1/2');
+    expect(line().querySelector('.side-line-mark .session-spin')).not.toBeNull();
+    expect(id('agent-update-count').querySelector('.session-spin')).toBeNull();
+    // Beside a warning the words stay, and are the tip too.
+    rerender(<Harness agentUpdates={run('waiting', ['waiting', 'waiting'])} connectionState="disconnected" />);
+    expect(line()).toHaveTextContent('Disconnected');
+    expect(id('agent-update-count')).toHaveTextContent('2 agent updates waiting');
+    expect(id('agent-update-count')).toHaveAttribute('data-tip', '2 agent updates waiting');
+    expect(line().querySelector('.session-spin')).toBeNull();
+  });
+});
+
+describe('DesktopSidebar — the line under the Projects row', () => {
+  it('is off at rest, on while the projects are scrolled, and off again at the top', () => {
+    render(<Harness />);
+    const scroll = id('sidebar-scroll');
+    const to = (top: number) => { scroll.scrollTop = top; fireEvent.scroll(scroll); };
+    expect(id('sidebar-pinned')).not.toHaveClass('is-scrolled');
+    to(40);
+    expect(id('sidebar-pinned')).toHaveClass('is-scrolled');
+    to(0);
+    expect(id('sidebar-pinned')).not.toHaveClass('is-scrolled');
+  });
+});
+
 describe('DesktopSidebar — projects open in place', () => {
   it('nothing remembered: the first project is open, the rest folded', () => {
     render(<Harness />);
@@ -106,25 +200,37 @@ describe('DesktopSidebar — projects open in place', () => {
     expect(id('session-list-item-a1').getAttribute('title')).toContain('小王');
   });
 
-  it('the name goes to the project’s page and folds or unfolds the row', () => {
+  it('the name goes to the project’s page with its conversations showing, and folds only from that page', () => {
     render(<Harness />);
     fireEvent.click(id('sidebar-project-name-p2')); // folded: opens
     expect(['p1', 'p2'].map(isOpen)).toEqual([true, true]);
     expect(selected()).toEqual(['sidebar-project-p2']);
-    fireEvent.click(id('sidebar-project-name-p1')); // open, another page up: folds, and stays folded on arrival
-    expect(['p1', 'p2'].map(isOpen)).toEqual([false, true]);
+    fireEvent.click(id('sidebar-project-name-p1')); // open, another page up: stays open
+    expect(['p1', 'p2'].map(isOpen)).toEqual([true, true]);
     expect(selected()).toEqual(['sidebar-project-p1']);
-    fireEvent.click(id('sidebar-project-name-p1')); // its page is up
+    fireEvent.click(id('sidebar-project-name-p1')); // its page is up: folds, and stays there
+    expect(isOpen('p1')).toBe(false);
+    expect(selected()).toEqual(['sidebar-project-p1']);
+    fireEvent.click(id('sidebar-project-name-p1'));
     expect(isOpen('p1')).toBe(true);
-    expect(selected()).toEqual(['sidebar-project-p1']);
+    expect(spies.onOpenProject).toHaveBeenCalledTimes(2);
   });
 
-  it('from a conversation the name leaves it for the page and folds the row', () => {
+  it('from a conversation the name leaves it for the page and keeps the row open', () => {
     render(<Harness />);
     fireEvent.click(id('session-list-item-a2'));
     fireEvent.click(id('sidebar-project-name-p1'));
     expect(spies.onOpenProject).toHaveBeenCalledWith('p1');
-    expect(isOpen('p1')).toBe(false);
+    expect(isOpen('p1')).toBe(true);
+  });
+
+  it('the name of a folded project opens it on the way to its page', () => {
+    render(<Harness />);
+    fireEvent.click(id('session-list-item-a2'));
+    fireEvent.click(id('sidebar-fold-p1'));
+    fireEvent.click(id('sidebar-project-name-p1'));
+    expect(isOpen('p1')).toBe(true);
+    expect(selected()).toEqual(['sidebar-project-p1']);
   });
 
   it('a double-click on a name counts once when it moves, twice when it does not', () => {
@@ -191,6 +297,25 @@ describe('DesktopSidebar — projects open in place', () => {
 });
 
 describe('DesktopSidebar — rows and marks', () => {
+  it('Workbench, To-do, Artifacts, People and the Projects row sit above the scroller; only the projects scroll', () => {
+    render(<Harness importing />);
+    const scroll = id('sidebar-scroll');
+    const order = ['sidebar-workbench', 'sidebar-todo', 'sidebar-artifacts', 'sidebar-people', 'sidebar-import-spinner', 'sidebar-filter', 'sidebar-add'];
+    const pinned = order.map(id);
+    for (const el of pinned) {
+      expect(id('sidebar-pinned')).toContainElement(el);
+      expect(scroll).not.toContainElement(el);
+      expect(el.closest('nav')).toBe(scroll.closest('nav'));
+    }
+    for (const x of ['sidebar-project-p1', 'sidebar-project-p3', 'session-list-item-a1']) {
+      expect(scroll).toContainElement(id(x));
+    }
+    // Tab order: the four rows, filter, add, then the projects.
+    const following = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    pinned.slice(1).forEach((el, i) => expect(following(pinned[i], el)).toBe(true));
+    expect(following(id('sidebar-add'), scroll)).toBe(true);
+  });
+
   it('Show more reveals the rest and goes when nothing is left; refolding starts over', () => {
     render(<Harness />);
     fireEvent.click(id('sidebar-show-more-p1'));

@@ -163,19 +163,21 @@ class TestWatcherAttribution:
         v = changes(svc, "p1", "new.md")[0]
         assert v["kind"] == "create" and v["attrib"] == {"kind": "outside"}
 
-    async def test_burst_of_20_writes_in_2s_is_one_version(self, ws, tmp_path):
-        s = FileHistory(FakeProjects(p1=ws), None, quiet=1.0, max_wait=30, reconcile_every=0)
+    async def test_burst_of_30_writes_in_3s_is_one_version(self, ws, tmp_path):
+        # The app's own quiet time: on Windows events can come 1.1 s apart
+        # while the writes go on, so a shorter one ends in the middle.
+        s = FileHistory(FakeProjects(p1=ws), None, quiet=service.QUIET_SECONDS, max_wait=30, reconcile_every=0)
         await s.start()
         await s.wait_ready("p1")
         try:
-            for i in range(20):
+            for i in range(30):
                 (ws / "notes.md").write_text(f"draft {i}\n", newline="\n")
                 await asyncio.sleep(0.1)
             assert await until(lambda: changes(s, "p1", "notes.md"), timeout=6)
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(3.5)                 # a second version would be there by now
             vs = changes(s, "p1", "notes.md")
             assert len(vs) == 1
-            assert s.get_project("p1").store.get_blob(vs[0]["sha"]) == b"draft 19\n"
+            assert s.get_project("p1").store.get_blob(vs[0]["sha"]) == b"draft 29\n"
         finally:
             await s.stop()
 

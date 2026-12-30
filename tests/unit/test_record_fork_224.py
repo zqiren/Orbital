@@ -28,6 +28,7 @@ from agent_os.agent.session import Session, persist_user_row
 from agent_os.daemon_v2 import record_fork
 from agent_os.daemon_v2.agent_manager import AgentManager, ProjectHandle
 from agent_os.daemon_v2.models import make_session_key
+from tests.unit.test_worker_memory_record import _settle
 
 PROJECT = "proj_fork"
 SID = "sess-fork-0001"
@@ -243,7 +244,7 @@ sdk = pytest.importorskip("agent_os.agent.transports.sdk_transport")
 
 
 def _claude_parent(tmp_path, **kw):
-    t = sdk.SDKTransport(system_prompt="APPEND", model="opus", effort="high",
+    t = sdk.SDKTransport(model="opus", effort="high",
                          dispatch_mcp={"url": "http://127.0.0.1:1/mcp", "token": "parent"},
                          orbital_dir=str(tmp_path / "orbital"), **kw)
     t._session_id = "parent-sid"
@@ -277,7 +278,7 @@ def test_a_claude_record_fork_mirrors_the_parent_and_pins_its_own_id(tmp_path):
     assert fork.can_fork_record is False               # a fork is never forked again
     assert fork._resume_session_id == "parent-sid" and fork._fork_session is True
     assert fork._resume_session_at == "u-9"
-    assert (fork._system_prompt, fork._model, fork._effort) == ("APPEND", "opus", "high")
+    assert (fork._model, fork._effort) == ("opus", "high")
     assert fork._mode_pick == "auto" and fork.quota_key == "claude-code@acct"
     assert fork.dispatch_mcp["token"] == "fork"
     entry = fork.record_fork_entry()
@@ -306,7 +307,7 @@ async def test_a_claude_fork_starts_with_its_id_the_cut_and_the_confining_hook(t
         opts = MockClient.call_args.kwargs["options"]
     assert opts.session_id == "f-1" and opts.resume == "parent-sid"
     assert opts.fork_session is True and opts.resume_session_at == "u-9"
-    assert opts.system_prompt["append"] == "APPEND"
+    assert opts.system_prompt == {"type": "preset", "preset": "claude_code"}
     assert list(opts.mcp_servers) == ["orbital"]       # same servers: same tools
     [matcher] = opts.hooks["PreToolUse"]
     assert matcher.matcher is None and matcher.hooks == [fork._record_fork_hook]
@@ -646,8 +647,7 @@ async def _user_turn(mgr, session, tmp_path, dispatch_id, text, turns):
         PROJECT, display, session_id=SID,
         meta={"event": "sub_agent_terminal", "kind": "completed", "display_content": display,
               "reply": "Done", "suppress_wake": True})
-    for _ in range(30):
-        await asyncio.sleep(0)
+    await _settle(mgr)
 
 
 @pytest.mark.asyncio

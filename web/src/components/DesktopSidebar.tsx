@@ -27,7 +27,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown, ChevronRight, Clock, Files, FolderInput, FolderOpen, FolderPlus, LayoutGrid, ListFilter,
-  ListTodo, Loader2, MoreHorizontal, Plus, Search, Settings, Users, type LucideIcon,
+  ListTodo, Loader2, MoreHorizontal, Plus, Search, Settings, Smartphone, Users, type LucideIcon,
 } from './icons';
 import type { AgentRunStatus, Project, SessionListEntry } from '../types';
 import type { Route } from '../route';
@@ -46,7 +46,10 @@ import { appShortcutAria } from '../hooks/usePanelShortcuts';
 import ProjectReorder, { SortableProjectRow } from './sidebar/ProjectReorder';
 import ProjectConversations from './sidebar/ProjectConversations';
 import SideMenu, { type SideMenuItem } from './sidebar/SideMenu';
-import { ConnectionLine, SidebarNotices, type SidebarConnection } from './sidebar/SidebarParts';
+import { DesktopFootLine, SidebarNotices, type SidebarConnection } from './sidebar/SidebarParts';
+import { useUpdatePillShown } from './UpdatePill';
+import { AgentUpdateCount } from './AgentUpdateCard';
+import type { AgentUpdates } from '../hooks/useAgentUpdates';
 import './newsession/newsession.css';
 import './sidebar/sidebar.css';
 
@@ -60,6 +63,7 @@ export interface DesktopSidebarProps {
   unreadCounts: Record<string, number>;
   route: Route;
   connectionState: SidebarConnection;
+  agentUpdates: AgentUpdates;
   /** Something that arrived by itself waits on the user (Workbench's dot). */
   waiting: boolean;
   todoCount: number;
@@ -176,16 +180,19 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
     setOpen(here.projectId, true);
   }, [here?.key, route.name, setOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The name: to the page, and fold or unfold. Marked as arrived first, or
-  // arriving would open what this folds. The second half of a double-click
-  // that moved the user is dropped: it would undo the first half.
+  // The name: to the page, with its conversations showing. On that page
+  // already, it folds or unfolds them. The second half of a double-click that
+  // moved the user is dropped: it would fold what the first half opened.
   const movedByClickRef = useRef<string | null>(null);
   function clickName(projectId: string, clicks: number) {
     if (clicks > 1 && movedByClickRef.current === projectId) return;
-    const key = `${projectId}\u0000`;
-    movedByClickRef.current = here?.key === key ? null : projectId;
-    arrivedRef.current = key;
-    setOpen(projectId, !open.has(projectId));
+    if (here?.key === `${projectId}\u0000`) {
+      movedByClickRef.current = null;
+      setOpen(projectId, !open.has(projectId));
+      return;
+    }
+    movedByClickRef.current = projectId;
+    setOpen(projectId, true);
     props.onOpenProject(projectId);
   }
 
@@ -194,7 +201,13 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
   const [activeOnly, setActiveOnly] = useState(readActiveOnly);
   const [kind, setKind] = useState<SessionFilter>(readKind);
   const [menu, setMenu] = useState<Menu | null>(null);
+  // Whether the projects are scrolled under the fixed rows: draws the line there.
+  const [scrolled, setScrolled] = useState(false);
   const closeMenu = useCallback(() => setMenu(null), []);
+  // A closed agent update card leaves its run in the footer line.
+  const updateRun = props.agentUpdates.hidden
+    && (props.agentUpdates.view === 'updating' || props.agentUpdates.view === 'waiting');
+  const updatePillShown = useUpdatePillShown();
 
   // One selection on the screen: ticking in another project starts over.
   const [selectingIn, setSelectingIn] = useState<string | null>(null);
@@ -347,8 +360,9 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
         </button>
       </div>
 
-      <div className="side-body">
-        <nav className="side-scroll" data-testid="sidebar-scroll">
+      <nav className="side-body">
+        {/* Workbench, To-do, Artifacts, People and the Projects row stay put; the projects scroll under them. */}
+        <div className={`side-pinned${scrolled ? ' is-scrolled' : ''}`} data-testid="sidebar-pinned">
           <NavRow
             icon={LayoutGrid} label={t('workbench.title')} testId="sidebar-workbench"
             current={route.name === 'workbench'} dot={props.waiting && route.name !== 'workbench'}
@@ -413,7 +427,13 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
               <Plus size={14} aria-hidden="true" />
             </button>
           </div>
+        </div>
 
+        <div
+          className="side-scroll"
+          data-testid="sidebar-scroll"
+          onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
+        >
           <SidebarNotices
             projects={projects}
             importFailed={props.importFailed}
@@ -435,17 +455,39 @@ export default function DesktopSidebar(props: DesktopSidebarProps) {
               );
             })}
           </ProjectReorder>
-        </nav>
+        </div>
         {/* The selection bar and its notices, over the list's foot. */}
         <div ref={setFoot} className="side-foot-slot session-select-scope" />
-      </div>
+      </nav>
 
       <div className="side-foot">
-        <NavRow
-          icon={Settings} label={t('sidebar.settings')} testId="sidebar-settings"
-          current={route.name === 'settings'} onClick={props.onSettings}
+        <div className="side-foot-settings">
+          <NavRow
+            icon={Settings} label={t('sidebar.settings')} testId="sidebar-settings"
+            current={route.name === 'settings'} onClick={props.onSettings}
+          />
+          {/* To Settings, at Phone Pairing, and it counts as pressing Connect
+              a phone there (App listens for the event). */}
+          <button
+            type="button"
+            data-testid="sidebar-phone"
+            aria-label={t('settingsRail.phone')}
+            data-tip={t('settingsRail.phone')}
+            data-tip-side="top"
+            onClick={() => window.dispatchEvent(
+              new CustomEvent('open-global-settings', { detail: { section: 'phone-pairing', connectPhone: true } }))}
+            className="thin-ic side-ib is-small"
+          >
+            <Smartphone size={14} aria-hidden="true" />
+          </button>
+        </div>
+        <DesktopFootLine
+          connectionState={props.connectionState}
+          mark={updateRun && props.agentUpdates.view === 'updating' ? <i className="session-spin" /> : undefined}
+          trailing={updateRun
+            ? <AgentUpdateCount updates={props.agentUpdates} tip={props.connectionState !== 'connected' || updatePillShown} />
+            : undefined}
         />
-        <ConnectionLine connectionState={props.connectionState} />
       </div>
 
       {menu && (

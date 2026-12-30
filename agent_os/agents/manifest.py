@@ -157,6 +157,9 @@ class ManifestSetup:
     # half-removed — 1018 bench item 5). The same string names the manual
     # recovery command. None = always use ``update_command``.
     npm_package: str | None = None        # "@anthropic-ai/claude-code"
+    # The npm package needs its install script to run (it puts the program in
+    # place); npm 12 skips scripts unless the command allows them.
+    npm_install_scripts: bool = False
     # Vendor desktop apps that bundle this agent's CLI, found by identity
     # (bundle id / uninstall registry) — see agents/desktop_apps.py.
     desktop_apps: list = field(default_factory=list)
@@ -443,6 +446,7 @@ class ManifestLoader:
             update_command=setup_data.get("update_command"),
             update_label=setup_data.get("update_label"),
             npm_package=setup_data.get("npm_package"),
+            npm_install_scripts=setup_data.get("npm_install_scripts") is True,
             desktop_apps=parse_desktop_apps(setup_data.get("desktop_apps")),
             binary_choice=parse_binary_choice(setup_data.get("binary_choice")),
             companion_apps=parse_companion_apps(setup_data.get("companion_apps")),

@@ -117,6 +117,11 @@ def acp_commands(available: Any) -> list[dict] | None:
     return _dedupe(rows)
 
 
+class ProbeDeferred(Exception):
+    """The agent is being updated: nothing was asked. The next opening of
+    the picker asks again at once, without the pause after a failure."""
+
+
 class WorkerCommandStore:
     """``(slug, realpath(workspace)) -> commands``, persisted to one file."""
 
@@ -169,6 +174,8 @@ class WorkerCommandStore:
     async def _probe(self, k: tuple[str, str], probe: Probe) -> list[dict]:
         try:
             commands = await probe()
+        except ProbeDeferred:
+            return []
         except Exception as exc:  # noqa: BLE001 — display data, never raise
             logger.info("worker commands: probe for %s failed (%s: %s)",
                         k[0], type(exc).__name__, exc)

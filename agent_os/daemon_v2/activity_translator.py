@@ -433,6 +433,8 @@ class ActivityTranslator:
                 "content": message.get("content", ""),
                 "nonce": message.get("nonce", ""),
                 "timestamp": message.get("timestamp") or _now(),
+                # Spec 230: a retry's row is stored but not drawn.
+                **({"retry": True} if (message.get("_meta") or {}).get("retry") else {}),
             })
 
         elif role == "agent":

@@ -78,6 +78,7 @@ setup:
         windows: "winget install OpenJS.NodeJS"
         macos: "brew install node"
   install_command: "npm install -g @openai/codex"
+  npm_package: "@openai/codex"
   check_command: "codex --version"
   credentials:
     # Primary path: native ChatGPT browser OAuth via `codex login`, mirroring

@@ -44,17 +44,14 @@ describe('WorkerModeSelect', () => {
     expect(screen.getAllByRole('menuitemradio').map((r) => r.querySelectorAll('svg').length)).toEqual([0, 0, 1, 0]);
   });
 
-  it('is highlighted only away from the mode the agent starts in, never in the warning tone', () => {
-    const { rerender } = render(<WorkerModeSelect modes={MODES} value={MODES[2]} initial="auto-review" onChange={vi.fn()} />);
-    expect(trigger().className).not.toContain('text-accent-text');
-    for (const mode of [MODES[0], MODES[3]]) {
-      rerender(<WorkerModeSelect modes={MODES} value={mode} initial="auto-review" onChange={vi.fn()} />);
-      expect(trigger().className).toContain('text-accent-text');
-      expect(trigger().className).not.toContain('text-error-text');
+  it('is never highlighted: a mode is a choice, not something that is on', () => {
+    const { rerender } = render(<WorkerModeSelect modes={MODES} value={MODES[0]} onChange={vi.fn()} />);
+    const plain = trigger().className;
+    expect(plain).not.toContain('text-accent-text');
+    for (const mode of MODES) {
+      rerender(<WorkerModeSelect modes={MODES} value={mode} onChange={vi.fn()} />);
+      expect(trigger().className).toBe(plain);
     }
-    // An older daemon does not say where the agent starts: nothing is claimed.
-    rerender(<WorkerModeSelect modes={MODES} value={MODES[3]} initial={null} onChange={vi.fn()} />);
-    expect(trigger().className).not.toContain('text-accent-text');
   });
 
   it('lists every mode; the hint is a title, not text; a pick calls back', () => {

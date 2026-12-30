@@ -9,7 +9,8 @@
  * elsewhere closes it. Same behaviour as AutonomyScopeHint, but generic.
  */
 
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import HintBubble from './HintBubble';
 import { Info, type LucideIcon } from './icons';
 
 interface HintSignProps {
@@ -31,6 +32,7 @@ interface HintSignProps {
 
 export default function HintSign({ label, children, align = 'left', keepInside = false, testId, icon: Icon = Info, iconSize = 14 }: HintSignProps) {
   const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   const popId = useId();
   const closeTimer = useRef<number | undefined>(undefined);
   const rootRef = useRef<HTMLSpanElement>(null);
@@ -53,18 +55,8 @@ export default function HintSign({ label, children, align = 'left', keepInside =
       // would otherwise read as "outside".
       if (rootRef.current && !e.composedPath().includes(rootRef.current)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        setOpen(false);
-      }
-    };
     document.addEventListener('click', onDoc);
-    document.addEventListener('keydown', onKey, true);
-    return () => {
-      document.removeEventListener('click', onDoc);
-      document.removeEventListener('keydown', onKey, true);
-    };
+    return () => document.removeEventListener('click', onDoc);
   }, [open]);
 
   useEffect(() => () => window.clearTimeout(closeTimer.current), []);
@@ -96,18 +88,18 @@ export default function HintSign({ label, children, align = 'left', keepInside =
         <Icon aria-hidden="true" size={iconSize} />
       </button>
       {open && (
-        <span
+        <HintBubble
           ref={popRef}
           id={popId}
-          role="tooltip"
+          onClose={close}
           onPointerEnter={() => window.clearTimeout(closeTimer.current)}
           onPointerLeave={() => {
             closeTimer.current = window.setTimeout(() => setOpen(false), 200);
           }}
-          className={`absolute ${align === 'right' ? 'right-0' : 'left-0'} top-full z-30 mt-1.5 w-max max-w-[220px] rounded-lg border border-border bg-sidebar px-2.5 py-1.5 text-left text-caption font-normal text-secondary shadow-lg`}
+          className={`${align === 'right' ? 'right-0' : 'left-0'} top-full mt-1.5`}
         >
           {children}
-        </span>
+        </HintBubble>
       )}
     </span>
   );

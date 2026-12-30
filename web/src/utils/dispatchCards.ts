@@ -18,6 +18,7 @@
  */
 import type { DisplayItem } from './chatTransform';
 import { skillAwarePreview } from '../lib/skill-parsing';
+import { isOwnAgentHandle } from './subAgentHandle';
 import { pastedAwareName } from '../lib/pasted-text';
 
 export type DispatchCardItem = Extract<DisplayItem, { type: 'dispatch_card' }>;
@@ -120,8 +121,11 @@ export interface LiveCardSpec {
   /** The brief (or its preview); the title is its first line. */
   brief?: string;
   timestamp: string;
-  /** The model an Orbital worker runs on (batch 1214). */
+  /** The model an Orbital worker runs on (batch 1214), or an own agent's
+   *  type and model (spec 241). */
   model?: string;
+  /** The whole brief: the panel's opening message (spec 241). */
+  prompt?: string;
 }
 
 function newCard(spec: LiveCardSpec, items: DisplayItem[]): DispatchCardItem {
@@ -135,8 +139,9 @@ function newCard(spec: LiveCardSpec, items: DisplayItem[]): DispatchCardItem {
     handle: spec.handle,
     label: cardLabel(brief),
     ...(spec.initiator ? { initiator: spec.initiator } : {}),
-    ...(isFoldedInitiator(spec.initiator) ? { folded: true } : {}),
+    ...(isFoldedInitiator(spec.initiator) ? { folded: true, turn_open: true } : {}),
     ...(spec.model ? { model: spec.model } : {}),
+    ...(spec.prompt ? { prompt: spec.prompt } : {}),
     status: 'running',
     started_at: startedAt,
     ended_at: null,
@@ -160,16 +165,18 @@ export function ensureLiveCard(
     const betterLabel = !!spec.brief && !card.label;
     const needsInitiator = !!spec.initiator && !card.initiator;
     const needsModel = !!spec.model && !card.model;
-    if (!needsId && !betterLabel && !needsInitiator && !needsModel) return { items, idx };
+    const needsPrompt = !!spec.prompt && !card.prompt;
+    if (!needsId && !betterLabel && !needsInitiator && !needsModel && !needsPrompt) return { items, idx };
     const next = [...items];
     next[idx] = {
       ...card,
       ...(needsId ? { dispatch_id: spec.dispatchId } : {}),
       ...(betterLabel ? { label: cardLabel(spec.brief!) } : {}),
       ...(needsInitiator
-        ? { initiator: spec.initiator, ...(isFoldedInitiator(spec.initiator) ? { folded: true } : {}) }
+        ? { initiator: spec.initiator, ...(isFoldedInitiator(spec.initiator) ? { folded: true, turn_open: true } : {}) }
         : {}),
       ...(needsModel ? { model: spec.model } : {}),
+      ...(needsPrompt ? { prompt: spec.prompt } : {}),
     };
     return { items: next, idx };
   }
@@ -227,6 +234,12 @@ export function updateCardSteps(
   const next = [...items];
   next[idx] = { ...card, steps };
   return next;
+}
+
+/** What an own agent's messages are signed with (spec 241): its type and
+ *  model, not the task id in its handle. Undefined for any other card. */
+export function ownAgentLabel(card: DispatchCardItem): string | undefined {
+  return isOwnAgentHandle(card.handle) ? card.model : undefined;
 }
 
 /** The worker's last visible message in a card's steps: its reply. */
@@ -296,12 +309,20 @@ export function unwrapCard(items: DisplayItem[], idx: number): DisplayItem[] {
   return [...items.slice(0, idx), ...card.steps, ...items.slice(idx + 1)];
 }
 
-/** Split off the run of still-RUNNING cards at the end of the list that a
- *  worker itself dispatched (initiator `worker:<owner>`). The owner's events
- *  of the turn that dispatched them go BEFORE them, which is where a reload
- *  places them (that turn hangs off its own marker, which precedes its
- *  child's). Once a child ended, its result reaches the owner as a new turn
- *  (spec 161), whose marker follows the child's: those events go after. */
+/** The turn `owner` was in is over (or its next one began): the cards it
+ *  dispatched stay where they are, and what it says next goes after them. */
+export function closeOwnerTurn(items: DisplayItem[], owner: string): DisplayItem[] {
+  const held = (it: DisplayItem) =>
+    it.type === 'dispatch_card' && !!it.turn_open && it.initiator === `${WORKER_PREFIX}${owner}`;
+  if (!items.some(held)) return items;
+  return items.map((it) => (held(it) ? { ...(it as DispatchCardItem), turn_open: undefined } : it));
+}
+
+/** Split off the cards at the end of the list that `owner` itself dispatched
+ *  (initiator `worker:<owner>`) in the turn it is still in, whether they run
+ *  or ended (spec 241). That turn's events go BEFORE them, which is where a
+ *  reload places them (the turn hangs off its own marker, which precedes its
+ *  children's). `closeOwnerTurn` ends the hold: a later turn goes after. */
 export function splitTrailingChildCards(
   items: DisplayItem[],
   owner: string,
@@ -309,11 +330,31 @@ export function splitTrailingChildCards(
   let k = items.length;
   while (k > 0) {
     const it = items[k - 1];
-    if (it.type !== 'dispatch_card' || it.initiator !== `${WORKER_PREFIX}${owner}` || it.status !== 'running') break;
+    if (it.type !== 'dispatch_card' || it.initiator !== `${WORKER_PREFIX}${owner}` || !it.turn_open) break;
     k--;
   }
   if (k === items.length) return { head: items, tail: [] };
   return { head: items.slice(0, k), tail: items.slice(k) };
+}
+
+function stepCount(steps: DisplayItem[]): number {
+  return steps.reduce((n, s) => n + (s.type === 'agent_run' ? s.items.length : 1), 0);
+}
+
+/** History that replaces what is on screen: a card running in both keeps the
+ *  longer steps, since some can arrive while the history is on its way (a
+ *  worker with only background agents running does not hold the refetch). */
+export function keepLongerSteps(history: DisplayItem[], screen: DisplayItem[]): DisplayItem[] {
+  let changed = false;
+  const next = history.map((it) => {
+    if (it.type !== 'dispatch_card' || it.status !== 'running' || !it.dispatch_id) return it;
+    const shown = screen.find((s): s is DispatchCardItem =>
+      s.type === 'dispatch_card' && s.dispatch_id === it.dispatch_id);
+    if (!shown || stepCount(shown.steps) <= stepCount(it.steps)) return it;
+    changed = true;
+    return { ...it, steps: shown.steps };
+  });
+  return changed ? next : history;
 }
 
 /** True when any card is in the conversation (spec 195 item 7). */
@@ -327,10 +368,12 @@ export function hasDispatchCards(items: readonly DisplayItem[]): boolean {
  * agent's tile would show the same status twice. With no card in the
  * conversation every agent keeps its tile, idle ones included, as before
  * cards existed. Once there are cards, a tile shows only for an agent that is
- * working or has background work alive AND has no running card. A status this
+ * working or has background work alive AND has no running card. Background
+ * work that is all on running cards (`background_uncarded` 0, spec 241) counts
+ * as covered; an older daemon does not say, and the tile shows. A status this
  * build does not know reads as idle, as the bar's chip does.
  */
-export function uncoveredWorkerTiles<A extends { handle: string; status: string }>(
+export function uncoveredWorkerTiles<A extends { handle: string; status: string; background_uncarded?: number }>(
   agents: A[],
   items: readonly DisplayItem[],
 ): A[] {
@@ -340,7 +383,8 @@ export function uncoveredWorkerTiles<A extends { handle: string; status: string 
     if (it.type === 'dispatch_card' && it.status === 'running') covered.add(it.handle);
   }
   return agents.filter(
-    (a) => (a.status === 'running' || a.status === 'background-running') && !covered.has(a.handle),
+    (a) => (a.status === 'running' || (a.status === 'background-running' && a.background_uncarded !== 0))
+      && !covered.has(a.handle),
   );
 }
 

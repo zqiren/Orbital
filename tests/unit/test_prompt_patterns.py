@@ -284,7 +284,7 @@ class TestSkillConsultationStrength:
         assert "Planning Discipline" in semi_stable
 
     def test_skill_names_still_listed(self, tmp_path):
-        """Skill index still lists skill names after preamble change."""
+        """The skill index lists a skill by its folder name (spec 229)."""
         # Skills live at {workspace}/orbital/skills/ in the new layout (TASK-02).
         skills_dir = tmp_path / "orbital" / "skills" / "my-deploy"
         skills_dir.mkdir(parents=True)
@@ -292,8 +292,7 @@ class TestSkillConsultationStrength:
         builder = PromptBuilder(workspace=str(tmp_path))
         ctx = make_context(workspace=str(tmp_path))
         _, semi_stable, _ = builder.build(ctx)
-        assert "My Deploy" in semi_stable
-        assert "Deploys things" in semi_stable
+        assert "- my-deploy: Deploys things." in semi_stable
 
 
 # ===========================================================================

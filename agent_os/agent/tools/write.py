@@ -7,7 +7,7 @@
 import json
 import os
 
-from ._path_utils import resolve_safe_in_session
+from ._path_utils import resolve_safe_in_session, topic_refusal
 from .base import Tool, ToolResult
 
 
@@ -44,11 +44,14 @@ class WriteTool(Tool):
             resolved = resolve_safe_in_session(self._workspace, self._memory_home, path)
             if resolved is None:
                 return ToolResult(content=f"Error: could not write to {path}: path outside workspace")
+            if why := topic_refusal(resolved, self._memory_home or self._workspace):
+                return ToolResult(content=f"Error: could not write to {path}: {why}")
 
             # Layer-1 memory files: stamp system-managed metadata + enforce
             # format (non-destructive). This is the shared persist path so a
             # direct tool write can no longer bypass the memory invariants.
-            from agent_os.agent import memory_entries
+            from agent_os.agent import memory_entries, topic_record, topics
+            content = topic_record.label_new(self._memory_home or self._workspace, resolved, content)
             content, warns = memory_entries.process_on_write(self._memory_home or self._workspace, resolved, content)
 
             # Auto-create parent directories
@@ -62,8 +65,8 @@ class WriteTool(Tool):
                 with open(resolved, "w", encoding="utf-8") as f:
                     n = f.write(content)
 
-            from agent_os.agent import topics
             topics.after_write(self._memory_home or self._workspace, resolved)
+            warns = [*warns, *topic_record.not_kept(self._memory_home or self._workspace, resolved, content)]
 
             payload = {"path": resolved, "status": "success", "bytes": n}
             out = json.dumps(payload)

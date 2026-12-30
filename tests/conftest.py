@@ -22,14 +22,23 @@ function directly and is unaffected.
 Session-scoped autouse: sets ``AGENT_OS_TELEMETRY_DISABLED`` so no test
 process posts a ping to the production telemetry endpoint (spec 063 §2 — test
 runs produced ~98% of the stored install fleet).
+
+No test may run an agent CLI installed on this machine: see
+``tests/agent_cli_guard.py``, installed below for everything under ``tests/``.
+Tests of the real app also get an empty home folder (``own_home``).
 """
 
+import functools
 import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+from tests import agent_cli_guard
+
+agent_cli_guard.install()  # at import: collection is covered too
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -65,6 +74,87 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip_live_sandbox)
         if "live_daemon" in item.keywords and not _opted_in("ORBITAL_LIVE_DAEMON_TESTS"):
             item.add_marker(skip_live_daemon)
+
+
+def _is_live(item) -> bool:
+    return "live_daemon" in item.keywords and _opted_in("ORBITAL_LIVE_DAEMON_TESTS")
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_protocol(item):
+    """Only a ``live_daemon`` test that was opted into may run a real CLI."""
+    agent_cli_guard.set_live(_is_live(item))
+    yield
+    agent_cli_guard.set_live(False)
+
+
+def pytest_sessionfinish(session):
+    """A refusal after the last teardown (a leftover thread) still fails."""
+    left = agent_cli_guard.unreported()
+    if left:
+        print("\n" + "\n".join(left))
+        session.exitstatus = 1
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_agent_clis(request, tmp_path_factory):
+    """``create_app()`` sees no installed agent and starts no status sweep;
+    any other attempt to run one is refused and fails the test here."""
+    agent_cli_guard.allow_temp_root(tmp_path_factory.getbasetemp())
+    if _is_live(request.node):
+        yield
+        return
+    from agent_os.api import app as app_module
+
+    engine = agent_cli_guard.without_installed_agents(app_module.SetupEngine)
+    with patch.object(app_module, "SetupEngine", engine), \
+            patch.object(app_module, "start_sub_agent_status"):
+        yield
+    agent_cli_guard.fail_on_refusals()
+
+
+@pytest.fixture(autouse=True)
+def _settings_routes_forget_the_last_app():
+    """``create_app()`` puts its engine and stores into the settings module and
+    nothing took them out, so a later test without an app (the feedback
+    preview) read a dead app's agents and started codex and claude for their
+    model lists. Each test leaves these as it found them."""
+    from agent_os.api.routes import settings as routes
+
+    names = ("_settings_store", "_credential_store", "_project_store", "_setup_engine",
+             "_sub_agent_config_store", "_ws_manager", "_installer", "_sub_agent_manager",
+             "_agent_updates")
+    with patch.multiple(routes, **{name: getattr(routes, name) for name in names}):
+        yield
+
+
+@pytest.fixture
+def own_home(tmp_path_factory, monkeypatch):
+    """An empty user home under pytest's temp folder, for code that writes to
+    ``~``: ``~/orbital/user_preferences.md``, ``~/.orbital/...`` and so on.
+    Also drops what a shell started by the desktop app inherits: the real data
+    folder and the phone relay the app would connect to."""
+    for name in ("AGENT_OS_DATA_DIR", "AGENT_OS_PHONE_RELAY", "AGENT_OS_PHONE_DOMAIN"):
+        monkeypatch.delenv(name, raising=False)
+    home = tmp_path_factory.mktemp("own-home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+@pytest.fixture(autouse=True)
+def _app_tests_get_their_own_home(request):
+    """Every test in a file that uses ``create_app`` gets ``own_home``: the
+    real app reads and writes ``~/orbital`` and ``~/.orbital`` even when its
+    ``data_dir`` is a temp folder. Not suite-wide: a few tests are about the
+    real home (the sandbox profile, the telemetry temp-folder check)."""
+    if not _is_live(request.node) and "create_app" in _source(request.path):
+        request.getfixturevalue("own_home")
+
+
+@functools.lru_cache(maxsize=None)
+def _source(path) -> str:
+    return Path(path).read_text(encoding="utf-8")
 
 
 @pytest.fixture(autouse=True, scope="session")

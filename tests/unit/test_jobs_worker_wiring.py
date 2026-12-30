@@ -75,6 +75,7 @@ def test_sole_launcher_worker_is_the_one_codex_or_pi_mid_turn(manager, tmp_path)
     def adapter(idle):
         return SimpleNamespace(is_alive=lambda: True, is_idle=lambda: idle)
     manager._adapters = {}
+    manager._prompt_queues = {}
     manager._launcher_workers = set()
     manager._resolve_session_id = lambda sid: sid
     manager._adapter_status = lambda a, *rest: "idle" if a.is_idle() else "running"
@@ -92,7 +93,7 @@ def test_sole_launcher_worker_is_the_one_codex_or_pi_mid_turn(manager, tmp_path)
     assert manager.sole_launcher_worker("p") is None  # two candidates: no guess
 
 
-def test_pi_gets_the_paragraph_in_its_system_prompt(tmp_path):
+def test_pi_gets_the_paragraph_in_its_working_rules(tmp_path):
     hint = job_launcher.worker_instructions("macos")
     with_hint = render_sub_agent_prompt(str(tmp_path), None, "pi", ["pi"], background_jobs=hint)
     without = render_sub_agent_prompt(str(tmp_path), None, "pi", ["pi"])
@@ -107,6 +108,7 @@ async def test_codex_gets_the_paragraph_on_its_first_dispatch_only(tmp_path):
     mgr._process_manager = MagicMock()
     mgr._build_recap = AsyncMock(return_value="RECAP\n")
     mgr._dispatch_async = AsyncMock()
+    mgr._transcripts = {}
     adapter = SimpleNamespace(_orbital_first_turn_note="JOBS HINT")
     prompt = SimpleNamespace(message="do the thing", dispatch_id="d1",
                              transcript_path="t", initiator="management_agent")

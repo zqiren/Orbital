@@ -4,8 +4,8 @@
 
 """Workers learn the skills: the listing rides the dispatched message.
 
-It goes in front of the worker's message (after Orbital's first-turn note,
-before the recap), never into a system prompt, config or file. Once per
+It goes in front of the worker's message (before Orbital's first-turn note
+and the recap), never into a system prompt, config or file. Once per
 worker session; again only when the set changed since it was last sent to
 that session, or when the worker's thread started over. With nothing to
 tell, the dispatched text is byte-identical to before.
@@ -83,24 +83,25 @@ async def test_no_skills_means_the_message_is_byte_identical(env):
 
 
 async def test_first_message_carries_the_listing_and_the_second_does_not(env):
-    path = _skill(env.glob, "pdf-tidy", "Clean scanned PDFs.")
+    _skill(env.glob, "pdf-tidy", "Clean scanned PDFs.")
     mgr = _manager(env.ws)
     adapter = _adapter()
     first = await _send(mgr, adapter, "fix it")
     assert first.startswith("Skills you can use (from Orbital)")
-    assert f"- pdf-tidy: Clean scanned PDFs. ({path})" in first
+    assert (f"Skills in {os.path.join(env.glob, '<name>', 'SKILL.md')}:\n"
+            "- pdf-tidy: Clean scanned PDFs.") in first
     assert first.endswith("\n\nfix it")
     assert await _send(mgr, adapter, "again") == "again"
 
 
-async def test_the_listing_sits_after_the_first_turn_note(env):
+async def test_the_listing_sits_before_the_first_turn_note(env):
     _skill(env.glob, "pdf-tidy")
     mgr = _manager(env.ws)
     adapter = _adapter()
     adapter._orbital_first_turn_note = "SEAT NOTE"
     sent = await _send(mgr, adapter, "go")
-    assert sent.startswith("SEAT NOTE\n\nSkills you can use")
-    assert sent.endswith("\n\ngo")
+    assert sent.startswith("Skills you can use")
+    assert sent.endswith("\n\nSEAT NOTE\n\ngo")
 
 
 async def test_a_changed_set_is_sent_again(env):
@@ -153,9 +154,11 @@ async def test_the_worker_is_not_told_what_it_loads_itself(env):
 
 
 async def test_project_skills_are_listed_with_absolute_paths(env):
-    path = _skill(os.path.join(env.ws, "orbital", "skills"), "weekly-report")
+    _skill(os.path.join(env.ws, "orbital", "skills"), "weekly-report")
     mgr = _manager(env.ws)
-    assert f"- weekly-report: Does a thing. ({path})" in await _send(mgr, _adapter(), "x")
+    pattern = os.path.join(env.ws, "orbital", "skills", "<name>", "SKILL.md")
+    assert (f"Skills in {pattern}:\n- weekly-report: Does a thing."
+            in await _send(mgr, _adapter(), "x"))
 
 
 async def test_a_listing_failure_never_blocks_the_dispatch(env, monkeypatch):

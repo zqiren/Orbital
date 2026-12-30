@@ -198,8 +198,13 @@ class ACPSDKTransport(AgentTransport):
         dispatch_mcp: dict | None = None,
         refusal_patterns: list[dict] | None = None,
         agent_name: str | None = None,
+        ephemeral: bool = False,
     ) -> None:
         record = resume_record or {}
+        # A one-off question (``SubAgentManager.ask_once``): nobody is there
+        # to click, so whatever the agent asks gets a no at once. Workers
+        # never set it.
+        self._ephemeral = ephemeral
         self._resume_session_id: str | None = record.get("session_id")
         # The agent's own permission mode (2026-12-09): the user's pick, else
         # what the agent reports when it is not its factory mode (the user
@@ -266,7 +271,7 @@ class ACPSDKTransport(AgentTransport):
         self._popen: asyncio.subprocess.Process | None = None
         self._proc: psutil.Process | None = None
         self._stderr_task: asyncio.Task[None] | None = None
-        self._prompt_task: asyncio.Task[None] | None = None
+        self._prompt_task: asyncio.Task[dict[str, Any]] | None = None
         self._alive = False
         self._stopping = False
         self._turn_open = False
@@ -750,10 +755,16 @@ class ACPSDKTransport(AgentTransport):
         )
 
     async def send(self, message: str) -> str | None:
+        """Dispatch and wait. The text only of a turn the agent completed;
+        a turn that failed, was cancelled or was cut off is ``"Error: …"``,
+        whatever text it had by then."""
         await self.dispatch(message)
         assert self._prompt_task is not None
-        await self._prompt_task
-        return "".join(self._turn_text_parts) or "(no response)"
+        end = await self._prompt_task
+        if end["cause"] == "success" and end.get("stop_reason") == "end_turn":
+            return "".join(self._turn_text_parts) or "(no response)"
+        why = end.get("error") or end.get("stop_reason") or end["cause"]
+        return f"Error: the turn did not complete: {why}"
 
     _PENDING_CONFIG_ATTEMPTS = 3
 
@@ -783,7 +794,9 @@ class ACPSDKTransport(AgentTransport):
             self._remember_session_configuration(result)
             self._pending_config.pop(config_id, None)
 
-    async def _run_prompt(self, message: str) -> None:
+    async def _run_prompt(self, message: str) -> dict[str, Any]:
+        """One turn. Returns how it ended: the ``turn_complete`` data, plus
+        ``error`` (the agent's words) when it failed."""
         try:
             if self._pending_config:
                 await self._retry_pending_configuration()
@@ -811,7 +824,7 @@ class ACPSDKTransport(AgentTransport):
                 if usage is not None:
                     boundary["usage"] = usage
                 await self._event_queue.put(TransportEvent("turn_complete", boundary))
-                return
+                return {**boundary, "error": text}
             await self._emit_accumulated_message()
             if stop_reason == "cancelled":
                 cause = "stopped" if self._stopping else "interrupted"
@@ -829,9 +842,15 @@ class ACPSDKTransport(AgentTransport):
             if usage is not None:
                 boundary["usage"] = usage
             await self._event_queue.put(TransportEvent("turn_complete", boundary))
+            return boundary
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            boundary = {
+                "cause": "error",
+                "session_id": self._session_id,
+                "model": self._effective_config_value("model") or self._model,
+            }
             if not self._stopping:
                 await self._emit_accumulated_message()
                 refusal = self._match_refusal(str(exc), whole=False)
@@ -841,16 +860,8 @@ class ACPSDKTransport(AgentTransport):
                     error_event = TransportEvent(
                         "error", {"error": str(exc)}, f"Error: {exc}")
                 await self._event_queue.put(error_event)
-                await self._event_queue.put(
-                    TransportEvent(
-                        "turn_complete",
-                        {
-                            "cause": "error",
-                            "session_id": self._session_id,
-                            "model": self._effective_config_value("model") or self._model,
-                        },
-                    )
-                )
+                await self._event_queue.put(TransportEvent("turn_complete", boundary))
+            return {**boundary, "error": str(exc)}
         finally:
             self._turn_open = False
 
@@ -1072,6 +1083,15 @@ class ACPSDKTransport(AgentTransport):
         options: list[PermissionOption],
         **kwargs: Any,
     ) -> RequestPermissionResponse:
+        if self._ephemeral:
+            # Before every automatic yes below: a question needs no tool.
+            logger.info("ACPSDKTransport: one-off question, refused: %s",
+                        getattr(tool_call, "title", None) or "a tool")
+            option = _choose_permission_option(options, approved=False)
+            if option is None:
+                return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
+            return RequestPermissionResponse(
+                outcome=AllowedOutcome(outcome="selected", option_id=option.option_id))
         if getattr(tool_call, "tool_call_id", None) not in self._tool_call_titles:
             # The call's own update may still be in a handler (the SDK runs
             # notifications concurrently): its title names the server.
@@ -1270,9 +1290,11 @@ class ACPSDKTransport(AgentTransport):
     async def _request_interaction(
         self, method: str, params: dict[str, Any]
     ) -> dict[str, Any]:
+        kind = method.removeprefix("_")
+        if self._ephemeral:
+            return _cancelled_interaction_response({"kind": kind})
         interaction_id = str(uuid.uuid4())
         future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
-        kind = method.removeprefix("_")
         form = _interaction_form(kind, params)
         data = {
             "interaction_id": interaction_id,

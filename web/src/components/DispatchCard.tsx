@@ -18,6 +18,7 @@
 import { memo, useEffect, useState } from 'react';
 import { ChevronRight } from './icons';
 import { getAgentIcon } from '../utils/agentIcons';
+import { isOwnAgentHandle } from '../utils/subAgentHandle';
 import { formatElapsed } from './FanoutCard';
 import { cardDot, type CardDot, type DispatchCardItem } from '../utils/dispatchCards';
 
@@ -115,7 +116,11 @@ function DispatchCard({ card, name, needsYou = false, open = false, onOpen }: Di
           {card.model && (
             <span
               data-testid="dispatch-card-model"
-              className="min-w-0 max-w-[40%] shrink truncate font-mono text-micro text-secondary"
+              // The panel names an own agent's type and model (spec 241), so on
+              // a phone the title gets the row.
+              className={`min-w-0 max-w-[40%] shrink truncate font-mono text-micro text-secondary ${
+                isOwnAgentHandle(card.handle) ? 'max-md:hidden' : ''
+              }`}
             >
               {card.model}
             </span>

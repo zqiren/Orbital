@@ -10,6 +10,8 @@
 //                     [--require-key] [--codex-model gpt-6-luna]
 //                     [--manager-model deepseek-v4-pro] [--acp dsh]
 //                     [--workspace-root <dir>]
+//                     [--memory-check]                               (upgrade only)
+//                     [--memory-seed <dir>] [--memory-wait-min 25]   (upgrade only)
 //
 // The OpenCode Go test key comes from ORBITAL_TEST_OPENCODE_KEY (or
 // OPENCODE_GO_TEST_KEY) and is never printed. Exit 1 when any step failed.
@@ -22,6 +24,8 @@ import { Run, NotVerified } from './lib/steps.mjs';
 import * as plat from './lib/platform.mjs';
 import { Api, waitFor, text, rowsAfterUser } from './lib/orbital.mjs';
 import * as ui from './lib/ui.mjs';
+import * as mem from './lib/memory.mjs';
+import * as memCheck from './memory-check.mjs';
 import { scrubAndVerify, secretsFromEnv } from './lib/scrub.mjs';
 import { cliVersions, configureCodex, configureDsh, configureDshUploads, startGoProxy } from './rig/configure-workers.mjs';
 
@@ -47,9 +51,23 @@ const opts = {
   acp: arg('acp', 'dsh'),
   workspaceRoot: path.resolve(arg('workspace-root', path.join(os.homedir(), 'orbital-fresh-ws'))),
   browser: arg('browser', plat.IS_MAC ? 'webkit' : 'chromium'),
+  // A made-up old memory must survive the upgrade; no model, no key (memory-check.mjs).
+  memoryCheck: flag('memory-check'),
+  // Old-layout memory files the upgraded project must still have afterwards.
+  memorySeed: arg('memory-seed'),
+  memoryWaitMin: Number(arg('memory-wait-min', '25')),
 };
 if (!opts.installer || (opts.mode === 'upgrade' && !opts.oldInstaller)) {
   console.error('usage: node scenario.mjs --installer <file> [--mode upgrade --old-installer <file>] --evidence <dir>');
+  process.exit(2);
+}
+if (flag('memory-seed') && (opts.mode !== 'upgrade' || !opts.memorySeed || !fs.existsSync(opts.memorySeed) || !(opts.memoryWaitMin > 0))) {
+  console.error('--memory-seed needs --mode upgrade and an existing directory; --memory-wait-min a number of minutes');
+  process.exit(2);
+}
+
+if (opts.memoryCheck && (opts.mode !== 'upgrade' || opts.memorySeed)) {
+  console.error('--memory-check needs --mode upgrade and does not go with --memory-seed');
   process.exit(2);
 }
 
@@ -121,8 +139,8 @@ async function projectId(name, folder) {
 const reWorkerFailed = (slug) =>
   new RegExp(`\\[Sub-agent\\] ${slug} (failed|stopped with error|requires input)`);
 
-/** A worker's answer containing PONG after the user row `marker`. */
-function findWorkerPong(rows, marker, slug) {
+/** A worker's answer containing `word` after the user row `marker`. */
+function findWorkerPong(rows, marker, slug, word = 'PONG') {
   const after = rowsAfterUser(rows, marker);
   if (!after) return null;
   const reply = after.find(
@@ -131,11 +149,11 @@ function findWorkerPong(rows, marker, slug) {
       r.source !== 'management' &&
       (r.sub_agent_handle === slug || r.source === slug) &&
       !r.sub_agent_in_flight &&
-      /\bPONG\b/i.test(text(r)),
+      new RegExp(`\\b${word}\\b`, 'i').test(text(r)),
   );
   if (reply) return { row: reply, via: `assistant row source=${reply.source} handle=${reply.sub_agent_handle || ''}` };
   const marker2 = after.find(
-    (r) => r.role === 'system' && new RegExp(`\\[Sub-agent\\] ${slug} completed\\. Summary: [^]*PONG`, 'i').test(text(r)),
+    (r) => r.role === 'system' && new RegExp(`\\[Sub-agent\\] ${slug} completed\\. Summary: [^]*${word}`, 'i').test(text(r)),
   );
   if (marker2) return { row: marker2, via: 'completed marker' };
   const failed = after.find((r) => r.role === 'system' && reWorkerFailed(slug).test(text(r)));
@@ -294,16 +312,16 @@ async function stepKeyless({ id = '4-keyless', projectName = 'Fresh Keyless', pr
   );
 }
 
-async function stepAddCard() {
+async function stepAddCard({ id = '5a-card', needs = ['4-keyless'] } = {}) {
   return run.step(
-    '5a-card',
+    id,
     'Add an OpenCode Go provider card in Settings (mandatory connection test)',
     async (note) => {
       needKey();
       const page = S.page;
       await ui.openGlobalSettings(page);
       await ui.addProviderCard(page, { providerId: 'opencode-go', key: KEY, model: opts.managerModel }, note);
-      await run.shot('5a-card-saved');
+      await run.shot(`${id}-saved`);
       const cards = await S.api.cards();
       const card = (cards.credential_cards || []).find((c) => c.provider === 'opencode-go');
       if (!card) throw new Error('no opencode-go card in /settings/cards');
@@ -313,7 +331,7 @@ async function stepAddCard() {
       const st = await S.api.settings();
       if (!st?.llm?.api_key_set) throw new Error('settings still report no API key');
     },
-    { needs: ['4-keyless'] },
+    { needs },
   );
 }
 
@@ -475,6 +493,7 @@ async function stepUpgrade() {
   await stepLaunch('7b-launch-old', ['7a-install-old']);
   const prompt = 'Reply with the single word PONG and nothing else.';
   await stepKeyless({ id: '7c-old-history', projectName: 'Upgrade Check', prompt, needs: ['7b-launch-old'], uiModel: opts.codexModel, oldBuild: true });
+  if (opts.memorySeed) await stepsMemoryBefore();
   await run.step(
     '7d-record',
     'Record the old build\'s project + history, then quit',
@@ -490,6 +509,8 @@ async function stepUpgrade() {
     },
     { needs: ['7c-old-history'] },
   );
+  if (opts.memorySeed) await stepMemoryAtQuit();
+  if (opts.memoryCheck) await stepPlantMemory(U);
   await run.step(
     '7e-install-new',
     `Install ${path.basename(opts.installer)} over it`,
@@ -530,6 +551,307 @@ async function stepUpgrade() {
     },
     { needs: ['7f-relaunch'] },
   );
+  if (opts.memorySeed) await stepsMemoryAfter(U);
+  if (opts.memoryCheck) await stepsMemoryCheck(U);
+}
+
+// ------------------------------- upgrade with a made-up memory, no model
+/** After the old build quit, so that only the new build can have touched it. */
+async function stepPlantMemory(U) {
+  await run.step(
+    'memory-check-plant',
+    'Put a made-up old-layout memory in the project (old build has quit)',
+    async (note) => {
+      U.workspace = S.projects.find((p) => p.project_id === U.pid).workspace;
+      // From the first release with topic folders on, the old build has changed
+      // this throwaway project already: take that away, or it is no old layout.
+      const orbital = path.join(U.workspace, 'orbital');
+      const backups = fs.existsSync(path.join(orbital, 'backups')) ? fs.readdirSync(path.join(orbital, 'backups')) : [];
+      for (const rel of ['.topics.json', 'topics', ...backups.filter((n) => n.startsWith('before-topics-')).map((n) => path.join('backups', n))]) {
+        if (!fs.existsSync(path.join(orbital, rel))) continue;
+        fs.rmSync(path.join(orbital, rel), { recursive: true });
+        note(`the old build already uses topics; removed its ${rel}`);
+      }
+      note(`planted ${memCheck.plant(U.workspace).join(', ')}`);
+    },
+    { needs: ['7d-record'] },
+  );
+}
+
+/**
+ * The new build's first use of the project, without a model: a start of
+ * Orbital's own agent in an app that has no key. start_agent changes the
+ * memory first and looks for a key second, so the app answers
+ * missing_api_key and no model can have been called.
+ */
+async function firstUseWithoutKey(U, note) {
+  if ((await S.api.settings())?.llm?.api_key_set) throw new Error('the app has a key; this check must run without one');
+  const r = await fetch(`${S.api.base}/agents/start`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project_id: U.pid }),
+    signal: AbortSignal.timeout(120_000),
+  });
+  const body = await r.text();
+  if (r.status !== 400 || !body.includes('missing_api_key')) throw new Error(`start without a key: HTTP ${r.status} ${body.slice(0, 300)}, expected 400 missing_api_key`);
+  note('agent start refused with missing_api_key, as expected: no model was called');
+  const { problems, summary } = memCheck.check(U.workspace);
+  mem.copyMemory(path.join(U.workspace, 'orbital'), path.join(run.dir, 'memory-check'));
+  note(summary);
+  if (problems.length) throw new Error(`${problems.length} problems: ${problems.slice(0, 10).join('; ')}`);
+}
+
+async function stepsMemoryCheck(U) {
+  await run.step(
+    'memory-check-first-use',
+    'New build, first use without a model: backup identical, every old note there once',
+    (note) => firstUseWithoutKey(U, note),
+    { needs: ['memory-check-plant', '7g-intact'] },
+  );
+  await run.step(
+    'memory-check-quit',
+    'Quit the new build',
+    async (note) => {
+      await closeBrowser();
+      await plat.quit({ note });
+    },
+    { needs: ['memory-check-first-use'] },
+  );
+  await stepLaunch('memory-check-relaunch', ['memory-check-quit']);
+  await run.step(
+    'memory-check-second-use',
+    'After a restart: the project opens, and still every old note is there once',
+    async (note) => {
+      await ui.openProject(S.page, 'Upgrade Check');
+      await ui.openSession(S.page, U.sid);
+      await S.page.getByTestId('user-message').filter({ hasText: 'PONG' }).first().waitFor({ timeout: 60_000 });
+      note('the project and its old session open');
+      await firstUseWithoutKey(U, note);
+    },
+    { needs: ['memory-check-relaunch'] },
+  );
+}
+
+// ------------------------------------------- upgrade with a seeded memory
+// Spec 234: a released user's DECISIONS / LESSONS become topic folders. The
+// project is 7c's; its chat is pinned to Codex, and Orbital's card pays for
+// the sorting. M: what the steps below share.
+const M = { rounds: 0 };
+
+const memoryFile = (name) => path.join(run.dir, name);
+
+/** One short message to Codex in the open chat, and its normal answer. */
+async function askOk(pid, sid, note, timeoutMs = LONG_TURN) {
+  const msg = `Check ${++M.rounds}: reply with OK and nothing else.`; // unique: rows are found by these words
+  await ui.send(S.page, msg);
+  const found = await waitFor(
+    async () => {
+      const id = sid || (await S.api.latestSession(pid))?.session_id;
+      return id ? findWorkerPong(await S.api.chat(pid, id), msg, 'codex', 'OK') : null;
+    },
+    { timeoutMs, intervalMs: 4000, label: `Codex reply to "${msg}"` },
+  );
+  note(`"${msg}" -> ${text(found.row).slice(0, 80)} (${found.via})`);
+}
+
+async function stepsMemoryBefore() {
+  await run.step(
+    'memory-seed',
+    'Old build: put a real old-layout memory in the project; it still answers',
+    async (note) => {
+      const pid = await projectId('Upgrade Check');
+      M.orbital = path.join((await S.api.projectByName('Upgrade Check')).workspace, 'orbital');
+      const names = fs.readdirSync(opts.memorySeed).filter((f) => f.endsWith('.md') && !f.startsWith('.'));
+      fs.mkdirSync(M.orbital, { recursive: true });
+      for (const f of names) fs.copyFileSync(path.join(opts.memorySeed, f), path.join(M.orbital, f));
+      M.manifest = mem.seedManifest(opts.memorySeed);
+      fs.writeFileSync(memoryFile('memory-seed-manifest.json'), JSON.stringify(M.manifest, null, 2));
+      note(`copied ${names.join(', ')} into ${M.orbital}`);
+      note(`seeded notes: ${Object.entries(M.manifest.files).map(([f, x]) => `${f} ${x.count}`).join(', ')}`);
+      if (!mem.LIVE.every((f) => M.manifest.files[f]?.count)) throw new Error('the seed needs notes in DECISIONS.md and LESSONS.md');
+      await askOk(pid, null, note);
+    },
+    { needs: ['7c-old-history'] },
+  );
+  // After the message on purpose: with a key and no round after it, the old
+  // build has no reason to start its own memory clean-up on the seed.
+  await stepAddCard({ id: 'memory-card', needs: ['memory-seed'] });
+}
+
+async function stepMemoryAtQuit() {
+  await run.step(
+    'memory-at-quit',
+    'Copy the memory as the old build left it',
+    async (note) => {
+      mem.copyMemory(M.orbital, memoryFile('memory-before'));
+      const changed = Object.keys(M.manifest.files).filter(
+        (f) => !fs.readFileSync(path.join(M.orbital, f)).equals(fs.readFileSync(path.join(opts.memorySeed, f))),
+      );
+      const left = new Set(Object.values(mem.seedManifest(M.orbital).files).flatMap((f) => f.notes.map((n) => n.first)));
+      M.gone = new Set(Object.values(M.manifest.files).flatMap((f) => f.notes.map((n) => n.first)).filter((l) => !left.has(l)));
+      note(changed.length ? `the OLD build changed after seeding: ${changed.join(', ')}` : 'every seeded note file is byte-identical to the seed');
+      if (M.gone.size) note(`${M.gone.size} seeded first lines were gone before the upgrade; they are not counted as lost by it`);
+    },
+    { needs: ['memory-seed', '7d-record'] },
+  );
+}
+
+async function stepsMemoryAfter({ pid, sid }) {
+  // The new build adopts a project when an agent is about to work in it, so
+  // the first message comes first and the backup is looked at after it.
+  await run.step(
+    'memory-works-while-sorting',
+    'New build: a normal reply while old notes are still to be sorted',
+    async (note) => {
+      const cards = await S.api.cards();
+      const card = (cards.credential_cards || []).find((c) => c.provider === 'opencode-go');
+      note(`card after the upgrade: key_set=${card?.key_set}`);
+      note(await ui.assertTalkingTo(S.page, 'codex', 'Codex'));
+      M.roundsBefore = M.rounds;
+      M.started = Date.now();
+      await askOk(pid, sid, note);
+      const state = mem.topicsState(M.orbital);
+      if (!state?.adopted) throw new NotVerified('Codex answered, but the project was not changed to topics (see memory-adopted)');
+      const pending = mem.pendingCount(state);
+      if (!pending) throw new NotVerified('Codex answered, but nothing was pending any more by then');
+      note(`${pending} old notes pending when the reply was there`);
+    },
+    { needs: ['7g-intact', 'memory-at-quit'] },
+  );
+  await run.step(
+    'memory-backup',
+    'A full copy of the old memory exists',
+    async (note) => {
+      const { names, differs } = mem.checkBackup(M.orbital, memoryFile('memory-before'));
+      if (!names.length) throw new Error('no orbital/backups/before-topics-* folder');
+      note(`backups: ${names.join(', ')}`);
+      if (differs.length) throw new Error(`not byte-identical to the files at the upgrade: ${differs.join(', ')}`);
+      const seed = mem.checkBackup(M.orbital, opts.memorySeed);
+      note(seed.differs.length
+        ? `identical to the files at the upgrade; the old build had changed ${seed.differs.join(', ')} since the seed`
+        : 'DECISIONS.md and LESSONS.md are byte-identical to the seed');
+    },
+    { needs: ['7g-intact', 'memory-at-quit'] },
+  );
+  await run.step(
+    'memory-adopted',
+    'The project uses topic folders',
+    async (note) => {
+      const state = mem.topicsState(M.orbital);
+      note(`.topics.json: format=${state?.format} adopted=${state?.adopted} backup=${state?.backup}`);
+      if (!state?.adopted || state.format !== 2) throw new Error('.topics.json is missing, not adopted or not format 2');
+    },
+    { needs: ['7g-intact', 'memory-at-quit'] },
+  );
+  await run.step('memory-sorted', 'Every old note gets sorted', (note) => sortOldNotes(pid, sid, note), { needs: ['memory-adopted', 'memory-card'] });
+
+  const after = memoryFile('memory-after');
+  await run.step(
+    'memory-nothing-lost',
+    'Every seeded note is still there',
+    async (note) => {
+      await copyQuietMemory(after, note);
+      const inv = mem.compareInventory(M.manifest, after, M.gone);
+      fs.writeFileSync(memoryFile('memory-inventory.json'), JSON.stringify(inv, null, 2));
+      note(`${inv.seeded} seeded notes: ${Object.entries(inv.counts).map(([k, v]) => `${k} ${v}`).join(', ')}`);
+      if (inv.LOST.length) throw new Error(`LOST ${inv.LOST.length}: ${inv.LOST.slice(0, 5).map((n) => `"${n.first.slice(0, 100)}"`).join('; ')}`);
+      if (inv.not_sorted_yet.length) throw new NotVerified(`nothing lost so far, but ${inv.not_sorted_yet.length} notes are still in the old files`);
+    },
+    { needs: ['memory-adopted'] },
+  );
+  await run.step(
+    'memory-cleanup-report',
+    'What the one-off clean-up left out (for a person to read)',
+    async (note) => {
+      const rep = mem.cleanupReport(M.manifest, after, mem.cleanedUp(memoryLog()));
+      fs.writeFileSync(memoryFile('memory-cleanup-report.json'), JSON.stringify(rep, null, 2));
+      note(`${rep.count} notes of DECISIONS.md / LESSONS.md are in history; texts in memory-cleanup-report.json`);
+      for (const n of rep.notes) note(`${n.from} -> ${n.file} (${n.reason}): ${n.text}`);
+      if (rep.wrong.length) throw new Error(`a rule, a decision or a warning was hidden: ${rep.wrong.map((n) => n.id).join(', ')}`);
+    },
+    { needs: ['memory-adopted'] },
+  );
+  await run.step(
+    'memory-old-files',
+    'DECISIONS.md and LESSONS.md only say where their notes went',
+    async () => {
+      const problems = mem.oldFileProblems(after);
+      if (problems.length) throw new Error(problems.join('; '));
+    },
+    { needs: ['memory-sorted'] },
+  );
+  await run.step(
+    'memory-shown',
+    'INDEX.md names every topic, and every topic has its list',
+    async (note) => {
+      const { topics, problems } = mem.shapeProblems(after);
+      note(`${topics.length} topics: ${topics.join(', ')}`);
+      if (problems.length) throw new Error(problems.join('; '));
+    },
+    { needs: ['memory-sorted'] },
+  );
+}
+
+const memoryLog = () => plat.daemonLogLines().filter((l) => /memory (tidy|upkeep)\b|project memory of|topic files of/.test(l));
+
+/**
+ * The keeper looks for work after a round (topic_keeper.after_round), never on
+ * a clock, and with a key goes on until nothing is left or a job fails. So
+ * send a short message, watch .topics.json, and send another only when it has
+ * stood still: a message during a run starts nothing.
+ */
+async function sortOldNotes(pid, sid, note) {
+  const STILL_MS = 120_000;
+  const deadline = Date.now() + opts.memoryWaitMin * 60_000;
+  let seen = '';
+  let moved = Date.now(); // the round before this step may have started a run
+  let left = null;
+  try {
+    for (;;) {
+      const state = mem.topicsState(M.orbital);
+      if (state) {
+        left = mem.pendingCount(state);
+        if (state.adopted && !left) break;
+        const now = JSON.stringify(state);
+        if (now !== seen) {
+          moved = Date.now();
+          seen = now;
+        }
+      }
+      const pausedUntil = (state?.pause_until || 0) * 1000;
+      if (pausedUntil > deadline) {
+        throw new Error(`${left} old notes left: a sorting job failed and Orbital waits until ${new Date(pausedUntil).toISOString()}, past the limit of ${opts.memoryWaitMin} min`);
+      }
+      if (Date.now() > deadline) throw new Error(`${left} old notes still pending after ${opts.memoryWaitMin} min`);
+      if (Date.now() > pausedUntil && Date.now() - moved > STILL_MS) {
+        await askOk(pid, sid, note);
+        moved = Date.now();
+      }
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  } finally {
+    const lines = memoryLog();
+    fs.writeFileSync(memoryFile('memory-upkeep.log'), lines.join('\n') + '\n');
+    note(`${M.rounds - M.roundsBefore} rounds and ${Math.round((Date.now() - M.started) / 6000) / 10} min since the first message on the new build; pending now: ${left}`);
+    const failures = lines.filter((l) => /did not work|\bfailed\b|stopped|not started|could not be put back|not rebuilt|was not changed|not brought in order/.test(l));
+    note(`${failures.length} failure lines in the daemon log`);
+    for (const l of failures) note(l);
+  }
+}
+
+/** Copy the memory into the evidence at a moment when nobody is writing it. */
+async function copyQuietMemory(dest, note) {
+  for (let i = 0; i < 20; i++) {
+    try {
+      const before = mem.memorySignature(M.orbital);
+      await new Promise((r) => setTimeout(r, 3000));
+      mem.copyMemory(M.orbital, dest);
+      if (mem.memorySignature(M.orbital) === before) return;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e; // a note moved while it was being copied
+    }
+  }
+  note('the memory files kept changing for a minute; the copy may be from two moments');
 }
 
 // ------------------------------------------------------------- evidence

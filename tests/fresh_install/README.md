@@ -20,6 +20,8 @@ regressions). One scenario, `scenario.mjs`, runs on macOS and Windows.
 | 5d dispatch | ask the manager to send "PONG" to codex and dsh | each worker's result row with PONG |
 | 6 browser | ask the manager to open example.com with its browser | a `browser` tool call whose result shows "Example Domain" |
 | 7 upgrade | (separate machine) previous release, a project + Codex turn, quit, install new over it, relaunch, open the project and then its session (from batch 1129 a project opens on its landing page) | no first-run page (neither Welcome nor wizard); same project id; session rows intact; old reply renders |
+| memory-check-* | (upgrade run with `--memory-check`, as CI runs it) the made-up old-layout memory in `memory_seed/` is put in the project after the old build quit; the new build's first use is an agent start in an app without a key, which changes the memory and is then refused; then a restart and the same again | the start answers `missing_api_key` (no model called); one `backups/before-topics-*`, byte-identical to the seed; every seeded note on disk exactly once, in its old file and queued for sorting, in a topic or in the tray (`memory-check.mjs`); the project and its session open after the restart. Not covered: the sorting itself, which needs a model (`--memory-seed`) |
+| memory-* | (upgrade run with `--memory-seed <dir>` only) an old-layout project memory is put in the project on the old build, which also gets the OpenCode Go card; after the upgrade short messages to Codex drive the sorting into topic folders (spec 234) | the backup is byte-identical; Codex answers while notes are pending; pending empties within `--memory-wait-min` (default 25); every seeded first line is still there (`memory-inventory.json`); what the clean-up left out (`memory-cleanup-report.json`, for a person to read); old files, INDEX.md and topic folders have their new shape (`memory-after/`) |
 | 8 evidence | — | screenshots per step, daemon/app logs, session JSONL + chat dumps, **scrubbed of the key** (`scrub-report.json`); any surviving copy fails the run |
 
 Results: `results.md` / `results.json` in the evidence dir, every step
@@ -73,13 +75,18 @@ set -a; source <file with ORBITAL_TEST_OPENCODE_KEY>; set +a
 bash tests/fresh_install/tart/run.sh --tag v0.21.1 --out <evidence root>
 bash tests/fresh_install/tart/run.sh --tag v0.21.1 --mode upgrade --out <evidence root>   # v0.21.0 -> v0.21.1
 bash tests/fresh_install/tart/run.sh --run-id <CI run id> --out <evidence root>          # a CI artifact
+bash tests/fresh_install/tart/run.sh --run-id <CI run id> --mode upgrade --old-tag v0.29.0 \
+  --memory-seed <dir with DECISIONS.md, LESSONS.md, ...> --out <evidence root>           # + a real project memory
 ```
 
 Tart 2.x on Apple Silicon; the base image is
 `ghcr.io/cirruslabs/macos-sequoia-base:latest` (admin/admin, SSH on; the rig
 authorizes its own key from `FRESH_STATE_DIR`, default
 `~/.cache/orbital-fresh-install`). `--keep` leaves a failed clone running for
-debugging. A run costs roughly $0.10–0.30 of the Go plan's cap; don't loop it.
+debugging. With `--memory-seed`, one failed sorting answer makes Orbital wait
+30 minutes, which is longer than the default limit: pass
+`--scenario-args "--memory-wait-min 45"` to give it a second try. The evidence
+of such a run holds the seeded notes. A run costs roughly $0.10–0.30 of the Go plan's cap; don't loop it.
 
 ## What CI runs
 

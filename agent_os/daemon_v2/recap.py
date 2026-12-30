@@ -40,6 +40,8 @@ import json
 import re
 from typing import Callable
 
+from agent_os.agent.supervisor import strip_supervisor
+
 # Spec 181: the most the WHOLE rendered block (header, note, lines, joins,
 # footer) may weigh, in UTF-8 bytes. Bytes, not characters: a CJK character
 # costs 3 bytes and an ASCII one 1, which is roughly how tokens behave, so
@@ -70,9 +72,10 @@ _LEGACY_COMPLETED_RE = re.compile(
 # Rows that are bookkeeping, not conversation: the memory record / tidy turns
 # (spec 112 A6), the ask card (spec 146), and the daemon's worker-result turn
 # (spec 161: the instruction to the worker that dispatched; the child's reply
-# is already in the block as its own completion row).
+# is already in the block as its own completion row), and the card of an agent
+# a worker started itself (spec 241).
 BOOKKEEPING_KINDS = frozenset(
-    {"memory_record", "memory_tidy", "ask_card", "worker_result"})
+    {"memory_record", "memory_tidy", "ask_card", "worker_result", "own_agent"})
 
 _HEADER = (
     "Conversation so far (earlier messages in this chat, provided as "
@@ -227,6 +230,9 @@ def _visible_line(row: dict, handle: str, *, fresh: bool) -> str | None:
     if role == "user":
         if not fresh and row.get("target") == handle:
             return None  # native: addressed to this worker
+        # Supervisor mode's line speaks to the seat: a worker that read
+        # "do not do the work yourself" would hand its own task back.
+        content = strip_supervisor(content)
         if isinstance(content, str) and content.strip():
             return f"user: {content.strip()}"
         return None

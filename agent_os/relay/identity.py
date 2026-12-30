@@ -4,8 +4,8 @@
 
 """This machine's identity for the anywhere address (spec 211).
 
-A key pair made on this machine on the first switch-on and kept in the data
-folder. The address id is derived from the public key, so the relay needs no
+A key pair made on this machine the first time a phone is connected and kept
+in the data folder. The address id is derived from the public key, so the relay needs no
 registration: the machine signs a fresh challenge each time it connects and
 the relay works out the id itself. Nobody without this key can be connected
 under this address (the old relay's takeover cannot happen).

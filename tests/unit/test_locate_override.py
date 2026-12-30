@@ -90,7 +90,10 @@ def store(tmp_path):
 
 
 @pytest.fixture
-def engine(store):
+def engine(store, tmp_path, monkeypatch):
+    # Detection's last resort runs a bare ``codex --version`` in a shell, past
+    # the patched ``shutil.which``: no real codex may be on PATH.
+    monkeypatch.setenv("PATH", str(tmp_path / "no-agents"))
     reg = AgentRegistry()
     reg.register(_manifest())
     return SetupEngine(reg, sub_agent_config_store=store)

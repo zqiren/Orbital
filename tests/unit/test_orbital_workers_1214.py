@@ -762,8 +762,9 @@ async def test_the_stop_route_accepts_an_orbital_worker_handle(monkeypatch):
     out = await agents_v2.stop_sub_agent(PID, "worker:abcd1234-0", session_id=SID)
     sam.stop_for_user.assert_awaited_once_with(PID, "worker:abcd1234-0", session_id=SID)
     assert out["status"] == "stopped"
-    # Still a path guard: nothing else with a colon, no dots or slashes.
-    for bad in ("worker:../x", "../claude-code", "foo:bar", "worker:ab/cd-0"):
+    # Still a path guard: no dots or slashes, one colon at most (a worker's own
+    # agent, spec 241), and ``worker:`` keeps its own shape.
+    for bad in ("worker:../x", "../claude-code", "foo:b.r", "worker:bar", "worker:ab/cd-0"):
         with pytest.raises(HTTPException) as exc:
             await agents_v2.stop_sub_agent(PID, bad, session_id=SID)
         assert exc.value.status_code == 400

@@ -101,6 +101,15 @@ describe('useWebSocket: recovery when the page comes back (1214 B1)', () => {
     return hook;
   }
 
+  it('starts as connecting, not as a drop: disconnected is only ever a socket that closed', () => {
+    const seen: string[] = [];
+    const hook = renderHook(() => { const ws = useWebSocket(); seen.push(ws.connectionState); return ws; }, { wrapper });
+    expect(seen).not.toContain('disconnected');
+    expect(hook.result.current.connectionState).toBe('connecting');
+    act(() => latest().drop());
+    expect(hook.result.current.connectionState).toBe('disconnected');
+  });
+
   it('a socket silent past 35 s is replaced the moment the page is shown, with no wait', async () => {
     const hook = mountOpen();
     const first = latest();

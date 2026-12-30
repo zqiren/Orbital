@@ -321,20 +321,21 @@ def _real(path: str) -> str:
 def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
                        ) -> Callable[[str], bool]:
     """``allow(path) -> bool`` for a fork's writes: the project's memory
-    files, and in a project without topic pages the agent's own MEMORY.md,
-    nothing else. A relative path is
+    files (with topics: any note file, and a new topic's ``_topic.md``), and in
+    a project without topics the agent's own MEMORY.md, nothing else. A relative path is
     resolved against the fork's cwd (the session's worktree when it works in
     one, where a relative ``orbital/`` is the worktree's copy, not memory).
     Both sides go through realpath."""
     from agent_os.agent import topics
     from agent_os.agent.project_paths import ProjectPaths
+    from agent_os.agent.tools._path_utils import topic_place
     paths = ProjectPaths(workspace)
     allowed = {_real(p) for p in (
         paths.project_state, paths.decisions, paths.lessons, paths.index,
         os.path.join(paths.orbital_dir, "ASKS.md"), paths.project_goals,
     )}
-    topic_pages = topics.active(workspace)
-    if topic_pages:
+    has_topics = topics.active(workspace)
+    if has_topics:
         allowed.add(_real(paths.user_directives))
     else:
         allowed.add(_real(os.path.join(paths.sub_agent_dir(handle), "MEMORY.md")))
@@ -345,12 +346,8 @@ def memory_write_guard(workspace: str, handle: str, cwd: str | None = None
             return False
         raw = path.strip()
         full = raw if os.path.isabs(raw) else os.path.join(base, raw)
-        if topic_pages:
-            # An existing topic page or the tray; a record never makes a topic.
-            name = topics.page_name_for_path(full, workspace)
-            if name is not None:
-                return name == topics.TRAY or name in topics.topic_names(workspace)
-        return _real(full) in allowed
+        place = topic_place(full, workspace) if has_topics else None
+        return _real(full) in allowed if place is None else place
 
     return allow
 

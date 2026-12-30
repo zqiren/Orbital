@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 
 const { apiMock, env } = vi.hoisted(() => ({
   apiMock: vi.fn(),
@@ -41,11 +41,11 @@ vi.mock('../phone/phonePush', async (orig) => {
 
 import PhoneOffer from './PhoneOffer';
 
-function daemon(via: string, anywhereOn: boolean) {
+function daemon(via: string, anywhereOn: boolean, relayConnected = true) {
   apiMock.mockImplementation(async (path: string) => {
     if (path === '/api/v2/pairing/me') return { caller: 'phone', via };
     if (path === '/api/v2/phone/anywhere') {
-      return { available: true, enabled: anywhereOn, state: anywhereOn ? 'on' : 'off', relay_connected: true };
+      return { available: true, enabled: anywhereOn, state: anywhereOn ? 'on' : 'off', relay_connected: relayConnected };
     }
     throw new Error(path);
   });
@@ -87,11 +87,20 @@ describe('one-time offers on a phone (spec 211)', () => {
     await waitFor(() => expect(push.enableNotifications).toHaveBeenCalledTimes(1));
   });
 
-  it('a Wi-Fi phone with the switch on is offered the move', async () => {
+  it('a Wi-Fi phone is offered the move while the computer has any-network access on', async () => {
     env.anywhere = false;
     daemon('wifi', true);
     render(<PhoneOffer />);
     await waitFor(() => expect(screen.getByTestId('phone-offer').getAttribute('data-offer')).toBe('move'));
+  });
+
+  it('no move offered while the computer\'s tunnel is down', async () => {
+    env.anywhere = false;
+    daemon('wifi', true, false);
+    render(<PhoneOffer />);
+    await waitFor(() => expect(apiMock).toHaveBeenCalledWith('/api/v2/phone/anywhere'));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(screen.queryByTestId('phone-offer')).toBeNull();
   });
 
   it('nothing on the computer', async () => {

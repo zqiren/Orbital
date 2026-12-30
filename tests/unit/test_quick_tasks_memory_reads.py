@@ -26,8 +26,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from agent_os.agent import topics
 from agent_os.agent.tools._path_utils import (
     SECONDARY_MEMORY_FILES,
+    is_memory_file,
+    memory_file_paths,
     resolve_safe_read,
 )
 from agent_os.agent.tools.glob_tool import GlobTool
@@ -415,3 +418,81 @@ def test_pruned_glob_matches_pathlib_outside_orbital(tmp_path, pattern):
     got = {os.path.realpath(p) for p in _secondary_glob(
         real, real, _pattern_segments(pattern), memory_ok=True)}
     assert got == expected
+
+
+# ---------------------------------------------------------------------------
+# a project with topics
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(find_ripgrep() is None, reason="ripgrep not available")
+def test_the_notes_of_a_topic_are_readable_and_found(roots, monkeypatch):
+    monkeypatch.setattr(topics, "ENABLED", True)
+    primary, other = roots
+    root = os.path.realpath(other)
+    open_ = ["orbital/topics/flying/_list.md", "orbital/topics/flying/_topic.md",
+             "orbital/topics/flying/a.md", "orbital/topics/_tray.md"]
+    closed = ["orbital/topics/history/flying.md", "orbital/topics/flying/deep/b.md",
+              "orbital/topics/flying/c.txt", "orbital/.topics.json"]
+    for rel in open_ + closed[:3]:
+        _write(other, rel, "- needle kite\n")
+    topics.update_state(other, adopted="2026-12-28")
+    paths = memory_file_paths(root)
+    assert set(paths) == {_abs(root, rel) for rel in (*MEMORY, *open_)}
+    assert all(is_memory_file(p, root) for p in paths)
+    for rel in open_:
+        assert resolve_safe_read([primary, other], _abs(other, rel), memory_roots=[other]), rel
+        assert resolve_safe_read([primary, other], _abs(other, rel)) is None, rel
+    for rel in closed:
+        assert resolve_safe_read([primary, other], _abs(other, rel), memory_roots=[other]) is None, rel
+    found = _glob(primary, other, pattern="orbital/topics/**/*.md", path=other)
+    hits = _grep(primary, other, pattern="needle kite")
+    for out in (found, hits):
+        assert "a.md" in out and "_topic.md" in out
+        assert "history" not in out and "deep" not in out
+
+
+@needs_rg
+def test_grep_over_many_notes_stays_under_the_windows_command_limit(roots, monkeypatch):
+    """Windows allows 32,767 characters for one command: several runs, whose
+    hits are merged under the one match limit."""
+    monkeypatch.setattr(topics, "ENABLED", True)
+    primary, other = roots
+    names = [f"note-{i:03d}-{'x' * 60}.md" for i in range(400)]
+    for i, name in enumerate(names):
+        _write(other, f"orbital/topics/flying/{name}", f"- kite{' rare' if i in (0, 200, 399) else ''}\n")
+    _write(other, "orbital/topics/history/flying.md", "- kite rare\n")
+    topics.update_state(other, adopted="2026-12-28")
+    root = os.path.realpath(other)
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def spy(cmd, *a, **kw):
+        calls.append(list(cmd))
+        return real_run(cmd, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    hits = _grep(primary, other, pattern="rare").splitlines()
+    assert hits == ["[project: Backlog]",
+                    *(f"{_abs(root, 'orbital/topics/flying/' + names[i])}:1:- kite rare" for i in (0, 200, 399))]
+    named = [cmd for cmd in calls if "--with-filename" in cmd]
+    assert len(named) > 1
+    assert all(len(subprocess.list2cmdline(cmd)) < 20_000 for cmd in named)
+    targets = [t for cmd in named for t in cmd[cmd.index("--") + 2:]]
+    assert targets == [p for p in memory_file_paths(root) if os.path.isfile(p)]      # each once, nothing else
+
+    out = _grep(primary, other, pattern="kite")
+    assert out.count(":1:- kite") == 100 and "truncated at 100 matches" in out
+
+
+def test_a_symlinked_note_or_topics_folder_is_refused(roots, monkeypatch):
+    monkeypatch.setattr(topics, "ENABLED", True)
+    primary, other = roots
+    _write(other, "orbital/topics/flying/a.md", "- kite\n")
+    topics.update_state(other, adopted="2026-12-28")
+    link = _abs(other, "orbital/topics/flying/s.md")
+    os.symlink(_abs(other, "orbital/sessions/notes.md"), link)
+    assert resolve_safe_read([primary, other], link, memory_roots=[other]) is None
+    os.rename(_abs(other, "orbital/topics"), _abs(other, "orbital/elsewhere"))
+    os.symlink(_abs(other, "orbital/elsewhere"), _abs(other, "orbital/topics"))
+    assert resolve_safe_read([primary, other], _abs(other, "orbital/topics/flying/a.md"),
+                             memory_roots=[other]) is None

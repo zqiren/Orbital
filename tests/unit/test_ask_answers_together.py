@@ -88,6 +88,26 @@ def test_an_unknown_or_closed_ask_among_them_blocks_nothing(tmp_path, monkeypatc
     assert state()[a].note == "Hall" and state()[b].closed_by == "user"
 
 
+def test_a_refused_send_leaves_its_asks_open(tmp_path, monkeypatch):
+    """Nothing was delivered, so nothing is answered: the words can go again."""
+    from fastapi import HTTPException
+    send, ask, state, sent, _ = _env(tmp_path, monkeypatch)
+    a, b, c = ask("Which venue?"), ask("Which day?"), ask("How many?")
+    asks.append_event(str(tmp_path / "ws" / "orbital"), "done", c, "ticked", "user")
+
+    async def refuse(project_id, content, **k):
+        raise HTTPException(status_code=400, detail={"code": "missing_api_key"})
+
+    from agent_os.api.routes import agents_v2
+    monkeypatch.setattr(agents_v2._agent_manager, "inject_message", refuse)
+    r = send([(a, "Which venue?", "Hall"), (b, "Which day?", "Tuesday"), (c, "How many?", "40")])
+    assert r.status_code == 400
+    now = state()
+    assert now[a].is_open and now[b].is_open
+    # Closed by the user before this send: it stays as it was.
+    assert not now[c].is_open and now[c].closed_by == "user"
+
+
 # ---- the import scan's confirm card among them ----
 
 def test_a_yes_to_the_scan_card_beside_another_answer_still_sends_the_message(tmp_path, monkeypatch):

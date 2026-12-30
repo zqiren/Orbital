@@ -44,6 +44,13 @@ interface GlobalSettingsProps {
    * loaded, so the fields above it have their final height.
    */
   scrollToSection?: string;
+  /** Changes with every request for `scrollToSection`, so asking for the
+   *  same section a second time scrolls to it again. */
+  scrollRequest?: number;
+  /** Counts the `open-global-settings` events that asked to connect a phone
+   *  (the sidebar's phone button). 0: none. Each new value counts as pressing
+   *  Connect a phone in Phone Pairing. */
+  phoneConnectRequest?: number;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -55,6 +62,14 @@ interface GlobalSettingsPatch {
   user_memory_enabled: boolean;
   scratch_workspace: string;
   llm_fallback_models: FallbackModelEntry[];
+}
+
+/** The file with one agent's own instructions for all projects (spec 237). */
+interface RulesFile {
+  agent: string;
+  name: string;
+  path: string;
+  tokens: number;
 }
 
 /**
@@ -107,9 +122,25 @@ export function requestedSettingsSection(event: Event): string | undefined {
   return typeof section === 'string' && section ? section : undefined;
 }
 
-export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection }: GlobalSettingsProps) {
-  const [userPreferences, setUserPreferences] = useState('');
-  const [userMemory, setUserMemory] = useState('');
+/**
+ * Whether an `open-global-settings` window event also asks to connect a
+ * phone (`detail.connectPhone === true`, sent by the sidebar's phone button
+ * together with `section: 'phone-pairing'`). Only that exact value counts:
+ * every other way into Settings must not ask the daemon for a code.
+ */
+export function requestedPhoneConnect(event: Event): boolean {
+  const detail = (event as CustomEvent<unknown>).detail;
+  if (!detail || typeof detail !== 'object') return false;
+  return (detail as { connectPhone?: unknown }).connectPhone === true;
+}
+
+export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scrollToSection, scrollRequest, phoneConnectRequest }: GlobalSettingsProps) {
+  // null: not loaded, or a file the daemon could not read. The box stays
+  // disabled, because a save from an empty box would replace the text.
+  const [userPreferences, setUserPreferences] = useState<string | null>(null);
+  const [rulesFiles, setRulesFiles] = useState<RulesFile[]>([]);
+  const [copyingRules, setCopyingRules] = useState(false);
+  const [userMemory, setUserMemory] = useState<string | null>(null);
   const [userMemoryEnabled, setUserMemoryEnabled] = useState(true);
   const [scratchWorkspace, setScratchWorkspace] = useState('');
   const [fallbackModels, setFallbackModels] = useState<FallbackModelEntry[]>([]);
@@ -127,23 +158,29 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
 
   useEffect(() => {
     fetch(`${API_BASE}/api/v2/settings`)
-      .then(r => r.json())
+      .then(r => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then(data => {
-        setUserPreferences(data.user_preferences_content || '');
-        setUserMemory(data.user_memory_content || '');
+        setUserPreferences(data.user_preferences_content ?? null);
+        setRulesFiles(data.rules_files || []);
+        setUserMemory(data.user_memory_content ?? null);
         setUserMemoryEnabled(data.user_memory_enabled !== false);
         setScratchWorkspace(data.scratch_workspace || '');
         setFallbackModels(data.llm?.fallback_models || []);
         setLoading(false);
       })
-      .catch(() => setLoading(false));
+      // Stay "loading": the fields are still empty, and a save from an
+      // editable empty field would replace the stored value.
+      .catch(() => {});
   }, []);
 
   // Deep link: same shared section-scroll as project settings' anchor.
   useEffect(() => {
     if (loading || !scrollToSection || !scrollContainerRef.current) return;
     scrollToSettingsSection(scrollContainerRef.current, scrollToSection);
-  }, [loading, scrollToSection]);
+  }, [loading, scrollToSection, scrollRequest]);
 
   useEffect(() => {
     fetch(`${API_BASE}/api/v2/providers`)
@@ -162,7 +199,26 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
   }, []);
   const autosave = useAutosave<GlobalSettingsPatch>(savePatch);
   const hairline = useScrollHairline();
-  const { saveNow, saveSoon } = autosave;
+  const { saveNow, saveSoon, flush } = autosave;
+
+  // The server copies only into empty preferences, so a box the user has just
+  // cleared is saved first; if that fails, the box stays and Retry sends it.
+  // The answer is what belongs in the box, also when preferences saved
+  // elsewhere were already there.
+  const copyRules = async (agent: string) => {
+    setCopyingRules(true);
+    try {
+      if (!(await flush())) return;
+      const settings = await api<{ user_preferences_content: string | null }>('/api/v2/settings', {
+        method: 'PUT', body: JSON.stringify({ copy_rules_from: agent }),
+      });
+      setUserPreferences(settings.user_preferences_content);
+    } catch {
+      // The box stays empty and the buttons stay.
+    } finally {
+      setCopyingRules(false);
+    }
+  };
 
   return (
     // A sheet (design pass D): the toolbar belongs to it — no band of its
@@ -220,15 +276,38 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
               >
                 <textarea
                   rows={4}
-                  value={userPreferences}
+                  value={userPreferences ?? ''}
                   onChange={(e) => {
                     setUserPreferences(e.target.value);
                     saveSoon({ user_preferences_content: e.target.value });
                   }}
                   placeholder={t('global.aboutYou.placeholder')}
-                  disabled={loading}
+                  disabled={userPreferences === null || copyingRules}
                   className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
                 />
+                {userPreferences?.trim() === '' && rulesFiles.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-x-5 gap-y-1">
+                    {rulesFiles.map(({ agent, name, path, tokens }) => (
+                      <span key={agent} className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={copyingRules}
+                          onClick={() => void copyRules(agent)}
+                          className="text-caption text-secondary hover:text-primary transition-colors duration-150 disabled:opacity-50 max-md:min-h-[44px]"
+                        >
+                          {t('global.aboutYou.copyRules', { agent: name })}
+                        </button>
+                        <HintSign label={t('global.aboutYou.copyRules.hintAria', { agent: name })} keepInside>
+                          <span className="break-words">
+                            {t('global.aboutYou.copyRules.hint', {
+                              path, agent: name, tokens: tokens.toLocaleString('en-US'),
+                            })}
+                          </span>
+                        </HintSign>
+                      </span>
+                    ))}
+                  </div>
+                )}
               </SettingsSection>
 
               {/* Spec 073 — user-level memory: agent-filed facts about the
@@ -271,19 +350,19 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
                 </div>
                 <textarea
                   rows={4}
-                  value={userMemory}
+                  value={userMemory ?? ''}
                   onChange={(e) => {
                     setUserMemory(e.target.value);
                     saveSoon({ user_memory_content: e.target.value });
                   }}
                   placeholder={t('global.userMemory.placeholder')}
-                  disabled={loading || !userMemoryEnabled}
+                  disabled={userMemory === null || !userMemoryEnabled}
                   data-testid="user-memory-textarea"
                   className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
                 />
                 {/* Every manager reads this when it delegates; an empty
                     memory shows what a who-does-what line looks like. */}
-                {!loading && !userMemory.trim() && (
+                {userMemory?.trim() === '' && (
                   <p className="mt-1.5 text-caption text-secondary" data-testid="user-memory-routing-hint">
                     {t('global.userMemory.routingHint')}
                   </p>
@@ -325,15 +404,17 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
               </SettingsSection>
 
               <SettingsSection id="fallback-models">
-                <FallbackModelsEditor
-                  models={fallbackModels}
-                  onChange={(next) => {
-                    setFallbackModels(next);
-                    saveNow({ llm_fallback_models: next });
-                  }}
-                  cards={cards}
-                  defaultCardId={defaultCardId}
-                />
+                <fieldset disabled={loading} className="min-w-0 disabled:opacity-50">
+                  <FallbackModelsEditor
+                    models={fallbackModels}
+                    onChange={(next) => {
+                      setFallbackModels(next);
+                      saveNow({ llm_fallback_models: next });
+                    }}
+                    cards={cards}
+                    defaultCardId={defaultCardId}
+                  />
+                </fieldset>
               </SettingsSection>
             </SettingsGroup>
 
@@ -411,7 +492,7 @@ export default function GlobalSettings({ onBack, onTakeTour, canTakeTour, scroll
               )}
 
               <SettingsSection id="phone-pairing" title={t('settingsRail.phone')}>
-                <PairPhone />
+                <PairPhone connectRequest={phoneConnectRequest} />
               </SettingsSection>
 
               {/* Telemetry toggle + verbatim payload viewer (spec 046 §6). */}

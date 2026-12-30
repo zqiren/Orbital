@@ -113,6 +113,16 @@ class TestCheck:
         r = _check(client, [f], chat_session_id="sess_a")
         assert r[f] == {"status": "outside", "matches": [f]}
 
+    def test_named_by_a_reply_the_worker_started_itself(self, client, workspace, outside):
+        # No dispatch, so no stamped transcript row: only the daemon's row.
+        f = str(outside / "shots" / "1-row.png")
+        _session(workspace, [{
+            "role": "system", "source": "daemon", "content": "[Sub-agent] claude-code continued.",
+            "_meta": {"event": "sub_agent_terminal", "kind": "continued", "handle": "claude-code",
+                      "reply": f"Open `{f}`", "cause": "success", "suppress_wake": True}}])
+        assert _check(client, [f], chat_session_id="sess_a")[f] == {"status": "outside", "matches": [f]}
+        assert _check(client, [f], chat_session_id="sess_b")[f]["status"] == "none"
+
     def test_unnamed_outside_file_is_none(self, client, workspace, outside):
         _say(workspace, f"Log: `{outside / 'suite.log'}`")
         secret = str(outside / "secret.txt")

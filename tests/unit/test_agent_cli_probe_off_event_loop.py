@@ -68,7 +68,6 @@ async def test_setup_command_resolves_the_binary_off_the_loop(monkeypatch, route
     seen: list[int] = []
     monkeypatch.setattr(settings_routes, "_resolve_setup_command",
                         _recorder(seen, value=None))
-    monkeypatch.setattr(settings_routes, "_worker_running", lambda _slug: False)
     with pytest.raises(HTTPException):
         await getattr(settings_routes, route)("codex")
     _assert_off_loop(seen)

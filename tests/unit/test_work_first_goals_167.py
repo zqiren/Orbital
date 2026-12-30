@@ -294,7 +294,7 @@ async def test_goal_less_worker_turn_is_asked_for_goals_even_after_writing_state
     wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT_W, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     sub.send.assert_awaited_once()
     assert "no goals yet" in sub.send.call_args.args[2]
 
@@ -306,7 +306,7 @@ async def test_worker_with_goals_gets_the_plain_text(tmp_path):
     wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT_W, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     text = sub.send.call_args.args[2]
     assert "no goals yet" not in text
 
@@ -324,7 +324,7 @@ async def _finish_memory_turn(mgr, sub):
     await mgr.inject_system_message(
         PROJECT_W, "[Sub-agent] codex completed. Summary: nothing to record.",
         session_id=wmr.SID, meta=wmr._completed_meta(dispatch_id=dispatch_id))
-    await wmr._settle()
+    await wmr._settle(mgr)
 
 
 @pytest.mark.asyncio
@@ -334,7 +334,7 @@ async def test_worker_memory_turn_that_created_goals_posts_the_card(tmp_path):
     wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT_W, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     _write_goals(tmp_path)  # the worker wrote them in its memory turn
     await _finish_memory_turn(mgr, sub)
     mgr._confirm_goals.assert_awaited_once_with(PROJECT_W, wmr.SID)
@@ -347,7 +347,7 @@ async def test_worker_memory_turn_that_skipped_the_draft_posts_nothing(tmp_path)
     wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT_W, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     await _finish_memory_turn(mgr, sub)
     mgr._confirm_goals.assert_not_awaited()
 
@@ -360,7 +360,7 @@ async def test_worker_memory_turn_on_a_project_with_goals_posts_nothing(tmp_path
     wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(PROJECT_W, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     await _finish_memory_turn(mgr, sub)
     mgr._confirm_goals.assert_not_awaited()
 
@@ -507,13 +507,13 @@ async def test_worker_terminal_after_a_restart_posts_from_the_stamp(tmp_path):
         session_id=wmr.SID, meta={**wmr._completed_meta(), "_kind": MEMORY_RECORD_KIND})
     # inject_system_message tags the row's _kind through meta? If not, send the
     # row the way the reminder's terminal lands.
-    await wmr._settle()
+    await wmr._settle(mgr)
     if not mgr._confirm_goals.await_count:
         row = {"role": "system", "source": "daemon", "_kind": MEMORY_RECORD_KIND,
                "content": "[Sub-agent] codex completed. Summary: nothing to record.",
                "_meta": wmr._completed_meta()}
         mgr._maybe_confirm_worker_goals(PROJECT_W, wmr.SID, row)
-        await wmr._settle()
+        await wmr._settle(mgr)
     mgr._confirm_goals.assert_awaited_once_with(PROJECT_W, wmr.SID)
 
 

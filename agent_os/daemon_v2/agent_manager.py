@@ -9,6 +9,7 @@ Wires Components A-E together per project and manages the agent loop lifecycle.
 
 import asyncio
 import dataclasses
+import glob
 import hashlib
 import json
 import logging
@@ -25,7 +26,8 @@ from agent_os import people
 from agent_os.agent import asks as asks_mod
 from agent_os.agent import topic_move, topics
 from agent_os.agent.context import (
-    ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, WORKER_RESULT_KIND, ContextManager,
+    ASK_CARD_KIND, MEMORY_TASK_EVENT, MEMORY_TIDY_KIND, OWN_AGENT_KIND, WORKER_RESULT_KIND,
+    ContextManager,
     ask_card_row,
 )
 from agent_os.agent.loop import (
@@ -39,7 +41,11 @@ from agent_os.agent.loop import (
 )
 from agent_os.agent.prompt_builder import PromptBuilder, PromptContext
 from agent_os.agent.providers.openai_compat import LLMProvider
-from agent_os.agent.session import Session, persist_user_row
+from agent_os.agent.session import REWOUND_DIRNAME, Session, persist_user_row
+from agent_os.agent.supervisor import (
+    MANAGER_SEAT, read_state as read_supervisor_state, says_on, seat_of,
+    step as supervisor_step,
+)
 from agent_os.agent.tools.registry import ToolRegistry
 from agent_os.agent.project_paths import ProjectPaths
 from agent_os.agent.workspace_files import WorkspaceFileManager, run_session_end_routine
@@ -66,7 +72,7 @@ from agent_os.daemon_v2.provider_errors import (
     ProviderConfigError,
     classify_llm_error,
 )
-from agent_os.daemon_v2.settings_store import card_display_name
+from agent_os.daemon_v2.settings_store import card_display_name, resolve_preferences_path
 from agent_os.daemon_v2.topic_keeper import TopicKeeper
 from agent_os.daemon_v2.models import (
     AgentConfig,
@@ -107,6 +113,13 @@ _WORKER_RECORD_TRANSPORTS = frozenset({
     "ACPSDKTransport",   # ACP agents (raw_input path)
     "PiRPCTransport",    # pi --mode rpc (edit/write path)
 })
+
+
+def worker_transport_records(transport) -> bool:
+    """Whether a pinned worker on this transport gets a record turn."""
+    return transport is not None and type(transport).__name__ in _WORKER_RECORD_TRANSPORTS
+
+
 _WORKER_FILE_TOOL_HINTS = ("edit", "write", "patch", "filechange", "create_file", "save_file")
 
 
@@ -258,9 +271,7 @@ def resolve_user_file_paths(global_settings) -> tuple[str, str]:
     memory path is "" when the toggle is off — the single gate for the
     remember_about_user tool and every prompt that names the file.
     """
-    prefs_path = getattr(global_settings, "user_preferences_path", None) if global_settings else None
-    if not isinstance(prefs_path, str) or not prefs_path:
-        prefs_path = os.path.join(os.path.expanduser("~"), "orbital", "user_preferences.md")
+    prefs_path = resolve_preferences_path(global_settings)
     memory_enabled = getattr(global_settings, "user_memory_enabled", True) if global_settings else True
     if memory_enabled is False:
         memory_path = ""
@@ -421,6 +432,9 @@ class AgentManager:
         # Idle-eviction sweep task (started via ``start_eviction``, cancelled
         # in ``shutdown``). None until started.
         self._eviction_task: asyncio.Task | None = None
+        # ``agents.cli_updates.CliUpdates``, wired at app startup: the idle
+        # sweep stops the unused workers its waiting updates need gone.
+        self._agent_updates = None
         # Spec 134 Part B: the daemon's JobRegistry (wired in _assemble_app).
         self._job_registry = None
         # ── Cross-project read scope (Spec 12 §2a/§2c) ─────────────────────
@@ -714,6 +728,51 @@ class AgentManager:
         if self._handles.get(make_session_key(project_id, session_id)) is not None:
             return True
         return self._resolve_session_uuid_on_disk(project_id, session_id) is not None
+
+    # ------------------------------------------------------------------
+    # Supervisor mode (agent/supervisor.py)
+    # ------------------------------------------------------------------
+
+    async def supervise_message(self, project_id: str, session_id: str | None,
+                                target: str | None, requested: bool | None,
+                                *, alone: bool = False) -> tuple[str, dict | None]:
+        """``(block, state)`` for one user message. ``block`` goes at the end
+        of the message as the model receives it (empty: nothing to add);
+        ``state`` is what to store once the message went out
+        (``store_supervisor``; None: unchanged), so a refused send leaves
+        the next one its line. ``requested`` is the toggle as the send
+        carried it; None keeps the session's stored state. ``alone``: a message that takes no line; only
+        the toggle is read."""
+        if not session_id:
+            return "", None
+        handle = self._handles.get(make_session_key(project_id, session_id))
+        if handle is not None:
+            stored = getattr(handle.session, "supervisor", None)
+        else:
+            def _read():
+                from agent_os.agent.session import read_session_start
+                found = self._resolve_session_uuid_on_disk(project_id, session_id)
+                return (read_session_start(found[1]) or {}).get("supervisor") if found else None
+            stored = await asyncio.to_thread(_read)
+        state = read_supervisor_state(stored)
+        on = state["on"] if requested is None else requested
+        seat = seat_of(target)
+        if alone:
+            return "", (None if on == state["on"] else {**state, "on": on})
+        block, told = supervisor_step(state, on=on, seat=seat)
+        new = {"on": on, "told": told}
+        return block, (None if new == state else new)
+
+    async def store_supervisor(self, project_id: str, session_id: str,
+                               state: dict) -> None:
+        """Stamp ``supervise_message``'s state on the session the message
+        went into. Never raises: the message is already out."""
+        try:
+            await retry_session_lock(
+                lambda: self.patch_session(project_id, session_id, supervisor=state))
+        except Exception:  # noqa: BLE001
+            logger.warning("supervisor state of %s/%s not stored", project_id,
+                           session_id, exc_info=True)
 
     def remove_session_worktree(self, project_id: str, worktree: dict | None, *,
                                 except_session: str | None = None,
@@ -3181,7 +3240,8 @@ class AgentManager:
 
     async def inject_system_message(self, project_id: str, content: str,
                                     *, session_id: str | None = None,
-                                    meta: dict | None = None) -> str:
+                                    meta: dict | None = None,
+                                    kind: str | None = None) -> str:
         """Inject a system message into the management agent's session.
 
         Used by the lifecycle observer for sub-agent state notifications.
@@ -3202,6 +3262,8 @@ class AgentManager:
         the next management turn) but never starts/hot-resumes the management
         loop. Stamped ONLY by the lifecycle observer for ``user_pinned``
         dispatches; an unflagged event wakes exactly as before.
+
+        ``kind`` tags the row's ``_kind`` (spec 241: an own agent's card).
         """
         session_id = self._resolve_session_id(session_id)
         # Spec 180: a row for a session that is being (or was) moved lands
@@ -3209,12 +3271,12 @@ class AgentManager:
         moved_to = await self.move_redirect(project_id, session_id, during_stop=False)
         if isinstance(moved_to, str) and moved_to != project_id:
             return await self.inject_system_message(
-                moved_to, content, session_id=session_id, meta=meta)
+                moved_to, content, session_id=session_id, meta=meta, kind=kind)
         suppress_wake = bool(meta and meta.get("suppress_wake"))
         # Spec 112 A6: rows of a pinned worker's memory reminder turn (its
         # dispatch marker, its terminal) are tagged like the manager's own
         # record rows; the terminal also releases the key.
-        row_kind = self._worker_memory_record_kind(project_id, session_id, meta, content)
+        row_kind = kind or self._worker_memory_record_kind(project_id, session_id, meta, content)
         handle = self._handles.get(make_session_key(project_id, session_id))
         if handle is None:
             # Piece 3 Part C (wake-if-awaited): the handle being gone (e.g.
@@ -3228,7 +3290,7 @@ class AgentManager:
                 # Hydrated by another request while the load ran off-loop:
                 # deliver through the live handle instead of a second copy.
                 return await self.inject_system_message(
-                    project_id, content, session_id=session_id, meta=meta)
+                    project_id, content, session_id=session_id, meta=meta, kind=kind)
             if loaded is None:
                 logger.warning(
                     "inject_system_message(%s/%s): no live handle and no "
@@ -3431,13 +3493,13 @@ class AgentManager:
         if not isinstance(adapters, dict):
             return False
         adapter = adapters.get(make_session_key(project_id, session_id), {}).get(handle)
-        transport = getattr(adapter, "_transport", None) if adapter is not None else None
-        return transport is not None and type(transport).__name__ in _WORKER_RECORD_TRANSPORTS
+        return worker_transport_records(getattr(adapter, "_transport", None))
 
-    def _worker_run_tool_rows(self, project_id: str, session_id: str | None,
-                              handle: str, session) -> list[dict] | None:
-        """Tool rows of every worker turn since the last record row (spec
-        129 §5D) — the turns a reminder has not yet covered.
+    def _worker_run_turns(self, project_id: str, session_id: str | None,
+                          handle: str, session) -> list[dict] | None:
+        """Every worker turn since the last record row (spec 129 §5D), as
+        ``read_sub_agent_summary`` gives them — the turns a reminder has not
+        yet covered. None when they cannot be read.
 
         The record row is the reminder's dispatch marker in the management
         session (``_kind == MEMORY_RECORD_KIND`` with a ``dispatch_id``); the
@@ -3513,10 +3575,33 @@ class AgentManager:
                 # session, and its files must not be reported as this run's.
                 return None
             start = len(completed) - 1
-        rows_out: list[dict] = []
-        for turn in completed[start:]:
-            rows_out.extend(turn.get("tool_rows") or [])
-        return rows_out
+        return completed[start:]
+
+    def _empty_worker_round(self, project_id: str, session_id: str | None, handle: str,
+                            session, turns: list[dict] | None, row: dict) -> bool:
+        """Spec 235: no words, no tool and no answer in the unrecorded turns
+        (``/compact``): there is nothing to ask about. A bare command is no
+        words. False when the turns cannot be read."""
+        from agent_os.daemon_v2 import record_fork
+        from agent_os.daemon_v2.recap import is_worker_command
+        if turns is None:
+            return False
+        # The newest turn may not be in the transcript yet; ``row`` ends it.
+        replies = [(row.get("_meta") or {}).get("reply"), *(t.get("response") for t in turns)]
+        if (any((r or "").strip() not in ("", "(no response)", "(no output)") for r in replies)
+                or any(t.get("tool_rows") for t in turns)):
+            return False
+        rows = session.get_messages()
+        recorded = self._recorded_through(project_id, session_id, handle)
+        markers = record_fork.dispatch_markers(rows, handle)
+        start = max((pos + 1 for pos, m in markers if m.get("_kind") == MEMORY_RECORD_KIND
+                     or m["_meta"]["dispatch_id"] == recorded), default=0)
+        # A message that waited behind a record stands before its marker; the
+        # marker of its own turn quotes it.
+        texts = [*user_texts(rows[start:]),
+                 *(record_fork._marker_preview(m) for pos, m in markers if pos >= start)]
+        return not any(t.strip() and not (is_worker_command(t.strip()) and len(t.split()) == 1)
+                       for t in texts)
 
     def _worker_quiescent(self, project_id: str, session_id: str | None,
                           handle: str) -> bool:
@@ -3624,8 +3709,9 @@ class AgentManager:
         worker the manager dispatched is not asked — the manager records on
         its wake run. Only on transports that report tool names and paths.
         Not for the reminder's own completion, not for error/stop terminals,
-        and not when the run itself already wrote a memory file (unless the
-        project has no goals yet: spec 167 asks it to draft them). Never
+        and not when the run itself already wrote a memory file or was empty
+        (``_empty_worker_round``), unless the project has no goals yet: spec
+        167 asks it to draft them. Never
         raises: the completion row is already persisted.
 
         Spec 129 §5D: the trigger is the first ``completed`` OR ``continued``
@@ -3664,11 +3750,12 @@ class AgentManager:
             if not self._worker_quiescent(project_id, session_id, handle):
                 return
             workspace = (project or {}).get("workspace", "") if isinstance(project, dict) else ""
-            tool_rows = self._worker_run_tool_rows(project_id, session_id, handle, session)
+            turns = self._worker_run_turns(project_id, session_id, handle, session)
+            tool_rows = [r for t in turns or [] for r in t.get("tool_rows") or []]
             cwd = self.session_working_dir(project_id, session_id) or workspace
             in_worktree = bool(workspace) and cwd != workspace
             changed, wrote_memory = worker_turn_changed_files(
-                tool_rows or [], workspace, cwd if in_worktree else None)
+                tool_rows, workspace, cwd if in_worktree else None)
             # Spec 224: the turn this record covers up to, and where a fork
             # of the agent's session is cut, both as of this terminal. The
             # version history's window (B1) ends now; where it starts (the
@@ -3684,6 +3771,10 @@ class AgentManager:
                 self._set_recorded_through(project_id, session_id, handle, through)
                 self._schedule_topic_absorb(project_id, session_id, handle)
                 return
+            if not goals_missing and self._empty_worker_round(
+                    project_id, session_id, handle, session, turns, row):
+                self.topic_upkeep(project_id, session_id, handle)
+                return
             if goals_missing:
                 self._stamp_goals_pending(project_id, True)
             # A worker in a worktree is told the project's memory by absolute
@@ -3695,8 +3786,7 @@ class AgentManager:
                 workspace=workspace, files_root=cwd,
                 memory_dir=os.path.join(workspace, "orbital") if in_worktree else None,
                 session=session, through=through, cut=cut, until=until))
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            self._keep_session_task(project_id, session_id, task)
         except Exception:  # noqa: BLE001 — a reminder must never break a completion
             logger.warning("memory reminder scheduling failed for %s/%s",
                            project_id, session_id, exc_info=True)
@@ -3737,7 +3827,9 @@ class AgentManager:
             fork=False, workspace=workspace, files_root=files_root, until=until)
         text = build_worker_memory_record_text(
             changed, goals_missing=goals_draft, memory_dir=memory_dir, index_notes=notes,
-            record_files=files, boundary=record_fork.boundary_line(span), workspace=workspace)
+            record_files=files, boundary=record_fork.boundary_line(span), workspace=workspace,
+            rules=await asyncio.to_thread(self._rules_not_sent, project_id, session_id, handle,
+                                          workspace, reply=False))
         key = (project_id, session_id, handle)
         before = memory_editor.read_index(workspace) if workspace else None
         if before is not None:
@@ -3749,6 +3841,19 @@ class AgentManager:
             self._worker_index_before.pop(key, None)
         elif notes is not None and notes.places:
             memory_editor.mark_offered(os.path.join(workspace, "orbital"), notes.places)
+
+    def _rules_not_sent(self, project_id: str, session_id: str | None, handle: str,
+                        workspace: str, *, reply: bool) -> str:
+        """The "Recording" section to put in front of a record request: ""
+        when this worker's thread was sent it, in this form, with its working
+        rules (a chat of commands only was not; one that records in the chat
+        after a failed fork holds the other form). Blocking."""
+        if not topics.active(workspace):
+            return ""
+        from agent_os.agent import topic_record
+        rules = topic_record.recording(workspace, reply=reply)
+        sent = self._sub_agent_manager._sent_views().get((project_id, session_id, handle)) or {}
+        return "" if rules in ((sent.get("parts") or {}).get("working") or "") else rules
 
     # ── Spec 224: the record on a throwaway fork ─────────────────────────
 
@@ -3912,7 +4017,11 @@ class AgentManager:
                     if outcome is None:
                         outcome = await self._sub_agent_manager.run_record_fork(
                             project_id, session_id, handle,
-                            build_worker_memory_record_text(changed, **asked, workspace=workspace),
+                            build_worker_memory_record_text(
+                                changed, **asked, workspace=workspace,
+                                rules=await asyncio.to_thread(
+                                    self._rules_not_sent, project_id, session_id, handle,
+                                    workspace, reply=False)),
                             workspace=workspace, store=store, cut=cut,
                             on_write=lambda args: self._note_worker_ask_call(
                                 project_id, session_id, args))
@@ -3958,7 +4067,11 @@ class AgentManager:
         offered = await asyncio.to_thread(agent_notes.offer, workspace)
         dead = record_reply.dead_index_lines(asked.get("index_notes"))
         text = await asyncio.to_thread(record_reply.build_text, workspace, changed,
-                                       notes=offered, **asked)
+                                       notes=offered, session_id=session_id,
+                                       rules=await asyncio.to_thread(
+                                           self._rules_not_sent, project_id, session_id,
+                                           handle, workspace, reply=True),
+                                       **asked)
         outcome = await self._sub_agent_manager.run_record_fork(
             project_id, session_id, handle, text, workspace=workspace, store=store, cut=cut,
             refuse_tools=True, again=record_reply.ask_again(
@@ -4238,6 +4351,24 @@ class AgentManager:
             logger.warning("%s to %s failed", label, handle, exc_info=True)
         return False
 
+    def _keep_session_task(self, project_id: str, session_id: str | None,
+                           task: asyncio.Task) -> None:
+        """Hold a background task that may still act on this session, so an
+        edit in place can cancel it (spec 230)."""
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        tasks = self.__dict__.setdefault("_session_tasks", {})
+        key = (project_id, session_id)
+        tasks.setdefault(key, set()).add(task)
+
+        def _done(t):
+            held = tasks.get(key)
+            if held is not None:
+                held.discard(t)
+                if not held:
+                    tasks.pop(key, None)
+        task.add_done_callback(_done)
+
     def _deliver_worker_result(self, project_id: str, session_id: str | None,
                                parent: str, *, child: str, kind: str,
                                content: str) -> None:
@@ -4262,8 +4393,7 @@ class AgentManager:
             except Exception:
                 turn.close()
                 raise
-            self._background_tasks.add(task)
-            task.add_done_callback(self._background_tasks.discard)
+            self._keep_session_task(project_id, session_id, task)
         except Exception:  # noqa: BLE001 — a delivery must never break a terminal
             logger.warning("worker result for %s (from %s) not scheduled in %s/%s",
                            parent, child, project_id, session_id, exc_info=True)
@@ -4382,6 +4512,7 @@ class AgentManager:
         session: "Session | None" = None,
         routed_by: str | None = None,
         worktree: dict | None = None,
+        row_meta: dict | None = None,
     ) -> str:
         """Write-ahead the user's row, THEN run the start window (bug #59).
 
@@ -4432,7 +4563,7 @@ class AgentManager:
         # frontend dedups its optimistic bubble against. start_agent re-wires
         # the identical closures a moment later.
         self._wire_session_observers(session, project_id, session_id)
-        persist_user_row(session, content, nonce)
+        persist_user_row(session, content, nonce, row_meta)
         try:
             await self.start_agent(
                 project_id, config,
@@ -4627,7 +4758,8 @@ class AgentManager:
                              routed_by: str | None = None,
                              queue_meta: dict | None = None,
                              worktree: dict | None = None,
-                             before_queued: bool = False) -> "str | dict":
+                             before_queued: bool = False,
+                             row_meta: dict | None = None) -> "str | dict":
         """Inject a message. Four cases:
         1. Loop running -> queue (returns "queued_same_session")
         1b. Loop paused for approval -> auto-deny pending, deliver, resume
@@ -4651,6 +4783,8 @@ class AgentManager:
         ``queue_meta`` (the typed words and attachments) is kept beside a
         message that queues (Case 1), in memory, for the composer's queue
         block; it changes nothing that is sent or written.
+        ``row_meta``: the user row's ``_meta`` (spec 230: ``retry``). A
+        message that queues goes out as an ordinary one, without it.
         ``before_queued`` (send now past an approval card, Case 1b): this
         message goes ahead of the ones still waiting.
         """
@@ -4697,7 +4831,8 @@ class AgentManager:
                 return await self.inject_message(
                     project_id, content, nonce=nonce, session_id=session_id,
                     queue_state=queue_state,
-                    **({"queue_meta": queue_meta} if queue_meta else {}))
+                    **({"queue_meta": queue_meta} if queue_meta else {}),
+                    **({"row_meta": row_meta} if row_meta else {}))
             if loaded is not None:
                 logger.info(
                     "inject_message(%s): hydrating session uuid %s (meta F1 %s) from disk",
@@ -4706,14 +4841,14 @@ class AgentManager:
                 return await self._start_with_persisted_message(
                     project_id, config, content, nonce,
                     session_id=loaded.session_uuid,
-                    queue_state=queue_state, session=loaded,
+                    queue_state=queue_state, session=loaded, row_meta=row_meta,
                 )
             # Case 3: no session on disk — auto-start a fresh agent.
             logger.info("inject_message(%s): no handle, auto-starting fresh agent", project_id)
             return await self._start_with_persisted_message(
                 project_id, config, content, nonce,
                 session_id=session_id, queue_state=queue_state,
-                routed_by=routed_by, worktree=worktree,
+                routed_by=routed_by, worktree=worktree, row_meta=row_meta,
             )
 
         # User interaction — defer idle eviction. (Cold-start paths above
@@ -4866,10 +5001,11 @@ class AgentManager:
                 return await self.inject_message(
                     project_id, content, nonce=nonce, session_id=session_id,
                     queue_state=queue_state,
-                    **({"queue_meta": queue_meta} if queue_meta else {}))
+                    **({"queue_meta": queue_meta} if queue_meta else {}),
+                    **({"row_meta": row_meta} if row_meta else {}))
             return await self._start_with_persisted_message(
                 project_id, config, content, nonce,
-                session_id=session_id, queue_state=queue_state,
+                session_id=session_id, queue_state=queue_state, row_meta=row_meta,
             )
 
         # A running worker never holds a message addressed to the manager: the
@@ -4904,6 +5040,8 @@ class AgentManager:
         user_msg: dict = {"role": "user", "content": content, "source": "user"}
         if nonce:
             user_msg["nonce"] = nonce
+        if row_meta:
+            user_msg["_meta"] = dict(row_meta)
         handle.session.append(user_msg)
         try:
             await self._start_loop(project_id, session_id=session_id)
@@ -6865,6 +7003,15 @@ class AgentManager:
             os.remove(jsonl_path)
         except FileNotFoundError:
             pass
+        # The whole-log copies its edits left behind go with it (spec 230).
+        for copy in glob.glob(os.path.join(
+                glob.escape(os.path.join(os.path.dirname(jsonl_path), REWOUND_DIRNAME)),
+                f"{glob.escape(session_uuid)}.*.jsonl")):
+            try:
+                os.remove(copy)
+            except OSError:
+                logger.warning("delete_session(%s): could not remove %s",
+                               project_id, copy, exc_info=True)
         cache = self.__dict__.get("_worktree_meta_cache")
         if cache:
             for key in ((project_id, session_id), (project_id, session_uuid)):
@@ -6917,24 +7064,24 @@ class AgentManager:
         return False
 
     async def fork_session(self, project_id: str, session_id: str, *,
-                           at: str, name: str | None = None) -> dict:
-        """Spec 156 §5.3: a new session holding ``session_id``'s conversation
-        up to (not including) its user message stamped ``at``.
+                           at: str | None = None, name: str | None = None) -> dict:
+        """Spec 156 §5.3 / 230 §5.3: a new session holding ``session_id``'s
+        conversation up to (not including) its user message stamped ``at``,
+        or all of it when ``at`` is None.
 
         The parent's log is read under its file lock and never written. The
         fork is a new file written whole (temp file + ``os.replace``): a
-        fresh session_start (``name``, ``pinned_target`` = the edited row's
-        target, ``forked_from``), the kept rows re-stamped with the fork's
-        identity, and — for Claude Code threads whose cut can be found — the
-        ``sub_agent_fork`` rows (§5.4). No resume record is copied. The
-        edited message itself is NOT sent: the client sends it into the
-        returned session through the ordinary send path.
+        fresh session_start (``name``, the parent's ``pinned_target``,
+        ``forked_from``), the kept rows re-stamped with the fork's identity,
+        and — for Claude Code threads whose cut can be found — the
+        ``sub_agent_fork`` rows (§5.4). No resume record is copied. Nothing
+        is sent.
 
         Raises ``FileNotFoundError`` (unknown session → 404),
         ``ForkSessionRunning`` (→ 409), ``ForkMessageNotFound`` (→ 404),
-        ``ForkMessageNotEditable`` (→ 400), ``FileLockError`` (→ 503).
+        ``FileLockError`` (→ 503).
         """
-        from agent_os.agent.session import ForkSessionRunning, cut_for_fork
+        from agent_os.agent.session import ForkSessionRunning
 
         resolved = self._resolve_session_uuid_on_disk(project_id, session_id)
         if resolved is None:
@@ -6946,28 +7093,12 @@ class AgentManager:
         project = self._project_store.get_project(project_id) if self._project_store else None
         workspace = (project or {}).get("workspace", "") or ""
 
-        def _read_locked() -> str:
-            # The same lenient decode Session.load uses (spec 141), so the
-            # fork reads exactly the rows a reload of the parent would.
+        def _read_locked():
             with session_lock(parent_path):
-                return read_text_lenient_raising(parent_path)
+                return self._read_and_cut(project_id, parent_path, workspace, at)
 
-        def _read_and_cut():
-            cut = cut_for_fork(retry_session_lock_sync(_read_locked), at)
-            fork_rows: list[dict] = []
-            sam = self._sub_agent_manager
-            if workspace and cut.threads and sam is not None and hasattr(
-                    sam, "claude_fork_rows"):
-                try:
-                    fork_rows = sam.claude_fork_rows(workspace, cut.threads, cut.after)
-                except Exception:
-                    logger.warning("fork: native fork points for %s/%s could "
-                                   "not be read — workers start fresh with "
-                                   "the recap", project_id, session_id,
-                                   exc_info=True)
-            return cut, fork_rows
-
-        cut, fork_rows = await asyncio.to_thread(_read_and_cut)
+        _text, cut, fork_rows = await asyncio.to_thread(
+            retry_session_lock_sync, _read_locked)
         new_uuid = self._mint_session_uuid(project_id)
         parent_sid = (cut.start_meta or {}).get("session_id") or parent_uuid
 
@@ -6978,13 +7109,20 @@ class AgentManager:
             lines = fork_session_lines(
                 cut, session_uuid=new_uuid, name=name,
                 parent_session_id=parent_sid, at=at, fork_rows=fork_rows)
-            return write_new_session_file(
-                os.path.dirname(parent_path), new_uuid, lines)
+            write_new_session_file(os.path.dirname(parent_path), new_uuid, lines)
+            if fork_rows:
+                try:
+                    self._sub_agent_manager.carry_sent_views(
+                        workspace, project_id, parent_uuid, new_uuid, fork_rows)
+                except Exception:
+                    logger.warning("fork: what %s was sent could not be carried "
+                                   "over — it is sent whole again", parent_uuid,
+                                   exc_info=True)
 
         await asyncio.to_thread(_write)
-        from agent_os import telemetry
-        telemetry.emit("message_edited")
-        target = cut.edited.get("target")
+        # The cut row's target: a page from before spec 230 still edits by
+        # forking and sends the message there.
+        target = (cut.edited or {}).get("target")
         target = target if isinstance(target, str) and target else None
         logger.info(
             "fork_session(%s): %s at %s -> %s (%d rows kept, native forks: %s)",
@@ -6992,6 +7130,209 @@ class AgentManager:
             [r["handle"] for r in fork_rows] or "none")
         return {"session_id": new_uuid, "session_uuid": new_uuid,
                 "target": target, "name": name}
+
+    def _read_and_cut(self, project_id: str, path: str, workspace: str,
+                      at: str | None):
+        """``(text, cut, claude fork rows)`` of a session log, for a fork and
+        an edit in place. The caller holds the file lock; off the loop.
+
+        ``cut.start_meta`` gets the Delegate only ``told`` of the cut chat:
+        a cut can remove the off line and keep the on line before it."""
+        from agent_os.agent.session import cut_for_fork
+        # The same lenient decode Session.load uses (spec 141), so the cut
+        # sees exactly the rows a reload would.
+        text = read_text_lenient_raising(path)
+        cut = cut_for_fork(text, at)
+        fork_rows: list[dict] = []
+        supervisor = (cut.start_meta or {}).get("supervisor")
+        told = [MANAGER_SEAT] if says_on(
+            r.get("content") for r in cut.kept if r.get("role") == "user") else []
+        sam = self._sub_agent_manager
+        if workspace and cut.threads and sam is not None and hasattr(
+                sam, "claude_fork_rows"):
+            try:
+                rows = sam.claude_fork_rows(workspace, cut.threads, cut.after)
+                if supervisor:
+                    told += [r["handle"] for r in rows
+                             if sam.native_fork_says_on(workspace, r)]
+                fork_rows = rows
+            except Exception:
+                logger.warning("fork: native fork points of %s (%s) could not be "
+                               "read — workers start fresh with the recap",
+                               project_id, path, exc_info=True)
+        if supervisor:
+            cut.start_meta["supervisor"] = {
+                **read_supervisor_state(supervisor), "told": told}
+        return text, cut, fork_rows
+
+    # ------------------------------------------------------------------
+    # Spec 230: edit a sent message in place
+    # ------------------------------------------------------------------
+
+    def begin_send(self, project_id: str, session_id: str | None) -> None:
+        """A user's send into this session is in flight, until ``end_send``.
+        A send to a worker writes its row and then spends seconds starting the
+        process, which nothing else shows as running."""
+        if session_id:
+            sends = self.__dict__.setdefault("_sends_in_flight", {})
+            key = (project_id, session_id)
+            sends[key] = sends.get(key, 0) + 1
+
+    def end_send(self, project_id: str, session_id: str | None) -> None:
+        sends = self.__dict__.get("_sends_in_flight") or {}
+        key = (project_id, session_id)
+        if sends.get(key, 0) > 1:
+            sends[key] -= 1
+        else:
+            sends.pop(key, None)
+
+    def _busy_for_rewind(self, project_id: str, ids: set[str]) -> bool:
+        """What the user can see running in the session: the manager, a worker
+        turn, background work, a message an agent update holds (spec 232: no
+        worker runs then, and the cut would drop it). A pinned worker's hidden
+        memory turn is not."""
+        if any(self._session_live_status(project_id, k) is not None
+               or make_session_key(project_id, k) in self._start_reservations()
+               for k in ids):
+            return True
+        sam = self._sub_agent_manager
+        return sam is not None and (
+            bool(ids & set(sam.running_session_ids(project_id, published=True)))
+            or any(sam.has_waiting_message(project_id, k) is True for k in ids))
+
+    async def _unload_for_rewind(self, project_id: str, ids: set[str]) -> bool:
+        """Cancel what would still act on the session, stop its workers and
+        drop its manager handle. False when a stop was not confirmed."""
+        held = self.__dict__.get("_session_tasks") or {}
+        tasks = [t for k in ids for t in held.get((project_id, k), ())]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        confirmed = True
+        for k in ids:
+            if self._sub_agent_manager is not None and await self._sub_agent_manager.stop_all(
+                    project_id, session_id=k):
+                confirmed = False
+            handle = self._handles.get(make_session_key(project_id, k))
+            if handle is not None:
+                await self.stop_agent(project_id, session_id=k, keep_browser=True)
+                if handle.task is not None and not handle.task.done():
+                    confirmed = False
+        # A stopped hidden turn writes no closing row, so its marks would
+        # stick to the worker's next real reply.
+        for marks in (self._worker_memory_records, self._worker_goals_drafts):
+            marks.difference_update(
+                [m for m in marks if m[0] == project_id and m[1] in ids])
+        for m in [m for m in self._worker_index_before
+                  if m[0] == project_id and m[1] in ids]:
+            del self._worker_index_before[m]
+        return confirmed
+
+    async def rewind_session(self, project_id: str, session_id: str, *,
+                             at: str) -> dict:
+        """Spec 230 §5.1: cut ``session_id`` itself before its user message
+        stamped ``at``, so the edited message can be sent in its place.
+
+        The session is taken out of memory, the whole log is copied to
+        ``sessions/.rewound/``, and the log is replaced by its kept rows.
+        Every native worker thread it had is retired: Claude Code forks its
+        own at the cut, any other worker starts fresh with the recap. The
+        message itself is NOT sent; the client sends it.
+
+        Raises as ``fork_session``, plus ``ForkMessageNotEditable`` (→ 400).
+        A 409 changes nothing in the log.
+        """
+        from agent_os.agent.session import (
+            ForkSessionRunning, check_editable, cut_for_fork,
+            replace_session_file, rewound_session_lines,
+        )
+        from agent_os.daemon_v2 import record_fork
+        from agent_os.daemon_v2.session_move import _copy_add_only, utc_stamp
+
+        resolved = self._resolve_session_uuid_on_disk(project_id, session_id)
+        if resolved is None:
+            raise FileNotFoundError(
+                f"No session '{session_id}' for project '{project_id}'")
+        stem, path = resolved
+        project = self._project_store.get_project(project_id) if self._project_store else None
+        workspace = (project or {}).get("workspace", "") or ""
+
+        def _check() -> dict:
+            # Before anything is stopped: a message that is gone (edited in
+            # another window) or not editable must not cost a warm worker.
+            cut = cut_for_fork(read_text_lenient_raising(path), at)
+            check_editable(cut.edited)
+            return cut.start_meta or {}
+
+        start = await asyncio.to_thread(_check)
+        ids = {session_id, stem}
+        if isinstance(start.get("session_id"), str) and start["session_id"]:
+            ids.add(start["session_id"])
+
+        # From here to the first await in one step: a send is counted
+        # (refused), waits at the gate (delivered into the cut chat), or is
+        # done (its turn is visible to the busy check).
+        gates = self._move_gates()
+        if any((project_id, k) in gates for k in ids):
+            raise ForkSessionRunning("session_running")
+        gate = {"event": asyncio.Event(), "gated": False, "dest": project_id}
+        for k in ids:
+            gates[(project_id, k)] = gate
+        try:
+            sends = self.__dict__.get("_sends_in_flight") or {}
+            if (any((project_id, k) in sends for k in ids)
+                    or self._busy_for_rewind(project_id, ids)):
+                raise ForkSessionRunning("session_running")
+            if not await self._unload_for_rewind(project_id, ids):
+                logger.warning("rewind_session(%s): %s has a worker that did not "
+                               "confirm its stop; nothing changed", project_id, stem)
+                raise ForkSessionRunning("session_running")
+            gate["gated"] = True  # no await between the stop and this line
+
+            def _rewrite():
+                with session_lock(path):
+                    text, cut, fork_rows = self._read_and_cut(
+                        project_id, path, workspace, at)
+                    lines = rewound_session_lines(text, cut, fork_rows)
+                    backup = os.path.join(os.path.dirname(path), REWOUND_DIRNAME,
+                                          f"{stem}.{utc_stamp()}.jsonl")
+                    if not _copy_add_only(path, backup):
+                        raise FileExistsError(backup)
+                    if self._sub_agent_manager is not None:
+                        self._sub_agent_manager.cut_sent_views(
+                            workspace, project_id, ids, cut.threads, fork_rows)
+                    replace_session_file(path, lines)
+                    return cut, fork_rows
+
+            cut, fork_rows = await asyncio.to_thread(retry_session_lock_sync, _rewrite)
+            # A "recorded through" marker on a removed turn has no anchor any
+            # more: the next record would cover the whole chat again.
+            for handle in {(r.get("_meta") or {}).get("handle") for r in cut.after
+                           if isinstance(r.get("_meta"), dict)} - {None}:
+                removed = {r["_meta"]["dispatch_id"]
+                           for _pos, r in record_fork.dispatch_markers(cut.after, handle)}
+                for k in ids:
+                    if self._recorded_through(project_id, k, handle) in removed:
+                        self._set_recorded_through(
+                            project_id, k, handle,
+                            record_fork.last_turn_dispatch(cut.kept, handle))
+            from agent_os import telemetry
+            telemetry.emit("message_edited")
+            self._broadcast(project_id, {
+                "type": "chat.rewound", "project_id": project_id,
+                "session_id": session_id, "at": at,
+            }, session_id=session_id)
+        finally:
+            for k in ids:
+                gates.pop((project_id, k), None)
+            gate["event"].set()
+        target = cut.edited.get("target")
+        logger.info(
+            "rewind_session(%s): %s cut at %s (%d rows kept, native forks: %s)",
+            project_id, stem, at, len(cut.kept),
+            [r["handle"] for r in fork_rows] or "none")
+        return {"session_id": session_id, "session_uuid": stem,
+                "target": target if isinstance(target, str) and target else None}
 
     # ------------------------------------------------------------------
     # Spec 180: move a session to another project
@@ -7255,6 +7596,7 @@ class AgentManager:
                       pinned_target=_UNSET,
                       clear_routed_by: bool = False,
                       manager_card=_UNSET,
+                      supervisor: dict | None = None,
                       sub_agent_account: tuple[str, str] | None = None) -> dict:
         """Update a session's display state in memory + on disk.
 
@@ -7301,6 +7643,8 @@ class AgentManager:
                 session.set_routed_by(None)
             if manager_card is not self._UNSET:
                 session.set_manager_card(manager_card)
+            if supervisor is not None:
+                session.set_supervisor(supervisor)
 
         # Live handle path: mutate in memory (also rewrites the meta line).
         for (pid, sid), handle in self._handles.items():
@@ -7498,6 +7842,9 @@ class AgentManager:
                 # Session worktree (2026-12-03): the branch mark. Absent for a
                 # session in the project folder, as on a disk entry.
                 **self._worktree_entry(getattr(handle.session, "worktree", None)),
+                # Supervisor mode's toggle; absent when off.
+                **({"supervisor": True} if read_supervisor_state(
+                    getattr(handle.session, "supervisor", None))["on"] else {}),
             })
         # Merge in disk-only sessions not currently hydrated in memory, so the
         # sidebar shows every persisted session log. In-memory entries above
@@ -8332,6 +8679,14 @@ class AgentManager:
                 raise
             except Exception:
                 logger.warning("eviction sweep iteration error", exc_info=True)
+            # Spec 232: an agent whose update waits, pinned chats included.
+            try:
+                if self._agent_updates is not None:
+                    await self._agent_updates.sweep(self.EVICTION_IDLE_TIMEOUT)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("agent update sweep error", exc_info=True)
             # Spec 175: the agent browser closes after its own idle period.
             try:
                 if self._browser_manager is not None:
@@ -8542,7 +8897,7 @@ class AgentManager:
             # broadcasts while it runs, so the reply the user already has
             # stays the reply.
             if msg.get("_kind") in ("memory_record", MEMORY_TIDY_KIND, ASK_CARD_KIND,
-                                    WORKER_RESULT_KIND):
+                                    WORKER_RESULT_KIND, OWN_AGENT_KIND):
                 return
             self._activity_translator.on_message(msg, project_id, session_id=session_id)
         return callback

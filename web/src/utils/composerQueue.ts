@@ -116,7 +116,7 @@ export function queueRows(
 /** The daemon's answer to POST /pending/send-now (2026-12-02). `sent` false
  *  with `queued` true: the worker did not take the message into its running
  *  turn and it is still waiting (`reason`: `turn_ended`, `timeout`,
- *  `not_steerable`). `fallback: 'stop_and_send'`: the worker could not take
+ *  `not_steerable`, `updating`). `fallback: 'stop_and_send'`: the worker could not take
  *  one at all, so its task was stopped and the message sent. */
 export interface SendNowAnswer {
   sent?: boolean;
@@ -139,6 +139,7 @@ export type SendNowNoticeKey =
   | 'chat.queued.refused.turnEnded'
   | 'chat.queued.refused.timeout'
   | 'chat.queued.refused.command'
+  | 'chat.queued.refused.updating'
   | 'chat.queued.fellBack';
 
 export function sendNowOutcome(res: SendNowAnswer | null | undefined): SendNowOutcome {
@@ -149,6 +150,8 @@ export function sendNowOutcome(res: SendNowAnswer | null | undefined): SendNowOu
       ? 'chat.queued.refused.timeout'
       : res.reason === 'not_steerable'
         ? 'chat.queued.refused.command'
+        : res.reason === 'updating'
+          ? 'chat.queued.refused.updating'
         : 'chat.queued.refused.turnEnded';
     return { dropRow: false, notice };
   }

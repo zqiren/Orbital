@@ -92,7 +92,7 @@ let historyStatusResponse: unknown = null;
 let historyTurnResponse: unknown = null;
 // Spec 156: POST /agents/{pid}/sessions/{sid}/fork — logged with its body;
 // the responder answers (or throws an ApiError) per test.
-const forkCalls: Array<{ path: string; body: { at: string; name: string } }> = [];
+const forkCalls: Array<{ path: string; body: { at?: string; name?: string; in_place?: boolean } }> = [];
 let forkResponder: (path: string) => unknown = () => ({ session_id: 'fork1', session_uuid: 'fork1', target: null });
 // Layout 2b: the composer's model picker reads GET /settings/sub-agents and
 // GET /settings on mount; the context ring reads GET /sessions/{sid}/context.
@@ -409,7 +409,6 @@ import {
 import type { Annotation } from '../utils/annotations';
 import { formatQuotes } from '../utils/annotations';
 import { markFreshSession } from '../utils/freshSession';
-import { __resetForkSendsForTests } from '../utils/editMessage';
 import { useAgent } from '../hooks/useAgent';
 import type { DisplayItem } from '../utils/chatTransform';
 import type { WorkerPanelTarget } from '../utils/dispatchCardsStore';
@@ -489,7 +488,6 @@ beforeEach(() => {
     if (k.startsWith('orbital.newWorktree.')) localStorage.removeItem(k);
   }
   __resetConversationModels();
-  __resetForkSendsForTests();
   __resetFileHistoryStores();
   __clearSkillCatalogCacheForTests();
   chatInitialResponse = { data: [], total: 0 };
@@ -2715,6 +2713,66 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     // The blank one stays, alone now: the plain one-ask card.
     expect(listed()).toEqual([]);
     expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('How many seats?');
+  });
+
+  it('the asks show one at a time: a tap on an option goes to the next, Previous and Next move without answering', async () => {
+    await withAsk([CHOICE, ASK, WHEN]);
+    const shown = () => [...container.querySelectorAll<HTMLElement>('[data-testid="ask-list-item"][data-current]')].map((el) => el.dataset.ask);
+    const count = () => container.querySelector('[data-testid="ask-list-count"]')!.textContent;
+    const nav = (which: 'back' | 'next') => container.querySelector<HTMLButtonElement>(`[data-testid="ask-list-${which}"]`)!;
+    expect(shown()).toEqual(['def456']);
+    expect(count()).toBe('1 / 3');
+    expect(nav('back').disabled).toBe(true);
+    expect(field('abc123').closest('section')!.className).toBe('hidden');
+    // Picked: the next ask shows, nothing is sent, and the choice is kept.
+    await press(option('def456', 'Hall'));
+    expect(shown()).toEqual(['abc123']);
+    expect(count()).toBe('2 / 3');
+    expect(sent).toEqual([]);
+    await press(nav('next'));
+    expect(shown()).toEqual(['fed789']);
+    expect(nav('next').disabled).toBe(true);
+    await press(nav('back'));
+    await press(nav('back'));
+    expect(shown()).toEqual(['def456']);
+    expect(option('def456', 'Hall').getAttribute('aria-pressed')).toBe('true');
+    // Clearing a choice stays on its ask.
+    await press(option('def456', 'Hall'));
+    expect(shown()).toEqual(['def456']);
+    // The one skipped stays open: Send delivers only the answered one.
+    await press(option('def456', 'Rooftop'));
+    await press(sendButton());
+    expect(sendCall().answering).toEqual({ id: 'def456', words: 'Rooftop' });
+  });
+
+  it('Enter shows the next ask and never sends while one is still without an answer', async () => {
+    await withAsk([ASK, CHOICE, WHEN]);
+    const shown = () => [...container.querySelectorAll<HTMLElement>('[data-testid="ask-list-item"][data-current]')].map((el) => el.dataset.ask);
+    const enter = async (box: HTMLElement) => {
+      await act(async () => {
+        box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      });
+      await frame();
+    };
+    await fill(field('abc123'), 'Keep them');
+    await enter(field('abc123'));
+    expect(shown()).toEqual(['def456']);
+    // Enter on an ask left blank goes on too; the last one wraps to the blank one.
+    await enter(field('def456'));
+    expect(shown()).toEqual(['fed789']);
+    await fill(field('fed789'), '40');
+    await enter(field('fed789'));
+    expect(shown()).toEqual(['def456']);
+    expect(sent).toEqual([]);
+    // The only blank one: Enter in it stays, and still sends nothing.
+    await enter(field('def456'));
+    expect(shown()).toEqual(['def456']);
+    expect(sent).toEqual([]);
+    // Every ask answered: now Enter sends them all.
+    await fill(field('def456'), 'Hall');
+    await enter(field('def456'));
+    await flushEffects();
+    expect((sendCall().answering as unknown as unknown[]).length).toBe(3);
   });
 
   it('a second tap clears an option; an option and words go together', async () => {
@@ -6706,8 +6764,8 @@ describe('ChatView: the reply carried by mark_task_complete', () => {
   });
 });
 
-// ─── Spec 156 (edit a sent message → fork) + 164 (Retry) ───────────────────
-describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
+// ─── Spec 156 + 230 (edit in place, fork) + 164 (Retry) ─────────────────────
+describe('ChatView: message actions (spec 156, 164, 230)', () => {
   const U1 = '2026-11-10T06:30:00.123456+00:00';
   const A1 = '2026-11-10T06:30:05.000000+00:00';
   const U2 = '2026-11-10T06:32:00.654321+00:00';
@@ -6765,17 +6823,18 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     expect(bubbles[1].contains(retry[0])).toBe(true);
   });
 
-  it('running: 修改 and 重试 are hidden, copy stays', async () => {
+  it('running: 修改, 重试 and 分叉 are hidden, copy stays', async () => {
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => undefined }, configurable: true, writable: true });
     seed([user('first', U1), reply('one', A1)]);
     await mount({ agentStatus: 'running' as never });
     expect(q('message-retry')).toHaveLength(0);
     expect(q('message-edit')).toHaveLength(0);
+    expect(q('message-fork')).toHaveLength(0);
     expect(q('user-message-copy')).toHaveLength(1);
     expect(q('agent-message-copy')).toHaveLength(1);
   });
 
-  it('automation runs, queue items and the Workbench pane get no 修改', async () => {
+  it('automation runs, queue items and a chat without the restore sheet get no 修改', async () => {
     seed([user("[Triggered by schedule 'Daily' (every day at 9)]\n\nsummarise", U1), reply('ok', A1)]);
     await mount();
     expect(q('message-edit')).toHaveLength(0);
@@ -6791,9 +6850,15 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     await mount({ sessionId: 's3', onUndoTurn: undefined });
     expect(q('message-edit')).toHaveLength(0);
     expect(q('message-retry')).toHaveLength(1);
+
+    // Editing stays in the chat, so it needs nobody to open another one.
+    __clearChatHistoryCacheForTests();
+    await mount({ sessionId: 's4', onOpenSession: undefined });
+    expect(q('message-edit')).toHaveLength(1);
+    expect(q('message-fork')).toHaveLength(0);
   });
 
-  it('重试 resends the latest input raw, to its original target, in this session — no fork, draft kept', async () => {
+  it('重试 resends the latest input raw, to its original target, in this session, marked — no bubble, no cut, draft kept', async () => {
     seed([user('first', U1), reply('one', A1), user(`${ATT}check x`, U2, 'codex'), reply('done', A2, 'codex')]);
     await mount();
     await act(async () => { typeInComposer('my unsent draft'); });
@@ -6814,6 +6879,8 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     expect(sid).toBe('s1');
     expect(pinned).toBe(true);
     expect(skill).toBeUndefined();
+    expect(injectCalls[0][13]).toBe(true); // retry
+    expect(q('user-message')).toHaveLength(2);
     expect(forkCalls).toHaveLength(0);
     expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('my unsent draft');
   });
@@ -6830,6 +6897,111 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     expect(bubbles).toHaveLength(2);
     expect(bubbles[1].querySelector('[data-testid="message-edit"]')).toBeNull();
     expect(q('message-retry')).toHaveLength(0);
+    expect(injectCalls[0][13]).toBeUndefined();
+  });
+
+  const retried = (content: string, timestamp: string, target?: string) => ({
+    ...user(content, timestamp, target), _meta: { retry: true },
+  });
+
+  it('a retried message is drawn once, from history and from another window; typed twice, twice', async () => {
+    seed([user('continue', U1), reply('one', A1), user('continue', U2), retried('continue', A2)]);
+    await mount();
+    expect(q('user-message')).toHaveLength(2);
+    const echo = { project_id: 'p1', session_id: 's1', nonce: 'theirs', content: 'continue' };
+    await act(async () => { emitWs('chat.user_message', { ...echo, timestamp: '2026-11-10T06:40:00+00:00', retry: true }); });
+    expect(q('user-message')).toHaveLength(2);
+    await act(async () => { emitWs('chat.user_message', { ...echo, nonce: 'x', timestamp: '2026-11-10T06:41:00+00:00' }); });
+    expect(q('user-message')).toHaveLength(3);
+  });
+
+  it('after a retry: every attempt stays, the one 重试 sits under the newest and resends the original', async () => {
+    seed([
+      user('go', U1, 'codex'), reply('same answer', A1, 'codex'),
+      retried('go', U2, 'codex'), reply('same answer', A2, 'codex'),
+    ]);
+    await mount();
+    expect(q('user-message')).toHaveLength(1);
+    // Identical replies are two attempts, not one reply drawn twice.
+    const agents = q('agent-message');
+    expect(agents).toHaveLength(2);
+    const retry = q('message-retry');
+    expect(retry).toHaveLength(1);
+    expect(agents[1].contains(retry[0])).toBe(true);
+    await act(async () => { retry[0].click(); });
+    await flushEffects();
+    expect(injectCalls[0].slice(1, 3)).toEqual(['go', 'codex']);
+    // 修改 on the bubble cuts at the original, so every attempt goes.
+    await openEditorOn(0, 'go on');
+    await sendEdit();
+    expect(forkCalls[0].body).toEqual({ at: U1, in_place: true });
+    expect(q('agent-message')).toHaveLength(0);
+  });
+
+  it('a retry with no reply yet keeps 重试 under the user bubble', async () => {
+    seed([user('go', U1), retried('go', U2)]);
+    await mount();
+    expect(q('user-message')).toHaveLength(1);
+    expect(q('user-message')[0].contains(q('message-retry')[0])).toBe(true);
+  });
+
+  describe('分叉 (spec 230 §5.3)', () => {
+    const A1b = '2026-11-10T06:30:09.000000+00:00';
+    const hhmm = (iso: string) => {
+      const d = new Date(iso);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+
+    it('one per turn, under its last reply; cuts before the next user row, a hidden retry included', async () => {
+      sessionsListResponse = [{ session_id: 's1', session_uuid: 's1', name: '合同审阅 · 改自 09:00', pinned_target: null }];
+      seed([
+        user('go', U1), reply('one', A1, 'codex'), reply('one more', A1b),
+        retried('go', U2), reply('two', A2),
+      ]);
+      const props = await mount();
+      const agents = q('agent-message');
+      expect(agents.map((a) => a.querySelectorAll('[data-testid="message-fork"]').length)).toEqual([0, 1, 1]);
+      expect(q('user-message')[0].querySelector('[data-testid="message-fork"]')).toBeNull();
+      await act(async () => { typeInComposer('my unsent draft'); });
+      await act(async () => { q('message-fork')[0].click(); });
+      await flushEffects();
+      expect(forkCalls[0]).toEqual({
+        path: '/api/v2/agents/p1/sessions/s1/fork',
+        body: { at: U2, name: `合同审阅 · fork ${hhmm(A1b)}` },
+      });
+      expect(props.onOpenSession).toHaveBeenCalledWith('fork1');
+      // The newest reply: the whole chat.
+      await act(async () => { q('message-fork')[1].click(); });
+      await flushEffects();
+      expect(forkCalls[1].body).toEqual({ name: `合同审阅 · fork ${hhmm(A2)}` });
+      expect(injectCalls).toHaveLength(0);
+    });
+
+    it('a bubble that is not in the log yet is no place to cut', async () => {
+      injectMessageMock = async () => { throw new Error('boom'); };
+      seed([user('first', U1), reply('one', A1)]);
+      await mount();
+      await act(async () => { typeInComposer('new one'); });
+      await act(async () => { (container.querySelector('button[aria-label="Send"]') as HTMLButtonElement).click(); });
+      await flushEffects();
+      expect(q('user-message')).toHaveLength(2);
+      await act(async () => { q('message-fork')[0].click(); });
+      await flushEffects();
+      expect(forkCalls[0].body).not.toHaveProperty('at');
+    });
+
+    it('409 and any other failure say so and open nothing', async () => {
+      const { ApiError } = await import('../config');
+      seed([user('first', U1), reply('one', A1)]);
+      const props = await mount();
+      for (const [code, text] of [[409, 'Running. Stop it to fork'], [503, "Couldn't fork"]] as const) {
+        forkResponder = () => { throw new ApiError(code, 'x'); };
+        await act(async () => { q('message-fork')[0].click(); });
+        await flushEffects();
+        expect(container.querySelector('[data-testid="chat-action-toast"]')?.textContent).toBe(text);
+      }
+      expect(props.onOpenSession).not.toHaveBeenCalled();
+    });
   });
 
   async function openEditorOn(index: number, text?: string) {
@@ -6846,45 +7018,89 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     return input;
   }
 
-  it('editor send: no changed files → fork with {at, name}, open it, send the rebuilt content there with its target', async () => {
-    sessionsListResponse = [{ session_id: 's1', session_uuid: 's1', name: '合同审阅 · 改自 09:00', pinned_target: null }];
-    seed([user('first', U1), reply('one', A1), user(`${ATT}old words`, U2, 'codex'), reply('done', A2, 'codex')]);
-    forkResponder = () => ({ session_id: 'fork1', session_uuid: 'fork1', target: 'codex' });
-    const props = await mount();
-    const input = await openEditorOn(1, 'new words');
-    expect(input.value).toBe('new words');
+  async function sendEdit() {
     await act(async () => {
       (container.querySelector('[data-testid="message-editor-send"]') as HTMLButtonElement).click();
     });
     await flushEffects();
+  }
+  const bubbles = () => q('user-message').map((b) => b.querySelector('.float-bubble')?.textContent);
+  const composer = () => container.querySelector('textarea') as HTMLTextAreaElement;
+  const rewound = (at: string, session_id = 's1') => ({ type: 'chat.rewound', project_id: 'p1', session_id, at });
+
+  it('editor send: no changed files → cut this session in place, send the rebuilt content here with its target', async () => {
+    seed([user('first', U1), reply('one', A1), user(`${ATT}old words`, U2, 'codex'), reply('done', A2, 'codex')]);
+    forkResponder = () => ({ session_id: 's1', session_uuid: 's1', target: 'codex' });
+    const props = await mount();
+    await openEditorOn(1, 'new words');
+    await sendEdit();
     // The 065 turn route was asked for the span from the edited row to now.
     const turnAsk = apiCalls.find((p) => p.includes('/files/history/turn'))!;
     expect(turnAsk).toContain('session_id=s1');
     expect(turnAsk).toContain(`from_ts=${encodeURIComponent(U2)}`);
-    expect(turnAsk).toContain('to_ts=');
     expect(props.onUndoTurn).not.toHaveBeenCalled();
-    expect(forkCalls).toHaveLength(1);
-    expect(forkCalls[0].path).toBe('/api/v2/agents/p1/sessions/s1/fork');
-    expect(forkCalls[0].body.at).toBe(U2);
-    const hhmm = `${String(new Date(U2).getHours()).padStart(2, '0')}:${String(new Date(U2).getMinutes()).padStart(2, '0')}`;
-    // A fork of a fork keeps one suffix.
-    expect(forkCalls[0].body.name).toBe(`合同审阅 · edited ${hhmm}`);
-    expect(props.onOpenSession).toHaveBeenCalledWith('fork1');
-    expect(injectCalls).toHaveLength(0); // waits for the fork's history
-
-    // The parent moves the route; the fork's history loads; the send goes.
-    await mount({ ...props, sessionId: 'fork1' });
+    expect(forkCalls).toEqual([
+      { path: '/api/v2/agents/p1/sessions/s1/fork', body: { at: U2, in_place: true } },
+    ]);
+    expect(props.onOpenSession).not.toHaveBeenCalled();
     expect(injectCalls).toHaveLength(1);
     const [, content, target, , attachments, sid, pinned, skill] = injectCalls[0];
-    expect(content).toBe(`${ATT}new words`);
-    expect(target).toBe('codex');
+    expect([content, target, sid, pinned]).toEqual([`${ATT}new words`, 'codex', 's1', true]);
     expect(attachments).toBeUndefined();
     expect(skill).toBeUndefined();
-    expect(sid).toBe('fork1');
-    expect(pinned).toBe(true);
+    expect(injectCalls[0][13]).toBeUndefined(); // an ordinary send
+    // The old message and its answer are gone, the edited one is there once,
+    // also after the event for the same cut arrives.
+    await act(async () => { emitWs('chat.rewound', rewound(U2)); });
+    expect(bubbles()).toHaveLength(2);
+    expect(bubbles()[1]).toContain('new words');
+    expect(q('agent-message')).toHaveLength(1);
+    expect(q('message-editor-input')).toHaveLength(0);
   });
 
-  it('fork 409 → the busy toast, the editor stays with the text, nothing is sent', async () => {
+  it('the event before the answer: the same single cut', async () => {
+    seed([user('first', U1), reply('one', A1), user('second', U2), reply('two', A2)]);
+    forkResponder = async () => {
+      emitWs('chat.rewound', rewound(U2));
+      return { session_id: 's1', session_uuid: 's1', target: null };
+    };
+    await mount();
+    await openEditorOn(1, 'edited');
+    await sendEdit();
+    expect(bubbles()).toEqual(['first', 'edited']);
+  });
+
+  it('editing the first message leaves only the edited one', async () => {
+    seed([user('first', U1), reply('one', A1)]);
+    forkResponder = () => ({ session_id: 's1', session_uuid: 's1', target: null });
+    await mount();
+    await openEditorOn(0, 'edited');
+    await sendEdit();
+    expect(bubbles()).toEqual(['edited']);
+    expect(q('agent-message')).toHaveLength(0);
+  });
+
+  it('the user opened another session while the cut ran: it is sent, and nothing is drawn in the open one', async () => {
+    seed([user('first', U1), reply('one', A1)]);
+    let answer: (v: unknown) => void = () => {};
+    forkResponder = () => new Promise((resolve) => { answer = resolve; });
+    injectMessageMock = async () => { throw new Error('boom'); };
+    const props = await mount();
+    await openEditorOn(0, 'edited');
+    await sendEdit();
+    await mount({ ...props, sessionId: 's2' });
+    expect(bubbles()).toEqual(['first']); // s2's own history (same seed)
+    await act(async () => answer({ session_id: 's1', session_uuid: 's1', target: null }));
+    await flushEffects();
+    expect(injectCalls[0][5]).toBe('s1');
+    expect(bubbles()).toEqual(['first']);
+    expect(composer().value).toBe('');
+    // The send failed: the words wait in s1's own composer.
+    await mount({ ...props, sessionId: 's1' });
+    expect(composer().value).toBe('edited');
+  });
+
+  it('409 → the busy toast, nothing is cut, the editor stays with the text, nothing is sent', async () => {
     seed([user('first', U1), reply('one', A1)]);
     const { ApiError } = await import('../config');
     forkResponder = () => { throw new ApiError(409, 'session_running'); };
@@ -6898,11 +7114,12 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     expect(container.querySelector('[data-testid="chat-action-toast"]')?.textContent).toBe('Running. Stop it to edit');
     const input = container.querySelector('[data-testid="message-editor-input"]') as HTMLTextAreaElement;
     expect(input.value).toBe('changed');
+    expect(q('agent-message')).toHaveLength(1);
     expect(props.onOpenSession).not.toHaveBeenCalled();
     expect(injectCalls).toHaveLength(0);
   });
 
-  it('files changed after the message → 065’s sheet first; the fork waits for it (restore → fork → send)', async () => {
+  it('files changed after the message → 065’s sheet first; the cut waits for it (restore → cut → send)', async () => {
     seed([user('first', U1), reply('one', A1)]);
     historyTurnResponse = {
       status: 'watching', session_id: 's1',
@@ -6924,11 +7141,13 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     expect(typeof ref.toTs).toBe('string');
     // The editor is still there behind the sheet (× returns to it).
     expect(container.querySelector('[data-testid="message-editor-input"]')).not.toBeNull();
-    // The sheet restored everything checked: now fork, then send.
+    // The sheet restored everything checked: now cut, then send.
+    expect(q('agent-message')).toHaveLength(1);
     await act(async () => ref.edit.onProceed());
     await flushEffects();
     expect(forkCalls).toHaveLength(1);
-    expect(props.onOpenSession).toHaveBeenCalledWith('fork1');
+    expect(forkCalls[0].body).toEqual({ at: U1, in_place: true });
+    expect(injectCalls).toHaveLength(1);
   });
 
   it('memory-only changes or unavailable history open no sheet', async () => {
@@ -6995,21 +7214,108 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
     });
   });
 
-  it('a failed send in the fork puts the edited words back in its composer', async () => {
+  it('a failed send after the cut puts the words in the composer, after a draft', async () => {
     seed([user('first', U1), reply('one', A1)]);
     injectMessageMock = async () => { throw new Error('boom'); };
-    const props = await mount();
+    await mount();
+    await act(async () => { typeInComposer('my draft'); });
     await openEditorOn(0, 'edited words');
-    await act(async () => {
-      (container.querySelector('[data-testid="message-editor-send"]') as HTMLButtonElement).click();
-    });
-    await flushEffects();
-    await mount({ ...props, sessionId: 'fork1' });
+    await sendEdit();
     expect(injectCalls).toHaveLength(1);
     expect(container.textContent).toContain('Failed to send message');
-    // The editor closed with the fork; the one textarea left is the composer.
+    // The editor closed; the one textarea left is the composer.
     expect(container.querySelectorAll('textarea')).toHaveLength(1);
-    expect((container.querySelector('textarea') as HTMLTextAreaElement).value).toBe('edited words');
+    expect(composer().value).toMatch(/^my draft\n+edited words$/);
+  });
+
+  it('the cut happened but its answer was lost: the words go to the composer', async () => {
+    seed([user('first', U1), reply('one', A1)]);
+    forkResponder = async () => {
+      emitWs('chat.rewound', rewound(U1));
+      throw new Error('network');
+    };
+    await mount();
+    await openEditorOn(0, 'edited words');
+    await sendEdit();
+    expect(injectCalls).toHaveLength(0);
+    expect(composer().value).toBe('edited words');
+  });
+
+  describe('chat.rewound in a window that did not edit', () => {
+    const cutTail = { data: [user('first', U1), reply('one', A1)], total: 2 };
+
+    it('drops the rows from the cut on; another session keeps its own', async () => {
+      seed([user('first', U1), reply('one', A1), user('second', U2), reply('two', A2)]);
+      await mount();
+      await act(async () => { emitWs('chat.rewound', rewound(U2, 'other')); });
+      expect(bubbles()).toEqual(['first', 'second']);
+      await act(async () => { emitWs('chat.rewound', rewound(U2)); });
+      expect(bubbles()).toEqual(['first']);
+      expect(q('agent-message')).toHaveLength(1);
+    });
+
+    it('a row it has not loaded: everything goes and the history is read again, also while a turn runs', async () => {
+      seed([user('second', U2), reply('two', A2)]);
+      await mount({ agentStatus: 'running' as never });
+      let release: () => void = () => {};
+      chatResponseGate = new Promise((resolve) => { release = resolve; });
+      chatInitialResponse = { data: [user('edited', U2)], total: 1 };
+      await act(async () => { emitWs('chat.rewound', rewound(U1)); });
+      expect(bubbles()).toEqual([]);
+      // The new turn's own row arrives first and must not stop the answer.
+      await act(async () => {
+        emitWs('chat.user_message', { project_id: 'p1', session_id: 's1', nonce: 'x', content: 'live', timestamp: A2 });
+      });
+      await act(async () => { release(); });
+      await flushEffects();
+      expect(bubbles()).toEqual(['edited']);
+    });
+
+    it('a history load that started before the cut is read again', async () => {
+      seed([user('first', U1), reply('one', A1), user('second', U2), reply('two', A2)]);
+      const before = chatInitialResponse;
+      const waiting: Array<(v: typeof before) => void> = [];
+      chatResponder = () => new Promise((resolve) => { waiting.push(resolve); }) as never;
+      await mount();
+      expect(waiting).toHaveLength(1);
+      // A window with nothing on screen yet: the row is not loaded.
+      await act(async () => { emitWs('chat.rewound', rewound(U2)); });
+      await act(async () => waiting[0](before));
+      await flushEffects();
+      expect(bubbles()).toEqual([]);
+      await act(async () => waiting.slice(1).forEach((w) => w(cutTail)));
+      await flushEffects();
+      expect(bubbles()).toEqual(['first']);
+    });
+
+    it('a refresh or an older page that started before the cut is dropped', async () => {
+      const older = user('older', '2026-11-10T06:00:00+00:00');
+      chatInitialResponse = { data: [user('first', U1), reply('one', A1), user('second', U2)], total: 200 };
+      await mount();
+      const before = chatInitialResponse;
+      const waiting: Array<{ path: string; resolve: (v: typeof before) => void }> = [];
+      chatResponder = (path: string) => new Promise((resolve) => { waiting.push({ path, resolve }); }) as never;
+      // The refresh a worker's end fires, and "Load earlier".
+      await act(async () => {
+        emitWs('sub_agent.completed', { project_id: 'p1', session_id: 's1', handle: 'codex' });
+      });
+      const more = Array.from(container.querySelectorAll('button')).find((b) => /earlier/i.test(b.textContent ?? ''))!;
+      await act(async () => { more.click(); });
+      const started = waiting.splice(0);
+      expect(started.some((w) => w.path.includes('offset='))).toBe(true);
+      expect(started.some((w) => !w.path.includes('offset='))).toBe(true);
+      await act(async () => { emitWs('chat.rewound', rewound(U2)); });
+      expect(bubbles()).toEqual(['first']);
+      await act(async () => started.forEach((w) => w.resolve(
+        w.path.includes('offset=') ? { data: [older], total: 200 } : before)));
+      await flushEffects();
+      expect(bubbles()).toEqual(['first']);
+      // The refresh asked again; its answer is from after the cut.
+      expect(waiting.length).toBeGreaterThan(0);
+      await act(async () => waiting.splice(0).forEach((w) => w.resolve(cutTail)));
+      await flushEffects();
+      expect(bubbles()).toEqual(['first']);
+    });
   });
 });
 
@@ -9490,5 +9796,90 @@ describe('Session worktree toggle (2026-12-16)', () => {
     await viewProject('wt-g');
     await flushEffects();
     expect(toggle()).toBeNull();
+  });
+});
+
+describe('Supervisor mode toggle', () => {
+  const AGENTS = [{ slug: 'claude-code', name: 'Claude Code' }, { slug: 'codex', name: 'Codex' }];
+  const ready = (slug: string, ok = true) => ({ slug, name: slug, installed: true, ready: ok });
+  const row = (over: object = {}) => ({
+    session_id: 's1', session_uuid: 's1', status: 'idle', last_terminal_event: null, pinned_target: null, ...over,
+  });
+  const toggle = () => container.querySelector('[data-testid="composer-supervisor"]') as HTMLButtonElement | null;
+  const pressed = () => toggle()!.getAttribute('aria-pressed');
+  async function show(agents = AGENTS, list = [ready('claude-code'), ready('codex')], over: object = {}) {
+    setAgentAvailability(list);
+    sessionsListResponse = [row(over)];
+    await renderChat({ sessionId: 's1', agents });
+    await flushEffects();
+  }
+  async function send(text: string) {
+    await act(async () => { typeInComposer(text); });
+    await act(async () => { (container.querySelector('button[aria-label="Send"]') as HTMLButtonElement).click(); });
+    await flushEffects();
+  }
+  // injectMessage(..., routedBy, worktree, todoId, supervisor)
+  const sent = (i: number) => injectCalls[i][12];
+
+  it('is there in a started session (where the worktree toggle is gone), off, with the same look', async () => {
+    worktreesResponder = () => ({ available: true, can_create: true });
+    await show();
+    expect(container.querySelector('[data-testid="composer-folder"]')).toBeNull();
+    expect(pressed()).toBe('false');
+    await send('hello');
+    expect(sent(0)).toBeUndefined();
+    expect(toggle()).not.toBeNull();
+  });
+
+  it('a move goes out with the next send, and stays on', async () => {
+    await show();
+    await act(async () => { toggle()!.click(); });
+    expect(pressed()).toBe('true');
+    await send('one');
+    expect(sent(0)).toBe(true);
+    expect(pressed()).toBe('true');
+  });
+
+  it('shows what the session has stored, and turning it off is sent', async () => {
+    await show(AGENTS, undefined, { supervisor: true });
+    expect(pressed()).toBe('true');
+    await send('one');
+    expect(sent(0)).toBeUndefined();
+    await act(async () => { toggle()!.click(); });
+    expect(pressed()).toBe('false');
+    await send('two');
+    expect(sent(1)).toBe(false);
+  });
+
+  it('a move made while the list still lags the last send is kept', async () => {
+    await show();
+    await act(async () => { toggle()!.click(); });
+    await send('one');
+    await act(async () => { toggle()!.click(); });
+    await flushEffects();
+    expect(pressed()).toBe('false');
+    sessionsListResponse = [row({ supervisor: true })];
+    await act(async () => { emitWs('agent.status', { type: 'agent.status', project_id: 'p1', session_id: 's1', status: 'idle' }); });
+    await flushEffects();
+    expect(pressed()).toBe('false');
+    await send('two');
+    expect(sent(1)).toBe(false);
+  });
+
+  it('is there with no other agent: the agent has its own sub-agents', async () => {
+    await show([], []);
+    expect(toggle()).not.toBeNull();
+  });
+
+  it('sits right after the worktree toggle, with its look and a sentence on hover', async () => {
+    worktreesResponder = () => ({ available: true, can_create: true });
+    setAgentAvailability([ready('claude-code')]);
+    sessionsListResponse = [];
+    await renderChat({ agents: AGENTS });
+    await flushEffects();
+    const worktree = container.querySelector('[data-testid="composer-folder"]') as HTMLElement;
+    expect(worktree).not.toBeNull();
+    expect(worktree.nextElementSibling).toBe(toggle());
+    expect(toggle()!.className).toBe(worktree.className);
   });
 });

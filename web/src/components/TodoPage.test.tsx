@@ -200,6 +200,128 @@ describe('To-do page', () => {
     expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'scratch', sessionId: 'NEW1' });
   });
 
+  describe('the question card', () => {
+    const ASKS = [
+      todo({ project_id: 'proj-a', id: 'c00001', text: 'Buy the slot?', options: ['buy', 'skip'], order: 4, session_id: 'S1', session_name: 'Outreach', agent: 'codex' }),
+      todo({ project_id: 'proj-a', id: 'c00002', text: 'Which cover?', order: 3, session_id: 'S1', session_name: 'Outreach', agent: 'codex' }),
+      todo({ project_id: 'proj-a', id: 'c00003', text: 'Resume the pause?', order: 2, session_id: 'S9', session_name: 'Daily run' }),
+      todo({ project_id: 'proj-a', id: 'c00004', text: 'Sort the old notes?', detail: 'A full copy is kept.', options: ['Sort them', 'Leave them'], order: 1 }),
+      todo({ project_id: 'scratch', id: 'aaaaa1', text: 'Renew the domain' }),
+    ];
+    const BODY = { rows: [] as WorkbenchFeedRow[], todos: ASKS, ticked: [] as TodoEntry[] };
+    const q = () => screen.getByTestId('todo-question');
+    const shows = (text: string) => expect(within(q()).getByText(text)).toBeInTheDocument();
+    const field = () => within(q()).getByTestId('todo-field');
+    const options = () => within(q()).queryAllByTestId('todo-option');
+    const count = () => screen.getByTestId('todo-question-count').textContent;
+    const next = () => fireEvent.click(screen.getByTestId('todo-question-next'));
+
+    it('shows one question at a time, with who asked; a plain to-do is not a question; the cards carry no field', async () => {
+      const { setRoute } = await renderPage({}, BODY);
+      shows('Buy the slot?');
+      expect(count()).toBe('1 / 4');
+      expect(options().map((o) => o.textContent)).toEqual(['buy', 'skip']);
+      expect(within(q()).queryByText('Which cover?')).toBeNull();
+      expect(screen.queryByTestId('todo-send')).toBeNull();
+      expect(cards()).toHaveLength(5);
+      expect(cards().some((c) => within(c).queryByTestId('todo-field'))).toBe(false);
+      fireEvent.click(screen.getByTestId('todo-question-session'));
+      expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'proj-a', sessionId: 'S1' });
+    });
+
+    it('a tap on a choice selects it and goes to the next question; Back returns to it selected; a second tap clears it', async () => {
+      await renderPage({}, BODY);
+      fireEvent.click(options()[1]);
+      shows('Which cover?');
+      expect(count()).toBe('2 / 4');
+      expect(apiMock.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+      expect(screen.getByTestId('todo-send')).toHaveTextContent('Send answer');
+      fireEvent.click(screen.getByTestId('todo-question-back'));
+      shows('Buy the slot?');
+      expect(options()[1]).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(options()[1]);
+      shows('Buy the slot?');
+      expect(screen.queryByTestId('todo-send')).toBeNull();
+    });
+
+    it('one Send delivers every answer: one message per conversation, the session-less ask to its own route; skipped ones stay', async () => {
+      const injects: Record<string, unknown>[] = [];
+      let answered: unknown = null;
+      await renderPage({
+        'POST /api/v2/agents/proj-a/inject': (init) => { injects.push(JSON.parse(init!.body!)); return { status: 'started' }; },
+        'POST /api/v2/workbench/proj-a/asks/c00004/answer': (init) => { answered = JSON.parse(init!.body!); return { status: 'ok', closed: true }; },
+      }, BODY);
+      fireEvent.click(options()[1]);                                   // Buy the slot? -> skip
+      fireEvent.change(field(), { target: { value: 'the blue one' } }); // Which cover?
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      shows('Resume the pause?');
+      next();                                                          // left blank
+      shows('Sort the old notes?');
+      shows('A full copy is kept.');
+      expect(screen.getByTestId('todo-question-next')).toBeDisabled();
+      fireEvent.click(options()[0]);                                   // the last one: stays
+      shows('Sort the old notes?');
+      // Enter with a question still blank shows it and sends nothing.
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      shows('Resume the pause?');
+      expect(injects).toHaveLength(0);
+      expect(screen.getByTestId('todo-send')).toHaveTextContent('Send 3 answers');
+      fireEvent.click(screen.getByTestId('todo-send'));
+      await screen.findByText('Sent');
+      expect(injects).toHaveLength(1);
+      expect(injects[0]).toMatchObject({
+        session_id: 'S1', target: 'codex', pinned: true,
+        content: '[Answer to ask c00001, already closed: "Buy the slot?"]\nskip\n\n'
+          + '[Answer to ask c00002, already closed: "Which cover?"]\nthe blue one',
+        ask_answers: [{ id: 'c00001', answer: 'skip' }, { id: 'c00002', answer: 'the blue one' }],
+      });
+      expect(answered).toEqual({ answer: 'Sort them' });
+      // The answered ones are off the list; the skipped one is the question left.
+      await waitFor(() => expect(cards().map((c) => c.getAttribute('data-key'))).toEqual(['scratch/aaaaa1', 'proj-a/c00003']));
+      shows('Resume the pause?');
+      expect(count()).toBe('');
+      expect(screen.queryByTestId('todo-send')).toBeNull();
+    });
+
+    it("Enter on the last question sends; to Orbital's own conversation it carries no target; an IME commit does neither", async () => {
+      const injects: Record<string, unknown>[] = [];
+      await renderPage({
+        'POST /api/v2/agents/proj-a/inject': (init) => { injects.push(JSON.parse(init!.body!)); return { status: 'started' }; },
+      }, { ...BODY, todos: [ASKS[2]] });
+      fireEvent.change(field(), { target: { value: 'okay' } });
+      fireEvent.keyDown(field(), { key: 'Enter', keyCode: 229 });
+      fireEvent.keyDown(field(), { key: 'Enter', shiftKey: true });
+      expect(injects).toHaveLength(0);
+      fireEvent.keyDown(field(), { key: 'Enter' });
+      await screen.findByText('Sent');
+      expect(injects).toHaveLength(1);
+      expect(injects[0]).toMatchObject({ session_id: 'S9', ask_id: 'c00003', ask_answer: 'okay' });
+      expect(injects[0]).not.toHaveProperty('target');
+      expect(injects[0]).not.toHaveProperty('ask_answers');
+      await waitFor(() => expect(screen.queryByTestId('todo-question')).toBeNull());
+    });
+
+    it('an answer that could not be sent stays in the card', async () => {
+      await renderPage({
+        'POST /api/v2/agents/proj-a/inject': () => { throw new Error('offline'); },
+      }, { ...BODY, todos: [ASKS[1]] });
+      fireEvent.change(field(), { target: { value: 'the blue one' } });
+      fireEvent.click(screen.getByTestId('todo-send'));
+      await screen.findByText('Failed to send message. Please try again.');
+      expect(field()).toHaveValue('the blue one');
+      expect(screen.getByTestId('todo-send')).toBeEnabled();
+    });
+
+    it('a page with no question has no card', async () => {
+      await renderPage();
+      // "Pick the cover" has a session, so it is a question; the plain one alone is not.
+      expect(screen.getByTestId('todo-question')).toBeInTheDocument();
+      cleanup();
+      await renderPage({}, { rows: [], todos: [TODOS[0]], ticked: [] });
+      expect(screen.queryByTestId('todo-question')).toBeNull();
+    });
+  });
+
   it('an empty page is the add line alone', async () => {
     await renderPage({}, { rows: [], todos: [], ticked: [] });
     expect(screen.getByTestId('todo-add')).toBeInTheDocument();

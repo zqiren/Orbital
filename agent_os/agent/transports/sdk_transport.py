@@ -86,6 +86,10 @@ except ImportError:
 #: Terminal task statuses on ``task_updated`` / ``task_notification``.
 _TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "killed", "stopped"})
 
+#: How an own agent's card ends, by its terminal task status (spec 241).
+_OWN_AGENT_END = {"completed": "completed", "failed": "error",
+                  "killed": "stopped", "stopped": "stopped"}
+
 try:
     # Not re-exported by the package; same ``()`` sentinel so a move degrades
     # to "every consumer error is checked against the reader".
@@ -253,8 +257,7 @@ class SDKTransport(AgentTransport):
     # tool_input (pipe_transport.py / acp_sdk_transport.py) and stay two-state.
     supports_background_status = True
 
-    def __init__(self, system_prompt: str | None = None,
-                 resume_session_id: str | None = None, model: str | None = None,
+    def __init__(self, resume_session_id: str | None = None, model: str | None = None,
                  effort: str | None = None, dispatch_mcp: dict | None = None,
                  fork_session: bool = False, resume_session_at: str | None = None,
                  ephemeral: bool = False, permission_mode: str | None = None,
@@ -372,6 +375,15 @@ class SDKTransport(AgentTransport):
         # task id → the tool call that started it (dedupes the chip against
         # the BackgroundWorkRegistry's record of the same shell).
         self._background_tool_ids: dict[str, str] = {}
+        # Spec 241: the agents Claude Code started itself (its Agent tool):
+        # the Agent call's id, which labels each of the agent's messages
+        # (also when it is continued later), → its task id; and the task ids
+        # of those running now.
+        self._own_agents: dict[str, str] = {}
+        self._own_agents_running: set[str] = set()
+        # Agent call id → the model asked for, until its task_started (which
+        # does not name one).
+        self._agent_call_models: dict[str, str] = {}
         # The blocking send() variant rides the same reader: it awaits this
         # future (resolved by the dispatch-origin boundary) and returns the
         # message text collected while the dispatch was pending.
@@ -416,9 +428,6 @@ class SDKTransport(AgentTransport):
         # SDK's anyio process handle, kept only for best-effort FD close.
         self._proc = None
         self._raw_proc = None
-        # Optional system prompt. Forwarded to ClaudeAgentOptions(system_prompt=...)
-        # at start() time. Used by sub-agent inheritance flow.
-        self._system_prompt: str | None = system_prompt
         # Spec 161: ``{"url", "token"}`` of the daemon's dispatch MCP endpoint
         # when this worker sits at the top of its session, else None. The
         # token travels only as the server's Authorization header.
@@ -506,6 +515,35 @@ class SDKTransport(AgentTransport):
             pass
         return False, None
 
+    @staticmethod
+    def prompts_around(native_path: str, at_uuid: str | None) -> tuple[list[str], list[str]]:
+        """The texts of the native log's user entries ``(up to and including
+        the entry at_uuid, after it)``: what a fork cut there keeps and what
+        it drops. Everything is kept when ``at_uuid`` is None. Read-only;
+        raises ``OSError`` when the log cannot be read."""
+        kept: list[str] = []
+        dropped: list[str] = []
+        into = kept
+        with open(native_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                if entry.get("type") == "user":
+                    content = (entry.get("message") or {}).get("content")
+                    if isinstance(content, list):
+                        content = "\n".join(
+                            b["text"] for b in content
+                            if isinstance(b, dict) and isinstance(b.get("text"), str))
+                    if isinstance(content, str):
+                        into.append(content)
+                if at_uuid and entry.get("uuid") == at_uuid:
+                    into = dropped
+        return kept, dropped
+
     # ── Spec 224: the end-of-turn record runs on a throwaway fork ─────────
 
     #: Claude Code's tools a record fork may run without restriction: they
@@ -545,7 +583,6 @@ class SDKTransport(AgentTransport):
         if not self._session_id or not cut:
             raise RuntimeError("no finished turn to fork from")
         fork = SDKTransport(
-            system_prompt=self._system_prompt,
             resume_session_id=self._session_id, fork_session=True,
             resume_session_at=cut,
             model=self._model, effort=self._effort,
@@ -660,15 +697,16 @@ class SDKTransport(AgentTransport):
             # downscales images, so 16 MiB is headroom, not a licence.
             max_buffer_size=16 * 1024 * 1024,
         )
-        if self._system_prompt is not None:
-            # Re-rendered per dispatch; idempotent on resume — the append is
-            # per-connection config, never persisted into the session
-            # transcript, so resuming with a fresh render does not duplicate.
+        if not self._ephemeral and self._record_fork is None:
+            # Spec 241: an own agent's text (its report) for its card. The
+            # CLI sends only its tool calls without this.
+            options_kwargs["forward_subagent_text"] = True
+        if not self._ephemeral:
+            # Claude Code's own system prompt, nothing added (spec 229). It
+            # must be asked for: with no value the SDK passes
+            # ``--system-prompt ""`` and the worker would have none.
             options_kwargs["system_prompt"] = {
-                "type": "preset",
-                "preset": "claude_code",
-                "append": self._system_prompt,
-            }
+                "type": "preset", "preset": "claude_code"}
         if self._resume_session_id is not None:
             options_kwargs["resume"] = self._resume_session_id
         if self._fork_session:
@@ -919,11 +957,11 @@ class SDKTransport(AgentTransport):
         done = self._dispatch_done
         if done is None:
             return "(no response)"
-        try:
-            await done
-        except asyncio.CancelledError:
-            raise
+        cause = await done
         parts, self._dispatch_text = self._dispatch_text, []
+        if self._ephemeral and cause != "success":
+            # Half an answer of a failed turn is not an answer.
+            return f"Error: the turn did not complete ({cause})"
         if not parts:
             return "(no response)"
         return "\n".join(parts)
@@ -1194,9 +1232,91 @@ class SDKTransport(AgentTransport):
     def _forget_background_agents(self) -> None:
         """The CLI process is gone, and its background agents with it."""
         self._background_tool_ids = {}
+        for task_id in self._own_agents_running:
+            self._event_queue.put_nowait(self._own_agent_ended(task_id, "stopped"))
+        self._own_agents_running = set()
         if self._background_agents:
             self._background_agents = {}
             self._status_changed()
+
+    # ── Spec 241: the agents Claude Code starts itself ────────────────────
+
+    def _own_agent_task_events(self, msg) -> list[TransportEvent]:
+        """An own agent's start or end, from the CLI's task frames. An agent
+        started by another own agent (``spawn_depth`` above 1) has no card."""
+        if _TaskStarted and isinstance(msg, _TaskStarted):
+            model = self._agent_call_models.pop(msg.tool_use_id, None)
+            data = msg.data
+            if (msg.task_type != "local_agent" or not msg.tool_use_id
+                    or (data.get("spawn_depth") or 1) != 1):
+                return []
+            self._own_agents[msg.tool_use_id] = msg.task_id
+            self._own_agents_running.add(msg.task_id)
+            return [TransportEvent(event_type="own_agent", data={
+                "op": "started", "task_id": msg.task_id,
+                "call_id": msg.tool_use_id, "description": msg.description,
+                "prompt": data.get("prompt") or "",
+                "agent_type": data.get("subagent_type"), "model": model})]
+        if ((_TaskNotification and isinstance(msg, _TaskNotification))
+                or (_TaskUpdated and isinstance(msg, _TaskUpdated))):
+            if (msg.task_id not in self._own_agents_running
+                    or msg.status not in _OWN_AGENT_END):
+                return []
+            # The first terminal frame ends it; its report came before
+            # (live 2026-12-30). What follows has no run to belong to.
+            self._own_agents_running.remove(msg.task_id)
+            error = (getattr(msg, "patch", None) or {}).get("error")
+            return [self._own_agent_ended(
+                msg.task_id, _OWN_AGENT_END[msg.status], error)]
+        return []
+
+    @staticmethod
+    def _own_agent_ended(task_id: str, status: str, error=None) -> TransportEvent:
+        return TransportEvent(event_type="own_agent", data={
+            "op": "ended", "task_id": task_id, "status": status,
+            "error": error if isinstance(error, str) else ""})
+
+    def _own_agent_steps(self, msg) -> list[TransportEvent]:
+        """An own agent's message as steps of its card. Reads the message and
+        the run table only: nothing of the worker's own state (its reply, its
+        model, its token figures) is touched. ``event`` is the step as the
+        worker's own would be."""
+        task_id = self._own_agents.get(msg.parent_tool_use_id)
+        if task_id not in self._own_agents_running or not isinstance(msg.content, list):
+            return []
+        steps: list[TransportEvent] = []
+        for block in msg.content:
+            if isinstance(block, TextBlock):
+                # A user message's text is the brief, or the CLI's own words.
+                if isinstance(msg, AssistantMessage) and block.text.strip():
+                    steps.append(TransportEvent(
+                        event_type="message", data={"text": block.text},
+                        raw_text=block.text))
+            elif isinstance(block, ToolUseBlock):
+                steps.append(_tool_use_event(block))
+            elif isinstance(block, ThinkingBlock):
+                if (block.thinking or "").strip():
+                    steps.append(TransportEvent(
+                        event_type="thinking", data={"text": block.thinking},
+                        raw_text=block.thinking))
+            elif isinstance(block, ToolResultBlock):
+                steps.append(_tool_result_event(
+                    block, _tool_result_text(block.content)))
+        return [TransportEvent(event_type="own_agent", data={
+            "op": "step", "task_id": task_id, "event": step}) for step in steps]
+
+    #: The wait for the CLI's answer to one ``stop_task``.
+    STOP_OWN_AGENT_TIMEOUT_S = 10.0
+
+    async def stop_own_agent(self, task_id: str) -> bool:
+        """Stop one own agent; False when it does not run. Its card closes
+        from the CLI's terminal frame. Raises when the CLI refuses or does
+        not answer in time."""
+        if task_id not in self._own_agents_running:
+            return False
+        await asyncio.wait_for(self._client.stop_task(task_id),
+                               self.STOP_OWN_AGENT_TIMEOUT_S)
+        return True
 
     async def _reader_loop(self) -> None:
         """Read the SDK stream for the life of the client (spec 129 §5A).
@@ -1542,6 +1662,7 @@ class SDKTransport(AgentTransport):
             self._close_dispatch("stopped")
         self._background_agents = {}
         self._background_tool_ids = {}
+        self._own_agents_running = set()
 
         # 1. Best-effort graceful disconnect. The SDK's Query.close() exits an
         #    anyio task group that was entered in a DIFFERENT task (the one that
@@ -1792,8 +1913,9 @@ class SDKTransport(AgentTransport):
             # (live-captured 2026-11-22). Not the worker's: no chat row, not
             # the dispatch's reply, and its model and token figures are not
             # the worker's. The main agent's Agent call, the launch ack and
-            # its later summary carry no parent and still show.
-            return events
+            # its later summary carry no parent and still show. Spec 241: it
+            # is a step of that agent's card, a separate event type.
+            return self._own_agent_steps(msg)
 
         if isinstance(msg, AssistantMessage):
             entry_uuid = getattr(msg, "uuid", None)
@@ -1853,15 +1975,9 @@ class SDKTransport(AgentTransport):
                         self._todo_inputs[block.id] = block.input.get("todos") or []
                     elif block.name in _TASK_TOOLS and isinstance(block.input, dict):
                         self._task_calls[block.id] = (block.name, block.input)
-                    events.append(TransportEvent(
-                        event_type="tool_use",
-                        data={
-                            "tool_name": block.name,
-                            "tool_id": block.id,
-                            "tool_input": block.input,
-                        },
-                        raw_text=f"[Using tool: {block.name}]",
-                    ))
+                    elif block.name in ("Agent", "Task") and block.input.get("model"):
+                        self._agent_call_models[block.id] = block.input["model"]
+                    events.append(_tool_use_event(block))
                 elif isinstance(block, ThinkingBlock):
                     # Spec 100: display-only. Most blocks arrive with empty
                     # text (the model omits it), and an empty row is noise.
@@ -1900,14 +2016,7 @@ class SDKTransport(AgentTransport):
                         if todos is not None and not block.is_error:
                             from agent_os.agent.transports.plan_row import checklist
                             content = checklist([t for t in todos if isinstance(t, dict)]) or content
-                        events.append(TransportEvent(
-                            event_type="tool_result",
-                            data={
-                                "tool_call_id": block.tool_use_id,
-                                "content": content,
-                                "is_error": bool(block.is_error),
-                            },
-                        ))
+                        events.append(_tool_result_event(block, content))
                         if task_call is not None and not block.is_error:
                             row = self._task_result(*task_call, content, structured,
                                                     block.tool_use_id)
@@ -1982,6 +2091,7 @@ class SDKTransport(AgentTransport):
                     data={"session_id": sid, "model": self._last_model},
                     raw_text="",
                 ))
+            events.extend(self._own_agent_task_events(msg))
 
         elif isinstance(msg, _RateLimitEvent):
             # Spec 099: the account's subscription quota, sent on every turn.
@@ -2148,9 +2258,11 @@ class SDKTransport(AgentTransport):
         process we did not see restart, counted from zero. No increase, or
         absent/zero (subscription auth) → tokens only, no reported_cost.
 
-        Ephemeral (a one-off question): no project, so no ledger is written.
+        A one-off question (``_ephemeral``) is counted only when it names the
+        project it is for (``ledger_workspace``): the folder it runs in is
+        thrown away.
         """
-        if self._ephemeral:
+        if self._ephemeral and not self.ledger_workspace:
             return
         try:
             usage = getattr(msg, "usage", None)
@@ -2225,6 +2337,21 @@ ASK_USER_QUESTION = "AskUserQuestion"
 def _task_order(task_id: str):
     """Claude Code numbers its tasks; order them by number."""
     return (0, int(task_id), "") if task_id.isdigit() else (1, 0, task_id)
+
+
+def _tool_use_event(block) -> TransportEvent:
+    return TransportEvent(
+        event_type="tool_use",
+        data={"tool_name": block.name, "tool_id": block.id,
+              "tool_input": block.input},
+        raw_text=f"[Using tool: {block.name}]")
+
+
+def _tool_result_event(block, content: str) -> TransportEvent:
+    return TransportEvent(
+        event_type="tool_result",
+        data={"tool_call_id": block.tool_use_id, "content": content,
+              "is_error": bool(block.is_error)})
 
 
 def _tool_result_text(content) -> str:

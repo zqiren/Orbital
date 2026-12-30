@@ -36,6 +36,12 @@ _TRIGGER_RE = re.compile(r"^\[Triggered by (?:schedule|file_watch) '[^'\n]*'[^\]
 _RECAP_HEADER = "Conversation so far ("
 _RECAP_FOOTER = "--- end of conversation so far ---"
 
+# agent/topic_views.py, agent/sub_agent_prompt.py: the block ahead of a
+# worker's message (working rules, the user's rules, index, status, skills,
+# other agents). Every header line starts the same; one footer line ends it.
+_BLOCK_OPENER = "Project memory (from Orbital)"
+_BLOCK_FOOTER = "--- end of project memory ---"
+
 # Older Orbital builds prefixed a dispatch with a bulleted session-log block.
 _PREV_LOGS_PREFIX = "Previous session logs"
 
@@ -49,12 +55,26 @@ class CleanedText(NamedTuple):
     text: str | None
 
 
+def opens_with_block(text: object) -> bool:
+    """The text starts with Orbital's block: a message Orbital sent."""
+    return isinstance(text, str) and text.lstrip().startswith(_BLOCK_OPENER)
+
+
+def strip_block(text: str) -> str:
+    """``text`` without Orbital's block, up to its first footer line: a later
+    one is something the user quoted. A cut-off block is left as it is."""
+    if not opens_with_block(text):
+        return text
+    _block, footer, rest = text.partition("\n" + _BLOCK_FOOTER)
+    return rest.lstrip() if footer else text
+
+
 def clean_user_text(text: object) -> CleanedText:
     """Classify one user-turn text and strip what Orbital injected into it."""
     if not isinstance(text, str):
         return CleanedText(KIND_INJECTED, None)
     t = _SYSTEM_REMINDER_RE.sub("", text)
-    t = _PASTED_TAG_RE.sub("", t).strip()
+    t = strip_block(_PASTED_TAG_RE.sub("", t).strip())
     if not t or t.startswith(_INJECTED_PREFIXES):
         return CleanedText(KIND_INJECTED, None)
 
