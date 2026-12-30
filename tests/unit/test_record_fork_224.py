@@ -28,6 +28,7 @@ from agent_os.agent.session import Session, persist_user_row
 from agent_os.daemon_v2 import record_fork
 from agent_os.daemon_v2.agent_manager import AgentManager, ProjectHandle
 from agent_os.daemon_v2.models import make_session_key
+from tests.unit.test_worker_memory_record import _settle
 
 PROJECT = "proj_fork"
 SID = "sess-fork-0001"
@@ -646,8 +647,7 @@ async def _user_turn(mgr, session, tmp_path, dispatch_id, text, turns):
         PROJECT, display, session_id=SID,
         meta={"event": "sub_agent_terminal", "kind": "completed", "display_content": display,
               "reply": "Done", "suppress_wake": True})
-    for _ in range(30):
-        await asyncio.sleep(0)
+    await _settle(mgr)
 
 
 @pytest.mark.asyncio

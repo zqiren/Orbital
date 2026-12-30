@@ -1452,6 +1452,7 @@ class AgentLoop:
         # sticky cancel-marker flag so a Stop click on this run writes a
         # new marker rather than no-opping on the previous run's flag.
         self._cancellation_marker_appended_this_turn = False
+        self._turn_cancelled = False
         # Diagnostics: track exit path + appended-row delta for this run.
         self._loop_exit_path = None
         self.last_run_stats = self._fresh_run_stats()
@@ -1519,6 +1520,15 @@ class AgentLoop:
             self._bind_ask_author()
 
             while True:
+                # A Stop with no model call in flight (the notes lookup above,
+                # a wait before a retry, a compaction) only left the flag. The
+                # rest up to the next call has no await. Before the drain: a
+                # queued message gets a run of its own, as after any Stop.
+                if self._turn_cancelled:
+                    self._persist_cancellation_marker()
+                    self._note_exit("cancel", iteration)
+                    break
+
                 # Send now covers one step. Cleared together with the drain
                 # (no await between), so a press after it is never lost.
                 self._interjected = False
@@ -1576,14 +1586,6 @@ class AgentLoop:
                 # automatic trigger is not here: prepare() reports over-budget
                 # files to _schedule_over_budget_edit on every call.
                 self._maybe_consume_dirty()
-
-                # Reset per-iteration cancellation flags. The
-                # cancellation-marker flag is sticky across cancelled
-                # iterations: it's only reset when a new user message has
-                # been drained (in the queue-drain block above) — so a
-                # cancel_turn() called twice with no intervening user
-                # message is idempotent.
-                self._turn_cancelled = False
 
                 # Diagnostics: row count at the start of this iteration's work,
                 # to classify the bottom-of-loop continue as tool_continue
@@ -3787,7 +3789,8 @@ class AgentLoop:
 
         Called exactly once per cancellation event. Sets the per-turn
         flag so cancel_turn() and the post-tool-loop block do not double-
-        append. The flag is reset at the top of each loop iteration.
+        append. The flag is reset at run() entry and when a queued message
+        is drained.
         """
         if self._cancellation_marker_appended_this_turn:
             return

@@ -70,8 +70,10 @@ class _SlowProvider:
         self.provider = "stub"
         self.model = "stub-model"
         self.sdk = "stub-sdk"
+        self.calls = 0
 
     async def stream(self, messages, tools=None):
+        self.calls += 1
         await asyncio.sleep(10)
         yield StreamChunk(text="should never get here")  # pragma: no cover
         yield StreamChunk(is_final=True, usage=TokenUsage(input_tokens=1, output_tokens=1))
@@ -547,15 +549,16 @@ async def test_stop_all_mid_flight_reports_interrupted_not_error(tmp_path):
     fallback produces an 'Error: task was cancelled...' response ->
     _background_send's routing must recognize _stop_requested and route to
     on_turn_interrupted instead of on_error."""
-    mgr, rec = _make_manager(tmp_path, provider_factory=lambda: _SlowProvider())
+    provider = _SlowProvider()
+    mgr, rec = _make_manager(tmp_path, provider_factory=lambda: provider)
     observer = LifecycleObserver(rec, rec)
     observer.fanout_registry = mgr._fanout_registry
     mgr._lifecycle_observer = observer
 
     await mgr.dispatch_fanout(PID, _two_tasks(), session_id=SID)
-    # Let both background sends actually enter their turn (reach the
-    # provider's blocking stream()) before tearing down mid-flight.
-    await asyncio.sleep(0.05)
+    # Tear down once the first worker is inside its model call; the second
+    # is held back until the first gets a token.
+    await _wait_until(lambda: provider.calls == 1, timeout=10)
 
     await mgr.stop_all(PID, session_id=SID)
 

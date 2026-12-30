@@ -568,6 +568,60 @@ async def test_cancelled_run_is_not_asked(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_stop_before_the_first_model_call_ends_the_run(tmp_path, monkeypatch):
+    """A run first looks for the folder's own notes on a worker thread. A Stop
+    during that wait was forgotten when the first iteration began, and the
+    model was called all the same."""
+    llm = _ScriptedLLM([_reply("unreached")])
+    session, tools, loop = _rig(tmp_path, llm)
+    waiting, go_on = asyncio.Event(), asyncio.Event()
+
+    async def slow_lookup():
+        waiting.set()
+        await go_on.wait()
+
+    monkeypatch.setattr(loop, "_maybe_point_at_workspace_notes", slow_lookup)
+    task = asyncio.create_task(loop.run())
+    await asyncio.wait_for(waiting.wait(), timeout=10)
+    await loop.cancel_turn()
+    go_on.set()
+    await asyncio.wait_for(task, timeout=10)
+    assert llm.calls == 0
+    assert loop.get_completion_state()[0] == "cancelled"
+    assert [bool(m.get("cancelled_by_user")) for m in session.get_messages()] == [False, True]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_waiting_to_retry_the_model_ends_the_run(tmp_path, monkeypatch):
+    """The same loss in the wait between two tries of a busy provider."""
+    waiting, go_on = asyncio.Event(), asyncio.Event()
+
+    class _Busy:
+        provider, model, sdk = "test", "test-model", "openai"
+        calls = 0
+
+        async def stream(self, messages, tools=None):
+            self.calls += 1
+            raise LLMError("overloaded", status_code=503)
+            yield
+
+    async def backoff(_seconds):
+        waiting.set()
+        await go_on.wait()
+
+    llm = _Busy()
+    session, tools, loop = _rig(tmp_path, llm)
+    task = asyncio.create_task(loop.run())
+    monkeypatch.setattr(loop_mod.asyncio, "sleep", backoff)
+    await asyncio.wait_for(waiting.wait(), timeout=10)
+    await loop.cancel_turn()
+    go_on.set()
+    await asyncio.wait_for(task, timeout=10)
+    assert llm.calls == 1
+    assert loop.get_completion_state()[0] == "cancelled"
+
+
+@pytest.mark.asyncio
 async def test_memory_session_is_never_asked(tmp_path):
     llm = _ScriptedLLM([_reply("tidied."), _reply("unreached")])
     session, tools, loop = _rig(tmp_path, llm, origin="memory")

@@ -645,7 +645,7 @@ async def test_the_pinned_worker_is_asked_with_both_blocks_and_its_index_edit_ke
     await mgr.inject_system_message(
         W.PROJECT, "[Sub-agent] codex completed. Summary: recorded.",
         session_id=W.SID, meta=W._completed_meta(reply="recorded"))
-    await W._settle()
+    await W._settle(mgr)
     index = _read(tmp_path, "orbital/INDEX.md")
     assert "- `src/` — the API" in index and _ARCHIVE_LINE in index
 
@@ -666,7 +666,7 @@ async def test_a_failed_reminder_send_offers_nothing_and_keeps_no_snapshot(tmp_p
     await mgr.inject_system_message(W.PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=W.SID, meta=W._completed_meta())
     await _until(lambda: sub.send.await_count == 1)
-    await W._settle()
+    await W._settle(mgr)
     assert E.offered_places(os.path.join(str(tmp_path), "orbital")) == []
     assert mgr._worker_index_before == {}
 

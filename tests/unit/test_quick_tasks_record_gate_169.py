@@ -105,7 +105,7 @@ async def test_quick_tasks_pinned_worker_completion_gets_no_record_turn(tmp_path
     session = wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(wmr.PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     mgr._send_worker_daemon_turn.assert_not_awaited()
     sub.send.assert_not_awaited()
     assert not [m for m in session.get_messages() if m.get("_kind") == MEMORY_RECORD_KIND]
@@ -120,7 +120,7 @@ async def test_normal_project_pinned_worker_completion_still_records(tmp_path):
     wmr._plant_session(mgr, tmp_path)
     await mgr.inject_system_message(wmr.PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     sub.send.assert_awaited_once()
     assert "[Orbital memory]" in sub.send.call_args.args[2]
 
@@ -139,7 +139,7 @@ async def test_quick_tasks_worker_terminal_still_notes_ask_changes(tmp_path):
     asks.open_ask(os.path.join(str(tmp_path), "orbital"), "Which colour for the logo?")
     await mgr.inject_system_message(wmr.PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=wmr.SID, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
     assert [m for m in session.get_messages() if m.get("_kind") == "ask_card"]
 
 

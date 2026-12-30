@@ -203,7 +203,7 @@ def _pinned(mgr, tmp_path, sid):
 async def _ends(mgr, sid):
     await mgr.inject_system_message(wmr.PROJECT, "[Sub-agent] codex completed. Summary: Done.",
                                     session_id=sid, meta=wmr._completed_meta())
-    await wmr._settle()
+    await wmr._settle(mgr)
 
 
 SHAPES = {

@@ -62,6 +62,13 @@ def _record_edit():
     }))
 
 
+def _in_backoff(loop) -> bool:
+    """The wait itself is in flight, not the failed call before it, which is
+    still the in-flight task for one event-loop turn after it raised."""
+    task = loop._inflight_stream
+    return task is not None and task.get_name().endswith("-backoff")
+
+
 @pytest.fixture
 def fast_backoff(monkeypatch):
     monkeypatch.setattr(loop_mod, "MEMORY_RECORD_RETRY_DELAY_S", 0.01)
@@ -132,8 +139,7 @@ async def test_a_message_during_the_backoff_cancels_it_and_frees_the_lock(tmp_pa
     lock = memory_editor.record_lock(workspace)
     task = asyncio.create_task(loop.run())
     # The record call failed and the loop is in the backoff, holding the lock.
-    await _until(lambda: llm.calls == 2 and loop._inflight_stream is not None
-                 and lock.locked())
+    await _until(lambda: llm.calls == 2 and _in_backoff(loop) and lock.locked())
     sess.queue_message("one more thing", nonce="n1")
     assert loop.yield_memory_record() is True
     await asyncio.wait_for(task, timeout=3)     # did not sit out the 30 s
@@ -155,8 +161,7 @@ async def test_stop_during_the_backoff_ends_cleanly_and_frees_the_lock(tmp_path,
     sess, loop, diags = _loop(workspace, llm, "sess-stop")
     lock = memory_editor.record_lock(workspace)
     task = asyncio.create_task(loop.run())
-    await _until(lambda: llm.calls == 2 and loop._inflight_stream is not None
-                 and lock.locked())
+    await _until(lambda: llm.calls == 2 and _in_backoff(loop) and lock.locked())
     await loop.terminate()
     try:
         await asyncio.wait_for(task, timeout=3)
