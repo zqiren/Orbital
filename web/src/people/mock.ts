@@ -52,7 +52,8 @@ export function peopleFixture(projectIds: string[], now = Date.now()): PeopleAns
     contact_id: 'c_xw', contact_name: '小王', direction: 'in', title: '起草一月促销海报', waiting_on: [],
     outcome_md: null, points: [], due: null, due_soon: false, late: false, project_id: a,
     session_id: `s_${over.id}`, origin_session_id: null, exchanges: 4,
-    created_at: iso(now - 5 * HOUR), updated_at: iso(now - HOUR), held: false, ...over,
+    created_at: iso(now - 5 * HOUR), updated_at: iso(now - HOUR), held: false,
+    read_only: over.direction === 'out' || !['in_progress', 'ready', 'delivered'].includes(over.state), ...over,
   });
   const requests = [
     req({ id: 'aligning', state: 'aligning', direction: 'out', origin_session_id: 's_origin', due: iso(now + 72 * HOUR) }),
@@ -80,7 +81,7 @@ export function peopleFixture(projectIds: string[], now = Date.now()): PeopleAns
     contact({ id: 'c_gone', name: '许晴', state: 'disconnected', projects: [a] }),
     ...['周雯', '吴磊', 'Priya Raman', '郑浩', 'Tom', '孙悦', '钱进', '冯涛'].map((name, i) => contact({ id: `c_${i}`, name })),
   ];
-  return { me: { name: '林达', does: '门店运营和活动排期', reachable: false }, contacts, requests };
+  return { me: { name: '林达', does: '门店运营和活动排期', reachable: false, reason: 'relay_unreachable' }, contacts, requests };
 }
 
 type Answer = [number, unknown];

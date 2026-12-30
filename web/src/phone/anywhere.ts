@@ -8,7 +8,7 @@
  * and the calls the Phone page makes. There is no switch. The computer turns
  * access on by asking for a code (`requestAnywhereCode`, from the Connect a
  * phone button), and the daemon keeps it on while an any-network phone is
- * paired or a code is unexpired. A phone already paired on Wi-Fi moves over
+ * paired, a code is unexpired, or People has a person or an open invite. A phone already paired on Wi-Fi moves over
  * by one tap. With no relay configured (`available: false`) the page keeps
  * the Wi-Fi QR of spec 210.
  */
@@ -16,6 +16,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../config';
 import { useWebSocket } from '../hooks/useWebSocket';
+import type { StringKey } from '../i18n/strings';
 import type { WebSocketEvent } from '../types';
 
 export type AnywhereReason =
@@ -26,6 +27,15 @@ export type AnywhereReason =
   | 'rate_limited'
   | 'not_configured'
   | 'internal';
+
+/** The words for a reason; `internal` and `not_configured` have none. */
+export const REASON_KEYS: Record<string, StringKey> = {
+  relay_unreachable: 'pairPhone.anywhere.reason.relayUnreachable',
+  relay_refused: 'pairPhone.anywhere.reason.relayRefused',
+  ca_unreachable: 'pairPhone.anywhere.reason.caUnreachable',
+  certificate_refused: 'pairPhone.anywhere.reason.certificateRefused',
+  rate_limited: 'pairPhone.anywhere.reason.rateLimited',
+};
 
 export interface AnywhereState {
   available: boolean;

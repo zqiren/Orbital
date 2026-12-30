@@ -1553,6 +1553,12 @@ class ForkMessageNotEditable(ForkError):
     code = "message_not_editable"
 
 
+class ForkHeld(ForkError):
+    """A request's chat before Start: a fork would not be read-only."""
+
+    code = "request_not_started"
+
+
 class ForkSessionRunning(ForkError):
     """The parent's manager or a worker turn is running (spec 156 §5.3)."""
 

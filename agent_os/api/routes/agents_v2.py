@@ -3347,7 +3347,8 @@ async def fork_session(project_id: str, session_id: str, req: ForkSessionRequest
       in place also for background work, a send in flight, or a worker whose
       stop was not confirmed
     - 400 ``at_required`` / ``message_not_editable`` (an automation's or a
-      queue item's row), in place only
+      queue item's row), in place only; ``request_not_started`` (another
+      person's request before Start, a fork only)
     - 503 while the session file stays locked
     - 200 ``{session_id, session_uuid, target}``, and ``name`` for a fork
     """

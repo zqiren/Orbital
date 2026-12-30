@@ -44,7 +44,7 @@ def test_api_round_trip_and_restart(env):  # noqa: F811
     assert client.patch("/api/v2/people/me", json={"name": "小王"}).json()["me"]["does"] == LINE
     assert PeopleStore(svc.store.data_dir).my_does == LINE
     assert client.patch("/api/v2/people/me", json={"does": ""}).json()["me"] == {
-        "name": "小王", "does": "", "reachable": False}
+        "name": "小王", "does": "", "reachable": True, "reason": None}
 
 
 @pytest.mark.parametrize("raw, kept", [

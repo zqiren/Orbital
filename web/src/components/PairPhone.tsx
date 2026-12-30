@@ -18,6 +18,7 @@ import {
   type AnywhereState,
   type ConnectCard,
   type WifiCode,
+  REASON_KEYS,
 } from '../phone/anywhere';
 import PhoneNotificationsRow from './PhoneNotificationsRow';
 import { Smartphone, RefreshCw, Trash2, Wifi, Globe, ICON_STROKE_STRONG } from './icons';
@@ -215,14 +216,6 @@ export default function PairPhone({ connectRequest = 0 }: PairPhoneProps) {
     </div>
   );
 }
-
-const REASON_KEYS: Record<string, StringKey> = {
-  relay_unreachable: 'pairPhone.anywhere.reason.relayUnreachable',
-  relay_refused: 'pairPhone.anywhere.reason.relayRefused',
-  ca_unreachable: 'pairPhone.anywhere.reason.caUnreachable',
-  certificate_refused: 'pairPhone.anywhere.reason.certificateRefused',
-  rate_limited: 'pairPhone.anywhere.reason.rateLimited',
-};
 
 const PRIMARY_BUTTON =
   'inline-flex shrink-0 items-center gap-2 bg-accent text-white text-caption font-medium rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 max-md:min-h-[44px]';

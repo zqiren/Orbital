@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""Phone access from any network (spec 211, amended by spec 240).
+"""Reaching this computer from any network, for the owner's phones and for
+People (spec 211, amended by spec 240).
 
 Turning it on: make (once) this machine's key pair and address, connect to the
 relay, get a certificate for the address from a public certificate authority
@@ -15,17 +16,20 @@ There is no switch. The rule (spec 240 section 5.1): access is wanted while
 
 1. an any-network phone is paired, or
 2. an unexpired any-network code exists (a QR on screen, a move in progress), or
-3. a request for a code is being served.
+3. a request for a code is being served, or
+4. People has a person or an open invite (their computers call this one).
 
 Otherwise it is off: no relay connection, no certificate request. The key and
 the certificate stay on disk, so the next turn-on is fast. The only thing that
-turns it on is this computer asking for a code (:meth:`AnywhereManager.serve_code`)
-or, at launch, a paired any-network phone. The rule is checked
+turns it on is this computer asking for a code (:meth:`AnywhereManager.serve_code`),
+making or joining an invite (:meth:`AnywhereManager.turn_on`) or, at launch, a
+paired any-network phone, a person or an open invite. The rule is checked
 (:meth:`AnywhereManager.check`) at launch, when a phone is paired or removed,
-when the earliest code expires, and when a turn-on attempt ends.
+when a person is added or removed, when the earliest code or invite expires,
+and when a turn-on attempt ends.
 
-A failed turn-on is retried by the daemon only while an any-network phone is
-paired, on the renewal schedule (``RENEW_RETRY_S``).
+A failed turn-on is retried by the daemon only while 1 or 4 holds, on the
+renewal schedule (``RENEW_RETRY_S``).
 
 With no relay and phone domain configured (``AGENT_OS_PHONE_RELAY`` and
 ``AGENT_OS_PHONE_DOMAIN``, which the desktop shell sets from its built-in
@@ -135,13 +139,16 @@ class AnywhereConfig:
 
 
 class AnywhereManager:
-    def __init__(self, data_dir, asgi_app, config: AnywhereConfig | None, notify=None, phones=None):
+    def __init__(self, data_dir, asgi_app, config: AnywhereConfig | None, notify=None, phones=None,
+                 people=None):
         """``phones`` returns the phone store (or None): the rule reads
-        "an any-network phone is paired" and the outstanding codes from it."""
+        "an any-network phone is paired" and the outstanding codes from it.
+        ``people`` returns the People store (or None) the same way."""
         self.config = config
         self.folder = Path(data_dir) / FOLDER
         self._notify = notify or (lambda snapshot: None)
         self._phones = phones or (lambda: None)
+        self._people = people or (lambda: None)
         self.state = OFF
         self.reason: str | None = None if config else "not_configured"
         self.detail: str | None = None
@@ -152,7 +159,7 @@ class AnywhereManager:
         self._saved = self._read_state()
         self._tasks: list[asyncio.Task] = []       # the renewal loop and the certificate-log watcher
         self._bring_up_task: asyncio.Task | None = None
-        self._code_timer: asyncio.Task | None = None
+        self._expiry_timer: asyncio.Task | None = None     # the earliest code's or invite's
         self._retry_task: asyncio.Task | None = None
         self._serving = 0                # code requests being served
         self._failures = 0               # consecutive failures since it was last on
@@ -247,42 +254,61 @@ class AnywhereManager:
         store = self._phones()
         return store is not None and store.has_anywhere_phone()
 
-    def _code_wait(self) -> float | None:
-        """Seconds until the earliest any-network code expires; None: no code."""
-        store = self._phones()
-        return store.anywhere_code_wait() if store is not None else None
+    def _lasting(self) -> bool:
+        """A reason that outlives a restart: a phone, a person, an open invite."""
+        people = self._people()
+        return self._paired() or (people is not None and people.wants_reach())
+
+    def _expiry_wait(self) -> float | None:
+        """Seconds until the earliest any-network code or open invite expires;
+        None: there is neither."""
+        phones, people = self._phones(), self._people()
+        waits = (phones.anywhere_code_wait() if phones is not None else None,
+                 people.invite_wait() if people is not None else None)
+        return min((w for w in waits if w is not None), default=None)
 
     async def startup(self) -> None:
         if not self.available:
             return
         async with self._lock:
-            paired = self._paired()
-            self._set_enabled(paired)
-            if paired:
+            self._set_enabled(self._paired())
+            if self._lasting():
                 self._start_bring_up()
 
+    async def turn_on(self) -> None:
+        """An invite was made or joined here: start now, or join the attempt
+        that is running. Does not wait for it."""
+        if not self.available:
+            return
+        async with self._lock:
+            if self.state != ON:
+                self._start_bring_up()
+        await self.check()
+
     async def shutdown(self) -> None:
-        for task in (self._bring_up_task, self._retry_task, self._code_timer):
+        for task in (self._bring_up_task, self._retry_task, self._expiry_timer):
             await _cancel(task)
         await self._stop_serving()
 
     async def check(self) -> None:
         """Apply the rule now: write ``enabled``, take access down when
-        nothing wants it, keep one timer on the earliest code's expiry, and
-        retry a failure while a phone is paired."""
+        nothing wants it, keep one timer on the earliest code's or invite's
+        expiry, and retry a failure while a lasting reason holds."""
         if not self.available:
             return
         async with self._lock:
-            paired = self._paired()
-            self._set_enabled(paired)
+            self._set_enabled(self._paired())
+            lasting = self._lasting()
             if _running(self._bring_up_task):
                 return                   # the attempt checks again when it ends
-            wait = self._code_wait()
-            if not (paired or self._serving or wait is not None):
-                for task in (self._code_timer, self._retry_task):
-                    if _running(task):
-                        task.cancel()
-                self._code_timer = self._retry_task = None
+            wait = self._expiry_wait()
+            if _running(self._expiry_timer):
+                self._expiry_timer.cancel()      # an invite's can be a day away, a code's is not
+            self._expiry_timer = None
+            if not (lasting or self._serving or wait is not None):
+                if _running(self._retry_task):
+                    self._retry_task.cancel()
+                self._retry_task = None
                 if self.state != OFF:
                     # Off before the tunnel has finished closing (a close can
                     # take seconds): nothing reads it as on meanwhile, so the
@@ -294,17 +320,17 @@ class AnywhereManager:
                             self._write_state()
                         except OSError as exc:
                             logger.warning("anywhere: could not write %s: %s", STATE_FILE, exc)
-                    logger.info("anywhere: off (no phone paired, no code outstanding)")
+                    logger.info("anywhere: off (no phone, no code, no person, no invite)")
                     self._changed()
                 return
-            if wait is not None and not _running(self._code_timer):
-                self._code_timer = asyncio.ensure_future(self._code_expiry(wait))
-            if paired and self.state == FAILED:
+            if wait is not None:
+                self._expiry_timer = asyncio.ensure_future(self._expiry(wait))
+            if lasting and self.state == FAILED:
                 self._arm_retry()
 
-    async def _code_expiry(self, wait: float) -> None:
+    async def _expiry(self, wait: float) -> None:
         await _sleep(wait)
-        self._code_timer = None
+        self._expiry_timer = None
         await self.check()
 
     async def serve_code(self, issue):
@@ -362,7 +388,7 @@ class AnywhereManager:
         await _sleep(sched[min(self._failures, len(sched)) - 1])
         self._retry_task = None
         async with self._lock:
-            if self.state == FAILED and self._paired():
+            if self.state == FAILED and self._lasting():
                 self._start_bring_up()
 
     async def _stop_serving(self) -> None:
@@ -502,7 +528,7 @@ class AnywhereManager:
         self.endpoint.clear_certificate()
         await self._stop_pipe()
         self._fail(reason, "the certificate expired: " + (self.renew_error or "renewal kept failing"))
-        if self._paired():
+        if self._lasting():
             self._arm_retry()
         self._changed()
 

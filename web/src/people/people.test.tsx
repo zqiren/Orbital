@@ -39,6 +39,26 @@ const page = (contactId?: string, setRoute = vi.fn()) => {
 };
 
 describe('PeoplePage', () => {
+  it('says why nobody can reach this computer, and what to do when there is something', () => {
+    const me = (reachable: boolean, reason: string | null) => act(() => __setPeople({ me: { name: 'L', reachable, reason } }));
+    page();
+    const hint = () => {
+      fireEvent.click(within(screen.getByTestId('people-offline')).getByRole('button'));
+      return screen.getByRole('tooltip').textContent;
+    };
+    me(false, 'relay_unreachable');
+    expect(hint()).toBe("Can't reach Orbital's server. Check this computer's network");
+    me(true, null);
+    expect(screen.queryByTestId('people-offline')).toBeNull();
+    me(false, 'rate_limited');
+    expect(hint()).toBe('Too many new addresses this week. Try again later');
+    // Nothing to add: the words beside the light are all that is known.
+    me(true, null);
+    me(false, 'internal');
+    expect(screen.getByTestId('people-offline')).toHaveTextContent("Can't be reached");
+    expect(within(screen.getByTestId('people-offline')).queryByRole('button')).toBeNull();
+  });
+
   it('accepts someone who asks to connect; the others have no such button', async () => {
     page();
     const row = screen.getAllByTestId('person-row').find((r) => r.dataset.id === 'c_in')!;

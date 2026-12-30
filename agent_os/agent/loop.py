@@ -491,10 +491,12 @@ def user_texts(rows: list[dict]) -> list[str]:
     """What the user wrote in a conversation. A ``source: "daemon"`` row is
     Orbital's own message (a worker's result, a record request): it can quote
     notes, so it never counts as the user's words. Nor does supervisor mode's
-    line, which Orbital adds to the user's own message."""
+    line, which Orbital adds to the user's own message, nor another person's
+    message about a request."""
+    from agent_os.people.texts import is_request_row
     out = []
     for row in rows:
-        if row.get("role") != "user" or row.get("source") == "daemon":
+        if row.get("role") != "user" or row.get("source") == "daemon" or is_request_row(row):
             continue
         content = row.get("content")
         if isinstance(content, list):

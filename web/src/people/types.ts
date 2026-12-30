@@ -32,8 +32,10 @@ export interface PeopleMe {
   name: string;
   /** What I do, in my own words. */
   does?: string;
-  /** false: other people's computers cannot reach this one. */
+  /** false: other people's computers need to reach this one and cannot. */
   reachable: boolean;
+  /** Why not: a reason of `phone/anywhere.ts`. */
+  reason?: string | null;
 }
 
 export interface PeopleAnswer {
@@ -82,6 +84,8 @@ export interface PersonRequest {
   actions: Array<RequestAction | 'place'>;
   /** Nothing runs until I say so; `accept` then means "go on". */
   held: boolean;
+  /** Its chat can change nothing (before Start; always for the sender). */
+  read_only?: boolean;
   created_at: string;
   updated_at: string;
 }

@@ -1928,7 +1928,7 @@ export const STRINGS = {
   "people.me": { en: "My name", zh: "我的名字" },
   "people.me.does": { en: "What I do", zh: "我负责什么" },
   "people.me.offline": { en: "Can't be reached", zh: "他人无法连接" },
-  "people.me.offlineHint": { en: "In Settings › Phone Pairing, connect a phone that works on any network", zh: "在“设置 › 手机配对”中点“连接手机”，配对一部任何网络都能用的手机" },
+  "people.me.offlineHint": { en: "{reason}. Check this computer's network", zh: "{reason}。请检查这台电脑的网络" },
   "people.msg.notes": { en: "Notes (not sent)", zh: "备注（未发送）" },
   "people.msg.sent": { en: "Sent a message to their agent", zh: "给对方的 Agent 发了消息" },
   "people.msg.started": { en: "Started", zh: "已开始" },

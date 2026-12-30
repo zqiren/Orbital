@@ -195,10 +195,17 @@ PUBLIC = ("id", "contact_id", "contact_name", "direction", "title", "state", "wa
           "exchanges", "created_at", "updated_at")
 
 
+def read_only(r: dict) -> bool:
+    """The receiving session until Start is pressed, and the sender's request
+    session always: outside text drives both, and the work is never done
+    there."""
+    return not (r["direction"] == IN and r["started"])
+
+
 def public(r: dict, *, messages: bool = False) -> dict:
     out = {k: r[k] for k in PUBLIC}
     out["due_soon"], out["late"] = due_flags(r)
-    out["actions"], out["held"] = actions(r), r["held"]
+    out["actions"], out["held"], out["read_only"] = actions(r), r["held"], read_only(r)
     if messages:
         out["messages"] = [{"id": m["id"], "side": "me" if m["side"] == "mine" else "them", "by": m["by"], "kind": m["kind"],
                             "text": m["text"], "files": [f["name"] for f in m["files"]],

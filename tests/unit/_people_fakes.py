@@ -46,7 +46,9 @@ class FakeHost:
 
     def my_name(self): return self.name
     def zone(self): return None
-    def reachable(self): return False
+    def cut_off(self): return None
+    async def turn_on(self): pass
+    async def check_reach(self): pass
     def broadcast(self, e): self.events.append(e)
     def project(self, pid): return self.projects.get(pid)
     def workspace(self, pid): return (self.projects.get(pid) or {}).get("workspace", "")

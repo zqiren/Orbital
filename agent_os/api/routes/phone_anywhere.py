@@ -15,7 +15,7 @@
   there ends the Wi-Fi pairing (one phone, one pairing). Never turns access
   on: refused unless it is on and the tunnel is connected.
 
-There is no switch route: access follows paired phones and outstanding codes.
+There is no switch route: access follows paired phones, outstanding codes and People.
 The logic lives in ``agent_os.relay.anywhere``.
 """
 

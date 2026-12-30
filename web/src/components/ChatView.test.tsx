@@ -6977,6 +6977,22 @@ describe('ChatView: message actions (spec 156, 164, 230)', () => {
       expect(injectCalls).toHaveLength(0);
     });
 
+    it("another person's request has no fork until its chat may change things", async () => {
+      const { peopleFixture } = await import('../people/mock');
+      const { __setPeople } = await import('../people/store');
+      const request = { ...peopleFixture(['p1']).requests.find((r) => r.id === 'agreed')!, session_id: 's1' };
+      seed([user('go', U1), reply('one', A1, 'codex')]);
+      __setPeople({ requests: [{ ...request, read_only: true }] });
+      try {
+        await mount();
+        expect(q('message-fork')).toHaveLength(0);
+        await act(async () => { __setPeople({ requests: [{ ...request, read_only: false }] }); });
+        expect(q('message-fork')).toHaveLength(1);
+      } finally {
+        await act(async () => { __setPeople({}); });
+      }
+    });
+
     it('a bubble that is not in the log yet is no place to cut', async () => {
       injectMessageMock = async () => { throw new Error('boom'); };
       seed([user('first', U1), reply('one', A1)]);

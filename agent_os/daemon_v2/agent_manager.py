@@ -7079,15 +7079,17 @@ class AgentManager:
 
         Raises ``FileNotFoundError`` (unknown session → 404),
         ``ForkSessionRunning`` (→ 409), ``ForkMessageNotFound`` (→ 404),
-        ``FileLockError`` (→ 503).
+        ``ForkHeld`` (a request before Start → 400), ``FileLockError`` (→ 503).
         """
-        from agent_os.agent.session import ForkSessionRunning
+        from agent_os.agent.session import ForkHeld, ForkSessionRunning
 
         resolved = self._resolve_session_uuid_on_disk(project_id, session_id)
         if resolved is None:
             raise FileNotFoundError(
                 f"No session '{session_id}' for project '{project_id}'")
         parent_uuid, parent_path = resolved
+        if people.is_read_only(session_id) or people.is_read_only(parent_uuid):
+            raise ForkHeld("request_not_started")
         if self._session_busy_for_fork(project_id, {session_id, parent_uuid}):
             raise ForkSessionRunning("session_running")
         project = self._project_store.get_project(project_id) if self._project_store else None

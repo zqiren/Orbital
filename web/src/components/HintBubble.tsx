@@ -31,7 +31,7 @@ export default function HintBubble({ onClose, className = '', ...rest }: HintBub
     <span
       {...rest}
       role="tooltip"
-      className={`absolute z-30 w-max max-w-[220px] rounded-lg border border-border bg-sidebar px-2.5 py-1.5 text-left text-caption font-normal text-secondary shadow-lg ${className}`}
+      className={`absolute z-30 w-max max-w-[220px] whitespace-normal rounded-lg border border-border bg-sidebar px-2.5 py-1.5 text-left text-caption font-normal text-secondary shadow-lg ${className}`}
     />
   );
 }

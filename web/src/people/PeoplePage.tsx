@@ -18,6 +18,7 @@ import type { Route } from '../route';
 import { useT } from '../i18n/useT';
 import HintSign from '../components/HintSign';
 import { NeedMark } from '../components/SessionStatusGlyph';
+import { REASON_KEYS } from '../phone/anywhere';
 import { acceptContact, joinError, joinInvite, parseInvite, removeContact, type JoinError } from './api';
 import { dropContact, putContact, refreshPeople, updateMe, usePeople } from './store';
 import { isFinished, waitsOnMe } from './model';
@@ -72,6 +73,7 @@ function PeopleList({ contacts, requests, onOpen }: {
 }) {
   const t = useT();
   const { me } = usePeople();
+  const why = me?.reason ? REASON_KEYS[me.reason] : undefined;
   const [inviting, setInviting] = useState(false);
   // Who asked to connect first, then by name; who left, last.
   const rank = { incoming: 0, connected: 1, outgoing: 2, disconnected: 3 };
@@ -89,7 +91,11 @@ function PeopleList({ contacts, requests, onOpen }: {
                   <span className="pp-off" data-testid="people-offline">
                     <i aria-hidden="true" />
                     <span>{t('people.me.offline')}</span>
-                    <HintSign label={t('people.me.offline')}>{t('people.me.offlineHint')}</HintSign>
+                    {why && (
+                      <HintSign label={t('people.me.offline')} keepInside>
+                        {me.reason?.endsWith('_unreachable') ? t('people.me.offlineHint', { reason: t(why) }) : t(why)}
+                      </HintSign>
+                    )}
                   </span>
                 )}
               </div>

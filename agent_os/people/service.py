@@ -44,6 +44,9 @@ CONTROLS = frozenset({"accept", "start", "ready", "decline", "close", "held"})
 _ID_RE = re.compile(r"^[a-z]{2,4}_[0-9a-f]{8,40}$")
 #: How long a tool call waits to say whether the message arrived.
 SEND_WAIT_S = 6.0
+#: How long the answer to "I removed you" gets to leave before the connection
+#: it leaves by may be closed.
+ANSWER_S = 2.0
 #: How often a session is asked whether its agent is still at work.
 WATCH_S = 3.0
 
@@ -184,7 +187,7 @@ class PeopleService:
 
     def identity(self, *, create: bool = False):
         """This machine's key (the phone address's own). Made here only when
-        the user makes or joins an invite; that turns nothing else on."""
+        the user makes or joins an invite."""
         if self._identity is None:
             self._identity = (identity_mod.load_or_create if create else identity_mod.load)(
                 self._identity_folder)
@@ -309,8 +312,9 @@ class PeopleService:
                 "open": {"from_me": n["out"], "to_me": n["in"]}}
 
     def overview(self) -> dict:
+        cut_off = None if wire.dev_base_url() or not self.store.wants_reach() else self.host.cut_off()
         return {"me": {"name": self.me, "does": self.store.my_does,
-                       "reachable": bool(wire.dev_base_url() or self.host.reachable())},
+                       "reachable": cut_off is None, "reason": cut_off},
                 "contacts": [self.public_contact(c) for c in self.store.contacts.values()]}
 
     async def invite(self, team: bool = False) -> dict:
@@ -325,6 +329,7 @@ class PeopleService:
         line = wire.encode_invite(self._card(), inv["id"], inv["secret"], exp)
         self.store.invites[inv["id"]] = inv
         self.store.save_contacts()
+        self._spawn(self.host.turn_on())
         code = wire.new_code()
         name, blob = await asyncio.to_thread(wire.seal_invite, code, wire.encode_invite(
             self._card(), inv["id"], code_part["secret"], code_part["exp"]))
@@ -374,6 +379,7 @@ class PeopleService:
         if card["id"] in self.store.contacts:
             card = {**card, "does": None}      # an invite may be days old; what I have is not
         c = self.store.put_contact(card, CONNECTED if answer.get("state") == CONNECTED else OUTGOING)
+        self._spawn(self.host.turn_on())
         self._changed()
         return self.public_contact(c)
 
@@ -432,6 +438,7 @@ class PeopleService:
         if c["state"] in (CONNECTED, OUTGOING):
             self.outbox.add(contact_id, CONNECT_PATH, {"type": "removed"},
                             to={"id": contact_id, "url": c.get("url")})
+        self._spawn(self.host.check_reach())
         self._changed()
 
     def _cut_off(self, contact_id: str) -> None:
@@ -455,8 +462,13 @@ class PeopleService:
         else:
             c["state"] = DISCONNECTED
         self.store.save_contacts()
+        self._spawn(self._check_reach_soon())
         self._changed()
         return DISCONNECTED
+
+    async def _check_reach_soon(self) -> None:
+        await asyncio.sleep(ANSWER_S)
+        await self.host.check_reach()
 
     def _unsay_goodbye(self, contact_id: str) -> None:
         """We connect again: a "removed" still waiting for their computer must
@@ -519,11 +531,8 @@ class PeopleService:
                                        "contact_name": r["contact_name"]}
 
     def is_read_only(self, session_id) -> bool:
-        """The receiving session until Start is pressed, and the sender's
-        request session always: outside text drives both, and the work is
-        never done there."""
         r = self.store.request_of_session(session_id)
-        return r is not None and not (r["direction"] == rules.IN and r["started"])
+        return r is not None and rules.read_only(r)
 
     # ── the tool ────────────────────────────────────────────────────────────
 

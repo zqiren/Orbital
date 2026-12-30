@@ -822,7 +822,9 @@ def _quoted_text(note: str) -> str:
 
 def _session_user_texts(sessions_dir: str, stem: str) -> list[str]:
     """The user's own messages in ``<sessions_dir>/<stem>.jsonl`` (not
-    injected or daemon rows), whitespace-normalised. [] when unreadable."""
+    injected or daemon rows, nor another person's message about a request),
+    whitespace-normalised. [] when unreadable."""
+    from agent_os.people.texts import is_request_row
     if not SESSION_STEM_RE.fullmatch(stem):
         return []
     texts: list[str] = []
@@ -836,7 +838,7 @@ def _session_user_texts(sessions_dir: str, stem: str) -> list[str]:
             continue
         if not isinstance(row, dict) or row.get("role") != "user":
             continue
-        if row.get("source") not in (None, "user"):
+        if row.get("source") not in (None, "user") or is_request_row(row):
             continue
         content = row.get("content")
         if isinstance(content, list):

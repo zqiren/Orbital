@@ -8,6 +8,8 @@ wrote is always quoted through ``sources/framing`` as outside material."""
 
 from __future__ import annotations
 
+import re
+
 from agent_os.sources import framing
 
 TOOL = "send_to_person"
@@ -18,6 +20,23 @@ _TOOL_WORDS = f"`{TOOL}` tool (Codex and Claude Code: of the `orbital` MCP serve
 KIND_WORDS = {"request": "New request", "message": "Message", "outcome": "Proposed outcome",
               "agreed": "Agreed outcome", "stuck": "A person must settle this",
               "answer": "Answer", "result": "Delivered result"}
+
+
+_STARTED = "pressed Start. You can change this project now."
+#: How a row about a request is known by its text alone: a row for Orbital's
+#: own agent has no ``_meta``. The header stands on a line of its own above
+#: the quoted item; the words under Start quote nothing.
+_REQUEST_ROW = re.compile(r"^\[Task source: Person(?: · [^\n]*)?\]$|\A[^\n]+ " + re.escape(_STARTED),
+                          re.MULTILINE)
+
+
+def is_request_row(row: dict) -> bool:
+    """A ``user`` row the user did not write: what a person or their agent
+    said, or Orbital's own words about a request."""
+    meta, content = row.get("_meta"), row.get("content")
+    if isinstance(meta, dict) and ("person_message" in meta or "person_request_seed" in meta):
+        return True
+    return isinstance(content, str) and _REQUEST_ROW.search(content) is not None
 
 
 def _how(me: str, them: str) -> str:
@@ -122,7 +141,7 @@ def go_on_working() -> str:
 
 def started(me: str, them: str, outcome: str) -> str:
     return (
-        f"{me} pressed Start. You can change this project now. Do the work that was agreed:\n\n"
+        f"{me} {_STARTED} Do the work that was agreed:\n\n"
         f"{outcome.strip()}\n\n"
         f"When it is finished, send it with `{TOOL}`, kind `result`: say what was done, and put "
         f"finished files in `files`. {me} looks at it before it goes to {them}. If something is "

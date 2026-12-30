@@ -83,6 +83,21 @@ class PeopleStore:
     def connected(self) -> list[dict]:
         return [c for c in self.contacts.values() if c["state"] == CONNECTED]
 
+    # who needs to reach this computer (the any-network rule, relay/anywhere.py)
+
+    def invite_wait(self) -> float | None:
+        """Seconds until the first open invite expires; None: none is open.
+        An invite for one person is used up by whoever took it."""
+        now = time.time()
+        return min((i["exp"] - now for i in self.invites.values()
+                    if i["exp"] > now and (i["team"] or not i["used_by"])), default=None)
+
+    def wants_reach(self) -> bool:
+        """A person whose computer calls this one (one still to accept me or
+        be accepted too: the answer comes here), or an open invite."""
+        return (any(c["state"] != DISCONNECTED for c in self.contacts.values())
+                or self.invite_wait() is not None)
+
     # contacts and invites
 
     def put_contact(self, card: dict, state: str) -> dict:

@@ -432,7 +432,7 @@ class TestCodeExpiry:
         await mgr.serve_code(rig.code)
         await rig.clock.advance(100)
         await mgr.serve_code(rig.code)                      # expires at 400
-        assert (await rig.clock.waits()) == [300.0]                 # still one timer
+        assert (await rig.clock.waits()) == [200.0]                 # still one timer, on the first
         await rig.clock.advance(200)                        # the first code's expiry
         assert mgr.state == "on" and len(await rig.clock.waits()) == 1
         assert (await rig.clock.waits())[0] == pytest.approx(100.0)

@@ -76,9 +76,27 @@ class DaemonHost:
         m = self._anywhere() if self._anywhere else None
         return m.config.zone if m is not None and m.config else None
 
-    def reachable(self) -> bool:
+    def cut_off(self) -> str | None:
+        """Why other computers cannot reach this one now (a reason of
+        ``relay/anywhere.py``); None: they can, or it is turning on."""
         m = self._anywhere() if self._anywhere else None
-        return bool(m is not None and m.state == "on" and m.pipe and m.pipe.connected)
+        if m is None or not m.available:
+            return "not_configured"
+        if m.state == "turning_on" or m.relay_connected and m.state == "on":
+            return None
+        return m.reason or "relay_unreachable"
+
+    async def turn_on(self) -> None:
+        """Someone will call this computer: connect now."""
+        m = self._anywhere() if self._anywhere else None
+        if m is not None:
+            await m.turn_on()
+
+    async def check_reach(self) -> None:
+        """A person is gone: is anyone left who calls this computer?"""
+        m = self._anywhere() if self._anywhere else None
+        if m is not None:
+            await m.check()
 
     # projects
 

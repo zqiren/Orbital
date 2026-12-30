@@ -148,6 +148,10 @@ export function usePeopleSync(enabled = true): void {
     if (!enabled) return;
     const onChanged = () => void refreshPeople();
     ws.on('people.changed', onChanged);
-    return () => ws.off('people.changed', onChanged);
+    ws.on('phone.anywhere.changed', onChanged);    // `me.reachable`
+    return () => {
+      ws.off('people.changed', onChanged);
+      ws.off('phone.anywhere.changed', onChanged);
+    };
   }, [ws, enabled]);
 }

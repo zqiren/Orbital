@@ -3299,7 +3299,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // Edit may offer 065's sheet, which the parent mounts (the Workbench pane
   // has none); a fork is opened, so the parent navigates.
   const editWired = sessionId !== undefined && onUndoTurn !== undefined;
-  const forkWired = sessionId !== undefined && onOpenSession !== undefined;
+  // A request's chat that may not change anything has no fork (spec 226).
+  const forkWired = sessionId !== undefined && onOpenSession !== undefined && !personRequest?.read_only;
   // Spec 196 D1: 撤销这条消息之后的修改 under the user's own messages, by the
   // same gates as 修改 (idle, persisted human input), once the project's
   // history is watching and has recorded a change. Opens 065's sheet for the
