@@ -725,7 +725,7 @@ class TestNeverReadable:
         began = asyncio.get_running_loop().time()
         with pytest.raises(AnywhereFailed) as failure:
             await mgr.serve_code(lambda: issued.append(1))
-        assert asyncio.get_running_loop().time() - began < 5       # refused outright: not the 25 s for one that hangs
+        assert asyncio.get_running_loop().time() - began < 12      # refused outright: not the 25 s for one that hangs; Windows takes ~2 s to report each refused connection
         assert failure.value.reason == "relay_unreachable"
         assert issued == [] and not mgr.endpoint.ready     # nothing is ever served
         snap = mgr.snapshot()
