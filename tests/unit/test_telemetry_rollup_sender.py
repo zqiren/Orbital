@@ -1,6 +1,7 @@
 """Daily rollup + sender (spec 046 §5, §11)."""
 
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from agent_os.telemetry.identity import InstallIdentity
@@ -295,8 +296,10 @@ class TestSender:
 # still covers before flushing; acknowledgements persist in ``acks.json``.
 # ---------------------------------------------------------------------------
 
-DAY1 = "2026-10-01"
-DAY2 = "2026-10-02"
+# Two past days inside the acknowledgement window (ACK_RETENTION_DAYS): fixed
+# dates aged out of it on 2026-12-31 and the acked-day tests began to fail.
+DAY1 = (datetime.now(timezone.utc) - timedelta(days=10)).date().isoformat()
+DAY2 = (datetime.now(timezone.utc) - timedelta(days=9)).date().isoformat()
 
 
 def _rows(day: str, event: str, n: int, **fields) -> list[dict]:
